@@ -599,7 +599,6 @@ content-security-policy/generic/generic-0_2.html
 content-security-policy/generic/generic-0_2_3.html
 content-security-policy/generic/invalid-characters-in-policy.html
 content-security-policy/generic/only-valid-whitespaces-are-allowed.html
-content-security-policy/generic/policy-inherited-correctly-by-plznavigate.html
 content-security-policy/img-src/img-src-none-blocks-data-uri.html
 content-security-policy/img-src/img-src-none-blocks.html
 content-security-policy/img-src/img-src-self-unique-origin.html
@@ -1125,6 +1124,7 @@ css/css-flexbox/align-items-003.htm
 css/css-flexbox/align-items-004.htm
 css/css-flexbox/align-items-005.htm
 css/css-flexbox/align-items-006.html
+css/css-flexbox/align-items-007.html
 css/css-flexbox/align-items-008.html
 css/css-flexbox/align-items-009.html
 css/css-flexbox/align-items-baseline-overflow-non-visible.html
@@ -1248,6 +1248,7 @@ css/css-flexbox/flex-aspect-ratio-img-row-011.html
 css/css-flexbox/flex-aspect-ratio-img-row-012.html
 css/css-flexbox/flex-aspect-ratio-img-row-013.html
 css/css-flexbox/flex-aspect-ratio-img-row-014.html
+css/css-flexbox/flex-aspect-ratio-img-row-015.html
 css/css-flexbox/flex-aspect-ratio-img-row-016.html
 css/css-flexbox/flex-aspect-ratio-img-row-017.html
 css/css-flexbox/flex-aspect-ratio-img-vert-lr.html
@@ -1407,9 +1408,12 @@ css/css-flexbox/flexbox-align-self-vert-001.xhtml
 css/css-flexbox/flexbox-align-self-vert-003.xhtml
 css/css-flexbox/flexbox-align-self-vert-004.xhtml
 css/css-flexbox/flexbox-anonymous-items-001.html
+css/css-flexbox/flexbox-baseline-align-self-baseline-horiz-001.html
 css/css-flexbox/flexbox-baseline-align-self-baseline-vert-001.html
 css/css-flexbox/flexbox-baseline-empty-001a.html
 css/css-flexbox/flexbox-baseline-empty-001b.html
+css/css-flexbox/flexbox-baseline-multi-item-horiz-001a.html
+css/css-flexbox/flexbox-baseline-multi-item-horiz-001b.html
 css/css-flexbox/flexbox-baseline-multi-item-vert-001a.html
 css/css-flexbox/flexbox-baseline-multi-item-vert-001b.html
 css/css-flexbox/flexbox-baseline-multi-line-horiz-001.html
@@ -1699,6 +1703,7 @@ css/css-flexbox/flexbox_generated.html
 css/css-flexbox/flexbox_inline-float.html
 css/css-flexbox/flexbox_inline.html
 css/css-flexbox/flexbox_item-bottom-float.html
+css/css-flexbox/flexbox_item-clear.html
 css/css-flexbox/flexbox_item-float.html
 css/css-flexbox/flexbox_item-top-float.html
 css/css-flexbox/flexbox_item-vertical-align.html
@@ -2093,6 +2098,7 @@ css/css-flexbox/stretched-child-shrink-on-relayout.html
 css/css-flexbox/stretching-orthogonal-flows.html
 css/css-flexbox/svg-no-natural-size-grandchild.html
 css/css-flexbox/svg-root-as-flex-item-001.html
+css/css-flexbox/svg-root-as-flex-item-002.html
 css/css-flexbox/svg-root-as-flex-item-003.html
 css/css-flexbox/svg-root-as-flex-item-004.html
 css/css-flexbox/svg-root-as-flex-item-005.html
@@ -3277,7 +3283,6 @@ css/css-sizing/abspos-auto-sizing-fit-content-percentage-006.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-007.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-008.html
 css/css-sizing/abspos-intrinsic-height-inset-percentage-child.html
-css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-percentage-height.html
 css/css-sizing/aspect-ratio/abspos-001.html
 css/css-sizing/aspect-ratio/abspos-002.html
@@ -3646,6 +3651,7 @@ css/css-sizing/replaced-aspect-ratio-intrinsic-size-002.html
 css/css-sizing/replaced-aspect-ratio-stretch-fit-001.html
 css/css-sizing/replaced-aspect-ratio-stretch-fit-002.html
 css/css-sizing/replaced-element-intrinsic-sizing-keywords.html
+css/css-sizing/replaced-element-transferred-size-flex.html
 css/css-sizing/replaced-max-width-with-height-fit-content.html
 css/css-sizing/replaced-max-width-with-height-max-content.html
 css/css-sizing/replaced-max-width-with-height-min-content.html
@@ -3693,6 +3699,7 @@ css/css-sizing/stretch/stretch-float-with-sibling.html
 css/css-sizing/stretch/stretch-float.html
 css/css-sizing/stretch/stretch-inline-size-002.html
 css/css-sizing/stretch/stretch-inline-size-003.html
+css/css-sizing/svg-intrinsic-size-001.html
 css/css-sizing/svg-intrinsic-size-002.html
 css/css-sizing/svg-intrinsic-size-003.html
 css/css-sizing/svg-intrinsic-size-004.html
@@ -7435,6 +7442,7 @@ html/semantics/embedded-content/the-img-element/update-media.html
 html/semantics/embedded-content/the-img-element/update-src-complete.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/fail-to-resolve.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/not-broken-while-load-task-scheduled.html
+html/semantics/embedded-content/the-img-element/update-the-source-set.html
 html/semantics/embedded-content/the-img-element/usemap-casing.html
 html/semantics/embedded-content/the-object-element/block-object-with-ruby-crash.html
 html/semantics/embedded-content/the-object-element/document-getters-return-null-for-cross-origin.html
@@ -7813,6 +7821,7 @@ html/semantics/interactive-elements/the-dialog-element/inert-does-not-match-disa
 html/semantics/interactive-elements/the-dialog-element/inert-node-is-unselectable.html
 html/semantics/interactive-elements/the-dialog-element/inertness-with-modal-dialogs-and-iframes.html
 html/semantics/interactive-elements/the-dialog-element/modal-dialog-in-visibility-hidden.html
+html/semantics/interactive-elements/the-dialog-element/modal-dialog-scroll-height.html
 html/semantics/interactive-elements/the-dialog-element/non-modal-dialog-layout.html
 html/semantics/interactive-elements/the-dialog-element/showmodal-in-shadow-crash.html
 html/semantics/interactive-elements/the-dialog-element/showmodal-shadow-sibling-frame-crash.html
@@ -7853,9 +7862,11 @@ html/semantics/popovers/popover-removal.html
 html/semantics/popovers/popover-remove-attribute-during-focusing-steps.html
 html/semantics/popovers/popover-remove-reentrant-crash.html
 html/semantics/popovers/popover-root-crash.html
+html/semantics/popovers/popover-shadow-dom.html
 html/semantics/popovers/popover-shadowhost-focus.html
 html/semantics/popovers/popover-show-after-show-crash.html
 html/semantics/popovers/popover-source-crash.html
+html/semantics/popovers/popover-stacking.html
 html/semantics/popovers/popover-target-element-disabled.html
 html/semantics/popovers/popover-toggle-source.html
 html/semantics/popovers/popover-types.html
@@ -8254,7 +8265,6 @@ html/semantics/the-button-element/command-and-commandfor/generic-eventtarget-cra
 html/semantics/the-button-element/command-and-commandfor/interface.html
 html/semantics/the-button-element/command-and-commandfor/on-dialog-disconnect.html
 html/semantics/the-button-element/command-and-commandfor/on-dialog-invalid-behavior.html
-html/semantics/the-button-element/command-and-commandfor/on-popover-behavior.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-disconnect.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-invalid-behavior.html
 html/syntax/charset/inheritance-bogus-meta-utf-8.html
@@ -9364,7 +9374,9 @@ resource-timing/initiator-type/frameset.html
 resource-timing/initiator-type/iframe.html
 resource-timing/initiator-type/img-srcset.html
 resource-timing/initiator-type/img.html
+resource-timing/initiator-type/picture.html
 resource-timing/initiator-type/script.html
+resource-timing/initiator-type/svg.html
 resource-timing/internal-resources-not-counted.html
 resource-timing/link-sequence-of-events.html
 resource-timing/nested-context-navigations-embed.html
@@ -9716,6 +9728,7 @@ shadow-dom/inserting-fragment-under-shadow-host.html
 shadow-dom/invalidate-shadow-dom-crash.html
 shadow-dom/leaktests/get-elements.html
 shadow-dom/leaktests/html-collection.html
+shadow-dom/leaktests/window-frames.html
 shadow-dom/nested-slot-remove-crash.html
 shadow-dom/offsetParent-across-shadow-boundaries.html
 shadow-dom/offsetTop-offsetLeft-across-shadow-boundaries.html
@@ -9994,6 +10007,7 @@ svg/interact/scripted/rect-hittest-001.html
 svg/interact/scripted/rect-hittest-002.html
 svg/interact/scripted/svg-small-big-path.html
 svg/interact/scripted/text-hittest-001.html
+svg/interact/scripted/text-hittest-002.html
 svg/linking/scripted/a.rel-noopener-policy.html
 svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
@@ -10204,12 +10218,7 @@ trusted-types/should-sink-type-mismatch-violation-be-blocked-by-csp-003.html
 trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
-trusted-types/trusted-types-navigation.html?01-05
-trusted-types/trusted-types-navigation.html?06-10
-trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?16-20
-trusted-types/trusted-types-navigation.html?21-25
-trusted-types/trusted-types-navigation.html?36-last
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html
