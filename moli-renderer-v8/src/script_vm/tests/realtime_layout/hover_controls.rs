@@ -1018,6 +1018,58 @@ async fn realtime_hover_controls_switch_positioned_shadow_hosts_beside_a_table()
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_patch_tip_switches_beside_a_split_inline() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    x-tip { position:absolute; inset:0 auto auto 0; margin:0; border:0;
+                        overflow:visible; width:max-content; padding:4px; background:orange }
+                    td { position:relative; z-index:999; width:150px; height:40px }
+                    em { display:block; height:20px }
+                </style><section><x-tip id=a popover=manual>Today</x-tip><x-tip id=b popover=manual>Another date</x-tip>
+                <table><tr><td id=day></td></tr></table></section>
+                <section><x-tip id=c popover=manual>Plain</x-tip></section>
+                <span id=split>before<em></em>after</span>"#,
+            );
+            vm.eval(r#"for (const tip of [a,b]) {
+                tip.attachShadow({mode:'open'}).innerHTML = `<style>
+                    :host::after { content:""; position:absolute; left:0; top:100%;
+                        width:4px; height:4px; background:purple }
+                </style><slot></slot>`;
+            }"#).unwrap();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let rects = "JSON.stringify(Array.from(split.getClientRects(), r => [r.x, r.y, r.width, r.height]))";
+            let initial = vm.eval(rects).unwrap();
+            assert_eq!(vm.eval("split.getClientRects().length").unwrap(), "3");
+            for (edit, hit) in [
+                ("a.showPopover()", "a"),
+                ("a.style.left='2px'", "a"),
+                ("a.hidePopover(); b.showPopover()", "b"),
+                // The plain tip belongs to another parent and has no arrow.
+                ("b.hidePopover(); c.showPopover()", "c"),
+                ("c.hidePopover(); a.showPopover()", "a"),
+                ("a.hidePopover()", "day"),
+                ("b.showPopover()", "b"),
+            ] {
+                let before = host.borrow().fragment_updates_for_test();
+                assert_eq!(
+                    vm.eval(&format!("{edit}; document.elementFromPoint(8,8).id")).unwrap(),
+                    hit, "{edit}"
+                );
+                assert_eq!(host.borrow().fragment_updates_for_test(), before + 1, "{edit}");
+                assert_eq!(vm.eval(rects).unwrap(), initial, "{edit}");
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
     tokio::task::LocalSet::new()
         .run_until(async {
