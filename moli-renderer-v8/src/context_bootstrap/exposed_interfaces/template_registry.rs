@@ -247,6 +247,13 @@ impl ExposedInterfaceTemplateRegistry {
                 template.inherit(parent);
             }
         }
+        if self.profile == TemplateBuildProfile::Window {
+            crate::native_bridge::bindings::prepare_node_instance_template(
+                scope,
+                template,
+                metadata.name,
+            );
+        }
         Ok(template)
     }
 

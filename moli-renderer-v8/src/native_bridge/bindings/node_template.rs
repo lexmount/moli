@@ -11,12 +11,12 @@ use crate::{
     native_bridge::{element, named_access},
 };
 
-pub(super) fn build_node_wrapper_template<'s, 'i>(
+pub(super) fn install_node_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
+    template: v8::Local<'s, v8::ObjectTemplate>,
     descriptor: &BridgeDescriptor,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(1);
+) {
+    assert!(template.set_internal_field_count(1));
 
     if descriptor.interface.name() == "HTMLDocument" {
         named_access::install_document_named_property_handler(template);
@@ -37,6 +37,4 @@ pub(super) fn build_node_wrapper_template<'s, 'i>(
         template,
         descriptor.specialized_template_installer,
     );
-
-    template
 }

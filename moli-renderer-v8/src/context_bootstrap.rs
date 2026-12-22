@@ -635,7 +635,7 @@ pub(super) use super::{
 use crate::web_api_interfaces;
 use anyhow::{Result, anyhow};
 pub(crate) use exposed_interfaces::{
-    ensure_intrinsic_interface_constructor, ensure_intrinsic_interface_prototype,
+    NodeInterface, ensure_intrinsic_interface_constructor, ensure_intrinsic_interface_prototype,
     has_intrinsic_interface_registry,
 };
 pub(crate) use moli_web_storage::web_storage_area_key_for_storage_key;
