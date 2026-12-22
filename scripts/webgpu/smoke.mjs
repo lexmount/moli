@@ -1,26 +1,75 @@
 #!/usr/bin/env node
-// Node 22+, no npm dependencies. Usage: node scripts/webgpu/smoke.mjs BINARY enabled|disabled|unavailable
+// Node 22+, no npm dependencies. Usage: node scripts/webgpu/smoke.mjs BINARY enabled|facade|unavailable
 import assert from 'node:assert/strict';
 import { runBrowser } from './browser.mjs';
 import { configuration, conversions, copyValidation, explicitLayout, lifecycle, probe } from './probe.mjs';
 
 const [, , binary, mode] = process.argv;
-assert(['enabled', 'disabled', 'unavailable'].includes(mode));
+assert(['enabled', 'facade', 'unavailable'].includes(mode));
+
+// Captured in Window and DedicatedWorker on Chromium 145 under Xvfb.
+const globals = `
+    GPU GPUAdapter GPUAdapterInfo GPUBindGroup GPUBindGroupLayout GPUBuffer GPUBufferUsage
+    GPUCanvasContext GPUColorWrite GPUCommandBuffer GPUCommandEncoder GPUCompilationInfo
+    GPUCompilationMessage GPUComputePassEncoder GPUComputePipeline GPUDevice GPUDeviceLostInfo
+    GPUError GPUExternalTexture GPUInternalError GPUMapMode GPUOutOfMemoryError
+    GPUPipelineError GPUPipelineLayout GPUQuerySet GPUQueue GPURenderBundle
+    GPURenderBundleEncoder GPURenderPassEncoder GPURenderPipeline GPUSampler GPUShaderModule
+    GPUShaderStage GPUSupportedFeatures GPUSupportedLimits GPUTexture GPUTextureUsage
+    GPUTextureView GPUUncapturedErrorEvent GPUValidationError WGSLLanguageFeatures
+`.trim().split(/\s+/);
 
 function check(out) {
-    const enabled = mode !== 'disabled';
     assert.equal(out.secure, true);
-    assert.equal(out.gpuProperty, enabled);
-    assert.equal(out.gpuInterface, enabled ? 'function' : 'undefined');
-    assert.equal(out.canvasInterface, enabled ? 'function' : 'undefined');
-    assert.equal(out.context, enabled ? 'GPUCanvasContext' : null);
-    assert.equal(out.sameContext, enabled);
-    assert.equal(out.canSwitchTo2D, !enabled);
-    if (!enabled) return;
-    assert.equal(out.sameGPU, true);
-    if (mode === 'unavailable') return assert.equal(out.adapter, null);
-    assert.equal(out.adapter, 'GPUAdapter');
+    assert.equal(out.gpuProperty, true);
+    assert.equal(out.gpuInterface, 'function');
+    assert.equal(out.canvasInterface, 'function');
+    assert.equal(out.context, 'GPUCanvasContext');
+    assert.equal(out.sameContext, true);
+    assert.equal(out.canSwitchTo2D, false);
+    assert.equal(out.canvasOwner, true);
+    assert.equal(out.configuration, null);
     assert.equal(out.beforeConfigure, 'InvalidStateError');
+    assert.deepEqual(out.globals, globals);
+    assert.deepEqual(out.namespace, ['[object GPUBufferUsage]', 1]);
+    assert.equal(out.labelSetter, 'set label');
+    assert.equal(out.sameGPU, true);
+    assert.equal(out.promise, true);
+    assert.deepEqual(out.errors, [true, true, 'test', 'validation']);
+    const { values, ...language } = out.language;
+    assert.deepEqual(language, {
+        tag: '[object WGSLLanguageFeatures]',
+        same: true,
+        readonly: true,
+        iterable: true,
+        entries: true,
+        size: values.length,
+        visited: values,
+    });
+    if (mode === 'facade') {
+        // Chromium 145 with no adapter on Xvfb. Set iteration order can vary.
+        assert.equal(out.preferred, process.platform === 'darwin' ? 'bgra8unorm' : 'rgba8unorm');
+        assert.deepEqual(values.sort(), [
+            'packed_4x8_integer_dot_product',
+            'pointer_composite_access',
+            'readonly_and_readwrite_storage_textures',
+            'subgroup_id',
+            'subgroup_uniformity',
+            'uniform_buffer_standard_layout',
+            'unrestricted_pointer_parameters',
+        ]);
+    }
+    if (mode !== 'enabled') {
+        assert.equal(out.adapter, null);
+        assert.equal(out.rejected, true);
+        assert.equal(out.badPreference, 'TypeError');
+        assert.equal(out.fallback, null);
+        assert.equal(out.compatibility, null);
+        return;
+    }
+    assert.equal(out.adapter, 'GPUAdapter');
+    assert.equal(out.capabilities, true);
+    assert.ok(out.limit > 0);
     assert.equal(out.invalidWGSL, 'GPUValidationError');
     assert.equal(out.sameTexture, true);
     assert.equal(out.sameAfterSubmit, true);
@@ -228,6 +277,15 @@ await runBrowser(
             check(await evaluate('(' + probe + ')()'));
         }
         await navigate('data:text/html,probe');
-        assert.equal(await evaluate('"gpu" in navigator || typeof GPU !== "undefined"'), false);
+        // The global interfaces are secure-only. Chromium still accepts the
+        // canvas context name on an insecure document.
+        assert.deepEqual(
+            await evaluate(`[
+                'gpu' in navigator,
+                Object.getOwnPropertyNames(globalThis).filter(k => /^(GPU|WGSL)/.test(k)),
+                document.createElement('canvas').getContext('webgpu')?.constructor.name
+            ]`),
+            [false, [], 'GPUCanvasContext'],
+        );
     },
 );
