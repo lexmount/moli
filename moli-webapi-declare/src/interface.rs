@@ -30,6 +30,10 @@ impl WebApiInterfaceDescriptor {
     /// Each edge is validated before following it; repeated metadata is cheap,
     /// and invalid cyclic native descriptors fail rather than looping forever.
     pub fn register<C>(self, scope: &mut v8::PinScope<'_, '_, C>) -> Result<(), BindError> {
+        let parents = std::iter::successors(self.parent, |p| p.parent).map(|p| p.name);
+        if crate::brand::has_registered_ancestry(scope, self.name, parents) {
+            return Ok(());
+        }
         let mut current = Some(self);
         while let Some(interface) = current {
             register_web_api_interfaces(scope, [(interface.name, interface.parent_name())])?;

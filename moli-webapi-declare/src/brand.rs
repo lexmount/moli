@@ -174,6 +174,33 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     registry
 }
 
+/// Follow only validated registry edges, so a cyclic descriptor cannot loop
+/// here. A matching leaf alone does not establish its complete ancestry.
+pub(crate) fn has_registered_ancestry<C>(
+    scope: &v8::PinScope<'_, '_, C>,
+    name: &str,
+    mut parents: impl Iterator<Item = &'static str>,
+) -> bool {
+    let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+        return false;
+    };
+    let registry = registry.borrow();
+    let Some(&id) = registry.names.get(name) else {
+        return false;
+    };
+    let mut entry = &registry.entries[id];
+    while entry.declared {
+        let Some(parent) = entry.parent else {
+            return parents.next().is_none();
+        };
+        entry = &registry.entries[parent];
+        if parents.next() != Some(entry.name) {
+            return false;
+        }
+    }
+    false
+}
+
 /// Registers interface inheritance from the same metadata used to declare
 /// interfaces. This does not materialize constructors or depend on exposure in
 /// the current realm. Repeated declarations must agree.
