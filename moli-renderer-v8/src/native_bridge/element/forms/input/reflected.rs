@@ -1,7 +1,5 @@
 use super::super::*;
-use crate::native_bridge::element::{
-    html_element_getter_receiver, html_element_setter_receiver, resolve_url_like_attribute,
-};
+use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
 
 fn input_getter_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -193,12 +191,9 @@ fn input_form_action_getter_from_handle<'s>(
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .get_attribute(handle, "formaction")
-        .filter(|value| !value.is_empty())
-        .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
-        .unwrap_or_else(|| runtime.document_url().to_string());
+    let value = reflected_form_action(runtime, handle, "formaction", || {
+        runtime.document_url().to_string()
+    });
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {

@@ -17,12 +17,9 @@ pub(in crate::native_bridge) fn form_action_getter_function<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .get_attribute(handle, "action")
-        .filter(|value| !value.is_empty())
-        .map(|_| resolve_url_like_attribute(runtime, handle, "action"))
-        .unwrap_or_else(|| form_owner_document_url(runtime, handle));
+    let value = reflected_form_action(runtime, handle, "action", || {
+        form_owner_document_url(runtime, handle)
+    });
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {

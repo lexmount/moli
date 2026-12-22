@@ -1715,3 +1715,29 @@ fn autocomplete_canonicalization_tracks_the_current_input_type() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn action_and_form_action_share_url_resolution_and_empty_defaults() {
+    let mut vm = new_parsed_test_vm("https://web-api.test/", "<!doctype html><body>");
+    let result = vm.eval(r##"
+        (() => {
+            const base = document.createElement('base');
+            base.href = 'https://web-api.test/assets/';
+            document.head.appendChild(base);
+            for (const [tag, prop] of [['form', 'action'], ['input', 'formAction'], ['button', 'formAction']]) {
+                const el = document.createElement(tag);
+                const name = prop.toLowerCase();
+                document.body.appendChild(el);
+                if (el[prop] !== document.URL) return false;
+                el.setAttribute(name, '');
+                if (el[prop] !== document.URL) return false;
+                el.setAttribute(name, 'send?a=1');
+                if (el[prop] !== 'https://web-api.test/assets/send?a=1') return false;
+                el.removeAttribute(name);
+                if (el[prop] !== document.URL) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
