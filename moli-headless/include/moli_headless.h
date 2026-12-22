@@ -18,6 +18,7 @@ extern "C" {
 #define MOLI_HEADLESS_SELECTOR_ERROR 6
 #define MOLI_HEADLESS_ENGINE_ERROR 7
 #define MOLI_HEADLESS_UNSUPPORTED_REQUEST_SIZE 8
+#define MOLI_HEADLESS_SCRIPT_ERROR 9
 
 typedef struct MoliHeadless MoliHeadless;
 
@@ -30,6 +31,7 @@ typedef struct {
     const char *temporary_root;      /* parent for a private per-job profile, e.g. Android cacheDir */
     const char *ca_bundle;           /* optional path to a PEM CA file */
     uint32_t timeout_ms;             /* total render budget, zero selects 30 s */
+    const char *javascript;          /* optional source after selector, before HTML serialization */
 } MoliHeadlessRequest;
 
 /* Borrowed until destroy. Empty spans may have a NULL data pointer.
@@ -58,6 +60,9 @@ MoliHeadless *moli_headless_create(void);
 /* Call once on a background thread. HTTP error pages also return OK.
  * HTTP 204 and 205 return NAVIGATION_ERROR before any selector wait.
  * A second call returns ALREADY_STARTED and preserves the result.
+ * The script runs in the main page. Its final Promise is awaited within
+ * the render budget. Throws and rejections return SCRIPT_ERROR. The HTML
+ * reflects script mutations. The expression value is discarded.
  *
  * Pass sizeof(*request). A shorter prefix ending before an optional field
  * (offsetof) uses defaults for that field and all subsequent ones. A larger

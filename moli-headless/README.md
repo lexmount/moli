@@ -2,8 +2,9 @@
 
 [Moli Headless](include/moli_headless.h) is a C interface for a single
 HTTP(S) GET in an embedded browser. Each job owns a fresh ephemeral browser.
-It waits for load, optionally waits for a CSS selector in the main document,
-then serializes the live DOM. The caller needs no CLI process or CDP port.
+It waits for load, optionally waits for a CSS selector and runs caller-supplied
+JavaScript in the main document, then serializes the live DOM. The caller
+needs no CLI process or CDP port.
 
 Start with [the C11 example](examples/fetch.c) or [run it on a local page](#render-a-page).
 
@@ -23,7 +24,8 @@ Start with [the C11 example](examples/fetch.c) or [run it on a local page](#rend
    Set `ca_bundle` to a PEM file when the platform has no default CA bundle.
 3. Call `moli_headless_render(job, &request, sizeof request)` on a
    worker thread. The total timeout covers navigation, selector wait and
-   serialization. A zero timeout selects 30 s.
+   script evaluation including Promise settlement and serialization. A zero
+   timeout selects 30 s.
    Cancellation from another thread wakes the wait, including a stalled
    navigation. It can also be requested before starting. The blocking call
    returns after browser teardown, which can add time to the budget. A result
@@ -49,6 +51,28 @@ on its render thread through that code. The workspace default of
 `panic = "abort"` would terminate the host process. A native crash or an
 explicit abort still terminates the process.
 
+## Run JavaScript before serialization
+
+Set `javascript` to trusted UTF-8 source to run after the selector matches.
+Leave it NULL to skip evaluation. Return the asynchronous work as the last
+expression, for example by invoking an async function.
+
+```c
+MoliHeadlessRequest request = {
+    .url = url,
+    .wait_selector = "#price",
+    .javascript = "(async () => {"
+                  "  const price = await Promise.resolve(42);"
+                  "  document.querySelector('#price').textContent = price;"
+                  "})()",
+};
+```
+
+Like `moli fetch --eval-file script.js --dump html`, the result is the updated
+HTML. A thrown exception or rejected Promise returns
+`MOLI_HEADLESS_SCRIPT_ERROR` with diagnostics in `response.error`. Pending
+Promises share the existing cancellation and timeout budget.
+
 ## Request size
 
 Pass the size of the request struct, even when some fields are zero. The
@@ -60,6 +84,7 @@ a field returns `MOLI_HEADLESS_INVALID_ARGUMENT`.
 A larger layout returns `MOLI_HEADLESS_UNSUPPORTED_REQUEST_SIZE` before any
 network activity. Use a matching library or explicitly choose a supported
 prefix on a fresh job if the omitted options are unnecessary.
+The original ABI 2 request size is `offsetof(MoliHeadlessRequest, javascript)`.
 
 When adding an option, append the field to the C and Rust request structs
 after the previous layout's full size, preserving its tail padding. Define

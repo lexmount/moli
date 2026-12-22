@@ -30,6 +30,7 @@ const NAVIGATION_ERROR: i32 = 5;
 const SELECTOR_ERROR: i32 = 6;
 const ENGINE_ERROR: i32 = 7;
 const UNSUPPORTED_REQUEST_SIZE: i32 = 8;
+const SCRIPT_ERROR: i32 = 9;
 
 #[repr(C)]
 #[derive(Default)]
@@ -39,6 +40,7 @@ pub struct MoliHeadlessRequest {
     pub temporary_root: *const c_char,
     pub ca_bundle: *const c_char,
     pub timeout_ms: u32,
+    pub javascript: *const c_char,
 }
 
 impl MoliHeadlessRequest {
@@ -49,6 +51,7 @@ impl MoliHeadlessRequest {
         offset_of!(Self, temporary_root),
         offset_of!(Self, ca_bundle),
         offset_of!(Self, timeout_ms),
+        offset_of!(Self, javascript),
     ];
 
     unsafe fn read_prefix(request: *const Self, size: usize) -> Result<Self, Failure> {
@@ -144,6 +147,7 @@ pub struct MoliHeadless {
 struct Options {
     request: Request,
     selector: Option<String>,
+    javascript: Option<String>,
     profile_parent: Option<PathBuf>,
     ca_bundle: Option<PathBuf>,
     timeout: Duration,
@@ -172,6 +176,7 @@ impl Options {
         Ok(Self {
             request,
             selector: read(raw.wait_selector)?.map(str::to_owned),
+            javascript: read(raw.javascript)?.map(str::to_owned),
             profile_parent: read(raw.temporary_root)?.map(PathBuf::from),
             ca_bundle: read(raw.ca_bundle)?.map(PathBuf::from),
             timeout: match raw.timeout_ms {
@@ -228,6 +233,18 @@ impl Options {
                 .wait_for_selector_with_deadline(&mut page, &selector, deadline)
                 .await
                 .map_err(|e| Failure::from_page(SELECTOR_ERROR, e))?;
+        }
+        if let Some(script) = self.javascript {
+            if browser.config().layout_policy() == moli_core::LayoutPolicy::Lazy {
+                page.publish_layout_async().await.map_err(Failure::engine)?;
+            }
+            let result = page
+                .evaluate_runtime_expression_with_await_async(&script, true)
+                .await
+                .map_err(|error| Failure::from_page(SCRIPT_ERROR, error))?;
+            if let Some(exception) = result.get("exception").and_then(|value| value.as_str()) {
+                return Err(Failure(SCRIPT_ERROR, exception.to_owned()));
+            }
         }
         let html = page.serialize_html_async().await.map_err(Failure::engine)?;
         let snapshot = Snapshot {
