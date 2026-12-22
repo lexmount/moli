@@ -2,10 +2,10 @@ use crate::{util::NATIVE_BRIDGE_SLOT, web_api_interfaces};
 use std::{collections::HashMap, ffi::c_void};
 
 use anyhow::{Result, anyhow};
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, WebApiObjectTemplate};
 
 use super::super::context_bootstrap::bridge_descriptor::{
-    WrapperKind, node_bridge_descriptor, node_bridge_descriptors,
+    RuntimeInstallGroups, WrapperKind, node_bridge_descriptors,
 };
 use super::{
     BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, traversal, window,
@@ -92,12 +92,58 @@ impl std::ops::DerefMut for NativeBridgeBindings {
     }
 }
 
+struct NodeWrapperTemplate {
+    factory: WebApiObjectTemplate,
+    runtime_install_groups: RuntimeInstallGroups,
+}
+
+impl NodeWrapperTemplate {
+    fn instantiate<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        prototype_name: &'static str,
+        reflector_id: ReflectorId,
+    ) -> v8::Local<'s, v8::Object> {
+        let wrapper = self
+            .factory
+            .new_instance(scope)
+            .expect("native node wrapper should initialize");
+        set_reflector_id(scope, wrapper, reflector_id);
+        set_named_constructor_prototype(scope, wrapper, prototype_name);
+        if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
+            crate::context_bootstrap::install_constructed_document_location_runtime_state(
+                scope, wrapper,
+            )
+            .expect("Document.location should initialize on its native wrapper");
+        }
+        element::install_specialized_instance_properties(
+            scope,
+            wrapper,
+            self.runtime_install_groups,
+        );
+        wrapper
+    }
+}
+
+// The owning host is already installed in every live V8 context. Only
+// Window wrappers need a separate object-local host marker.
+fn set_reflector_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    wrapper: v8::Local<'_, v8::Object>,
+    reflector_id: ReflectorId,
+) {
+    assert!(
+        wrapper.set_internal_field(0, v8::Number::new(scope, reflector_id.raw() as f64).into()),
+        "native wrapper must expose its reflector identity field"
+    );
+}
+
 pub(crate) struct NativeBridgeTemplates {
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
     bridge_template: v8::Global<v8::ObjectTemplate>,
-    node_wrapper_templates: HashMap<&'static str, v8::Global<v8::ObjectTemplate>>,
+    node_wrapper_templates: HashMap<&'static str, NodeWrapperTemplate>,
     window_wrapper_template: v8::Global<v8::ObjectTemplate>,
     collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
@@ -193,7 +239,13 @@ impl NativeBridgeTemplates {
             let template = build_node_wrapper_template(scope, descriptor);
             node_wrapper_templates.insert(
                 descriptor.interface.name(),
-                v8::Global::new(scope, template),
+                NodeWrapperTemplate {
+                    factory: WebApiObjectTemplate::new(
+                        v8::Global::new(scope, template),
+                        descriptor.interface,
+                    ),
+                    runtime_install_groups: descriptor.runtime_install_groups,
+                },
             );
         }
 
@@ -291,15 +343,19 @@ impl NativeBridgeTemplates {
         let prototype_name = prototype_name_for_handle(host_ptr, &handle);
         let wrapper_kind = wrapper_kind_for_handle(&handle);
         let template = match wrapper_kind {
+            WrapperKind::Node => {
+                let template = self
+                    .node_wrapper_templates
+                    .get_mut(prototype_name)
+                    .unwrap_or_else(|| {
+                        panic!("missing native wrapper template for `{prototype_name}`")
+                    });
+                return template.instantiate(scope, prototype_name, reflector_id);
+            }
             WrapperKind::Window => self.window_wrapper_template(),
             WrapperKind::ClassList => self.dom_token_list_wrapper_template(),
             WrapperKind::Dataset => self.dom_string_map_wrapper_template(),
             WrapperKind::Style | WrapperKind::ComputedStyle => self.style_wrapper_template(),
-            WrapperKind::Node => self
-                .node_wrapper_template(prototype_name)
-                .unwrap_or_else(|| {
-                    panic!("missing native wrapper template for `{prototype_name}`")
-                }),
         };
 
         let wrapper = template
@@ -321,37 +377,13 @@ impl NativeBridgeTemplates {
                 "Window wrapper must expose its reflector identity field"
             );
         } else {
-            // The owning host is already installed in every live V8 context.
-            // High-cardinality DOM wrappers therefore keep only their identity.
-            assert!(
-                wrapper.set_internal_field(
-                    0,
-                    v8::Number::new(scope, reflector_id.raw() as f64).into(),
-                ),
-                "`{prototype_name}` wrapper must expose its reflector identity field"
-            );
+            set_reflector_id(scope, wrapper, reflector_id);
         }
         web_api_interfaces::initialize(scope, wrapper, prototype_name)
             .expect("native wrapper identity should initialize");
         set_named_constructor_prototype(scope, wrapper, prototype_name);
-        if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
-            crate::context_bootstrap::install_constructed_document_location_runtime_state(
-                scope, wrapper,
-            )
-            .expect("Document.location should initialize on its native wrapper");
-        }
         if matches!(wrapper_kind, WrapperKind::Window) {
             window::sync_window_wrapper_function_identity(scope, wrapper);
-        }
-        if matches!(wrapper_kind, WrapperKind::Node) {
-            let descriptor = node_bridge_descriptor(prototype_name).unwrap_or_else(|| {
-                panic!("missing native bridge descriptor for `{prototype_name}`")
-            });
-            element::install_specialized_instance_properties(
-                scope,
-                wrapper,
-                descriptor.runtime_install_groups,
-            );
         }
         wrapper
     }
@@ -458,7 +490,10 @@ impl NativeBridgeTemplates {
         prototype_name: &'static str,
     ) -> Option<&v8::ObjectTemplate> {
         let template = self.node_wrapper_templates.get(prototype_name)?;
-        Some(open_object_template(&mut self.isolate_ptr, template))
+        Some(open_object_template(
+            &mut self.isolate_ptr,
+            template.factory.template(),
+        ))
     }
 
     fn window_wrapper_template(&mut self) -> &v8::ObjectTemplate {

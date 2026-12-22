@@ -172,3 +172,61 @@ fn platform_subtypes_do_not_implicitly_inherit_clone_or_transfer_codecs() {
         "DataCloneError"
     );
 }
+
+#[test]
+fn indexed_nodes_share_template_metadata_but_keep_distinct_native_identities() {
+    let mut vm = new_storage_test_vm("https://node-wrapper-template.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const list = document.createElement('section');
+            list.innerHTML = '<div></div><div></div><span></span>';
+            const items = list.getElementsByTagName('*');
+            const prototype = HTMLDivElement.prototype;
+            const first = items[0];
+            first.localValue = 42;
+            Object.setPrototypeOf(first, null);
+            delete globalThis.HTMLDivElement;
+            Object.defineProperty(globalThis, 'HTMLDivElement', {
+                get() { throw new Error('public constructor accessed'); }
+            });
+            const second = items[1];
+            const third = items[2];
+            globalThis.wrappers = [first, second, third];
+            return items[0] === first && first !== second && second.localValue === undefined
+                && Object.getPrototypeOf(second) === prototype && third instanceof HTMLSpanElement;
+        })()
+    "#,
+        )
+        .expect("reading fresh wrappers must use the realm's intrinsic prototypes");
+    assert_eq!(result, "true");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
+        let global = scope.get_current_context().global(scope);
+        let key = v8::String::new(scope, "wrappers").unwrap();
+        let objects =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        for (index, expected) in [
+            (0, "HTMLDivElement"),
+            (1, "HTMLDivElement"),
+            (2, "HTMLSpanElement"),
+        ] {
+            let value = objects.get_index(scope, index).unwrap();
+            let object = v8::Local::<v8::Object>::try_from(value).unwrap();
+            assert_eq!(
+                moli_webapi_declare::web_api_object_type(scope, object)
+                    .unwrap()
+                    .name(),
+                expected
+            );
+            assert!(moli_webapi_declare::implements_interface(
+                scope, object, "Node"
+            ));
+            assert!(
+                moli_webapi_declare::initialize_web_api_object(scope, object, "Document").is_err()
+            );
+        }
+        Ok(())
+    })
+    .expect("cached interface identities should preserve native brands");
+}
