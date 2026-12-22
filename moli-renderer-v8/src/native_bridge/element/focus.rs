@@ -536,9 +536,7 @@ pub(crate) fn update_focus(
     )
 }
 
-#[cfg(feature = "devtools")]
-/// Drop keeps its own insertion range; focusing must not replace it with the
-/// caret that keyboard editing would initialize at the host's beginning.
+/// Keep the live range installed by a drop or a script selection while focusing.
 pub(crate) fn update_focus_preserving_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1490,6 +1488,16 @@ fn interest_for_element_target(
     handle: DomHandle,
 ) -> Option<DomHandle> {
     resolved_reflected_element_attribute_handle(unsafe { &*runtime_ptr }, handle, "interestfor")
+}
+
+pub(crate) fn focus_element_preserving_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) {
+    if is_focusable(unsafe { &*runtime_ptr }, target) {
+        update_focus_preserving_selection(scope, runtime_ptr, Some(target));
+    }
 }
 
 pub(crate) fn focus_element(

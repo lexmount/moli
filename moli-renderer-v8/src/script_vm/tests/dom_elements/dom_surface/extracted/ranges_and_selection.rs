@@ -1788,3 +1788,95 @@ fn selection_serializes_block_boundaries_without_mutating_the_range() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn selection_in_an_unfocused_frame_does_not_move_keyboard_focus() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://selection-frame.test/");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  document.body.innerHTML = "<button>outside</button><iframe></iframe>";
+  const button = document.querySelector("button");
+  const frame = document.querySelector("iframe");
+  const doc = frame.contentDocument;
+  doc.body.innerHTML = "<div contenteditable>one</div><div contenteditable>two</div>";
+  const [a, b] = doc.body.children;
+  const selection = doc.getSelection();
+  button.focus();
+  selection.collapse(a.firstChild, 1);
+  selection.setBaseAndExtent(b.firstChild, 0, b.firstChild, 2);
+  if (document.activeElement !== button || doc.activeElement !== doc.body ||
+      selection.toString() !== "tw") return "unfocused frame";
+
+  a.focus();
+  selection.selectAllChildren(b);
+  return document.activeElement === frame && doc.activeElement === b &&
+    selection.toString() === "two" ? "ok" : "focused frame";
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_range_focuses_the_editing_host_of_its_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-editing-host.test/",
+        "<!doctype html><body><div id=outer contenteditable>xy<div contenteditable=false><div id=inner contenteditable=plaintext-only><p>abc</p></div></div></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const outer = document.querySelector("#outer");
+  const inner = document.querySelector("#inner");
+  const text = inner.firstChild.firstChild;
+  const sel = getSelection();
+  const focus = [];
+  inner.addEventListener("focus", () => focus.push(sel.getRangeAt(0)));
+  outer.focus();
+  const range = document.createRange();
+  range.setStart(text, 1);
+  range.setEnd(text, 2);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  if (document.activeElement !== inner || focus[0] !== range ||
+      sel.getRangeAt(0) !== range || sel.toString() !== "b")
+    return "added range";
+
+  const ignored = document.createRange();
+  ignored.selectNodeContents(outer.firstChild);
+  sel.addRange(ignored);
+  if (document.activeElement !== inner || sel.getRangeAt(0) !== range)
+    return "ignored range";
+
+  sel.setBaseAndExtent(outer.firstChild, 0, text, 1);
+  if (document.activeElement !== outer || sel.focusNode !== text)
+    return "forward anchor";
+  sel.setBaseAndExtent(text, 1, outer.firstChild, 0);
+  if (document.activeElement !== inner || sel.anchorNode !== text ||
+      sel.focusNode !== outer.firstChild || sel.direction !== "backward")
+    return "backward anchor";
+
+  sel.collapseToStart();
+  if (document.activeElement !== outer) return "start";
+  sel.extend(text, 2);
+  if (document.activeElement !== outer) return "extended anchor";
+  sel.collapseToEnd();
+  if (document.activeElement !== inner || sel.anchorOffset !== 2) return "end";
+
+  outer.focus();
+  inner.addEventListener("focus", () => sel.collapse(text, 3), {once: true});
+  sel.selectAllChildren(inner.firstChild);
+  if (document.activeElement !== inner || !sel.isCollapsed ||
+      sel.anchorNode !== text || sel.anchorOffset !== 3)
+    return "focus listener changed selection";
+  return "ok";
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
