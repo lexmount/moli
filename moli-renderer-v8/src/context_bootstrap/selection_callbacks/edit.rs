@@ -76,7 +76,52 @@ pub(crate) fn delete_editing_host_selection<'s>(
         start as u32,
     );
     set_range_boundary(scope, deletion, RangeBoundarySide::End, node, end as u32);
-    delete_selection_range(scope, selection, deletion)
+    delete_selection_range(scope, selection, deletion)?;
+    if end - start < units.len() && (start == 0 || end == units.len()) {
+        prune_empty_text_gap(scope, bounds.start.container, start == 0)?;
+    }
+    Some(())
+}
+
+// Do not normalize the parent. Ranges in either nonempty run must
+// continue to refer to the same Text object.
+fn prune_empty_text_gap(
+    scope: &mut v8::PinScope<'_, '_>,
+    text: DomHandle,
+    before: bool,
+) -> Option<()> {
+    let ptr = context_host_ptr_from_global_bridge(scope)?;
+    let dom = unsafe { &*ptr }.dom_host();
+    let Some(parent) = dom.parent_node(text) else {
+        return Some(());
+    };
+    let sibling = |node| {
+        if before {
+            dom.previous_sibling(node)
+        } else {
+            dom.next_sibling(node)
+        }
+    };
+    let mut cursor = sibling(text);
+    let mut gap = Vec::new();
+    while let Some(node) = cursor {
+        let Some(value) = dom
+            .node(node)
+            .filter(|n| n.as_text().is_some())
+            .and_then(|n| n.data_value())
+        else {
+            break;
+        };
+        if !value.is_empty() {
+            for empty in gap {
+                let _ = unsafe { &mut *ptr }.remove_child(scope, ptr, parent, empty);
+            }
+            break;
+        }
+        gap.push(node);
+        cursor = sibling(node);
+    }
+    Some(())
 }
 
 fn delete_selection_range<'s>(

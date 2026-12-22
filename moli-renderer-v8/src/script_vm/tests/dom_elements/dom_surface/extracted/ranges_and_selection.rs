@@ -462,6 +462,47 @@ fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text
     );
 }
 #[test]
+fn deleting_to_a_text_edge_prunes_only_gaps_between_surviving_text_nodes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild, 2, el.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            for (const forward of [false,true]) {
+                const a = new Text('abc'), b = new Text('xyz');
+                el.replaceChildren(a, new Text(), new Text(), b);
+                const tracked = document.createRange();
+                tracked.setStart(a, 1);
+                tracked.setEnd(b, 2);
+                s.collapse(forward ? b : a, forward ? 0 : 3);
+                if (!document.execCommand(forward ? 'forwardDelete' : 'delete')) return false;
+                if (el.childNodes.length !== 2 || tracked.startContainer !== a ||
+                    tracked.endContainer !== b || s.anchorNode !== (forward ? b : a)) return false;
+            }
+            el.replaceChildren(new Text('abc'), new Text(), document.createElement('span'));
+            s.collapse(el.firstChild, 3);
+            document.execCommand('delete');
+            if (el.childNodes.length !== 3) return false;
+            el.replaceChildren(new Text('abc'), new Text(), new Text('def'));
+            s.collapse(el.firstChild, 2);
+            document.execCommand('delete');
+            return el.childNodes.length === 3;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_modify_skips_contenteditable_false_islands() {
     let mut vm = new_storage_test_vm("https://selection-modify-non-editable.test/");
 
