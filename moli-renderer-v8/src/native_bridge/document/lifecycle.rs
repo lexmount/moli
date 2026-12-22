@@ -8,10 +8,9 @@ use super::{
 };
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
-    form_control_is_effectively_disabled, is_text_control,
-    queue_text_control_selection_change_event, replace_contenteditable_selection,
-    replace_text_control_selection, replace_text_control_selection_for_insert_html,
-    text_control_value,
+    is_text_control, is_text_control_user_editable, queue_text_control_selection_change_event,
+    replace_contenteditable_selection, replace_text_control_selection,
+    replace_text_control_selection_for_insert_html, text_control_value,
 };
 use crate::{
     custom_elements,
@@ -591,8 +590,11 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete | EditingCommand::InsertText) => {
             runtime.document_design_mode_enabled(document_handle)
                 || runtime.active_element_handle().is_some_and(|active| {
-                    is_text_control(runtime, active)
-                        || contenteditable_editing_host(runtime, active).is_some()
+                    if is_text_control(runtime, active) {
+                        is_text_control_user_editable(runtime, active)
+                    } else {
+                        contenteditable_editing_host(runtime, active).is_some()
+                    }
                 })
         }
         Ok(EditingCommand::InsertHtml) => exec_command_insert_html_target(runtime).is_some(),
@@ -827,13 +829,7 @@ fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle
     let element = runtime.dom_host().node(handle)?.as_element()?;
     let accepts_plain_text = element.is_html_textarea()
         || (element.is_html_input() && element.input_type().supports_text_length_validation());
-    if !accepts_plain_text
-        || element.has_attribute("readonly")
-        || form_control_is_effectively_disabled(runtime, handle)
-    {
-        return None;
-    }
-    Some(handle)
+    (accepts_plain_text && is_text_control_user_editable(runtime, handle)).then_some(handle)
 }
 
 fn exec_command_delete_selection<'s>(
@@ -924,6 +920,9 @@ fn exec_command_delete_text_control(
     let runtime = unsafe { &*runtime_ptr };
     if !is_text_control(runtime, handle) {
         return None;
+    }
+    if !is_text_control_user_editable(runtime, handle) {
+        return Some(false);
     }
     let value = text_control_value(runtime, handle);
     let value_units = utf16_units(&value);

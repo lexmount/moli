@@ -1427,6 +1427,92 @@ fn text_control_edits_obey_only_the_html_readonly_attribute() {
 }
 
 #[test]
+fn text_control_commands_recheck_the_editor_after_a_style_change() {
+    let mut vm = new_parsed_test_vm(
+        "https://hidden-editor.test/",
+        "<!doctype html><div><input><textarea></textarea></div>",
+    );
+    vm.eval(
+        r#"
+        for (const field of document.querySelectorAll("input,textarea")) {
+          const parent = field.parentElement;
+          let edits = 0;
+          field.addEventListener("input", () => edits++);
+          for (const [target, style] of [
+            [field, "display:none"], [parent, "display:none"],
+            [field, "visibility:hidden"], [parent, "content-visibility:hidden"]
+          ]) {
+            field.value = "abc";
+            field.focus();
+            field.setSelectionRange(1, 2);
+            target.style.cssText = style;
+            for (const command of ["insertText", "insertHTML", "delete", "forwardDelete"]) {
+              if (document.queryCommandEnabled(command) || document.execCommand(command, false, "x") ||
+                  edits || field.value !== "abc" || field.selectionStart !== 1 || field.selectionEnd !== 2)
+                throw new Error(field.localName + " " + command + " " + style);
+            }
+            field.setRangeText("y");
+            if (field.value !== "ayc") throw new Error("Scripted replacement should still work");
+            target.removeAttribute("style");
+          }
+          parent.style.display = "contents";
+          field.style.opacity = "0";
+          field.setSelectionRange(1, 2);
+          if (!document.execCommand("insertText", false, "x") || field.value !== "axc" || edits !== 1)
+            throw new Error("The control should be editable again");
+          parent.removeAttribute("style");
+        }
+        "#,
+    )
+    .expect("editing commands require a rendered text control");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_edit_stops_when_a_listener_hides_the_text_control() {
+    let mut vm = new_parsed_test_vm(
+        "https://hidden-editor.test/",
+        "<!doctype html><div><input><textarea></textarea></div>",
+    );
+    vm.eval(
+        r#"
+        let field, calls;
+        function prepare(tag, event) {
+          field = document.querySelector(tag);
+          field.parentElement.hidden = false;
+          field.value = "abc";
+          field.focus();
+          field.setSelectionRange(1, 2);
+          calls = [];
+          field.addEventListener(event, () => {
+            calls.push(event);
+            field.parentElement.hidden = true;
+          }, {once: true});
+          field.oninput = () => calls.push("input");
+        }
+        "#,
+    )
+    .unwrap();
+    for tag in ["input", "textarea"] {
+        for event in ["keydown", "keypress", "beforeinput", "textInput"] {
+            vm.eval(&format!("prepare('{tag}', '{event}')")).unwrap();
+            vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+                .unwrap();
+            vm.dispatch_key_event("keyup", "x", "KeyX", "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(
+                    "[field.value, field.selectionStart, field.selectionEnd, ...calls].join('|')"
+                )
+                .unwrap(),
+                format!("abc|1|2|{event}"),
+                "{tag} hidden during {event}"
+            );
+        }
+    }
+}
+
+#[test]
 fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-text-maxlength.test/");
 
