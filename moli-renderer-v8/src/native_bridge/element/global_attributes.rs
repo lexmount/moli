@@ -1882,11 +1882,16 @@ pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     ) else {
         return;
     };
-    let value = (unsafe { &*runtime_ptr })
+    let Some(element) = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, descriptor.attribute)
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical_fetch_priority_value(&value)) else {
+        .node(handle)
+        .and_then(Node::as_element)
+    else {
+        rv.set_undefined();
+        return;
+    };
+    let raw = element.attribute(descriptor.attribute).unwrap_or_default();
+    let Some(value) = v8_string(scope, canonical_fetch_priority_value(raw)) else {
         rv.set_empty_string();
         return;
     };
@@ -1905,19 +1910,20 @@ pub(in crate::native_bridge) fn html_decoding_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
+    let Some(element) = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+    else {
         rv.set_undefined();
         return;
-    }
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "decoding")
-        .unwrap_or_default();
-    let Some(out) = v8_string(scope, canonical_decoding_value(&value)) else {
+    };
+    let raw = element.attribute("decoding").unwrap_or_default();
+    let Some(value) = v8_string(scope, canonical_decoding_value(raw)) else {
         rv.set_empty_string();
         return;
     };
-    rv.set(out.into());
+    rv.set(value.into());
 }
 
 pub(in crate::native_bridge) fn image_decoding_setter_function<'s>(

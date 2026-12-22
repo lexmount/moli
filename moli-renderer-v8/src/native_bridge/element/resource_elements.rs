@@ -220,9 +220,11 @@ fn image_loading_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "loading")
-        .unwrap_or_else(|| "eager".to_owned());
-    let Some(value) = v8_string(scope, &value) else {
+        .node(handle)
+        .and_then(|node| node.as_element())
+        .and_then(|element| element.attribute("loading"))
+        .unwrap_or("eager");
+    let Some(value) = v8_string(scope, value) else {
         rv.set_empty_string();
         return;
     };
