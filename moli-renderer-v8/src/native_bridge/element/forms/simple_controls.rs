@@ -814,8 +814,10 @@ pub(in crate::native_bridge) fn button_form_enctype_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "formenctype")
-        .map(|value| normalized_form_enctype(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("formenctype"))
+        .map(normalized_form_enctype)
         .unwrap_or("");
     if let Some(value) = v8_string(scope, value) {
         rv.set(value.into());
@@ -851,8 +853,10 @@ pub(in crate::native_bridge) fn button_form_method_getter_function<'s>(
     };
     let method = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "formmethod")
-        .map(|value| normalized_form_method(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("formmethod"))
+        .map(normalized_form_method)
         .unwrap_or("");
     if let Some(value) = v8_string(scope, method) {
         rv.set(value.into());

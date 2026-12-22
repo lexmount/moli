@@ -1873,3 +1873,27 @@ fn popover_reflection_and_invocation_use_the_current_unqualified_attributes() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn method_and_enctype_reflection_keep_control_defaults_distinct() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const tag of ['form', 'button', 'input']) {
+                const node = document.createElement(tag);
+                const method = tag === 'form' ? 'method' : 'formMethod';
+                const enctype = tag === 'form' ? 'enctype' : 'formEnctype';
+                if (node[method] !== (tag === 'form' ? 'get' : '')) return false;
+                if (node[enctype] !== (tag === 'form' ? 'application/x-www-form-urlencoded' : '')) return false;
+                node[method] = 'PoSt';
+                node[enctype] = 'TEXT/PLAIN';
+                if (node[method] !== 'post' || node[enctype] !== 'text/plain') return false;
+                node[method] = 'other';
+                node[enctype] = 'other';
+                if (node[method] !== 'get' || node[enctype] !== 'application/x-www-form-urlencoded') return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}

@@ -242,8 +242,10 @@ fn input_form_enctype_getter_from_handle<'s>(
 ) {
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "formenctype")
-        .map(|value| normalized_form_enctype(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("formenctype"))
+        .map(normalized_form_enctype)
         .unwrap_or("");
     if let Some(value) = v8_string(scope, value) {
         rv.set(value.into());
@@ -288,9 +290,11 @@ fn input_form_method_getter_from_handle<'s>(
 ) {
     let method = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "formmethod")
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("formmethod"))
         .map(|value| {
-            let normalized = normalized_form_method(&value);
+            let normalized = normalized_form_method(value);
             if normalized == "dialog" {
                 "get"
             } else {
