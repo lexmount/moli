@@ -146,9 +146,10 @@ fn media_unsigned_long_attribute_getter<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, attribute)
-        .and_then(|value| parse_unsigned_long_prefix(&value))
-        .filter(|value| *value <= i32::MAX as u32)
+        .node(handle)
+        .and_then(|node| node.as_element())
+        .and_then(|element| element.attribute(attribute))
+        .and_then(moli_dom::forms::parse_positive_integer_prefix)
         .unwrap_or(0);
     rv.set_uint32(value);
 }
@@ -176,17 +177,4 @@ fn media_unsigned_long_attribute_setter<'s>(
         }
     };
     set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value.to_string());
-}
-
-fn parse_unsigned_long_prefix(value: &str) -> Option<u32> {
-    let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-    let value = value.strip_prefix('+').unwrap_or(value);
-    let digits = value
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect::<String>();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<u32>().ok()
 }
