@@ -1399,8 +1399,9 @@ fn frameset_inner_html_ignores_parser_inserted_template() {
             r#"
 (() => {
   const frameset = document.createElement('frameset');
-  frameset.innerHTML = '<template>some text</template>';
+  frameset.innerHTML = '<template>some text</template><!--keep--><template>second</template><frame>';
   const parsedTemplate = frameset.querySelector('template');
+  const parsedRoots = frameset.innerHTML;
   const template = document.createElement('template');
   frameset.appendChild(template);
   const detached = document.implementation.createHTMLDocument('');
@@ -1410,6 +1411,7 @@ fn frameset_inner_html_ignores_parser_inserted_template() {
   detachedFrameset.appendChild(detached.createElement('template'));
   return [
     parsedTemplate === null,
+    parsedRoots,
     frameset.querySelectorAll('template').length,
     detachedParsedTemplate === null,
     detachedFrameset.querySelectorAll('template').length
@@ -1419,7 +1421,8 @@ fn frameset_inner_html_ignores_parser_inserted_template() {
         )
         .expect("frameset innerHTML template handling should evaluate");
 
-    assert_eq!(result, "true|1|true|1");
+    // The frameset insertion mode preserves the space in "some text".
+    assert_eq!(result, "true| <!--keep--><frame>|1|true|1");
 }
 
 #[test]

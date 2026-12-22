@@ -7,9 +7,6 @@ impl DomHost {
         if !self.can_link_detached_parser_child(parent, child) {
             return self.append_child_without_mutation_effects(parent, child);
         }
-        if let Some(source) = self.parent_node(child) {
-            self.dom.unlink_child(source, child);
-        }
         self.dom.link_child_before(parent, child, None);
         true
     }
@@ -18,7 +15,8 @@ impl DomHost {
         let (Some(target), Some(node)) = (self.node(parent), self.node(child)) else {
             return false;
         };
-        if target.is_connected()
+        if node.parent_node().is_some()
+            || target.is_connected()
             || node.is_connected()
             || target.owner_document() != node.owner_document()
             || self
@@ -32,13 +30,6 @@ impl DomHost {
             .data()
             .as_document_fragment()
             .is_some_and(|f| f.host().is_none());
-        if let Some(source) = node.parent_node() {
-            // Fragment normalization lifts children out of the synthetic html
-            // element into its parent. The entire subtree stays in one scope.
-            return plain_fragment
-                && self.parent_node(source) == Some(parent)
-                && self.is_html_element_named(source, "html");
-        }
         // A parser leaf cannot contain its proposed parent, even through
         // template contents or a shadow root.
         parent != child

@@ -381,6 +381,9 @@ enum ParseHandleIdentity {
     // A parser-only context supplies a name. Tree mutations target the
     // fragment's own root and descendants.
     SyntheticFragmentContext,
+    // html5ever needs a distinct <html> on its stack. Only child insertions
+    // use the fragment's DOM ID. Attribute merges and pop callbacks do not.
+    SyntheticFragmentRoot(NativeNodeId),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -404,6 +407,7 @@ impl ParserElementFlags {
 
 pub(super) struct DocumentSink {
     target: RefCell<ParserStreamHtmlTreeSinkTarget>,
+    pending_fragment_root: Cell<Option<NativeNodeId>>,
     pending_text: RefCell<Option<PendingText>>,
     committed_dom_mutations: Cell<bool>,
     // html5ever exposes token lines but not columns. Once inserted input is
@@ -574,6 +578,9 @@ impl HtmlParser {
     /// Parses an inert HTML fragment directly into a runtime-owned detached
     /// `DocumentFragment`.
     ///
+    /// The HTML tree builder's synthetic root has no DOM node. Parsed children
+    /// are direct children of the supplied detached fragment.
+    ///
     /// The parser mutates only through the scoped consumer callbacks. Custom
     /// elements are intentionally left unconstructed so the caller can apply
     /// the fragment API's required upgrade timing after normalization or
@@ -592,9 +599,6 @@ impl HtmlParser {
     where
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
-        // TreeBuilder::new_for_fragment creates its synthetic root eagerly, so
-        // construction itself must run under the same scoped runtime sinks as
-        // every later feed/finish operation.
         let runtime_dom_sinks =
             // SAFETY: `consumer` remains exclusively borrowed until the
             // constructor clears the sink bundle before returning.
@@ -1453,7 +1457,15 @@ impl ParseHandle {
     pub(super) fn dom_node_id(&self) -> Option<NativeNodeId> {
         match self.identity {
             ParseHandleIdentity::DomNode(node_id) => Some(node_id),
-            ParseHandleIdentity::SyntheticFragmentContext => None,
+            ParseHandleIdentity::SyntheticFragmentContext
+            | ParseHandleIdentity::SyntheticFragmentRoot(_) => None,
+        }
+    }
+
+    fn insertion_parent_id(&self) -> NativeNodeId {
+        match self.identity {
+            ParseHandleIdentity::SyntheticFragmentRoot(fragment) => fragment,
+            _ => self.node_id(),
         }
     }
 
@@ -1518,9 +1530,17 @@ impl DocumentSink {
         self.committed_dom_mutations.replace(false)
     }
 
+    pub(super) fn for_live_fragment(target: ParserStreamHtmlTreeSinkTarget) -> Self {
+        Self {
+            pending_fragment_root: Cell::new(Some(target.parser_root_node_id())),
+            ..Self::new(target)
+        }
+    }
+
     pub(super) fn new(target: ParserStreamHtmlTreeSinkTarget) -> Self {
         Self {
             target: RefCell::new(target),
+            pending_fragment_root: Cell::new(None),
             pending_text: RefCell::new(None),
             committed_dom_mutations: Cell::new(false),
             source_positions_known: Cell::new(true),
@@ -1764,6 +1784,18 @@ impl TreeSink for DocumentSink {
         attrs: Vec<Attribute>,
         flags: ElementFlags,
     ) -> Self::Handle {
+        // TreeBuilder::new_for_fragment creates exactly one attribute-free
+        // HTML root synchronously, before it processes any user input.
+        if let Some(fragment) = self.pending_fragment_root.take() {
+            assert_eq!(name.ns, html5ever::ns!(html));
+            assert_eq!(name.local, html5ever::local_name!("html"));
+            assert!(attrs.is_empty());
+            return ParseHandle {
+                identity: ParseHandleIdentity::SyntheticFragmentRoot(fragment),
+                element_name: Some(Rc::new(name)),
+                parser_flags: ParserElementFlags::default(),
+            };
+        }
         // Custom-element construction can observe or reenter the parser.
         self.flush_pending_text();
         self.committed_dom_mutations.set(true);
@@ -1788,15 +1820,17 @@ impl TreeSink for DocumentSink {
     }
 
     fn append(&self, parent: &Self::Handle, child: NodeOrText<Self::Handle>) {
+        let parent_id = parent.insertion_parent_id();
         match child {
+            NodeOrText::AppendNode(ParseHandle {
+                identity: ParseHandleIdentity::SyntheticFragmentRoot(fragment),
+                ..
+            }) => debug_assert_eq!(parent_id, fragment),
             NodeOrText::AppendText(text) => {
-                let point = self
-                    .target
-                    .borrow_mut()
-                    .text_insertion_point(parent.node_id());
+                let point = self.target.borrow_mut().text_insertion_point(parent_id);
                 self.buffer_text(point, &text);
             }
-            child => self.mutate_target(|target| target.append(parent.node_id(), child)),
+            child => self.mutate_target(|target| target.append(parent_id, child)),
         }
     }
 
@@ -1830,12 +1864,16 @@ impl TreeSink for DocumentSink {
                     .borrow_mut()
                     .text_insertion_point_based_on_parent_node(
                         element.node_id(),
-                        prev_element.node_id(),
+                        prev_element.insertion_parent_id(),
                     );
                 self.buffer_text(point, &text);
             }
             child => self.mutate_target(|target| {
-                target.append_based_on_parent_node(element.node_id(), prev_element.node_id(), child)
+                target.append_based_on_parent_node(
+                    element.node_id(),
+                    prev_element.insertion_parent_id(),
+                    child,
+                )
             }),
         }
     }
