@@ -132,6 +132,7 @@ impl PageNetworkConditionsState {
 pub struct NetworkEventSubscription {
     inspector: Arc<NetworkObservation>,
     pub(crate) retain_xhr_response_bodies: bool,
+    pub(crate) retain_local_media_response_bodies: bool,
 }
 
 #[derive(Debug, Default)]
@@ -160,14 +161,19 @@ impl NetworkEventSubscription {
         if self.retain_xhr_response_bodies {
             usize::MAX
         } else {
-            self.inspector.response_body_limit.load(Ordering::Relaxed)
+            self.inspector_response_body_limit()
         }
+    }
+
+    pub(crate) fn inspector_response_body_limit(&self) -> usize {
+        self.inspector.response_body_limit.load(Ordering::Relaxed)
     }
 }
 
 impl PartialEq for NetworkEventSubscription {
     fn eq(&self, other: &Self) -> bool {
         self.retain_xhr_response_bodies == other.retain_xhr_response_bodies
+            && self.retain_local_media_response_bodies == other.retain_local_media_response_bodies
             && Arc::ptr_eq(&self.inspector, &other.inspector)
     }
 }
@@ -209,6 +215,13 @@ impl Default for PageNetworkPolicy {
 impl PageNetworkPolicy {
     pub fn with_xhr_response_bodies(mut self, retain: bool) -> Self {
         self.network_events.retain_xhr_response_bodies = retain;
+        self
+    }
+
+    /// Standalone Browser reports can serve body-based waits and traces.
+    /// Protocol targets instead keep captures in the inspector's bounded cache.
+    pub fn with_local_media_response_bodies(mut self, retain: bool) -> Self {
+        self.network_events.retain_local_media_response_bodies = retain;
         self
     }
 
