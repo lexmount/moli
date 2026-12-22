@@ -633,6 +633,40 @@ fn detached_text_reflection_uses_owner_prototypes() {
 }
 
 #[test]
+fn resource_hint_reflection_reads_current_values_and_ignores_foreign_attributes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const tag of ['img', 'script', 'link']) {
+                const el = document.createElement(tag);
+                el.setAttributeNS('urn:other', 'n:fetchpriority', 'high');
+                if (el.fetchPriority !== 'auto') return false;
+                el.setAttribute('fetchpriority', 'LoW');
+                if (el.fetchPriority !== 'low') return false;
+                el.setAttribute('fetchpriority', 'high ');
+                if (el.fetchPriority !== 'auto') return false;
+                el.removeAttribute('fetchpriority');
+                if (el.fetchPriority !== 'auto') return false;
+            }
+            const img = document.createElement('img');
+            img.setAttributeNS('urn:other', 'n:loading', 'lazy');
+            if (img.loading !== 'eager' || img.decoding !== 'auto') return false;
+            img.loading = 'lazy';
+            img.decoding = 'AsYnC';
+            if (img.loading !== 'lazy' || img.decoding !== 'async') return false;
+            img.removeAttribute('loading');
+            img.setAttribute('decoding', 'async ');
+            return img.loading === 'eager' && img.decoding === 'auto';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn detached_specialized_url_resource_properties_use_owner_prototypes() {
     let mut vm = new_storage_test_vm("https://detached-specialized-url-resource.test/page.html");
 
