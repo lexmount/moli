@@ -420,12 +420,14 @@ pub(in crate::native_bridge) fn node_popover_getter_function<'s>(
     }
     let Some(value) = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, "popover")
+        .dom()
+        .find_attribute(handle, "popover")
+        .map(|attribute| Element::canonical_popover_state(attribute.value()))
     else {
         rv.set_null();
         return;
     };
-    let Some(value) = v8_string(scope, Element::canonical_popover_state(&value)) else {
+    let Some(value) = v8_string(scope, value) else {
         rv.set_null();
         return;
     };
@@ -539,8 +541,9 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
 pub(super) fn popover_target_action(runtime: &PageScriptHost, invoker: DomHandle) -> &'static str {
     match runtime
         .dom_host()
-        .get_attribute(invoker, "popovertargetaction")
-        .as_deref()
+        .dom()
+        .find_attribute(invoker, "popovertargetaction")
+        .map(|attribute| attribute.value())
     {
         Some(value) if value.eq_ignore_ascii_case("show") => "show",
         Some(value) if value.eq_ignore_ascii_case("hide") => "hide",
@@ -554,14 +557,19 @@ pub(crate) fn perform_popover_invoker_default_action(
     invoker: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(target_id) = runtime.dom_host().get_attribute(invoker, "popovertarget") else {
+    let Some(target_id) = runtime
+        .dom_host()
+        .dom()
+        .find_attribute(invoker, "popovertarget")
+        .map(|attribute| attribute.value())
+    else {
         return false;
     };
     let action = popover_target_action(runtime, invoker);
     if target_id.is_empty() {
         return false;
     }
-    let Some(target) = popover_invoker_target_for_id(runtime, invoker, &target_id) else {
+    let Some(target) = popover_invoker_target_for_id(runtime, invoker, target_id) else {
         return false;
     };
     if effective_popover_state(runtime, target).is_none() {
