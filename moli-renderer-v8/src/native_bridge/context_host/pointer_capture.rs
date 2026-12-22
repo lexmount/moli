@@ -54,6 +54,14 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn pending_pointer_capture_target(&self, pointer_id: i32) -> Option<DomHandle> {
+        self.pointers
+            .get(&pointer_id)?
+            .pending
+            .filter(|capture| self.pointer_capture_target_is_current(*capture))
+            .map(|capture| capture.element)
+    }
+
     pub(crate) fn has_pending_pointer_capture_target(
         &self,
         pointer_id: i32,
@@ -114,14 +122,6 @@ impl PageScriptHost {
 
     pub(crate) fn remove_touch_pointer_input(&mut self, pointer_id: i32) {
         self.pointers.remove(&pointer_id);
-    }
-
-    pub(crate) fn pending_pointer_capture_target(&self, pointer_id: i32) -> Option<DomHandle> {
-        self.pointers
-            .get(&pointer_id)?
-            .pending
-            .filter(|capture| self.pointer_capture_target_is_current(*capture))
-            .map(|capture| capture.element)
     }
 
     pub(crate) fn active_pointer_capture_target(&self, pointer_id: i32) -> Option<DomHandle> {
