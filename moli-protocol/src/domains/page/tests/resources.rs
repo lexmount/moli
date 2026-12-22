@@ -1192,6 +1192,68 @@ async fn search_in_resource_uses_original_document_and_subresource_sources() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn page_resource_sources_are_shared_until_the_last_page_session_disables() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new()
+                .route("/document", axum::routing::get(resource_search_document))
+                .route("/search.js", axum::routing::get(resource_search_script)),
+        )
+        .await
+        .unwrap();
+    });
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID", "TID", "SID-primary", "about:blank");
+    ctx.with_fixture(|conn| {
+        let context = conn.browser_context.as_mut().unwrap();
+        assert!(context.assign_attached_session_to_target("TID", "SID-peer".to_owned()));
+        conn.commit_declared_session_fixtures_for_test();
+    });
+    for (id, session) in [(1, "SID-primary"), (2, "SID-peer")] {
+        ctx.process_async(json!({"id": id, "method": "Page.enable", "sessionId": session}))
+            .await;
+        assert_eq!(take_response_by_id(&mut ctx, id)["result"], json!({}));
+    }
+    ctx.process_async(json!({
+        "id": 3, "sessionId": "SID-primary", "method": "Page.navigate",
+        "params": {"url": format!("http://{addr}/document")}
+    }))
+    .await;
+    take_response_by_id(&mut ctx, 3);
+    wait_until_frame_stopped_loading(&mut ctx, "TID").await;
+    server.abort();
+
+    let read = |id| {
+        json!({
+            "id": id, "sessionId": "SID-peer", "method": "Page.getResourceContent",
+            "params": {"frameId": "TID", "url": format!("http://{addr}/search.js")}
+        })
+    };
+    ctx.process_async(json!({"id": 4, "sessionId": "SID-primary", "method": "Page.disable"}))
+        .await;
+    assert_eq!(take_response_by_id(&mut ctx, 4)["result"], json!({}));
+    ctx.process_async(read(5)).await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 5)["result"]["content"],
+        SEARCH_SCRIPT_BODY
+    );
+
+    for (id, method) in [(6, "Page.disable"), (7, "Page.enable")] {
+        ctx.process_async(json!({"id": id, "sessionId": "SID-peer", "method": method}))
+            .await;
+        assert_eq!(take_response_by_id(&mut ctx, id)["result"], json!({}));
+    }
+    ctx.process_async(read(8)).await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 8)["error"]["message"],
+        "Content unavailable. Resource was not cached"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn search_in_resource_routes_child_document_and_child_subresource_sources() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

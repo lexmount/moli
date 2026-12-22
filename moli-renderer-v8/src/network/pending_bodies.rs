@@ -11,13 +11,18 @@ use parking_lot::Mutex;
 pub(crate) struct PendingBodies {
     next_id: u64,
     bodies: BoundedByteBuffer<u64, SubresourceResponseBody>,
+    // Page queries outlive event delivery. Each response has its own entry
+    // even when a frame loads the same URL again.
+    page_sources: BoundedByteBuffer<u64, Arc<SubresourceResponseBody>>,
 }
 
 impl PendingBodies {
-    pub(super) fn new(limits: ByteLimits) -> Self {
+    pub(super) fn new() -> Self {
+        let disabled = ByteLimits::new(0, 0);
         Self {
             next_id: 0,
-            bodies: BoundedByteBuffer::new(limits),
+            bodies: BoundedByteBuffer::new(disabled),
+            page_sources: BoundedByteBuffer::new(disabled),
         }
     }
 
@@ -25,21 +30,45 @@ impl PendingBodies {
         self.bodies.set_limits(limits);
     }
 
+    pub(super) fn set_page_resource_budget(&mut self, bytes: usize) {
+        self.page_sources.set_limits(ByteLimits::new(bytes, bytes));
+    }
+
     pub(super) fn stage(
         store: &Arc<Mutex<Self>>,
         item: &mut ScriptNetworkOutputItem,
     ) -> Option<PendingBody> {
+        // Partial failures have no searchable response. Streaming transfers
+        // use the inspector's own capture policy.
+        let searchable = match item {
+            ScriptNetworkOutputItem::SubresourceNetworkRecord(_) => true,
+            ScriptNetworkOutputItem::SubresourceBodyFinished(end) => {
+                !end.data_was_streamed()
+                    && matches!(
+                        end.result(),
+                        moli_page_types::SubresourceBodyFinishedResult::Ready(_)
+                    )
+            }
+            _ => return None,
+        };
         let slot = item.observation_response_body_mut()?;
-        if !slot.is_captured() || slot.retained_size_bytes() == 0 {
+        // A visible prefix may keep a larger allocation or disk file alive.
+        let charge = slot.retained_size_bytes();
+        if !slot.is_captured() || charge == 0 {
             return None;
         }
-        let len = slot.len();
-        let body = std::mem::replace(slot, SubresourceResponseBody::uncaptured(len));
-        // A visible prefix may keep a larger allocation or disk file alive.
-        let charge = body.retained_size_bytes();
         let mut state = store.lock();
         let id = state.next_id;
         state.next_id = id.checked_add(1).expect("pending response id overflow");
+        let marker = if searchable && charge <= state.page_sources.limits().max_entry_bytes {
+            let entry = Arc::new(slot.clone());
+            let marker = SubresourceResponseBody::page_resource_reference(&entry);
+            state.page_sources.insert(id, entry, charge);
+            marker
+        } else {
+            SubresourceResponseBody::uncaptured(slot.len())
+        };
+        let body = std::mem::replace(slot, marker);
         let result = state.bodies.insert(id, body, charge);
         drop(state);
         match result {
@@ -101,6 +130,92 @@ mod tests {
                 SubresourceResponseBody::from_bytes(bytes.to_vec()),
             ),
         ))
+    }
+
+    fn resource(bytes: &[u8]) -> ScriptNetworkOutputItem {
+        ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(SubresourceBodyFinished::ready(
+            SubresourceNetworkRequestHandle::new(1),
+            SubresourceResponseBody::from_bytes(bytes.to_vec()),
+        )))
+    }
+
+    #[test]
+    fn page_resource_sources_are_bounded_and_do_not_enable_network_capture() {
+        let subscription = NetworkEventSubscription::default();
+        subscription.set_page_resource_budget(5);
+        assert!(subscription.needs_response_body(3));
+        assert!(!subscription.needs_response_body(6));
+        assert_eq!(subscription.response_body_limit(), 0);
+        let mut first = resource(b"old");
+        assert!(subscription.stage_response_body(&mut first).is_none());
+        let old = first.observation_response_body_mut().unwrap();
+        assert!(!old.is_captured());
+        assert_eq!(old.retained_size_bytes(), 0);
+        assert!(old.materialize_bytes().is_err());
+        assert_eq!(old.materialize_page_resource().unwrap(), b"old");
+
+        let mut streamed = response(b"xyz");
+        assert!(subscription.stage_response_body(&mut streamed).is_none());
+        let streaming_body = streamed.observation_response_body_mut().unwrap();
+        assert!(streaming_body.materialize_page_resource().is_err());
+
+        // A short prefix still pins the full allocation.
+        let mut large = resource(b"abcdef");
+        let body = large.observation_response_body_mut().unwrap();
+        *body = body.prefix(2);
+        assert!(subscription.stage_response_body(&mut large).is_none());
+        assert!(
+            large
+                .observation_response_body_mut()
+                .unwrap()
+                .materialize_page_resource()
+                .is_err()
+        );
+        assert_eq!(old.materialize_page_resource().unwrap(), b"old");
+
+        let mut next = resource(b"new");
+        assert!(subscription.stage_response_body(&mut next).is_none());
+        let new = next.observation_response_body_mut().unwrap();
+        assert!(old.materialize_page_resource().is_err());
+        assert_eq!(new.materialize_page_resource().unwrap(), b"new");
+        subscription.set_page_resource_budget(0);
+        assert!(new.materialize_page_resource().is_err());
+        assert!(!subscription.needs_response_body(1));
+    }
+
+    #[test]
+    fn page_resource_sources_survive_network_delivery_and_respect_network_eviction() {
+        let subscription = NetworkEventSubscription::default();
+        subscription.set_inspector_capture_limits(3, 3);
+        subscription.set_page_resource_budget(6);
+        let mut first = resource(b"one");
+        let first_event = subscription.stage_response_body(&mut first).unwrap();
+        let mut second = resource(b"two");
+        let second_event = subscription.stage_response_body(&mut second).unwrap();
+
+        let mut delivered = first.clone();
+        first_event.restore(&mut delivered);
+        assert!(
+            !delivered
+                .observation_response_body_mut()
+                .unwrap()
+                .is_captured()
+        );
+        let mut delivered = second.clone();
+        second_event.restore(&mut delivered);
+        assert_eq!(
+            delivered
+                .observation_response_body_mut()
+                .unwrap()
+                .materialize_bytes()
+                .unwrap(),
+            b"two"
+        );
+        for (mut item, expected) in [(first, b"one"), (second, b"two")] {
+            let body = item.observation_response_body_mut().unwrap();
+            assert!(body.materialize_bytes().is_err());
+            assert_eq!(body.materialize_page_resource().unwrap(), expected);
+        }
     }
 
     #[test]

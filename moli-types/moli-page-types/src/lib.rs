@@ -26,7 +26,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Instant,
 };
 
@@ -1637,7 +1637,15 @@ enum SubresourceResponseBodyInner {
     Bytes(BodyData),
     ParkableImage(ParkableImage),
     // Transport accounting survives even when no consumer needs the bytes.
-    Uncaptured(usize),
+    Uncaptured(UncapturedBody),
+}
+
+#[derive(Debug)]
+struct UncapturedBody {
+    len: usize,
+    // Page.getResourceContent may read the original while it is still cached.
+    // The report itself and Network events never own the cache entry.
+    page_source: Weak<SubresourceResponseBody>,
 }
 
 impl PartialEq for SubresourceResponseBody {
@@ -1771,9 +1779,34 @@ impl SubresourceResponseBodyWriter {
 
 impl SubresourceResponseBody {
     pub fn uncaptured(len: usize) -> Self {
+        Self::uncaptured_with_source(len, Weak::new())
+    }
+
+    #[doc(hidden)]
+    pub fn page_resource_reference(source: &Arc<Self>) -> Self {
+        Self::uncaptured_with_source(source.len(), Arc::downgrade(source))
+    }
+
+    fn uncaptured_with_source(len: usize, page_source: Weak<Self>) -> Self {
         Self {
-            inner: Arc::new(SubresourceResponseBodyInner::Uncaptured(len)),
+            inner: Arc::new(SubresourceResponseBodyInner::Uncaptured(UncapturedBody {
+                len,
+                page_source,
+            })),
             prefix_len: None,
+        }
+    }
+
+    /// Only Page resource queries may follow a source reference. The Network
+    /// domain applies its own capture limits, independently of Page.enable.
+    pub fn materialize_page_resource(&self) -> io::Result<Vec<u8>> {
+        match self.inner.as_ref() {
+            SubresourceResponseBodyInner::Uncaptured(body) => body
+                .page_source
+                .upgrade()
+                .ok_or_else(uncaptured_body_error)?
+                .read_chunk(0, self.len()),
+            _ => self.materialize_bytes(),
         }
     }
 
@@ -1938,7 +1971,7 @@ impl SubresourceResponseBody {
 
     pub fn len(&self) -> usize {
         let len = match self.inner.as_ref() {
-            SubresourceResponseBodyInner::Uncaptured(len) => *len,
+            SubresourceResponseBodyInner::Uncaptured(body) => body.len,
             SubresourceResponseBodyInner::Bytes(body) => body.len(),
             SubresourceResponseBodyInner::ParkableImage(image) => image.len(),
         };

@@ -138,6 +138,7 @@ pub struct NetworkEventSubscription {
 struct NetworkObservation {
     events: AtomicBool,
     response_body_limit: AtomicUsize,
+    page_resource_budget: AtomicUsize,
     pending: OnceLock<Arc<Mutex<super::pending_bodies::PendingBodies>>>,
 }
 
@@ -150,17 +151,28 @@ impl NetworkEventSubscription {
         self.inspector.events.store(enabled, Ordering::Relaxed);
     }
 
-    /// Only protocol targets bind a pending store. Standalone Browser page
-    /// reports keep their own bodies for response matching and tracing.
+    /// Only protocol targets bind a store. Standalone Browser page reports
+    /// keep their own bodies for response matching and tracing.
+    fn inspector_bodies(&self) -> &Arc<Mutex<super::pending_bodies::PendingBodies>> {
+        self.inspector
+            .pending
+            .get_or_init(|| Arc::new(Mutex::new(super::pending_bodies::PendingBodies::new())))
+    }
+
     pub fn set_inspector_capture_limits(&self, total: usize, entry: usize) {
         let limits = moli_bounded_buffer::ByteLimits::new(total, entry.min(total));
-        let store = self.inspector.pending.get_or_init(|| {
-            Arc::new(Mutex::new(super::pending_bodies::PendingBodies::new(
-                limits,
-            )))
-        });
-        store.lock().set_limits(limits);
+        self.inspector_bodies().lock().set_limits(limits);
         self.set_response_body_limit(limits.max_entry_bytes);
+    }
+
+    /// Page.enable can request original resources without enabling Network.
+    pub fn set_page_resource_budget(&self, bytes: usize) {
+        self.inspector_bodies()
+            .lock()
+            .set_page_resource_budget(bytes);
+        self.inspector
+            .page_resource_budget
+            .store(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn stage_response_body(
@@ -173,6 +185,7 @@ impl NetworkEventSubscription {
     pub(crate) fn needs_response_body(&self, bytes: usize) -> bool {
         self.inspector.pending.get().is_none()
             || bytes <= self.inspector.response_body_limit.load(Ordering::Relaxed)
+            || bytes <= self.inspector.page_resource_budget.load(Ordering::Relaxed)
     }
 
     /// Maximum raw body needed by any inspector observing this target.

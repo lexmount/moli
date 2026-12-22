@@ -636,7 +636,7 @@ impl TargetSessionStateMut<'_> {
 }
 
 impl<'a> TargetSessionOwnerMut<'a> {
-    fn target(&self) -> &crate::conn::PageTargetHost {
+    pub(super) fn target(&self) -> &crate::conn::PageTargetHost {
         self.browser_context
             .page_target(&self.target_id)
             .expect("resolved Page target owner must remain live")
