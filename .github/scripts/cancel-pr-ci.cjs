@@ -5,6 +5,7 @@ const ciWorkflowPaths = new Set([
   '.github/workflows/linux-armv7.yml',
   '.github/workflows/macos-tls.yml',
   '.github/workflows/molio-ci.yml',
+  '.github/workflows/webgl.yml',
 ]);
 
 function belongsToPr(run, pullRequest) {
