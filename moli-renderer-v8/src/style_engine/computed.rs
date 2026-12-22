@@ -382,6 +382,7 @@ impl StyloComputedStyleSnapshot {
                 display.outside(),
                 DisplayOutside::Block | DisplayOutside::TableCaption
             ),
+            atomic_inline: display.outside() == DisplayOutside::Inline && !display.is_inline_flow(),
         }
     }
 

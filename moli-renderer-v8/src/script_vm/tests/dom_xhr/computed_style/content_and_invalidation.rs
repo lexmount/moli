@@ -934,6 +934,65 @@ fn style_observation_reuses_current_world_without_materializing_an_update() {
     assert_eq!(host.style_world_full_snapshots_for_test(), full_snapshots);
 }
 
+fn check_inline_name(vm: &ScriptVm, id: &str, expected: &str) {
+    let target = element_handle_by_id(vm, id);
+    let tree = vm
+        .accessibility_nodes(
+            vm.document_runtime.dom_host().document_node_id(),
+            moli_dom::accessibility::AccessibilityRequest::Tree { max_depth: None },
+            &mut |node| u32::try_from(node.index() + 1).ok(),
+        )
+        .expect("accessibility tree");
+    let node = tree
+        .iter()
+        .find(|node| {
+            node.backend_node_id
+                .is_some_and(|backend| backend.get() as usize == target.index() + 1)
+        })
+        .expect("target in accessibility tree");
+    assert_eq!(
+        node.name.as_deref().unwrap_or_default(),
+        expected,
+        "tree name for {id}"
+    );
+}
+
+#[test]
+fn atomic_inline_names_separate_contributions_but_keep_inner_text_contiguous() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/ax-inline.html",
+        r#"<!doctype html>
+        <style>
+          #target.atomic > span { display: inline-block }
+          #others span:first-child { display: inline-flex }
+          #others span:last-child { display: inline-grid }
+        </style>
+        <button id=target>A<span><i>one</i><i>two</i></span><span>three</span>B</button>
+        <button id=others>X<span>one</span><span>two</span>Y</button>"#,
+    );
+    let passes = vm.layout_pass_observability_for_test().1;
+    check_inline_name(&vm, "target", "AonetwothreeB");
+    vm.eval("document.getElementById('target').className = 'atomic'")
+        .unwrap();
+    check_inline_name(&vm, "target", "A onetwo three B");
+    check_inline_name(&vm, "others", "X one two Y");
+    assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+}
+
+#[test]
+fn atomic_inline_without_accessible_content_does_not_split_a_word() {
+    let vm = new_parsed_test_vm(
+        "https://example.test/ax-inline-empty.html",
+        r#"<!doctype html>
+        <style>
+          span { display: inline-block }
+          .hidden { visibility: hidden }
+        </style>
+        <button id=empty>A<span></span>B<span class=hidden>no</span>C</button>"#,
+    );
+    check_inline_name(&vm, "empty", "ABC");
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn accessibility_requests_reuse_the_retained_style_world() {

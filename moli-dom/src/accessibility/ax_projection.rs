@@ -36,6 +36,7 @@ pub(super) struct AxNodeState {
     pub(super) visibility_visible: bool,
     pub(super) hides_contents: bool,
     pub(super) block_level: bool,
+    pub(super) atomic_inline: bool,
     pub(super) aria_hidden_root: Option<NodeId>,
     pub(super) inert_reason: Option<AxIgnoredReason>,
 }
@@ -126,6 +127,7 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
                 visibility_visible: parent.is_none_or(|parent| parent.visibility_visible),
                 hides_contents: false,
                 block_level: false,
+                atomic_inline: false,
                 aria_hidden_root: parent.and_then(|parent| parent.aria_hidden_root),
                 inert_reason: parent.and_then(|parent| parent.inert_reason).or_else(|| {
                     if id != self.root {
@@ -147,6 +149,7 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
                 state.visibility_visible = style.visibility_visible;
                 state.hides_contents = style.hides_contents;
                 state.block_level = style.block_level;
+                state.atomic_inline = style.atomic_inline;
                 if ax_aria_hidden(element) {
                     state.aria_hidden_root = state.aria_hidden_root.or(Some(id));
                 }

@@ -8,6 +8,7 @@ pub struct AccessibilityStyle {
     pub visibility_visible: bool,
     pub hides_contents: bool,
     pub block_level: bool,
+    pub atomic_inline: bool,
 }
 
 /// Reads from one synchronous style observation. A missing required style
