@@ -254,24 +254,21 @@ fn ax_element_name(
 
     let alternative = element
         .attribute("title")
-        .map(normalize_ax_whitespace)
-        .filter(|title| !title.is_empty())
+        .and_then(nonempty_ax_text)
         .or_else(|| {
-            ax_is_text_control(element)
-                .then(|| {
+            if !ax_is_text_control(element) {
+                return None;
+            }
+            element
+                .attribute("placeholder")
+                .and_then(nonempty_ax_text)
+                .or_else(|| {
                     element
-                        .attribute("placeholder")
-                        .map(normalize_ax_whitespace)
+                        .attribute("aria-placeholder")
+                        .and_then(nonempty_ax_text)
                 })
-                .flatten()
-                .filter(|placeholder| !placeholder.is_empty())
-        })
-        .unwrap_or_default();
-    Ok(if alternative.is_empty() {
-        AxName::contents(content)
-    } else {
-        AxName::alternative(alternative)
-    })
+        });
+    Ok(alternative.map_or_else(|| AxName::contents(content), AxName::alternative))
 }
 
 fn ax_content_text(
@@ -364,17 +361,20 @@ fn ax_native_element_name(
 
     Ok(match element.local_name() {
         "input" => match element.input_type() {
-            InputType::Button => Some(normalize_ax_whitespace(&element.input_value())),
-            InputType::Submit => Some(ax_input_button_name(element, "Submit")),
-            InputType::Reset => Some(ax_input_button_name(element, "Reset")),
-            InputType::Image => element
-                .attribute("alt")
-                .map(normalize_ax_whitespace)
-                .or_else(|| {
-                    let value = normalize_ax_whitespace(&element.input_value());
-                    (!value.is_empty()).then_some(value)
-                })
-                .or_else(|| Some("Submit".to_owned())),
+            // Only a missing value supplies the submit/reset default.
+            // Empty labels fall through to the ordinary title fallback.
+            InputType::Button => element.attribute("value").and_then(nonempty_ax_text),
+            InputType::Submit => nonempty_ax_text(element.attribute("value").unwrap_or("Submit")),
+            InputType::Reset => nonempty_ax_text(element.attribute("value").unwrap_or("Reset")),
+            // The submission value is not the image button's label. Preserve
+            // an explicit alt, including empty alt, before using the tooltip.
+            InputType::Image => Some(
+                element
+                    .attribute("alt")
+                    .map(normalize_ax_whitespace)
+                    .or_else(|| element.attribute("title").and_then(nonempty_ax_text))
+                    .unwrap_or_else(|| "Submit".to_owned()),
+            ),
             _ => None,
         },
         "img" | "area" => element.attribute("alt").map(normalize_ax_whitespace),
@@ -408,13 +408,9 @@ fn sole_image_caption(document: &NativeDom, image: NodeId) -> Option<NodeId> {
     caption
 }
 
-fn ax_input_button_name(element: &Element, default_name: &str) -> String {
-    let value = normalize_ax_whitespace(&element.input_value());
-    if value.is_empty() {
-        default_name.to_owned()
-    } else {
-        value
-    }
+fn nonempty_ax_text(value: &str) -> Option<String> {
+    let value = normalize_ax_whitespace(value);
+    (!value.is_empty()).then_some(value)
 }
 
 fn ax_labels_for_control(document: &NativeDom, control_id: NodeId) -> Vec<NodeId> {
