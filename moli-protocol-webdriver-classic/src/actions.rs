@@ -6,8 +6,10 @@ use std::{
 use moli_protocol::automation::{
     AutomationCommand, DevToolsCallFunctionCommand, DevToolsDispatchKeyEventCommand,
     DevToolsDispatchMouseEventCommand, DevToolsDispatchTouchEventCommand,
-    DevToolsDomGeometryResult, DevToolsKeyEventType, DevToolsMouseEventType, DevToolsPointerType,
-    DevToolsRemoteHandleId, DevToolsResultOwnership, DevToolsTouchEventType, DevToolsTouchPoint,
+    DevToolsDomGeometryResult, DevToolsDomObjectReferenceCommand,
+    DevToolsDomObjectReferenceOperation, DevToolsKeyEventType, DevToolsMouseEventType,
+    DevToolsPointerType, DevToolsRemoteHandleId, DevToolsResultOwnership, DevToolsTouchEventType,
+    DevToolsTouchPoint,
 };
 use serde_json::Value;
 
@@ -315,6 +317,17 @@ fn element_send_keys_release_modifiers(
     }
 }
 
+pub fn element_send_keys_focus_viewport_command(
+    context: &ClassicDevToolsCommandContext,
+    object_id: &str,
+) -> AutomationCommand {
+    AutomationCommand::DomObjectReference(DevToolsDomObjectReferenceCommand {
+        context: context.command_context(),
+        object_id: DevToolsRemoteHandleId::from(object_id),
+        operation: DevToolsDomObjectReferenceOperation::FocusViewport,
+    })
+}
+
 pub fn element_send_keys_prepare_target_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
@@ -357,9 +370,10 @@ pub fn element_send_keys_prepare_target_command(
                     if (!documentTarget) {
                         throw new Error('__moli_webdriver_classic_element_not_interactable__');
                     }
-                    // A plain body or root element receives keys through the viewport.
-                    if (root.activeElement === activeElement && typeof activeElement?.blur === 'function') {
-                        activeElement.blur();
+                    // The renderer knows whether the background is inert, including
+                    // when the active dialog is inside a closed shadow root.
+                    if (root.activeElement === activeElement && activeElement) {
+                        return 'focus-viewport';
                     }
                 }
             }

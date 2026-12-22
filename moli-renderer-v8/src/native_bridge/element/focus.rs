@@ -1574,6 +1574,44 @@ fn focus_element_with_options(
 }
 
 #[cfg(feature = "devtools")]
+pub(crate) fn focus_viewport_for_inspector(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) -> RendererDomFocusOutcome {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let Some(document) = dom.owner_document_handle(handle) else {
+        return RendererDomFocusOutcome::NodeNotFound;
+    };
+    if dom.document_body_handle_for_document(document) != Some(handle)
+        && dom.document_element_handle_for_document(document) != Some(handle)
+    {
+        return RendererDomFocusOutcome::NodeNotFound;
+    }
+    let Some(endpoint) = runtime.window_endpoint_for_document(document) else {
+        return RendererDomFocusOutcome::NodeNotFound;
+    };
+    if dom.is_inert_in_document(handle) {
+        return RendererDomFocusOutcome::ElementNotFocusable;
+    }
+    let previous = runtime.active_element_handle();
+    transition_focus(
+        scope,
+        runtime_ptr,
+        previous,
+        FocusDestination {
+            element: None,
+            window: endpoint,
+            frame_owner: None,
+        },
+        FocusSelection::Preserve,
+        FocusChange::Ordinary,
+    );
+    RendererDomFocusOutcome::Focused
+}
+
+#[cfg(feature = "devtools")]
 pub(crate) fn focus_live_element_for_inspector(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

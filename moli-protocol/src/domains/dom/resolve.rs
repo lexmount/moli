@@ -312,6 +312,7 @@ pub(super) fn start_disable_dom_agent_command(
 pub(super) enum PendingDomObjectReferenceOperation {
     RequestNode,
     Focus,
+    FocusViewport,
     GetOuterHtml {
         include_shadow_dom: bool,
     },

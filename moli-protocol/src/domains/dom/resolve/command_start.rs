@@ -1248,6 +1248,7 @@ pub(super) fn build_cdp_dom_object_reference_command(
     operation: DevToolsDomObjectReferenceOperation,
 ) -> Result<Option<DevToolsDomObjectReferenceCommand>, PendingDomCommandStartError> {
     let object_id = match operation.clone() {
+        DevToolsDomObjectReferenceOperation::FocusViewport => return Ok(None),
         DevToolsDomObjectReferenceOperation::RequestNode => {
             let params: RequestNodeParams = match cmd.get_params() {
                 Ok(Some(params)) => params,
@@ -1306,6 +1307,9 @@ pub(super) fn pending_dom_object_reference_operation_from_devtools(
     operation: DevToolsDomObjectReferenceOperation,
 ) -> PendingDomObjectReferenceOperation {
     match operation {
+        DevToolsDomObjectReferenceOperation::FocusViewport => {
+            PendingDomObjectReferenceOperation::FocusViewport
+        }
         DevToolsDomObjectReferenceOperation::RequestNode => {
             PendingDomObjectReferenceOperation::RequestNode
         }
@@ -1379,10 +1383,18 @@ pub(super) fn start_dom_object_reference_operation(
                 pending,
             }))
         }
-        PendingDomObjectReferenceOperation::Focus => {
-            let pending = page
-                .start_focus_document_node_for_object_id(renderer_inspector_session_id, object_id)
-                .map_err(PendingDomCommandStartError::renderer_error)?;
+        PendingDomObjectReferenceOperation::Focus
+        | PendingDomObjectReferenceOperation::FocusViewport => {
+            let pending = if matches!(operation, PendingDomObjectReferenceOperation::FocusViewport)
+            {
+                page.start_focus_viewport_for_object_id(renderer_inspector_session_id, object_id)
+            } else {
+                page.start_focus_document_node_for_object_id(
+                    renderer_inspector_session_id,
+                    object_id,
+                )
+            }
+            .map_err(PendingDomCommandStartError::renderer_error)?;
             Ok(Some(PendingDomCommandDispatch {
                 command_id,
                 owner_scope: owner.clone(),

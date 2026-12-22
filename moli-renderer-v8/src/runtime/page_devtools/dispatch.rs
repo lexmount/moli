@@ -1051,6 +1051,10 @@ impl PageVm {
                     self.node_has_geometry_for_object_id(inspector_session_id, &object_id)?,
                 )))
             }
+            RendererInspectorPageCommand::FocusViewportForObjectId { object_id } => self
+                .focus_viewport_for_object_id(inspector_session_id, &object_id)
+                .map(RendererDevToolsPageReply::DomFocusOutcome)
+                .map(RendererPageReply::DevTools),
             RendererInspectorPageCommand::FocusDocumentNodeForObjectId { object_id } => self
                 .focus_document_node_for_object_id(inspector_session_id, &object_id)
                 .map(RendererDevToolsPageReply::DomFocusOutcome)
