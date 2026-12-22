@@ -1511,6 +1511,33 @@ fn text_editing_commands_skip_picker_inputs() {
 }
 
 #[test]
+fn native_edit_events_use_the_edited_documents_window_as_view() {
+    let mut vm = new_storage_html_test_vm("https://input-event-view.test/");
+    vm.eval(r#"
+      (() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        for (const owner of [window, child]) {
+          const doc = owner.document;
+          const field = doc.body.appendChild(doc.createElement('input'));
+          const events = [];
+          field.focus();
+          for (const type of ['beforeinput', 'input']) {
+            field.addEventListener(type, event => {
+              events.push(event.type + ':' + (event.view === owner));
+            });
+          }
+          doc.execCommand('insertText', false, 'x');
+          field.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+          doc.execCommand('insertText', false, 'y');
+          field.dispatchEvent(new owner.InputEvent('input', {view: null}));
+          if (field.value !== 'x' || events.join() !== 'beforeinput:true,input:true,beforeinput:true,input:false')
+            throw Error(field.value + '/' + events.join());
+        }
+      })()
+    "#).unwrap();
+}
+
+#[test]
 fn exec_command_delete_reports_direction_in_text_controls() {
     let mut vm = new_parsed_test_vm(
         "https://control-delete-events.test/",
