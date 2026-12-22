@@ -1039,3 +1039,23 @@ fn body_legacy_colors_treat_null_as_empty_before_reflection() {
         .expect("legacy body colors should preserve WebIDL conversion semantics");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn adopted_html_elements_follow_the_current_documents_attribute_case_rules() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const xml = document.implementation.createDocument(null, 'root', null);
+            const html = document.implementation.createHTMLDocument('html');
+            const el = xml.createElementNS('http://www.w3.org/1999/xhtml', 'span');
+            el.setAttribute('DATA-MIX', 'upper');
+            if (el.hasAttribute('data-mix')) return false;
+            html.adoptNode(el);
+            el.setAttribute('DATA-MIX', 'lower');
+            if (el.getAttribute('data-mix') !== 'lower' || el.getAttribute('DATA-MIX') !== 'lower') return false;
+            xml.adoptNode(el);
+            return el.getAttribute('DATA-MIX') === 'upper' && el.getAttribute('data-mix') === 'lower';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
