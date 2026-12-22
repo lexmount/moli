@@ -111,6 +111,7 @@ impl ImageResponseDescriptor {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImageResponseCompletion {
     Ignored,
+    AwaitingImageUpdate,
     Accepted {
         followup: Option<RendererPageImageLoadEventKind>,
     },
@@ -118,12 +119,16 @@ pub(crate) enum ImageResponseCompletion {
 
 impl ImageResponseCompletion {
     pub(crate) const fn accepted(self) -> bool {
-        matches!(self, Self::Accepted { .. })
+        !matches!(self, Self::Ignored)
+    }
+
+    pub(crate) const fn needs_image_update(self) -> bool {
+        matches!(self, Self::AwaitingImageUpdate)
     }
 
     pub(crate) const fn followup(self) -> Option<RendererPageImageLoadEventKind> {
         match self {
-            Self::Ignored => None,
+            Self::Ignored | Self::AwaitingImageUpdate => None,
             Self::Accepted { followup } => followup,
         }
     }
@@ -590,6 +595,21 @@ impl super::PageScriptHost {
             .unwrap_or_default()
     }
 
+    pub(in crate::native_bridge) fn publish_pending_image_layout_size(
+        &mut self,
+        element: DomHandle,
+        sequence: super::ImageLoadEventId,
+    ) {
+        if let Some(pending) = self.pending_image_load_event(element)
+            && pending.id() == sequence
+            && self.pending_image_load_event_is_current(element, pending)
+        {
+            self.with_image_layout_input_change(element, |host| {
+                host.image_resources.publish_layout_size(element, sequence);
+            });
+        }
+    }
+
     pub(crate) fn complete_pending_image_load_local_result_if_matches(
         &mut self,
         element: DomHandle,
@@ -740,6 +760,16 @@ impl super::PageScriptHost {
                     encoded_bytes = encoded_len,
                     "queued bounded image resource decode"
                 );
+                // A local response can arrive inside the src setter. Wait for
+                // the image update microtask before exposing those dimensions
+                // to script. Parser and network responses can use them now.
+                if source == super::PendingImageLoadTerminalSource::Local
+                    && pending.request_initiator_type()
+                        == crate::types::SubresourceRequestInitiatorType::Script
+                {
+                    return ImageResponseCompletion::AwaitingImageUpdate;
+                }
+                self.image_resources.publish_layout_size(element, sequence);
                 return ImageResponseCompletion::Accepted { followup: None };
             }
             tracing::debug!(

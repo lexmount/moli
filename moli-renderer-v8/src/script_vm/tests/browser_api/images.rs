@@ -320,6 +320,34 @@ async fn realtime_layout_image_decode_commits_dimensions_before_load_callback() 
 }
 
 #[tokio::test]
+async fn local_image_size_becomes_visible_at_the_image_update_microtask() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-update.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        const image = document.createElement('img');
+        image.style.cssText = 'display:block;height:200px';
+        document.body.append(image);
+        const widths = [];
+        image.onload = () => widths.push('load', image.offsetWidth);
+        image.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+        widths.push(image.offsetWidth);
+        queueMicrotask(() => {
+            widths.push(image.offsetWidth);
+            image.style.height = '100px';
+            widths.push(image.offsetWidth);
+        });
+        "#,
+    ).unwrap();
+    assert_eq!(vm.eval("widths.join(',')").unwrap(), "0,200,100");
+    run_next_image_event_task(&mut vm, &loader, "image update").await;
+    assert_eq!(vm.eval("widths.join(',')").unwrap(), "0,200,100,load,100");
+}
+
+#[tokio::test]
 async fn viewbox_only_image_sizes_against_its_container_and_keeps_natural_dimensions() {
     use moli_page_types::LayoutPolicy;
 
