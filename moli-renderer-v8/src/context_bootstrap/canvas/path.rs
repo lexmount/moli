@@ -370,10 +370,15 @@ impl Canvas2dPathState {
     }
 
     pub(super) fn inverse_transform(&self) -> Option<kurbo::Affine> {
+        let [a, b, c, d, e, f] = self.transform.coefficients;
+        if b == 0.0 && c == 0.0 {
+            // Invert the two axes separately. The determinant a*d can overflow
+            // or underflow even if every coefficient of the inverse is finite.
+            let inverse = kurbo::Affine::new([a.recip(), 0.0, 0.0, d.recip(), -e / a, -f / d]);
+            return inverse.is_finite().then_some(inverse);
+        }
         let transform = kurbo::Affine::new(self.transform.coefficients);
         let determinant = transform.determinant();
-        // A small nonzero scale is still invertible; do not use EPSILON as
-        // a singularity threshold (e.g. scale(1e-9,1e-9) is valid).
         (determinant != 0.0 && determinant.is_finite()).then(|| transform.inverse())
     }
 
@@ -516,6 +521,22 @@ fn arc_angles(start: f64, end: f64, ccw: bool) -> (f64, f64) {
 mod tests {
     use super::*;
     use std::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn inverse_of_scaled_axes_survives_extreme_determinants() {
+        let mut path = Canvas2dPathState::default();
+        for scale in [f64::MAX, 1e200, 1e-200, 1e-308] {
+            path.set_transform(scale, 0., 0., -scale, scale, scale);
+            let [a, b, c, d, e, f] = path.inverse_transform().unwrap().as_coeffs();
+            assert!((a * scale - 1.0).abs() < 1e-14);
+            assert!((d * scale + 1.0).abs() < 1e-14);
+            assert_eq!([b, c, e, f], [0., 0., -1., 1.]);
+        }
+        for scale in [0., f64::from_bits(1)] {
+            path.set_transform(scale, 0., 0., 1., 0., 0.);
+            assert!(path.inverse_transform().is_none());
+        }
+    }
 
     #[test]
     fn arc_angles_preserve_direction_full_turns_and_equal_endpoints() {
