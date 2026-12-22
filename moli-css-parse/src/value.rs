@@ -19,7 +19,7 @@ pub fn css_value_may_contain_env_function(value: &str) -> bool {
 /// Ordinary property grammar still belongs to Stylo/PDB; this only prevents
 /// malformed env() token trees from entering fallback storage.
 pub fn css_declaration_value_has_valid_env_functions(value: &str) -> bool {
-    !css_value_may_contain_env_function(value)
+    (!value.contains('\\') && !css_value_may_contain_env_function(value))
         || normalize_cssom_component_value_serialization(value).is_some()
 }
 
@@ -34,7 +34,8 @@ pub fn css_value_may_contain_var_function(value: &str) -> bool {
 /// This validates var() token structure before substitution, but does not decide
 /// ordinary property grammar.
 pub(crate) fn css_declaration_value_has_valid_var_functions(value: &str) -> bool {
-    !css_value_may_contain_var_function(value) || css_var_functions_are_valid(value)
+    (!value.contains('\\') && !css_value_may_contain_var_function(value))
+        || css_var_functions_are_valid(value)
 }
 
 /// Custom property syntax is token-stream based; this trims only CSSOM edge
@@ -407,6 +408,37 @@ mod tests {
             normalize_cssom_component_value_serialization("5% .5% -.5% .1em -0px").as_deref(),
             Some("5% 0.5% -0.5% 0.1em 0px")
         );
+    }
+
+    #[test]
+    fn escaped_substitution_names_reach_component_validation() {
+        for value in [r"\65 nv()", r"calc(2px + \65 nv(1))", r"e\6e v(, red)"] {
+            assert!(
+                !css_declaration_value_has_valid_env_functions(value),
+                "{value}"
+            );
+        }
+        for value in [r"\76 ar()", r"calc(2px + v\61 r(x))", r"va\72 (color, red)"] {
+            assert!(
+                !css_declaration_value_has_valid_var_functions(value),
+                "{value}"
+            );
+        }
+        for value in [
+            r"v\61 r(--gap, 2px)",
+            r"\65 nv(safe-area-inset-top)",
+            r#" "\76 ar()" "#,
+            r"custom\ value",
+        ] {
+            assert!(
+                css_declaration_value_has_valid_var_functions(value),
+                "{value}"
+            );
+            assert!(
+                css_declaration_value_has_valid_env_functions(value),
+                "{value}"
+            );
+        }
     }
 
     #[test]
