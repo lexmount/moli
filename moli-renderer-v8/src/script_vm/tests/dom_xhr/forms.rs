@@ -1679,6 +1679,35 @@ fn form_reset_clears_option_selectedness_dirty_flag() {
 }
 
 #[test]
+fn submit_event_keeps_the_form_wrapper_realm_after_adoption() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const form = child.document.createElement('form');
+        const submitter = child.document.createElement('button');
+        form.appendChild(submitter);
+        child.document.body.appendChild(form);
+        document.body.appendChild(form);
+        let seen;
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            seen = event;
+        });
+        form.requestSubmit(submitter);
+        if (!seen || seen.target !== form || seen.submitter !== submitter) return 'identity';
+        return Object.getPrototypeOf(seen) === child.SubmitEvent.prototype ? 'ok' : 'realm';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_reset_event_uses_form_wrapper_realm_after_cross_frame_move() {
     let mut vm = new_storage_html_test_vm("https://form-reset-event-realm.test/");
 
