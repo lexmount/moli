@@ -62,6 +62,35 @@ fn nested_relative_selector_in_a_shadow_tree_invalidates_the_host() {
 }
 
 #[test]
+fn shadow_style_sheet_lists_are_private_and_refresh_on_repeated_reads() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const host = document.body.appendChild(document.createElement('div'));
+        const root = host.attachShadow({mode:'open'});
+        const marker = {};
+        Object.defineProperty(root, '__moliShadowRootStyleSheets', {value: marker});
+        const list = root.styleSheets;
+        if (!(list instanceof StyleSheetList) || list.length !== 0) return 'initial';
+        const style = document.createElement('style');
+        style.textContent = 'div { color: red }';
+        root.appendChild(style);
+        if (root.styleSheets !== list || list.length !== 1 || list[0] !== style.sheet)
+            return 'insert';
+        root.removeChild(style);
+        if (root.styleSheets !== list || list.length) return 'remove';
+        return root.__moliShadowRootStyleSheets === marker ? 'ok' : 'expando';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn template_adoption_clears_retained_shadow_adopted_style_sheet_lists() {
     let mut vm = new_parsed_test_vm(
         "https://template-shadow-sheets.test/",
