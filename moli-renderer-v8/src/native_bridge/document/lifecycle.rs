@@ -993,6 +993,80 @@ fn exec_command_delete_text_control(
     Some(changed || selection_changed)
 }
 
+// Return None for ordinary selections. A single fully selected list keeps
+// the identity of its first item so typing can continue with the same marker.
+fn clear_selected_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ptr: *mut PageScriptHost,
+    selection: v8::Local<'s, v8::Object>,
+    host: DomHandle,
+    input_type: TextEditInputType,
+) -> Option<bool> {
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    let document = dom.owner_document_handle(host)?;
+    let snapshot = runtime.document_selection_snapshot(document)?;
+    let (a, b) = snapshot.ordered_in_dom(dom)?;
+    if a.container != host || b.container != host || a.offset != 0 || b.offset != 1 {
+        return None;
+    }
+    let list = dom.first_child(host)?;
+    let tag = dom.node(list)?.as_element()?;
+    if dom.next_sibling(list).is_some() || !(tag.is_html_element("ol") || tag.is_html_element("ul"))
+    {
+        return None;
+    }
+    let items = dom.child_handles(list).collect::<Vec<_>>();
+    let &first = items.first()?;
+    if !items.iter().all(|&item| {
+        dom.node(item)
+            .and_then(|n| n.as_element())
+            .is_some_and(|e| e.is_html_element("li"))
+            && contenteditable_editing_host(runtime, item) == Some(host)
+    }) {
+        return None;
+    }
+    let contents = dom.child_handles(first).collect::<Vec<_>>();
+    for &item in &items[1..] {
+        if !remove_child_in_reaction_scope(scope, ptr, list, item) {
+            return Some(false);
+        }
+    }
+    for child in contents {
+        if !remove_child_in_reaction_scope(scope, ptr, first, child) {
+            return Some(false);
+        }
+    }
+    let runtime = unsafe { &mut *ptr };
+    if runtime.dom_host().parent_node(first) != Some(list)
+        || runtime.dom_host().parent_node(list) != Some(host)
+        || runtime.dom_host().first_child(first).is_some()
+        || contenteditable_editing_host(runtime, first) != Some(host)
+    {
+        return Some(false);
+    }
+    let br = runtime
+        .dom_host_mut()
+        .create_element_without_attributes_for_document(
+            document,
+            "br".to_owned(),
+            super::XHTML_NS.to_owned(),
+            None,
+        );
+    if !super::super::node::append_child_in_reaction_scope(scope, ptr, first, br) {
+        return Some(false);
+    }
+    let caret = crate::native_bridge::SelectionBoundarySnapshot {
+        container: first,
+        offset: 0,
+    };
+    crate::context_bootstrap::set_document_selection(scope, selection, caret, caret);
+    if let Some(event) = construct_input_event(scope, "input", input_type, None) {
+        let _ = dispatch_public_event(scope, ptr, host, event);
+    }
+    Some(true)
+}
+
 fn exec_command_delete_non_collapsed_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1034,6 +1108,11 @@ fn exec_command_delete_non_collapsed_selection<'s>(
             } else {
                 TextEditInputType::DeleteContentBackward
             };
+            if let Some(changed) =
+                clear_selected_list(scope, runtime_ptr, selection, host, input_type)
+            {
+                return changed;
+            }
             return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
                 scope, runtime_ptr, host, "", input_type,
             );

@@ -807,6 +807,33 @@ fn typing_consumes_only_a_lone_editable_padding_break() {
 }
 
 #[test]
+fn clearing_a_whole_list_retains_its_first_item_and_caret() {
+    let mut vm = new_storage_html_test_vm("https://delete-selected-list.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host=document.body.appendChild(document.createElement('div'));
+            host.contentEditable='true';
+            host.focus();
+            const s=getSelection();
+            for(const [tag,cmd] of [['ol','delete'],['ul','forwardDelete']]){
+                host.innerHTML='<'+tag+'><li value=4>abc<span>def</span></li><li>xyz</li></'+tag+'>';
+                const list=host.firstChild, first=list.firstChild, last=list.lastChild;
+                const edits=[];
+                host.oninput=e=>edits.push(e.inputType);
+                if(tag==='ol') s.setBaseAndExtent(host,1,host,0);else s.selectAllChildren(host);
+                if(!document.execCommand(cmd) || host.firstChild!==list || list.firstChild!==first || last.isConnected) return tag;
+                if(first.innerHTML!=='<br>'||first.value!==4||!s.isCollapsed||s.anchorNode!==first||s.anchorOffset!==0) return 'caret';
+                if(edits.join()!==(cmd==='delete'?'deleteContentBackward':'deleteContentForward'))return edits.join();
+                document.execCommand('insertText',false,'more');
+                if(first.textContent!=='more')return 'typing';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 
