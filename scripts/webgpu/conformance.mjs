@@ -11,6 +11,7 @@ const [, , binary, wpt, cts] = process.argv;
 const canvasPath = '/html/canvas/offscreen/manual/the-offscreen-canvas/';
 const canvasFiles = [
     'constructor',
+    'resize',
     'transfercontrol.to.offscreen',
     'transfercontrol.to.offscreen.w',
     'transferrable',
@@ -136,7 +137,7 @@ function serve(req, res) {
     }
 }
 
-await runBrowser(binary, serve, async ({ origin, navigate, evaluate }) => {
+async function runSuites({ origin, navigate, evaluate }) {
     let count = 0;
     for (const path of [
         ...canvasFiles,
@@ -157,4 +158,8 @@ await runBrowser(binary, serve, async ({ origin, navigate, evaluate }) => {
         console.log(path, report.count);
     }
     console.log('Passed', count, 'WPT and CTS cases');
-});
+}
+
+// Resize WPT reads computed dimensions after animation frames. Use the
+// live layout policy here and keep the normal CLI smoke on lazy layout.
+await runBrowser(binary, serve, runSuites, '--realtime');

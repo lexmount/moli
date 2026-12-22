@@ -64,6 +64,12 @@ pub(in crate::context_bootstrap) fn canvas_like_origin_clean<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> bool {
+    #[cfg(feature = "webgpu")]
+    if super::super::webgpu::canvas::is_placeholder(scope, canvas)
+        && let Some(surface) = super::super::webgpu::canvas::surface(scope, canvas)
+    {
+        return surface.origin_clean();
+    }
     get_private_value(scope, canvas, CANVAS_ORIGIN_CLEAN_SLOT)
         .is_none_or(|value| value.boolean_value(scope))
 }
@@ -146,6 +152,15 @@ pub(crate) fn reset_html_canvas_backing_store_for_dimension_assignment<'s>(
             .is_html_element_named(handle, "canvas")
         || (!local_name.eq_ignore_ascii_case("width") && !local_name.eq_ignore_ascii_case("height"))
     {
+        return;
+    }
+    #[cfg(feature = "webgpu")]
+    if unsafe { &*runtime_ptr }
+        .canvas_surface(handle)
+        .is_some_and(|s| s.is_placeholder())
+    {
+        // Updating the element's reflected dimensions must not reset the
+        // independently owned OffscreenCanvas or unregister its surface.
         return;
     }
     let Some(canvas) = crate::util::node_wrapper_from_handle(scope, handle) else {
@@ -416,6 +431,8 @@ fn replace_html_canvas_pixels<'s>(
     storage: CanvasPixels,
 ) {
     let Some((runtime_ptr, handle)) = html_canvas_identity(scope, canvas) else {
+        #[cfg(feature = "webgpu")]
+        super::super::webgpu::canvas::queue_bitmap(scope, canvas);
         return;
     };
     let _ = unsafe { &mut *runtime_ptr }.replace_canvas_pixels(handle, storage);

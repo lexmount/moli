@@ -43,6 +43,8 @@ pub(crate) enum Reply {
     Created,
     PipelineError(&'static str, String),
     Present(u64),
+    Bitmap,
+    Placeholder(crate::document_runtime::DomHandle),
     Unavailable,
     Done,
     Failed(&'static str, String),
@@ -113,6 +115,16 @@ impl Reply {
                     reject(scope, resolver, name, &msg);
                     return;
                 }
+                return_void(scope)
+            }
+            Self::Bitmap => {
+                if let Some(canvas) = target {
+                    canvas::present_bitmap(scope, canvas);
+                }
+                return_void(scope)
+            }
+            Self::Placeholder(handle) => {
+                crate::native_bridge::element::display_canvas_placeholder(scope, handle);
                 return_void(scope)
             }
             Self::Present(generation) => {

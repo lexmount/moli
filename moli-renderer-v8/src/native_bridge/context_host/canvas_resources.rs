@@ -150,6 +150,14 @@ impl super::PageScriptHost {
         self.canvas_resources.gpu.insert(handle, surface);
     }
 
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn canvas_surface(
+        &self,
+        handle: DomHandle,
+    ) -> Option<crate::context_bootstrap::webgpu::canvas::Surface> {
+        self.canvas_resources.gpu.get(&handle).cloned()
+    }
+
     pub(crate) fn replace_canvas_pixels(
         &mut self,
         element: DomHandle,

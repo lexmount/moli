@@ -141,6 +141,15 @@ fn set_canvas_dimension_attribute<'s>(
             return false;
         }
     };
+    #[cfg(feature = "webgpu")]
+    if crate::context_bootstrap::webgpu::canvas::is_placeholder(scope, canvas) {
+        moli_webapi::dom_exception::throw_dom_exception_value(
+            scope,
+            "Cannot resize an HTML canvas after transfer",
+            "InvalidStateError",
+        );
+        return false;
+    }
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, canvas)
     else {
         return false;
@@ -339,7 +348,9 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
         let Some(offscreen) = build_offscreen_canvas_object(scope, width, height) else {
             return;
         };
-        let surface = canvas::Surface::default();
+        let Some(surface) = canvas::Surface::for_placeholder(scope, handle) else {
+            return;
+        };
         unsafe { &mut *runtime_ptr }.register_gpu_canvas(handle, surface.clone());
         canvas::attach_placeholder(scope, args.this(), surface.clone());
         canvas::attach_placeholder(scope, offscreen, surface);
@@ -352,6 +363,27 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
             .unwrap_or_else(|| v8::null(scope).into());
         rv.set(value);
     }
+}
+
+#[cfg(feature = "webgpu")]
+pub(crate) fn display_canvas_placeholder(
+    scope: &mut v8::PinScope<'_, '_>,
+    handle: crate::document_runtime::DomHandle,
+) -> Option<()> {
+    // Delivery runs on the Window that originally transferred the canvas.
+    // The host removes the surface when the document is retired.
+    let host = crate::util::context_host_ptr_from_global_bridge(scope)?;
+    let surface = unsafe { &*host }.canvas_surface(handle)?;
+    let (width, height) = surface.display(scope)?;
+    let (old_width, old_height) =
+        canvas_dimensions(unsafe { &*host }.dom_host().node(handle)?.as_element()?);
+    if width != old_width {
+        set_reflected_attribute(scope, host, handle, "width", &width.to_string());
+    }
+    if height != old_height {
+        set_reflected_attribute(scope, host, handle, "height", &height.to_string());
+    }
+    Some(())
 }
 
 pub(crate) fn canvas_to_data_url_callback<'s>(
