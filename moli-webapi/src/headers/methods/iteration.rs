@@ -51,16 +51,17 @@ struct HeadersIteratorDeclaration<'scope> {
     enumerable
 )]
 struct HeadersIteratorPrototypeDeclaration {
-    #[webapi(method, callback = headers_iterator_next_callback)]
+    #[webapi(method, resolved_callback = headers_iterator_next_callback)]
     next: (),
 }
 
 pub fn headers_keys_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if let Some(iter) = live_headers_iterator(scope, this, HeadersIteratorKind::Keys) {
         rv.set(iter);
     } else {
@@ -70,10 +71,11 @@ pub fn headers_keys_callback<'s>(
 
 pub fn headers_values_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if let Some(iter) = live_headers_iterator(scope, this, HeadersIteratorKind::Values) {
         rv.set(iter);
     } else {
@@ -83,10 +85,11 @@ pub fn headers_values_callback<'s>(
 
 pub fn headers_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if let Some(iter) = live_headers_iterator(scope, this, HeadersIteratorKind::Entries) {
         rv.set(iter);
     } else {
@@ -96,10 +99,11 @@ pub fn headers_entries_callback<'s>(
 
 pub fn headers_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some(parsed) = webidl::parse_args::<HeadersForEachArgs>(scope, &args) else {
         return;
     };
@@ -125,7 +129,7 @@ pub fn headers_for_each_callback<'s>(
             scope,
             &callback,
             this_arg,
-            &[value.into(), name.into(), this.into()],
+            &[value.into(), name.into(), args.this().into()],
         )
         .is_none()
         {
@@ -158,10 +162,11 @@ fn live_headers_iterator<'s>(
 
 fn headers_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let iterator = args.this();
+    let iterator = instance.target();
     let Some(target) = get_private_object(scope, iterator, HEADERS_ITERATOR_TARGET_SLOT) else {
         rv.set_null();
         return;

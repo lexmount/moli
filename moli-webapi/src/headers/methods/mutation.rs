@@ -35,10 +35,11 @@ fn reject_immutable_headers<'s>(
 
 pub fn headers_set_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if reject_immutable_headers(scope, this) {
         return;
     }
@@ -68,10 +69,11 @@ pub fn headers_set_callback<'s>(
 
 pub fn headers_delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if reject_immutable_headers(scope, this) {
         return;
     }
@@ -89,10 +91,11 @@ pub fn headers_delete_callback<'s>(
 
 pub fn headers_append_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if reject_immutable_headers(scope, this) {
         return;
     }

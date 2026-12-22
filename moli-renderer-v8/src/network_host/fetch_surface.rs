@@ -11,7 +11,7 @@ use crate::util::{
 };
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 pub(in crate::network_host) const REQUEST_METHOD_SLOT: &str = "__lmRequestMethod";
 pub(crate) const REQUEST_URL_SLOT: &str = "__lmRequestUrl";
@@ -52,7 +52,7 @@ struct RequestCloneShellDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Request, enumerable)]
 struct RequestTemplateMethodsDeclaration {
-    #[webapi(method = "clone", length = 0, callback = request_clone_callback)]
+    #[webapi(method = "clone", length = 0, resolved_callback = request_clone_callback)]
     clone: (),
 }
 
@@ -72,71 +72,71 @@ struct ResponseTemplateMethodsDeclaration {
     #[webapi(static_method = "json", length = 1, callback = response_static_json_callback)]
     json: (),
 
-    #[webapi(method = "clone", length = 0, callback = response_clone_callback)]
+    #[webapi(method = "clone", length = 0, resolved_callback = response_clone_callback)]
     clone: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Request, enumerable)]
 struct RequestSlotAccessorsDeclaration {
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     method: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
     url: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
     headers: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
     destination: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
     referrer: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
     referrer_policy: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 6))]
     mode: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 7))]
     credentials: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 8))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 8))]
     cache: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 9))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 9))]
     redirect: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 10))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 10))]
     integrity: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 11))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 11))]
     keepalive: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 12))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 12))]
     signal: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 13))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 13))]
     duplex: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 14))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 14))]
     is_history_navigation: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 15))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 15))]
     is_reload_navigation: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 16))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 16))]
     body: (),
-    #[webapi(accessor_property, getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 17))]
+    #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 17))]
     body_used: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Response, enumerable)]
 struct ResponseSlotAccessorsDeclaration {
-    #[webapi(accessor_property, name = "type", getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 18))]
+    #[webapi(accessor_property, name = "type", resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 18))]
     response_type: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 19))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 19))]
     url: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 20))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 20))]
     redirected: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 21))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 21))]
     status: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 22))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 22))]
     ok: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 23))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 23))]
     status_text: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 24))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 24))]
     headers: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 25))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 25))]
     body: (),
-    #[webapi(accessor_property, getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 26))]
+    #[webapi(accessor_property, resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 26))]
     body_used: (),
 }
 
@@ -170,17 +170,6 @@ pub(crate) fn request_method<'s>(
     request: v8::Local<'s, v8::Object>,
 ) -> String {
     request_slot_string(scope, request, REQUEST_METHOD_SLOT).unwrap_or_else(|| "GET".to_owned())
-}
-
-fn require_request_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if is_branded_request_object(scope, object) {
-        return Some(object);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
 }
 
 pub(in crate::network_host) fn set_request_slot_value(
@@ -241,17 +230,6 @@ pub(crate) fn is_branded_response_object<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> bool {
     web_api_interfaces::Response::is_instance(scope, object)
-}
-
-fn require_response_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if is_branded_response_object(scope, object) {
-        return Some(object);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
 }
 
 pub(in crate::network_host) fn set_response_slot_value(
@@ -404,12 +382,11 @@ fn response_content_type<'s>(
 
 fn request_slot_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_request_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = instance.target();
     let Some(slot) = callback_data_item(scope, &args, SLOT_ACCESSOR_SLOTS, "slot accessor slots")
     else {
         rv.set_undefined();
@@ -428,12 +405,11 @@ fn request_slot_attribute_getter_callback<'s>(
 
 fn response_slot_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_response_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = instance.target();
     let Some(slot) = callback_data_item(scope, &args, SLOT_ACCESSOR_SLOTS, "slot accessor slots")
     else {
         rv.set_undefined();
@@ -636,14 +612,13 @@ fn response_json_body<'s>(
 
 fn request_clone_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_request_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = instance.target();
     if body_already_used(scope, this, REQUEST_BODY_USED_SLOT)
-        || body_stream_object(scope, this)
+        || request_slot_object(scope, this, REQUEST_BODY_SLOT)
             .is_some_and(|stream| readable_body_stream_unusable(scope, stream))
     {
         throw_type_error(
@@ -691,7 +666,7 @@ fn request_clone_callback<'s>(
     set_request_slot_value(scope, clone, REQUEST_SIGNAL_SLOT, signal);
     let null_body = v8::null(scope).into();
     set_request_slot_value(scope, clone, REQUEST_BODY_SLOT, null_body);
-    if let Some(stream) = body_stream_object(scope, this) {
+    if let Some(stream) = request_slot_object(scope, this, REQUEST_BODY_SLOT) {
         let Some(branches) = crate::context_bootstrap::tee_fetch_body_stream(scope, stream) else {
             return;
         };
@@ -714,14 +689,13 @@ fn request_clone_callback<'s>(
 
 fn response_clone_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(response) = require_response_receiver(scope, args.this()) else {
-        return;
-    };
+    let response = instance.target();
     if body_already_used(scope, response, RESPONSE_BODY_USED_SLOT)
-        || body_stream_object(scope, response)
+        || response_slot_object(scope, response, RESPONSE_BODY_SLOT)
             .is_some_and(|stream| readable_body_stream_unusable(scope, stream))
     {
         throw_type_error(
@@ -758,7 +732,7 @@ fn clone_response_readable_stream_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     response: v8::Local<'s, v8::Object>,
 ) -> Result<Option<v8::Local<'s, v8::Value>>, ()> {
-    let Some(stream) = body_stream_object(scope, response) else {
+    let Some(stream) = response_slot_object(scope, response, RESPONSE_BODY_SLOT) else {
         return Ok(None);
     };
     let branches = crate::context_bootstrap::tee_fetch_body_stream(scope, stream).ok_or(())?;

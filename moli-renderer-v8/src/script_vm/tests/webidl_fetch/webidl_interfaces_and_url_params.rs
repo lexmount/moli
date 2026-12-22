@@ -2118,3 +2118,81 @@ fn url_search_params_subclasses_retain_their_webidl_brand() {
         r#"{"directPrototypeIsSubclass":true,"get":"fr","getAll":"fr,de","has":true,"size":3,"entries":"loc:fr,loc:de,empty:","seen":["loc:fr:true","loc:de:true","empty::true"],"serialized":"loc=fr&loc=de&empty="}"#
     );
 }
+
+#[tokio::test]
+async fn registered_fetch_wrappers_share_slots_streams_and_live_header_iterators() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://fetch-wrapper.test/", &loader);
+    vm.eval(r#"
+        globalThis.req = new Request("https://fetch-wrapper.test/path", {method:"POST", body:"input"});
+        globalThis.res = new Response("output", {status:201});
+        globalThis.headers = new Headers([["x-first", "1"]]);
+        globalThis.it = headers.entries();
+        globalThis.traps = 0;
+        const wrap = target => new Proxy(target, {
+            get() { ++traps; throw Error("unexpected property access"); },
+            getPrototypeOf() { ++traps; throw Error("unexpected prototype access"); }
+        });
+        globalThis.wrappedRequest = wrap(req);
+        globalThis.wrappedResponse = wrap(res);
+        globalThis.wrappedHeaders = wrap(headers);
+        globalThis.wrappedIterator = wrap(it);
+        void 0;
+    "#).unwrap();
+    register_test_web_api_proxies(
+        &mut vm,
+        &[
+            "wrappedRequest",
+            "wrappedResponse",
+            "wrappedHeaders",
+            "wrappedIterator",
+        ],
+    );
+    vm.eval(r#"(() => {
+        const get = (type, key, receiver) =>
+            Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+        if (get(Request, "method", wrappedRequest) !== "POST" ||
+            get(Response, "headers", wrappedResponse) !== res.headers ||
+            Request.prototype.clone.call(wrappedRequest).url !== req.url ||
+            Response.prototype.clone.call(wrappedResponse).status !== 201) throw Error("slots or clone");
+        Headers.prototype.set.call(wrappedHeaders, "x-second", "2");
+        if (Headers.prototype.get.call(wrappedHeaders, "x-second") !== "2" ||
+            it.next.call(wrappedIterator).value.join() !== "x-first,1" ||
+            it.next().value.join() !== "x-second,2") throw Error("live iterator");
+        const values = [];
+        Headers.prototype.forEach.call(wrappedHeaders, (v, k, self) => {
+            if (self !== wrappedHeaders) throw Error("callback receiver");
+            values.push(v);
+        });
+        if (values.join() !== "1,2") throw Error("header values");
+        let converted = false;
+        try {
+            Headers.prototype.get.call(new Proxy(headers, {}), {toString() { converted = true; }});
+            throw Error("accepted author proxy");
+        } catch (e) { if (!(e instanceof TypeError) || converted) throw e; }
+
+        const text = Response.prototype.text.call(wrappedRequest);
+        const bytes = Request.prototype.bytes.call(wrappedResponse);
+        if (!req.bodyUsed || !res.bodyUsed || !get(Response, "bodyUsed", wrappedResponse))
+            throw Error("body state");
+        const rejectType = promise => promise.then(() => false, e => e instanceof TypeError);
+        const empty = new Response(null);
+        const invalidJSON = empty.json().then(() => false, e => e instanceof SyntaxError);
+        Promise.all([text, bytes, rejectType(req.text()), rejectType(res.text()),
+            rejectType(Response.prototype.text.call(new Proxy(req, {}))), invalidJSON, empty.text()]).then(
+            ([a,b,c,d,e,f,g]) => globalThis.fetchResult = a === "input" &&
+                new TextDecoder().decode(b) === "output" && c && d && e && f && g === "" &&
+                !empty.bodyUsed && traps === 0,
+            error => globalThis.fetchResult = String(error));
+    })()"#).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.fetchResult !== undefined)",
+        "true",
+        "registered_fetch_wrappers_share_slots_streams_and_live_header_iterators",
+    )
+    .await;
+    assert_eq!(vm.eval("String(fetchResult)").unwrap(), "true");
+}
