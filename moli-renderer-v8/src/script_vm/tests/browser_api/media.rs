@@ -4656,3 +4656,34 @@ fn media_source_selection_skips_inapplicable_media_and_unsupported_types() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn text_track_metadata_distinguishes_removed_attributes_from_private_slots() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const video = document.createElement('video');
+            const element = document.createElement('track');
+            element.kind = 'captions';
+            element.id = 'english';
+            element.label = 'English';
+            element.srclang = 'en';
+            video.appendChild(element);
+            const live = element.track;
+            const added = video.addTextTrack('descriptions', 'French', 'fr');
+            const metadata = t => [t.kind, t.id, t.label, t.language].join('|');
+            if (metadata(live) !== 'captions|english|English|en') return false;
+            for (const name of ['kind','id','label','srclang']) element.removeAttribute(name);
+            if (metadata(live) !== 'subtitles|||') return false;
+            element.setAttribute('kind', 'invalid');
+            element.label = 'Updated';
+            return metadata(live) === 'metadata||Updated|' &&
+                metadata(added) === 'descriptions||French|fr';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

@@ -316,24 +316,17 @@ fn private_dom_handle<'s>(
     Some(DomHandle::new(raw as usize))
 }
 
-fn owner_track_attribute<'s>(
+fn text_track_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     track: v8::Local<'s, v8::Object>,
     name: &str,
+    slot: Option<&'static str>,
 ) -> Option<String> {
-    let handle = owner_track_handle(scope, track)?;
-    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-    element_attribute(unsafe { &*runtime_ptr }, handle, name)
-}
-
-fn owner_track_attribute_or_default<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    track: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    let handle = owner_track_handle(scope, track)?;
-    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-    Some(element_attribute(unsafe { &*runtime_ptr }, handle, name).unwrap_or_default())
+    if let Some(handle) = owner_track_handle(scope, track) {
+        let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+        return element_attribute(unsafe { &*runtime_ptr }, handle, name);
+    }
+    slot.and_then(|key| private_string(scope, track, key))
 }
 
 fn make_cue_list<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
@@ -770,11 +763,7 @@ fn text_track_kind_getter<'s>(
     let Some(receiver) = text_track_receiver(scope, &args) else {
         return;
     };
-    let kind = if owner_track_handle(scope, receiver).is_some() {
-        owner_track_attribute(scope, receiver, "kind")
-    } else {
-        private_string(scope, receiver, TEXT_TRACK_KIND_SLOT)
-    };
+    let kind = text_track_metadata(scope, receiver, "kind", Some(TEXT_TRACK_KIND_SLOT));
     let value = kind
         .as_deref()
         .map(canonical_text_track_kind)
@@ -794,7 +783,7 @@ fn text_track_id_getter<'s>(
     let Some(receiver) = text_track_receiver(scope, &args) else {
         return;
     };
-    let value = owner_track_attribute(scope, receiver, "id").unwrap_or_default();
+    let value = text_track_metadata(scope, receiver, "id", None).unwrap_or_default();
     rv.set(
         v8_string(scope, &value)
             .unwrap_or_else(|| v8str(scope, ""))
@@ -810,8 +799,7 @@ fn text_track_label_getter<'s>(
     let Some(receiver) = text_track_receiver(scope, &args) else {
         return;
     };
-    let value = owner_track_attribute_or_default(scope, receiver, "label")
-        .or_else(|| private_string(scope, receiver, TEXT_TRACK_LABEL_SLOT))
+    let value = text_track_metadata(scope, receiver, "label", Some(TEXT_TRACK_LABEL_SLOT))
         .unwrap_or_default();
     rv.set(
         v8_string(scope, &value)
@@ -828,8 +816,7 @@ fn text_track_language_getter<'s>(
     let Some(receiver) = text_track_receiver(scope, &args) else {
         return;
     };
-    let value = owner_track_attribute_or_default(scope, receiver, "srclang")
-        .or_else(|| private_string(scope, receiver, TEXT_TRACK_LANGUAGE_SLOT))
+    let value = text_track_metadata(scope, receiver, "srclang", Some(TEXT_TRACK_LANGUAGE_SLOT))
         .unwrap_or_default();
     rv.set(
         v8_string(scope, &value)
