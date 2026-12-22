@@ -1092,6 +1092,7 @@ fn buffered_script_preload_cache_keeps_spawn_time_source_after_late_document_cha
         cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&script).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request,
                 load: SharedScriptSourceLoad::ready_outcome(
                     Ok(stale_utf8_source.clone()),
@@ -1150,6 +1151,7 @@ fn buffered_script_preload_cache_keeps_source_when_late_document_charset_is_utf8
         cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&script).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request,
                 load: SharedScriptSourceLoad::ready_outcome(
                     Ok(source.clone()),
@@ -1220,6 +1222,7 @@ fn buffered_script_preload_cache_can_await_pending_source_for_blocking_script() 
         cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&script).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request: BufferedScriptPreloadRequest {
                     url: script.url.clone(),
                     initiator_url: script.initiator_url.clone(),
@@ -1258,6 +1261,7 @@ fn buffered_script_preload_cache_does_not_wait_for_pending_late_parser_blocking_
         cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&script).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request: preload_request_for_script(
                     &script,
                     moli_fetch::RequestResourceType::LatePreloadScript,
@@ -1284,34 +1288,47 @@ fn buffered_script_preload_cache_classifies_parser_blocking_preload_states() {
         .build()
         .expect("current-thread runtime should build");
 
-    runtime.block_on(async move {
-        let mut missing_cache = BufferedDocumentPreloadState::default();
-        let mut missing = prepared_external_classic("https://example.test/missing.js");
+    runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
+        let PhaseOnePageVmHarness {
+            mut page_vm,
+            loader,
+            ..
+        } = new_phase_one_page_vm_harness_for_test();
+        let missing_cache = BufferedDocumentPreloadState::default();
+        let missing = prepared_external_classic("https://example.test/missing.js");
         assert!(matches!(
-            missing_cache.parser_blocking_preload_disposition_for_script(&mut missing),
+            missing_cache.parser_blocking_preload_disposition_for_script(&page_vm, &missing),
             ParserBlockingPreloadDisposition::Missing
         ));
 
         let mut ready_cache = BufferedDocumentPreloadState::default();
-        let mut ready = prepared_external_classic("https://example.test/ready.js");
+        let ready = prepared_external_classic("https://example.test/ready.js");
         ready_cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&ready).expect("preload key"),
-            ready_preload_entry_for_script(&ready, "window.readyPreload = 1;"),
+            ready_preload_entry_for_script_with_resource_type(
+                &ready,
+                "window.readyPreload = 1;",
+                moli_fetch::RequestResourceType::LatePreloadScript,
+            ),
         );
-        assert!(matches!(
-            ready_cache.parser_blocking_preload_disposition_for_script(&mut ready),
-            ParserBlockingPreloadDisposition::Ready(_)
-        ));
-        assert!(matches!(
-            &ready.source,
-            ScriptSource::Loaded(source) if source == "window.readyPreload = 1;"
-        ));
+        let ParserBlockingPreloadDisposition::ReusableSourceLoad(loaded) =
+            ready_cache.parser_blocking_preload_disposition_for_script(&page_vm, &ready)
+        else {
+            panic!("ready preload should be reused");
+        };
+        assert!(loaded.get().is_none());
+        deliver_parser_source_for_test(&mut page_vm, loader).await;
+        assert_eq!(
+            loaded.get().unwrap().source_result.as_deref(),
+            Ok("window.readyPreload = 1;")
+        );
 
         let mut ready_error_cache = BufferedDocumentPreloadState::default();
-        let mut ready_error = prepared_external_classic("https://example.test/ready-error.js");
+        let ready_error = prepared_external_classic("https://example.test/ready-error.js");
         ready_error_cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&ready_error).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request: preload_request_for_script(
                     &ready_error,
                     moli_fetch::RequestResourceType::ParserBlockingScript,
@@ -1320,24 +1337,25 @@ fn buffered_script_preload_cache_classifies_parser_blocking_preload_states() {
             },
         );
         let ready_error_load = match ready_error_cache
-            .parser_blocking_preload_disposition_for_script(&mut ready_error)
+            .parser_blocking_preload_disposition_for_script(&page_vm, &ready_error)
         {
             ParserBlockingPreloadDisposition::ReusableSourceLoad(load) => load,
             _ => panic!("completed preload failure must remain attached to PendingScript"),
         };
+        assert!(ready_error_load.get().is_none());
+        deliver_parser_source_for_test(&mut page_vm, loader).await;
         assert!(
-            ready_error_load
-                .try_outcome()
-                .is_some_and(|outcome| outcome.source_result.is_err()),
+            ready_error_load.get().unwrap().source_result.is_err(),
             "completed preload failure must retain its terminal source result"
         );
         assert!(matches!(ready_error.source, ScriptSource::External));
 
         let mut pending_cache = BufferedDocumentPreloadState::default();
-        let mut pending = prepared_external_classic("https://example.test/pending.js");
+        let pending = prepared_external_classic("https://example.test/pending.js");
         pending_cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&pending).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request: preload_request_for_script(
                     &pending,
                     moli_fetch::RequestResourceType::ParserBlockingScript,
@@ -1346,15 +1364,16 @@ fn buffered_script_preload_cache_classifies_parser_blocking_preload_states() {
             },
         );
         assert!(matches!(
-            pending_cache.parser_blocking_preload_disposition_for_script(&mut pending),
+            pending_cache.parser_blocking_preload_disposition_for_script(&page_vm, &pending),
             ParserBlockingPreloadDisposition::ReusableSourceLoad(_)
         ));
 
         let mut pending_late_cache = BufferedDocumentPreloadState::default();
-        let mut pending_late = prepared_external_classic("https://example.test/pending-late.js");
+        let pending_late = prepared_external_classic("https://example.test/pending-late.js");
         pending_late_cache.entries.insert(
             BufferedScriptPreloadKey::from_script(&pending_late).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request: preload_request_for_script(
                     &pending_late,
                     moli_fetch::RequestResourceType::LatePreloadScript,
@@ -1363,11 +1382,12 @@ fn buffered_script_preload_cache_classifies_parser_blocking_preload_states() {
             },
         );
         assert!(matches!(
-            pending_late_cache.parser_blocking_preload_disposition_for_script(&mut pending_late),
+            pending_late_cache
+                .parser_blocking_preload_disposition_for_script(&page_vm, &pending_late),
             ParserBlockingPreloadDisposition::ExistingButNotReusable
         ));
         assert!(matches!(pending_late.source, ScriptSource::External));
-    });
+    }));
 }
 #[test]
 fn parser_blocking_ready_preload_executes_without_source_boundary() {
@@ -1391,6 +1411,9 @@ fn parser_blocking_ready_preload_executes_without_source_boundary() {
                     "document.body.setAttribute('data-ready-preload', 'used');",
                 ),
             );
+            state.buffered_document_preloads.entries.bind_parser_sources(&page_vm);
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
+            assert!(!page_vm.vm().document_runtime.has_main_parser_continuation_admission());
 
             let mut driver = ParserDriver {
                 loader,
@@ -1527,10 +1550,11 @@ fn parser_blocking_pending_late_preload_starts_parser_discovered_source_load() {
             mut page_vm, state, ..
         } = new_phase_one_page_vm_harness_for_test();
         activate_standalone_main_parser_continuation_for_test(&mut page_vm);
-        let mut script = prepared_external_classic("https://example.test/late.js");
+        let script = prepared_external_classic("https://example.test/late.js");
         state.buffered_document_preloads.entries.insert(
             BufferedScriptPreloadKey::from_script(&script).expect("preload key"),
             BufferedScriptPreloadEntry {
+                parser_source: None,
                 request: preload_request_for_script(
                     &script,
                     moli_fetch::RequestResourceType::LatePreloadScript,
@@ -1541,20 +1565,16 @@ fn parser_blocking_pending_late_preload_starts_parser_discovered_source_load() {
 
         let decision = prepare_main_parser_blocking_source_load(
             &mut page_vm,
-            &mut state.buffered_document_preloads,
-            &mut script,
+            &state.buffered_document_preloads,
+            &script,
         );
 
         assert!(matches!(
-            decision.disposition,
-            MainParserBlockingSourceDisposition::Pending(
+            decision,
+            MainParserBlockingSourceDisposition::External(
                 PendingParserBlockingSourceLoad::ParserDiscovered(_)
             )
         ));
-        assert!(
-            decision.applied_preload.is_none(),
-            "a pending late preload must not become the parser-blocking request fact source"
-        );
     }));
 }
 #[test]
@@ -1694,6 +1714,7 @@ fn stylesheet_gated_parser_blocking_script_reuses_completed_preload() {
                 .blocking_signatures_before
                 .clear();
             page_vm.vm_mut().document_runtime.install_pending_main_parser_script(pending.into_script());
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
             stylesheet_release.notify_one();
             let mut owner = ParseTimeOwner::Parser;
             let mut parser_step_ready = true;

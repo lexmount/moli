@@ -332,3 +332,49 @@ fn pending_network_captures_are_resolved_only_when_protocol_consumes_the_record(
         assert_eq!(body.is_captured(), available);
     }
 }
+
+#[test]
+fn page_only_source_is_published_at_journal_admission_and_respects_revocation() {
+    use crate::network::NetworkEventSubscription;
+    use crate::runtime::RendererDocumentLifecycleJournalHandle;
+    use moli_page_types::{
+        ScriptNetworkOutputItem, SubresourceBodyFinished, SubresourceNetworkRequestHandle,
+        SubresourceResponseBody,
+    };
+
+    let observers = NetworkEventSubscription::default();
+    observers.set_page_resource_budget(3);
+    let page = PageId::new_for_testing(7);
+    let source = RendererDocumentLifecycleJournalHandle::new_initial(page).identity();
+    let journal = RendererTurnOutputJournal::new(
+        RendererOutputStreamIdentity::new_page_for_protocol_test(page),
+    );
+    let stage = |id| {
+        let mut history = ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+            SubresourceBodyFinished::ready(
+                SubresourceNetworkRequestHandle::new(id),
+                SubresourceResponseBody::from_bytes(b"abc".to_vec()),
+            ),
+        ));
+        let record = PendingRendererOutputRecord::network(None, source, &mut history, &observers);
+        let marker = history.observation_response_body_mut().unwrap().clone();
+        assert!(marker.materialize_page_resource().is_err());
+        (record, marker)
+    };
+    let (aborted, cancelled) = stage(1);
+    drop(aborted);
+    assert!(cancelled.materialize_page_resource().is_err());
+    let (evicted, first) = stage(2);
+    let (accepted, second) = stage(3);
+    journal.append_records([evicted, accepted]);
+    assert!(first.materialize_page_resource().is_err());
+    assert_eq!(second.materialize_page_resource().unwrap(), b"abc");
+    assert!(second.materialize_bytes().is_err());
+    drop(journal.settle());
+    assert_eq!(second.materialize_page_resource().unwrap(), b"abc");
+
+    let (queued, disabled) = stage(4);
+    observers.set_page_resource_budget(0);
+    journal.append(queued);
+    assert!(disabled.materialize_page_resource().is_err());
+}

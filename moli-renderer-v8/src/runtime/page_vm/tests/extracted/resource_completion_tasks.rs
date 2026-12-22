@@ -208,6 +208,7 @@ fn parser_eof_releases_preloads_only_for_the_current_document_transition() {
         store.insert(
             request.cache_key(),
             crate::runtime::script_preloads::BufferedScriptPreloadEntry {
+                parser_source: None,
                 request,
                 load: SharedScriptSourceLoad::ready_ok("window.ready = true;"),
             },

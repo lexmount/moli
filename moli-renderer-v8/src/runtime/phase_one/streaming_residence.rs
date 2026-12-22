@@ -110,7 +110,7 @@ impl PendingStreamingPhaseOneContinuation {
             && context
                 .source_load
                 .as_ref()
-                .is_some_and(|source| source.shared_load().try_outcome().is_none())
+                .is_some_and(|source| source.source().get().is_none())
     }
 
     pub(super) fn retire_for_committed_navigation(self) -> PageVm {

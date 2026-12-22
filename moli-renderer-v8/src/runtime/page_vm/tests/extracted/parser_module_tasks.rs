@@ -911,7 +911,7 @@ async fn document_replacement_drops_parser_pending_module_tree_owner() {
         let replacement_document_url = page_vm.vm().document_runtime.document_url().clone();
         page_vm
             .vm()
-            .resource_completion_sender_for_test()
+            .resource_completion_sender()
             .send_main_parser_module_graph_fetch(MainParserModuleGraphFetchCompletion::new(
                 stale_target,
                 Ok(ModuleGraphFetchedSource::new(

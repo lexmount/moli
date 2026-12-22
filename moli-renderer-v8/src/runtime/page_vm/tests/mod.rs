@@ -1086,7 +1086,7 @@ fn enqueue_parser_owned_module_script_fetch_completion_for_target_for_test(
     let document_url = page_vm.vm().document_runtime.document_url().clone();
     page_vm
         .vm()
-        .resource_completion_sender_for_test()
+        .resource_completion_sender()
         .send_main_parser_module_graph_fetch(MainParserModuleGraphFetchCompletion::new(
             target,
             Ok(ModuleGraphFetchedSource::new(
@@ -1112,7 +1112,7 @@ fn enqueue_parser_owned_module_script_fetch_error_for_test(
     let document_url = page_vm.vm().document_runtime.document_url().clone();
     page_vm
         .vm()
-        .resource_completion_sender_for_test()
+        .resource_completion_sender()
         .send_main_parser_module_graph_fetch(MainParserModuleGraphFetchCompletion::new(
             target,
             Err(message.to_owned()),
@@ -1164,7 +1164,7 @@ fn enqueue_main_modulepreload_fetch_error_for_test(
     let document_url = page_vm.vm().document_runtime.document_url().clone();
     page_vm
         .vm()
-        .resource_completion_sender_for_test()
+        .resource_completion_sender()
         .send_main_modulepreload_fetch(MainModulepreloadFetchCompletion::new(
             target,
             Err(message.to_owned()),

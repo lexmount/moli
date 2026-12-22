@@ -6,6 +6,8 @@ use crate::{
         PageResourceCompletionOutputEffect, PageResourceCompletionTurnAction,
         RendererPageResourceCompletionOwner,
     },
+    parser_script::main_document::{MainParserBlockingSource, MainParserBlockingSourceCompletion},
+    planning::SharedScriptSourceLoad,
     runtime::RendererOwnerResourceActivitySource,
     types::DocumentWriteExternalScriptLoadCompletion,
 };
@@ -82,6 +84,65 @@ impl PageVm {
             }
         };
         Ok(action)
+    }
+
+    /// Bind after speculative Network output has been adopted. Even a load
+    /// that already finished must take its own place in the Networking FIFO.
+    pub(in crate::runtime) fn observe_main_parser_blocking_source(
+        &self,
+        load: &SharedScriptSourceLoad,
+    ) -> MainParserBlockingSource {
+        let vm = self.vm();
+        let owner = vm
+            .current_main_document_task_owner()
+            .expect("parser Document");
+        let sender = vm.resource_completion_sender();
+        let (source, complete) = MainParserBlockingSource::pending(owner);
+        load.on_complete(move |outcome| {
+            let _ = sender.send_main_parser_blocking_source(complete(outcome.clone()));
+        });
+        source
+    }
+
+    pub(super) fn apply_main_parser_blocking_source_terminal(
+        &mut self,
+        source: RendererOwnerResourceActivitySource,
+        owner: RendererPageResourceCompletionOwner,
+        completion: MainParserBlockingSourceCompletion,
+    ) -> PageResourceCompletionTurnAction {
+        let current_owner = self.current_page_resource_completion_owner(owner);
+        if current_owner != Some(owner) {
+            return PageResourceCompletionTurnAction::discarded_stale(
+                source,
+                owner,
+                current_owner,
+                PageResourceCompletionOutputEffect::None,
+            );
+        }
+
+        let Some(delivered) = completion.deliver() else {
+            return PageResourceCompletionTurnAction::current_owner_without_payload(
+                source,
+                owner,
+                PageResourceCompletionOutputEffect::None,
+            );
+        };
+        // A preload may finish before it has a consumer. Only the exact
+        // current blocker earns a parser turn, with no second wake to merge.
+        let document = &mut self.vm_mut().document_runtime;
+        if document
+            .pending_main_parser_script()
+            .and_then(|script| script.context().source_load.as_ref())
+            .is_some_and(|pending| pending.source().same_resource(&delivered))
+            && let Some(producer) = document.main_parser_continuation_producer()
+        {
+            document.admit_selected_main_parser_continuation(producer.owner());
+        }
+        PageResourceCompletionTurnAction::applied(
+            source,
+            owner,
+            PageResourceCompletionOutputEffect::None,
+        )
     }
 
     pub(super) fn apply_main_parser_deferred_classic_source_terminal(

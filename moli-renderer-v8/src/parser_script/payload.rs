@@ -89,10 +89,6 @@ impl ParserPreparedClassicScript {
         &self.script
     }
 
-    pub(crate) fn script_mut(&mut self) -> &mut PreparedScript {
-        &mut self.script
-    }
-
     pub(crate) fn script_url(&self) -> &Url {
         &self.script.url
     }

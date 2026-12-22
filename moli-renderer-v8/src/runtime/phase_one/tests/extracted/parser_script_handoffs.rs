@@ -23,6 +23,8 @@ fn main_parser_blocking_completion_dispatches_load_before_later_inline_script() 
                     "window.__mainParserClassicCompletionEvents = ['external'];",
                 ),
             );
+            state.buffered_document_preloads.entries.bind_parser_sources(&page_vm);
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
 
             let mut driver = ParserDriver {
                 loader,
@@ -574,6 +576,7 @@ fn non_async_post_parse_handoff_registers_pending_before_source_and_seals_withou
             driver.buffered_document_preloads.entries.insert(
                 BufferedScriptPreloadKey::from_script(&script).expect("defer preload key"),
                 BufferedScriptPreloadEntry {
+                    parser_source: None,
                     request: preload_request_for_script(
                         &script,
                         moli_fetch::RequestResourceType::ParserBlockingScript,

@@ -26,7 +26,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
     time::Instant,
 };
 
@@ -1645,7 +1645,7 @@ struct UncapturedBody {
     len: usize,
     // Page.getResourceContent may read the original while it is still cached.
     // The report itself and Network events never own the cache entry.
-    page_source: Weak<SubresourceResponseBody>,
+    page_source: OnceLock<Weak<SubresourceResponseBody>>,
 }
 
 impl PartialEq for SubresourceResponseBody {
@@ -1779,22 +1779,24 @@ impl SubresourceResponseBodyWriter {
 
 impl SubresourceResponseBody {
     pub fn uncaptured(len: usize) -> Self {
-        Self::uncaptured_with_source(len, Weak::new())
-    }
-
-    #[doc(hidden)]
-    pub fn page_resource_reference(source: &Arc<Self>) -> Self {
-        Self::uncaptured_with_source(source.len(), Arc::downgrade(source))
-    }
-
-    fn uncaptured_with_source(len: usize, page_source: Weak<Self>) -> Self {
         Self {
             inner: Arc::new(SubresourceResponseBodyInner::Uncaptured(UncapturedBody {
                 len,
-                page_source,
+                page_source: OnceLock::new(),
             })),
             prefix_len: None,
         }
+    }
+
+    /// The report and its pending Network observation share this marker.
+    /// Only admission to the renderer journal publishes the Page reference.
+    #[doc(hidden)]
+    pub fn publish_page_resource(&self, source: &Arc<Self>) {
+        let SubresourceResponseBodyInner::Uncaptured(marker) = self.inner.as_ref() else {
+            unreachable!("only a response marker accepts a Page source");
+        };
+        debug_assert_eq!(marker.len, source.len());
+        let _ = marker.page_source.set(Arc::downgrade(source));
     }
 
     /// Only Page resource queries may follow a source reference. The Network
@@ -1803,7 +1805,8 @@ impl SubresourceResponseBody {
         match self.inner.as_ref() {
             SubresourceResponseBodyInner::Uncaptured(body) => body
                 .page_source
-                .upgrade()
+                .get()
+                .and_then(Weak::upgrade)
                 .ok_or_else(uncaptured_body_error)?
                 .read_chunk(0, self.len()),
             _ => self.materialize_bytes(),

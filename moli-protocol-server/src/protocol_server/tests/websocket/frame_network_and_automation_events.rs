@@ -1359,6 +1359,15 @@ async fn websocket_cdp_parser_script_network_events_capture_response_body() {
 
 #[tokio::test]
 async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentloaded() {
+    verify_parser_script_delivery(false).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_parser_script_network_completion_precedes_execution() {
+    verify_parser_script_delivery(true).await;
+}
+
+async fn verify_parser_script_delivery(observe_execution: bool) {
     async fn page() -> impl IntoResponse {
         (
             [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
@@ -1366,15 +1375,17 @@ async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentlo
         )
     }
 
-    async fn script() -> impl IntoResponse {
+    let source = if observe_execution {
+        r#"console.log("parser-script-ran");"#
+    } else {
+        "globalThis.__lmParserScriptBeforeDcl = true;"
+    };
+    let script = move || async move {
         (
-            [(
-                axum::http::header::CONTENT_TYPE.as_str(),
-                "application/javascript",
-            )],
-            r#"globalThis.__lmParserScriptBeforeDcl = true;"#,
+            [(axum::http::header::CONTENT_TYPE, "application/javascript")],
+            source,
         )
-    }
+    };
 
     let fixture_listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -1413,6 +1424,17 @@ async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentlo
         ),
     ] {
         let _ = send_cdp_command(&mut socket, id, method, Some(&target.session_id), params).await;
+    }
+
+    if observe_execution {
+        let _ = send_cdp_command(
+            &mut socket,
+            33,
+            "Runtime.enable",
+            Some(&target.session_id),
+            json!({}),
+        )
+        .await;
     }
 
     let page_url = format!("http://{fixture_addr}/page");
@@ -1488,9 +1510,38 @@ async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentlo
         .unwrap_or_else(|| panic!("parser script loadingFinished missing at DCL: {messages:#?}"));
 
     assert!(
-        script_request < dcl_index && script_response < dcl_index && script_finished < dcl_index,
-        "parser script Network backlog should flush before DCL; messages={messages:#?}"
+        script_request < script_response
+            && script_response < script_finished
+            && script_finished < dcl_index,
+        "parser script Network sequence must complete before DCL {messages:#?}"
     );
+    if observe_execution {
+        let script_ran = messages
+            .iter()
+            .position(|message| {
+                message["sessionId"] == json!(target.session_id)
+                    && message["method"] == "Runtime.consoleAPICalled"
+                    && message["params"]["args"][0]["value"] == "parser-script-ran"
+            })
+            .unwrap_or_else(|| panic!("missing parser script console event at DCL {messages:#?}"));
+        assert!(
+            script_finished < script_ran && script_ran < dcl_index,
+            "Network completion must precede parser script execution and DCL {messages:#?}"
+        );
+        let response = send_cdp_command(
+            &mut socket,
+            41,
+            "Page.getResourceContent",
+            Some(&target.session_id),
+            json!({"frameId": messages[dcl_marker_index]["params"]["frameId"], "url": script_url}),
+        )
+        .await;
+        let result = response
+            .iter()
+            .find(|message| message["id"] == json!(41))
+            .unwrap();
+        assert_eq!(result["result"]["content"], source, "{result:#?}");
+    }
 
     let _ = socket.close(None).await;
     abort_test_cdp_server(protocol_server).await;

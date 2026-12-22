@@ -2663,8 +2663,7 @@ impl ScriptVm {
             .current_main_document_resource_loader()
     }
 
-    #[cfg(test)]
-    pub(crate) fn resource_completion_sender_for_test(
+    pub(crate) fn resource_completion_sender(
         &self,
     ) -> crate::page_task_queue::RendererResourceCompletionSender {
         self._context_host.borrow().resource_completion_sender()

@@ -35,10 +35,6 @@ impl ParserPendingClassicScript {
         self.input.script()
     }
 
-    pub(crate) fn script_mut(&mut self) -> &mut PreparedScript {
-        self.input.script_mut()
-    }
-
     pub(crate) fn script_url(&self) -> &Url {
         self.input.script_url()
     }
@@ -178,14 +174,6 @@ impl ParserPendingClassicScriptEntry {
 
     pub(crate) fn script(&self) -> Option<&PreparedScript> {
         self.readiness.script()
-    }
-
-    pub(crate) fn script_mut(&mut self) -> Option<&mut PreparedScript> {
-        self.readiness.script_mut()
-    }
-
-    pub(crate) fn promote_external_pending_to_ready(&mut self) -> bool {
-        self.readiness.promote_external_pending_to_ready()
     }
 
     pub(crate) fn notify_source_result_with_network_result(
@@ -385,31 +373,7 @@ impl ParserPendingClassicScriptReadiness {
         Some(self.pending_script()?.script())
     }
 
-    pub(crate) fn script_mut(&mut self) -> Option<&mut PreparedScript> {
-        Some(self.pending_script_mut()?.script_mut())
-    }
-
-    pub(crate) fn promote_external_pending_to_ready(&mut self) -> bool {
-        let Self::ExternalPending { script } = self else {
-            return false;
-        };
-        *self = Self::ExternalReady {
-            script: script.clone(),
-        };
-        true
-    }
-
     fn pending_script(&self) -> Option<&ParserPendingClassicScript> {
-        match self {
-            Self::InlineReady { script }
-            | Self::ExternalPending { script }
-            | Self::ExternalLoading { script, .. }
-            | Self::ExternalReady { script } => Some(script),
-            Self::ExternalFailed { .. } => None,
-        }
-    }
-
-    fn pending_script_mut(&mut self) -> Option<&mut ParserPendingClassicScript> {
         match self {
             Self::InlineReady { script }
             | Self::ExternalPending { script }

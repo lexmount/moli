@@ -317,18 +317,18 @@ impl ConcurrentParseTimeRuntime {
 
     pub(super) fn pending_parser_blocking_source_load(
         &self,
-    ) -> Option<crate::planning::SharedScriptSourceLoad> {
+    ) -> Option<&crate::parser_script::main_document::MainParserBlockingSource> {
         self.page_vm
             .vm()
             .document_runtime
             .pending_main_parser_script()
             .and_then(|script| script.context().source_load.as_ref())
-            .map(|source| source.shared_load())
+            .map(|source| source.source())
     }
 
     pub(super) fn has_unready_pending_parser_blocking_source_load(&self) -> bool {
         self.pending_parser_blocking_source_load()
-            .is_some_and(|load| load.try_outcome().is_none())
+            .is_some_and(|source| source.get().is_none())
     }
 
     pub(super) async fn run_one_page_creation_event_loop_turn(
