@@ -11,7 +11,7 @@ use moli_v8_util::{
 use moli_video_frame::{
     ColorSpace, FrameInfo as VideoFrameInfo, Layout, PixelFormat, PlaneLayout, Rect, orientation,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use std::{borrow::Cow, ops::Range};
 
@@ -229,39 +229,39 @@ pub struct VideoFrameClonePayload {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::VideoFrame, enumerable)]
 struct FramePrototype {
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "format"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "format"))]
     format: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "codedWidth"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "codedWidth"))]
     coded_width: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "codedHeight"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "codedHeight"))]
     coded_height: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "codedRect"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "codedRect"))]
     coded_rect: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "visibleRect"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "visibleRect"))]
     visible_rect: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "rotation"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "rotation"))]
     rotation: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "flip"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "flip"))]
     flip: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "displayWidth"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "displayWidth"))]
     display_width: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "displayHeight"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "displayHeight"))]
     display_height: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "timestamp"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "timestamp"))]
     timestamp: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "duration"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "duration"))]
     duration: (),
-    #[webapi(accessor_property, getter = getter, data = v8str(scope, "colorSpace"))]
+    #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "colorSpace"))]
     color_space: (),
-    #[webapi(method, length = 0, callback = metadata)]
+    #[webapi(method, length = 0, resolved_callback = metadata)]
     metadata: (),
-    #[webapi(method, length = 0, callback = allocation_size)]
+    #[webapi(method, length = 0, resolved_callback = allocation_size)]
     allocation_size: (),
-    #[webapi(method, length = 1, callback = copy_to, returns_promise)]
+    #[webapi(method, length = 1, resolved_callback = copy_to, returns_promise)]
     copy_to: (),
-    #[webapi(method, length = 0, callback = clone_frame)]
+    #[webapi(method, length = 0, resolved_callback = clone_frame)]
     clone: (),
-    #[webapi(method, length = 0, callback = close)]
+    #[webapi(method, length = 0, resolved_callback = close)]
     close: (),
 }
 
@@ -420,9 +420,11 @@ fn construct<'s>(
     let ConstructorArgs::Image(object, init) = parsed else {
         unreachable!("buffer construction returned")
     };
-    let (mut info, data) = if web_api_interfaces::VideoFrame::is_instance(scope, object) {
-        require_open(scope, object)?;
-        (read_info(scope, object), data_buffer(scope, object)?)
+    let (mut info, data) = if let Some(instance) =
+        web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)
+    {
+        let data = require_open(scope, instance)?;
+        (read_info(scope, instance), data)
     } else {
         let (bytes, width, height) = snapshot_image(scope, object)?;
         if width == 0 || height == 0 {
@@ -569,29 +571,32 @@ fn declaration<'s>(
 
 fn info_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> v8::Local<'s, v8::Object> {
-    let target = web_api_object_target(scope, object).expect("VideoFrame native receiver");
-    v8::Local::try_from(get_private_value(scope, target, INFO).expect("VideoFrame metadata"))
-        .expect("VideoFrame metadata object")
+    v8::Local::try_from(
+        get_private_value(scope, instance.target(), INFO).expect("VideoFrame metadata"),
+    )
+    .expect("VideoFrame metadata object")
 }
 
 fn data_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<v8::Local<'s, v8::ArrayBuffer>> {
-    let target = web_api_object_target(scope, object)?;
-    v8::Local::try_from(get_private_value(scope, target, DATA)?).ok()
+    v8::Local::try_from(get_private_value(scope, instance.target(), DATA)?).ok()
 }
 
 pub fn is_closed<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> bool {
-    data_buffer(scope, object).is_none()
+    web_api_interfaces::VideoFrame::DESCRIPTOR
+        .resolve_instance(scope, object)
+        .and_then(|instance| data_buffer(scope, instance))
+        .is_none()
 }
 fn require_open<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<v8::Local<'s, v8::ArrayBuffer>> {
-    let buffer = data_buffer(scope, object);
+    let buffer = data_buffer(scope, instance);
     if buffer.is_none() {
         webidl::throw_dom_exception(scope, "InvalidStateError", "The VideoFrame is closed.");
     }
@@ -608,11 +613,15 @@ fn frame_bytes(backing: &v8::BackingStore) -> &[u8] {
     unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), backing.byte_length()) }
 }
 
-fn read_info<'s>(
+fn read_info<'s>(scope: &mut v8::PinScope<'s, '_>, instance: WebApiInstance<'s>) -> VideoFrameInfo {
+    let info = info_object(scope, instance);
+    read_metadata(scope, info)
+}
+
+fn read_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    info: v8::Local<'s, v8::Object>,
 ) -> VideoFrameInfo {
-    let info = info_object(scope, object);
     let value = |scope: &mut v8::PinScope<'s, '_>, key| {
         get_private_value(scope, info, key).expect("VideoFrame metadata slot")
     };
@@ -666,12 +675,13 @@ fn read_info<'s>(
 
 fn getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let key = args.data().to_rust_string_lossy(scope);
-    let info = info_object(scope, args.this());
-    if is_closed(scope, args.this()) && key != "timestamp" && key != "duration" {
+    let info = info_object(scope, instance);
+    if data_buffer(scope, instance).is_none() && key != "timestamp" && key != "duration" {
         match key.as_str() {
             "format" | "codedRect" | "visibleRect" => rv.set_null(),
             "flip" => rv.set_bool(false),
@@ -681,7 +691,7 @@ fn getter<'s>(
             _ => rv.set_uint32(0),
         }
     } else if key == "codedRect" || key == "visibleRect" {
-        let info = read_info(scope, args.this());
+        let info = read_metadata(scope, info);
         let rect = if key == "codedRect" {
             info.coded_rect()
         } else {
@@ -695,23 +705,24 @@ fn getter<'s>(
 
 fn metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_open(scope, args.this()).is_some() {
+    if require_open(scope, instance).is_some() {
         rv.set(v8::Object::new(scope).into());
     }
 }
 fn clone_frame<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_open(scope, args.this()).is_none() {
+    let Some(data) = require_open(scope, instance) else {
         return;
-    }
-    let info = read_info(scope, args.this());
-    let data = data_buffer(scope, args.this()).unwrap();
+    };
+    let info = read_info(scope, instance);
     rv.set(
         declaration(scope, &info, data)
             .bind(scope)
@@ -721,17 +732,27 @@ fn clone_frame<'s>(
 }
 fn close<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    close_object(scope, args.this());
+    close_frame(scope, instance);
 }
+
 pub fn close_object<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
-    if is_closed(scope, object) {
+    if let Some(instance) =
+        web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)
+    {
+        close_frame(scope, instance);
+    }
+}
+
+fn close_frame<'s>(scope: &mut v8::PinScope<'s, '_>, instance: WebApiInstance<'s>) {
+    if data_buffer(scope, instance).is_none() {
         return;
     }
-    let target = web_api_object_target(scope, object).expect("native VideoFrame");
-    let info = info_object(scope, object);
+    let target = instance.target();
+    let info = info_object(scope, instance);
     let color = VideoColorSpaceInit::default().build(scope);
     set_private_value(scope, info, "colorSpace", color.into());
     set_private_value(scope, target, DATA, v8::null(scope).into());
@@ -773,32 +794,34 @@ fn copy_layout(
 }
 fn allocation_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<AllocationArgs>(scope, &args) else {
         return;
     };
-    if require_open(scope, args.this()).is_none() {
+    if require_open(scope, instance).is_none() {
         return;
     }
-    let info = read_info(scope, args.this());
+    let info = read_info(scope, instance);
     if let Some((_, _, layout)) = copy_layout(scope, &info, &parsed.options) {
         rv.set_uint32(layout.size);
     }
 }
 fn copy_to<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<CopyArgs>(scope, &args) else {
         return;
     };
-    let Some(buffer) = require_open(scope, args.this()) else {
+    let Some(buffer) = require_open(scope, instance) else {
         return;
     };
-    let info = read_info(scope, args.this());
+    let info = read_info(scope, instance);
     let Some((rect, format, layout)) = copy_layout(scope, &info, &parsed.options) else {
         return;
     };
@@ -879,10 +902,11 @@ pub fn clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<VideoFrameClonePayload> {
-    let buffer = data_buffer(scope, object)?;
+    let instance = web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)?;
+    let buffer = data_buffer(scope, instance)?;
     let backing = buffer.get_backing_store();
     Some(VideoFrameClonePayload {
-        info: read_info(scope, object),
+        info: read_info(scope, instance),
         bytes: frame_bytes(&backing).to_vec(),
     })
 }
@@ -919,8 +943,9 @@ pub fn draw_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(VideoFrameDrawPixels, u32, u32)> {
-    let backing = require_open(scope, object)?.get_backing_store();
-    let info = read_info(scope, object);
+    let instance = web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)?;
+    let backing = require_open(scope, instance)?.get_backing_store();
+    let info = read_info(scope, instance);
     if let Some(range) =
         info.packed_rgba_range(backing.byte_length(), moli_canvas::MAX_RGBA8_BYTE_LENGTH)
     {
@@ -943,8 +968,9 @@ pub fn rendered_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let backing = require_open(scope, object)?.get_backing_store();
-    let info = read_info(scope, object);
+    let instance = web_api_interfaces::VideoFrame::DESCRIPTOR.resolve_instance(scope, object)?;
+    let backing = require_open(scope, instance)?.get_backing_store();
+    let info = read_info(scope, instance);
     pixels::render(scope, &info, frame_bytes(&backing))
 }
 

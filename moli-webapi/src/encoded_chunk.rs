@@ -2,7 +2,7 @@
 
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, throw_type_error, v8str};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 const TYPE_SLOT: &str = "__moliEncodedChunkType";
@@ -91,15 +91,15 @@ macro_rules! define_chunk {
             #[derive(WebApiFunctionTemplate)]
             #[webapi(interface = web_api_interfaces::$interface, enumerable)]
             struct ChunkPrototype {
-                #[webapi(accessor_property = "type", getter = slot_getter, data = v8str(scope, TYPE_SLOT))]
+                #[webapi(accessor_property = "type", resolved_getter = slot_getter, data = v8str(scope, TYPE_SLOT))]
                 kind: (),
-                #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, TIMESTAMP_SLOT))]
+                #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, TIMESTAMP_SLOT))]
                 timestamp: (),
-                #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, DURATION_SLOT))]
+                #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, DURATION_SLOT))]
                 duration: (),
-                #[webapi(accessor_property, getter = byte_length_getter)]
+                #[webapi(accessor_property, resolved_getter = byte_length_getter)]
                 byte_length: (),
-                #[webapi(method, length = 1, callback = copy_to_callback)]
+                #[webapi(method, length = 1, resolved_callback = copy_to_callback)]
                 copy_to: (),
             }
 
@@ -156,13 +156,14 @@ macro_rules! define_chunk {
 
             fn copy_to_callback<'s>(
                 scope: &mut v8::PinScope<'s, '_>,
+                instance: WebApiInstance<'s>,
                 args: v8::FunctionCallbackArguments<'s>,
                 mut rv: v8::ReturnValue<'_, v8::Value>,
             ) {
                 let Some(parsed) = webidl::parse_args::<CopyToArgs>(scope, &args) else {
                     return;
                 };
-                if !copy_bytes(scope, args.this(), parsed.destination) {
+                if !copy_bytes(scope, instance.target(), parsed.destination) {
                     throw_type_error(
                         scope,
                         concat!("The destination is too small for this ", $name, "."),
@@ -198,10 +199,8 @@ macro_rules! define_chunk {
                 scope: &mut v8::PinScope<'s, '_>,
                 object: v8::Local<'s, v8::Object>,
             ) -> Option<ChunkClonePayload> {
-                if !web_api_interfaces::$interface::is_instance(scope, object) {
-                    return None;
-                }
-                read_payload(scope, object)
+                let instance = web_api_interfaces::$interface::DESCRIPTOR.resolve_instance(scope, object)?;
+                read_payload(scope, instance.target())
             }
         }
     };
@@ -256,12 +255,12 @@ fn validate_transfer<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated encoded chunk receiver");
+    let target = instance.target();
     rv.set(get_private_value(scope, target, &slot).expect("encoded chunk slot"));
 }
 
@@ -269,18 +268,17 @@ fn chunk_bytes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::ArrayBuffer> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated encoded chunk receiver");
     v8::Local::try_from(get_private_value(scope, object, DATA_SLOT).expect("encoded chunk bytes"))
         .expect("encoded chunk bytes are a private ArrayBuffer")
 }
 
 fn byte_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_uint32(chunk_bytes(scope, args.this()).byte_length() as u32);
+    rv.set_uint32(chunk_bytes(scope, instance.target()).byte_length() as u32);
 }
 
 fn copy_bytes<'s>(
@@ -316,7 +314,6 @@ fn read_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<ChunkClonePayload> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
     let kind = match get_private_value(scope, object, TYPE_SLOT)?
         .to_rust_string_lossy(scope)
         .as_str()

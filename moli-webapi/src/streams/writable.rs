@@ -2,7 +2,7 @@ use super::*;
 use crate::interfaces as web_api_interfaces;
 use crate::streams::adapter::{stream_slot_object, writable_stream_abort_promise};
 use moli_streams::writable::{AcquireWriterPlan, UnlockedCloseEntryPlan, UnlockedEntryPlan};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 use moli_webidl as webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -14,11 +14,11 @@ struct WritableStreamAbortArgs<'s> {
 
 pub(in crate::streams) fn writable_stream_get_writer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated WritableStream receiver");
+    let stream = instance.target();
     if writable_stream_snapshot(scope, stream).plan_acquire_writer()
         == AcquireWriterPlan::RejectLocked
     {
@@ -34,11 +34,11 @@ pub(in crate::streams) fn writable_stream_get_writer_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated WritableStream receiver");
+    let stream = instance.target();
     let Some(parsed) = webidl::parse_args::<WritableStreamAbortArgs<'s>>(scope, &args) else {
         return;
     };
@@ -62,11 +62,11 @@ pub(in crate::streams) fn writable_stream_abort_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated WritableStream receiver");
+    let stream = instance.target();
     match writable_stream_snapshot(scope, stream).plan_unlocked_close_entry() {
         UnlockedCloseEntryPlan::RejectLocked => {
             let message = v8::String::new(scope, "WritableStream is locked").unwrap();
@@ -95,11 +95,11 @@ pub(in crate::streams) fn writable_stream_close_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_locked_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated WritableStream receiver");
+    let stream = instance.target();
     let locked = writable_stream_snapshot(scope, stream).locked();
     rv.set(v8::Boolean::new(scope, locked).into());
 }
