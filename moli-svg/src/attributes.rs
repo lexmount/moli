@@ -317,7 +317,14 @@ impl SvgAngleValue {
     }
 
     pub fn serialize(self) -> String {
-        let mut text = moli_css_parse::format_css_numeric_literal(self.specified);
+        let number = self
+            .specified
+            .clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        let mut text = if number == 0.0 {
+            "0".to_owned()
+        } else {
+            number.to_string()
+        };
         text.push_str(match self.unit {
             Some(AngleUnit::Degrees) => "deg",
             Some(AngleUnit::Radians) => "rad",

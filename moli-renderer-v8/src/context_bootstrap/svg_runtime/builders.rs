@@ -1997,11 +1997,18 @@ pub(super) fn svg_angle_value<'s>(
     }
 }
 
+pub(super) fn svg_angle_float(value: f64) -> f64 {
+    f64::from(value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32)
+}
+
 pub(super) fn set_svg_angle_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    orient: SvgMarkerOrient,
+    mut orient: SvgMarkerOrient,
 ) {
+    if let SvgMarkerOrient::Angle(ref mut angle) = orient {
+        angle.specified = svg_angle_float(angle.specified);
+    }
     if let Some(owner) = get_private_object(scope, object, SVG_ANGLE_OWNER_ELEMENT_SLOT) {
         set_svg_owner_base_value(scope, owner, SvgProperty::Orient, SvgValue::Orient(orient));
         return;

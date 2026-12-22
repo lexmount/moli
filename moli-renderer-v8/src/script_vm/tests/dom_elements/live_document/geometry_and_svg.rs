@@ -2228,6 +2228,73 @@ globalThis.nativeItem = marker.orientAngle.baseVal;
 }
 
 #[test]
+fn svg_angle_conversions_preserve_finite_float_values_and_round_trip() {
+    let mut vm = new_storage_html_test_vm("https://svg-angle-conversions.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const ns = "http://www.w3.org/2000/svg";
+              const svg = document.createElementNS(ns, "svg");
+              const angle = svg.createSVGAngle();
+              const copy = svg.createSVGAngle();
+              const limit = Math.fround(3.4028234663852886e38);
+              const check = (condition, label) => {
+                if (!condition) throw new Error(label);
+              };
+              function roundTrip(source, value, unit) {
+                check(source.valueInSpecifiedUnits === value, "specified " + source.valueAsString);
+                check(source.unitType === unit, "unit");
+                check(Number.isFinite(source.value), "degree overflow");
+                copy.valueAsString = source.valueAsString;
+                check(copy.unitType === unit && copy.valueInSpecifiedUnits === value, "parse");
+                check(copy.valueAsString === source.valueAsString, "serialize");
+              }
+
+              angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD, -0);
+              check(angle.valueAsString === "0rad", "negative zero");
+              angle.valueAsString = "-0grad";
+              check(angle.valueAsString === "0grad", "parsed zero");
+              angle.value = 3.4e38;
+              roundTrip(angle, limit, SVGAngle.SVG_ANGLETYPE_GRAD);
+
+              for (const sign of [-1, 1]) {
+                angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD, sign * 1e38);
+                check(angle.value === sign * limit, "clamped degrees");
+                roundTrip(angle, Math.fround(sign * 1e38), SVGAngle.SVG_ANGLETYPE_RAD);
+                angle.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG);
+                roundTrip(angle, sign * limit, SVGAngle.SVG_ANGLETYPE_DEG);
+              }
+
+              const marker = document.createElementNS(ns, "marker");
+              marker.setAttribute("orient", "1e38turn");
+              const live = marker.orientAngle.baseVal;
+              check(live.value === limit, "clamped marker");
+              live.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+              roundTrip(live, limit, SVGAngle.SVG_ANGLETYPE_RAD);
+              check(marker.getAttribute("orient") === live.valueAsString, "reflected conversion");
+              live.valueInSpecifiedUnits = -0;
+              check(marker.getAttribute("orient") === "0rad", "reflected zero");
+
+              for (const set of [
+                () => { angle.value = 1e39; },
+                () => { angle.valueInSpecifiedUnits = 1e39; },
+                () => angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD, 1e39),
+              ]) {
+                const before = angle.valueAsString;
+                let rejected = false;
+                try { set(); } catch (error) { rejected = error instanceof TypeError; }
+                check(rejected && before === angle.valueAsString, "invalid float input");
+              }
+              return "ok";
+            })()
+            "#,
+        )
+        .expect("SVG angle conversion should stay within the WebIDL float range");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_marker_orient_angle_is_a_live_animated_angle() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-angle.test/",
@@ -2300,7 +2367,7 @@ fn svg_marker_orient_angle_is_a_live_animated_angle() {
               marker.setAttribute("orient", "1.5707963267948966rad");
               assert(close(base.value, 90), "content attribute converts to degrees");
               assert(base.unitType === SVGAngle.SVG_ANGLETYPE_RAD, "content attribute unit");
-              assert(close(base.valueInSpecifiedUnits, Math.PI / 2), "specified value");
+              assert(base.valueInSpecifiedUnits === Math.fround(Math.PI / 2), "specified float");
               assert(anim.unitType === SVGAngle.SVG_ANGLETYPE_RAD && close(anim.value, 90),
                 "animVal tracks content attribute");
               assert(marker.orientType.baseVal === SVGMarkerElement.SVG_MARKER_ORIENT_ANGLE,

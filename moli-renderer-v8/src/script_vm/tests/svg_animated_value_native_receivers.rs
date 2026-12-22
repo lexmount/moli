@@ -105,18 +105,18 @@ fn svg_marker_angle_reads_preserve_precision_until_attribute_replacement() {
             const { baseVal: angle, animVal: anim } = marker.orientAngle;
             angle.value = 1234567;
             const text = marker.getAttribute("orient");
-            if (Number(text) !== 1234570 || angle.valueAsString !== text ||
+            if (Number(text) !== 1234567 || angle.valueAsString !== text ||
                 angle.value !== 1234567 || anim.value !== 1234567) return "numeric write";
             marker.setAttribute("orient", text);
-            if (angle.value !== 1234570 || anim.value !== 1234570) return "same text";
+            if (angle.value !== 1234567 || anim.value !== 1234567) return "same text";
 
             angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG, 180);
             angle.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
-            if (marker.getAttribute("orient") !== "3.14159rad" ||
+            if (marker.getAttribute("orient") !== "3.1415927rad" ||
                 Math.abs(angle.valueInSpecifiedUnits - Math.PI) > 1e-7 ||
                 angle.value !== 180 || anim.value !== 180) return "converted";
             angle.valueAsString = "1.23456789rad";
-            if (angle.valueAsString !== "1.23457rad" ||
+            if (angle.valueAsString !== "1.2345679rad" ||
                 Math.abs(anim.valueInSpecifiedUnits - 1.23456789) > 1e-7) return "parsed";
             angle.valueInSpecifiedUnits = Math.PI;
             if (Math.abs(anim.valueInSpecifiedUnits - Math.PI) > 1e-7) return "specified";

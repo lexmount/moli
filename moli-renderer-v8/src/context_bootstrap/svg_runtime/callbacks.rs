@@ -1497,8 +1497,10 @@ pub(super) fn svg_angle_getter<'s>(
         "unitType" => {
             rv.set(v8::Integer::new_from_unsigned(scope, svg_angle_unit_type(value.unit)).into())
         }
-        "value" => rv.set(v8::Number::new(scope, value.degrees()).into()),
-        "valueInSpecifiedUnits" => rv.set(v8::Number::new(scope, value.specified).into()),
+        "value" => rv.set(v8::Number::new(scope, svg_angle_float(value.degrees())).into()),
+        "valueInSpecifiedUnits" => {
+            rv.set(v8::Number::new(scope, svg_angle_float(value.specified)).into())
+        }
         "valueAsString" if value.unit == Some(SvgAngleUnit::Turns) => {
             rv.set(v8str(scope, "0").into())
         }
@@ -1547,12 +1549,12 @@ pub(super) fn svg_angle_setter<'s>(
     }
     match name {
         "value" | "valueInSpecifiedUnits" => {
-            let value = match webidl::convert::<webidl::Double>(
+            let value = match webidl::convert::<webidl::Float>(
                 scope,
                 args.get(0),
                 webidl::Context::member("SVGAngle", name),
             ) {
-                Ok(value) => value.0,
+                Ok(value) => f64::from(value.0),
                 Err(error) => {
                     webidl::throw_error(scope, &error);
                     return;
@@ -3312,7 +3314,7 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
         angle,
         SvgMarkerOrient::Angle(SvgAngleValue {
             unit: svg_angle_unit(unit_type),
-            specified: parsed.value,
+            specified: f64::from(parsed.value),
         }),
     );
     rv.set_undefined();
