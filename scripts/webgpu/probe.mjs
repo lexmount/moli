@@ -335,3 +335,52 @@ export async function conversions() {
     device.destroy();
     return result;
 }
+
+// A presentation readback must never grant the application COPY_SRC.
+// A rejected command buffer must not execute even its otherwise valid prefix.
+export async function copyValidation() {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const { queue } = device;
+    const canvas = new OffscreenCanvas(1, 1);
+    const context = canvas.getContext('webgpu');
+    const format = 'rgba8unorm';
+    const { COPY_SRC, COPY_DST, RENDER_ATTACHMENT } = GPUTextureUsage;
+    const buffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const read = async () => {
+        await buffer.mapAsync(GPUMapMode.READ);
+        const value = [...new Uint8Array(buffer.getMappedRange())];
+        buffer.unmap();
+        return value;
+    };
+    const error = async () => (await device.popErrorScope())?.constructor.name ?? null;
+    const output = {};
+    for (const toBuffer of [true, false]) {
+        context.configure({ device, format });
+        const source = { texture: context.getCurrentTexture() };
+        const dest = device.createTexture({ size: [1], format, usage: COPY_DST });
+        queue.writeBuffer(buffer, 0, new Uint8Array([9, 8, 7, 6]));
+        device.pushErrorScope('validation');
+        const enc = device.createCommandEncoder();
+        enc.clearBuffer(buffer);
+        if (toBuffer) enc.copyTextureToBuffer(source, { buffer }, [1]);
+        else enc.copyTextureToTexture(source, { texture: dest }, [1]);
+        const commands = enc.finish();
+        const finishError = await error();
+        device.pushErrorScope('validation');
+        queue.submit([commands]);
+        output[toBuffer ? 'buffer' : 'texture'] = [finishError, await error(), await read()];
+    }
+    const source = new ImageData(new Uint8ClampedArray([255, 0, 0, 255]), 1, 1);
+    for (const usage of [COPY_SRC | COPY_DST, COPY_SRC | COPY_DST | RENDER_ATTACHMENT]) {
+        const texture = device.createTexture({ size: [1], format, usage });
+        device.pushErrorScope('validation');
+        queue.copyExternalImageToTexture({ source }, { texture }, [1]);
+        const captured = await error();
+        const enc = device.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture }, { buffer }, [1]);
+        queue.submit([enc.finish()]);
+        output[usage & RENDER_ATTACHMENT ? 'allowed' : 'denied'] = [captured, await read()];
+    }
+    device.destroy();
+    return output;
+}

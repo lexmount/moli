@@ -2,7 +2,7 @@
 // Node 22+, no npm dependencies. Usage: node scripts/webgpu/smoke.mjs BINARY enabled|disabled|unavailable
 import assert from 'node:assert/strict';
 import { runBrowser } from './browser.mjs';
-import { conversions, explicitLayout, lifecycle, probe } from './probe.mjs';
+import { conversions, copyValidation, explicitLayout, lifecycle, probe } from './probe.mjs';
 
 const [, , binary, mode] = process.argv;
 assert(['enabled', 'disabled', 'unavailable'].includes(mode));
@@ -108,6 +108,14 @@ await runBrowser(
             });
             console.log('Iterable commands, dictionary unions and conversion failures passed');
             assert.deepEqual(await evaluate('(' + explicitLayout + ')()'), [43, 44, 45, 46]);
+            const invalidBuffer = ['GPUValidationError', 'GPUValidationError', [9, 8, 7, 6]];
+            assert.deepEqual(await evaluate('(' + copyValidation + ')()'), {
+                buffer: invalidBuffer,
+                texture: invalidBuffer,
+                denied: ['GPUValidationError', [0, 0, 0, 0]],
+                allowed: [null, [255, 0, 0, 255]],
+            });
+            console.log('Canvas copy permissions and invalid command buffers passed');
             const lifecycleResult = await evaluate('(' + lifecycle + ')()');
             assert.deepEqual(lifecycleResult, {
                 unaligned: 'RangeError',

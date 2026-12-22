@@ -16,7 +16,7 @@ const canvasFiles = [
     'transferrable',
     'transferrable.w',
 ].map((name) => canvasPath + 'offscreencanvas.' + name + '.html');
-const queries = [
+const operations = [
     'adapter,requestAdapter:*',
     ...['default', 'invalid', 'stale', 'features,unknown', 'limits,unknown'].map(
         (test) => 'adapter,requestDevice:' + test + ':*',
@@ -59,6 +59,22 @@ const queries = [
     'command_buffer,copyBufferToBuffer:*',
     'onSubmittedWorkDone:*',
     'shader_module,compilation_info:*',
+];
+
+const validation = [
+    'queue,submit:*',
+    'queue,buffer_mapped:*',
+    'queue,writeBuffer:*',
+    'render_pipeline,depth_stencil_state:depth_bias:*',
+    ...[
+        'destination_texture,usage',
+        'destination_texture,state',
+        'destination_texture,sample_count',
+        'destination_texture,mipLevel',
+        'destination_texture,device_mismatch',
+        'OOB,source',
+        'OOB,destination',
+    ].map((test) => `queue,copyToTexture,CopyExternalImageToTexture:${test}:*`),
 ];
 
 // Keep both upstream test suites unmodified. Substitute a CDP-readable
@@ -124,7 +140,8 @@ await runBrowser(binary, serve, async ({ origin, navigate, evaluate }) => {
     let count = 0;
     for (const path of [
         ...canvasFiles,
-        ...queries.map((q) => '/cts?q=webgpu:api,operation,' + encodeURI(q)),
+        ...operations.map((q) => '/cts?q=webgpu:api,operation,' + encodeURI(q)),
+        ...validation.map((q) => '/cts?q=webgpu:api,validation,' + encodeURI(q)),
     ]) {
         await navigate(origin + path);
         let report;
