@@ -680,6 +680,7 @@ impl MoliSurface {
             };
             self.send(TabCommand::Pointer {
                 input,
+                sampled_at: std::time::Instant::now(),
                 context_menu,
             });
         } else {

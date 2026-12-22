@@ -1,6 +1,6 @@
 use super::super::*;
 use super::child_frame_nodes::child_frame_document_contains_live_handle;
-use crate::script_vm::{MouseDispatchCompletion, WheelDispatchOptions};
+use crate::script_vm::{MouseDispatchCompletion, MousePointerInput, WheelDispatchOptions};
 
 impl PageVm {
     pub(in crate::runtime) fn bind_wheel_input_controller(
@@ -23,7 +23,7 @@ impl PageVm {
         click_count: i32,
         delta_x: f64,
         delta_y: f64,
-        pointer: RendererPointerEventProperties,
+        pointer: impl Into<MousePointerInput>,
         modifiers: u8,
         intercept_drags: bool,
     ) -> Result<RendererInputDispatchOutcome> {
@@ -37,8 +37,9 @@ impl PageVm {
                 ..Default::default()
             });
         }
+        let pointer = pointer.into();
         #[cfg(feature = "molio")]
-        let tracks_viewport_cursor = pointer.pointer_type == "mouse"
+        let tracks_viewport_cursor = pointer.properties.pointer_type == "mouse"
             && matches!(event_name, "mousemove" | "mousedown" | "mouseup" | "wheel");
         let mut outcome = self.vm_mut().dispatch_mouse_input(
             x,

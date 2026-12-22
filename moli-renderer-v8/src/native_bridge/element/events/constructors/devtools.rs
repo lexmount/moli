@@ -104,7 +104,39 @@ pub(crate) fn construct_pointer_event<'s>(
     pointer: &RendererPointerEventProperties,
     related_target: Option<v8::Local<'s, v8::Value>>,
     modifiers: u8,
+    samples: impl ExactSizeIterator<Item = (InputEventCoordinates, std::time::Instant)>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    use moli_webapi::events::state::set_event_time_stamp;
+
+    // Samples are trusted snapshots, never independently dispatched. Anchor
+    // their monotonic host times to the same clock in the receiving realm.
+    let mut coalesced = Vec::with_capacity(samples.len());
+    let clock = if samples.len() > 0 {
+        moli_webapi::performance::clock::current(scope)
+    } else {
+        None
+    };
+    let mut last_time = None;
+    for (point, sampled_at) in samples {
+        let init = MouseEventInit::from_native(
+            scope,
+            EventInit::default(),
+            point,
+            0,
+            button,
+            buttons,
+            modifiers,
+            None,
+            None,
+        )?;
+        let sample = construct_native_pointer_event(scope, event_type, init, pointer, Vec::new())?;
+        if let Some(clock) = clock {
+            let time = clock.relative_millis(moli_time::monotonic_epoch_millis_at(sampled_at));
+            set_event_time_stamp(scope, sample, time);
+            last_time = Some(time);
+        }
+        coalesced.push(sample);
+    }
     let is_enter_or_leave = matches!(event_type, "pointerenter" | "pointerleave");
     let mouse = MouseEventInit::from_native(
         scope,
@@ -113,7 +145,10 @@ pub(crate) fn construct_pointer_event<'s>(
             cancelable: !is_enter_or_leave
                 && !matches!(
                     event_type,
-                    "pointercancel" | "gotpointercapture" | "lostpointercapture"
+                    "pointercancel"
+                        | "pointerrawupdate"
+                        | "gotpointercapture"
+                        | "lostpointercapture"
                 ),
             composed: !is_enter_or_leave,
         },
@@ -125,7 +160,11 @@ pub(crate) fn construct_pointer_event<'s>(
         related_target,
         None,
     )?;
-    construct_native_pointer_event(scope, event_type, mouse, pointer)
+    let event = construct_native_pointer_event(scope, event_type, mouse, pointer, coalesced)?;
+    if let Some(time) = last_time {
+        set_event_time_stamp(scope, event, time);
+    }
+    Some(event)
 }
 
 pub(crate) fn construct_drag_event_with_related_target<'s>(

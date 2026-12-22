@@ -314,7 +314,15 @@ pub fn inherit_event_time_stamp<'s>(
     source: v8::Local<'s, v8::Object>,
 ) {
     let timestamp = event_time_stamp(scope, source);
-    let event = event_backing(scope, derived);
+    set_event_time_stamp(scope, derived, timestamp);
+}
+
+pub fn set_event_time_stamp(
+    scope: &mut v8::PinScope<'_, '_>,
+    event: v8::Local<'_, v8::Object>,
+    timestamp: f64,
+) {
+    let event = event_backing(scope, event);
     let timestamp = v8::Number::new(scope, timestamp);
     set_private_value(scope, event, EVENT_TIMESTAMP_PRIVATE_SLOT, timestamp.into());
 }

@@ -364,8 +364,8 @@ impl PageVm {
                 Ok(RendererPageReply::Unit)
             }
             #[cfg(feature = "molio")]
-            RendererPageCommand::DispatchViewportPointer(input) => self
-                .dispatch_viewport_pointer(input)
+            RendererPageCommand::DispatchViewportPointer(input, samples) => self
+                .dispatch_viewport_pointer(input, samples)
                 .map(|outcome| outcome.map_or(RendererPageReply::Unit, |outcome| {
                     RendererPageReply::DevTools(RendererDevToolsPageReply::InputDispatchOutcome(outcome))
                 })),

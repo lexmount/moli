@@ -95,7 +95,7 @@ impl ScriptVm {
             options.click_count,
             input.delta.0,
             input.delta.1,
-            options.pointer,
+            options.pointer.into(),
             input.modifiers,
             options.intercept_drags,
             options.completion,

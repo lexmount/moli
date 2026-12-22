@@ -4,7 +4,8 @@ use moli_renderer_v8::{
     RendererDevToolsPageReply, RendererPageNavigationState, RendererViewportClipboard,
     RendererViewportClipboardAction, RendererViewportClipboardReply,
     RendererViewportClipboardResult, RendererViewportCursor, RendererViewportFrame,
-    RendererViewportPointerInput, RendererViewportSubscription, RendererViewportWheelInput,
+    RendererViewportPointerInput, RendererViewportPointerSample, RendererViewportSubscription,
+    RendererViewportWheelInput,
 };
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
@@ -62,8 +63,20 @@ impl Page {
         &mut self,
         input: RendererViewportPointerInput,
     ) -> Result<Option<super::RendererInputDispatchOutcome>> {
+        self.dispatch_viewport_pointer_with_samples(input, Vec::new())
+            .await
+    }
+
+    /// Ordered samples ending at `input`. Only moves can contain multiple samples.
+    pub async fn dispatch_viewport_pointer_with_samples(
+        &mut self,
+        input: RendererViewportPointerInput,
+        samples: Vec<RendererViewportPointerSample>,
+    ) -> Result<Option<super::RendererInputDispatchOutcome>> {
         match self
-            .dispatch_page_command_async(RendererPageCommand::DispatchViewportPointer(input))
+            .dispatch_page_command_async(RendererPageCommand::DispatchViewportPointer(
+                input, samples,
+            ))
             .await?
         {
             RendererPageReply::DevTools(RendererDevToolsPageReply::InputDispatchOutcome(

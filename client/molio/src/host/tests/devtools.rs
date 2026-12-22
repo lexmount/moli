@@ -756,6 +756,7 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
     let (reply, menu) = oneshot::channel();
     tab.commands.send(TabCommand::pointer(press))?;
     tab.commands.send(TabCommand::Pointer {
+        sampled_at: Instant::now(),
         input: RendererViewportPointerInput {
             event: "mouseup",
             buttons: 0,
