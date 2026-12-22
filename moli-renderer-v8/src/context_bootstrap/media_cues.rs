@@ -279,11 +279,9 @@ fn text_track_cue_text_getter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let value = private_string(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT);
     rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8str(scope, ""))
-            .into(),
+        get_private_value(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT)
+            .expect("cue initialized string"),
     );
 }
 
@@ -295,7 +293,7 @@ fn text_track_cue_text_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let value = match webidl::convert::<webidl::DomString>(
+    let value = match webidl::convert::<webidl::DomString16>(
         scope,
         args.get(0),
         webidl::Context::member("VTTCue", "text"),
@@ -306,7 +304,9 @@ fn text_track_cue_text_setter<'s>(
             return;
         }
     };
-    set_private_string(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT, &value);
+    if let Some(value) = v8::String::new_from_two_byte(scope, &value, v8::NewStringType::Normal) {
+        set_private_value(scope, receiver, TEXT_TRACK_CUE_TEXT_SLOT, value.into());
+    }
 }
 
 fn text_track_cue_get_cue_as_html_callback<'s>(

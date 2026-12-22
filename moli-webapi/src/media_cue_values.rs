@@ -41,8 +41,8 @@ struct VttCueConstructorArgs {
     start_time: f64,
     #[webidl(required, name = "endTime", converter = "double")]
     end_time: f64,
-    #[webidl(required)]
-    text: String,
+    #[webidl(required, converter = "raw")]
+    text: webidl::DomString16,
 }
 
 #[derive(WebApiObject)]
@@ -91,7 +91,7 @@ struct VttCuePrivateStateDeclaration {
     _track_slot: (),
 
     #[webapi(slot = TEXT_TRACK_CUE_TEXT_SLOT)]
-    text: String,
+    text: webidl::DomString16,
 }
 
 pub fn vtt_cue_constructor_callback<'s>(

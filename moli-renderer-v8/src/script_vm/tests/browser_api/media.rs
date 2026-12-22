@@ -2618,6 +2618,29 @@ async fn default_track_inserted_while_playing_refreshes_active_cues() {
     assert_eq!(after, "showing|1|active");
 }
 #[test]
+fn cue_text_attributes_retain_unpaired_utf16_units() {
+    let mut vm = new_storage_test_vm("https://cue-attributes.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const before = 'a\ud800\0b', after = 'c\udc00\u{1f642}';
+        let calls = 0;
+        const cue = new VTTCue(0, 1, { toString() { calls++; return before; } });
+        if (cue.text !== before || calls !== 1) throw Error('construction');
+        cue.text = { toString() { calls++; return after; } };
+        if (cue.text !== after || calls !== 2) throw Error('assignment');
+        let error;
+        try { cue.text = Symbol('text'); } catch (e) { error = e; }
+        if (!(error instanceof TypeError) || cue.text !== after) throw Error('failed conversion');
+        return true;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn vtt_cue_get_cue_as_html_returns_text_fragment() {
     let mut vm = new_storage_test_vm("https://vtt-cue-html.test/");
 
