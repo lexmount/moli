@@ -316,6 +316,7 @@ fn prepare(
     ];
     let mut storage_samples = output_samples;
     let mut work_per_frame = 0usize;
+    let mut oscillator_work = 0usize;
     for &id in order {
         let node = &mut nodes[id];
         // Cycles have no implemented delay node to break the feedback path.
@@ -383,8 +384,11 @@ fn prepare(
             Processor::Compressor(_) => input * Compressor::delay_frames(rate),
             Processor::Oscillator(oscillator) => {
                 wave_tables.reserve(oscillator.waveform());
-                work_per_frame =
-                    work_per_frame.saturating_add(oscillator.additional_work_per_frame());
+                oscillator_work = oscillator_work.saturating_add(
+                    oscillator
+                        .playing_frames(processing_length)
+                        .saturating_mul(oscillator.additional_work_per_frame()),
+                );
                 0
             }
             Processor::Biquad(_) => {
@@ -411,6 +415,8 @@ fn prepare(
         return Err(RenderError::Capacity);
     }
     let remaining_work = MAX_SAMPLE_OPERATIONS
+        .checked_sub(oscillator_work)
+        .ok_or(RenderError::Capacity)?
         .checked_sub(processing_length.saturating_mul(work_per_frame))
         .ok_or(RenderError::Capacity)?;
     Ok((active, widths, remaining_work))
@@ -638,6 +644,47 @@ mod tests {
         let rendered = render(vec![destination], 0, frames, 8192.0).ok().unwrap();
         assert_eq!(rendered.channels[0].len(), 270 * size_of::<f32>());
         assert_eq!(rendered.duration, 288.0 / 8192.0);
+    }
+
+    #[test]
+    fn custom_oscillator_interpolation_cost_tracks_scheduled_samples() {
+        let remaining = |first: f64, end: f64| {
+            let wave = crate::dsp::PeriodicWave::new(vec![[0.0, 1.0]], false);
+            let oscillator = Oscillator::new(
+                Waveform::Custom(std::sync::Arc::new(wave)),
+                Param::new(440.0, Vec::new(), false),
+                Param::new(0.0, Vec::new(), false),
+                first / 8192.0,
+                end / 8192.0,
+                8192.0,
+            );
+            let mut nodes = [Node {
+                processor: Processor::Oscillator(Box::new(oscillator)),
+                inputs: vec![],
+                channels: Channels {
+                    count: 1,
+                    mode: ChannelMode::Explicit,
+                    speakers: true,
+                },
+            }];
+            let (_, _, work) = prepare(
+                &mut nodes,
+                &[0],
+                &[false],
+                0,
+                128,
+                8192.0,
+                &mut WaveTables::new(8192.0),
+            )
+            .ok()
+            .expect("custom wave should fit the offline budget");
+            work
+        };
+        let empty = remaining(128.0, 256.0);
+        assert_eq!(empty, remaining(16.0, 16.0));
+        assert_eq!(empty - remaining(0.0, 128.0), 128 * 10);
+        assert_eq!(empty - remaining(62.5, 144.0), 65 * 10);
+        assert_eq!(empty - remaining(16.5, 18.5), 2 * 10);
     }
 
     #[test]
