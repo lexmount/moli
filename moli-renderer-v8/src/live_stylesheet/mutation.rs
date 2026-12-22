@@ -805,6 +805,19 @@ impl LiveStylesheet {
         ancestors: Vec<CssRule>,
         change_kind: RuleChangeKind,
     ) -> LiveStylesheetRuleMutation {
+        // A mixin can supply declarations or selectors to other stylesheets.
+        // Its own parent selector (if any) does not identify those users.
+        // Report the outermost mixin rule, preserving its enclosing conditions.
+        if let Some(index) = ancestors
+            .iter()
+            .position(|ancestor| matches!(ancestor, CssRule::Mixin(_)))
+        {
+            return LiveStylesheetRuleMutation::new(
+                ancestors[index].clone(),
+                ancestors[..index].to_vec(),
+                RuleChangeKind::Generic,
+            );
+        }
         if matches!(&rule, CssRule::NestedDeclarations(_))
             && let Some(style_index) = ancestors
                 .iter()

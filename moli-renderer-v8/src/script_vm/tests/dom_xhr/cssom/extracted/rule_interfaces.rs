@@ -10,6 +10,15 @@ fn css_mixin_rules_preserve_parameters_contents_and_live_children() {
 }
 
 #[test]
+fn css_mixins_expand_at_the_application_site_without_mutating_shared_rules() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-mixin-cascade.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(vm.eval(include_str!("css_mixin_cascade.js")).unwrap(), "ok");
+}
+
+#[test]
 fn css_font_palette_values_rules_preserve_native_values_and_lifecycle() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette-values.test/",
