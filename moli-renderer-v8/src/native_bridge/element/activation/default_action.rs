@@ -1832,7 +1832,7 @@ fn anchor_download_activation(
     // Retain the authorized backing at activation, before script can revoke
     // the URL. Reading it belongs to the asynchronous download task.
     let response = if url.scheme() == "blob" {
-        crate::blob::object_url_download_data(unsafe { &mut *runtime_ptr }, handle, url.as_str())
+        crate::blob::object_url_data_for_node(unsafe { &mut *runtime_ptr }, handle, url.as_str())
             .map(
                 |(data, mime_type)| crate::runtime::RendererPendingDownloadResponse {
                     final_url: url.to_string(),

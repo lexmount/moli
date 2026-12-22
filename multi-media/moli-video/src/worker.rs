@@ -31,7 +31,7 @@ type Completion = Box<dyn FnOnce(Result<DecodeResult>) + Send>;
 type AppendCompletion = Box<dyn FnOnce(Result<FragmentAppend>) + Send>;
 
 enum Command {
-    Open(u64, Bytes, Completion),
+    Open(u64, crate::VideoInput, Completion),
     OpenFragmented(u64),
     EnableAudio(u64, AudioPlayback),
     Append(u64, MediaSourceTracks, Bytes, f64, AppendCompletion),
@@ -48,11 +48,11 @@ pub struct VideoWorker {
 
 impl VideoWorker {
     pub fn open(
-        bytes: Bytes,
+        bytes: impl Into<crate::VideoInput>,
         complete: impl FnOnce(Result<DecodeResult>) + Send + 'static,
     ) -> Result<Self> {
         let worker = Self::new()?;
-        worker.send(Command::Open(worker.id, bytes, Box::new(complete)))?;
+        worker.send(Command::Open(worker.id, bytes.into(), Box::new(complete)))?;
         Ok(worker)
     }
 
@@ -160,8 +160,8 @@ struct WorkerDecoder {
 }
 
 impl WorkerDecoder {
-    fn open(bytes: Bytes) -> Result<(Self, DecodeResult)> {
-        let mut decoder = Mp4Decoder::open(bytes)?;
+    fn open(input: crate::VideoInput) -> Result<(Self, DecodeResult)> {
+        let mut decoder = Mp4Decoder::open_input(input)?;
         let first_frame = decoder
             .next_frame()?
             .ok_or_else(|| anyhow!("MP4 has no video frames"))?;
