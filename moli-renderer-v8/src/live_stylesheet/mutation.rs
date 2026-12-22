@@ -147,7 +147,7 @@ impl LiveStylesheet {
         parent_path: &[usize],
         rule_text: &str,
         index: usize,
-        containing_rule_type_bits: u32,
+        containing_rule_type_bits: u64,
         parse_relative_rule_type: Option<CssRuleType>,
     ) -> Result<(), CssRuleInsertError> {
         self.insert_native_nested_rule(
@@ -165,7 +165,7 @@ impl LiveStylesheet {
         parent_path: &[usize],
         rule_text: &str,
         index: usize,
-        containing_rule_type_bits: u32,
+        containing_rule_type_bits: u64,
         parse_relative_rule_type: Option<CssRuleType>,
     ) -> Result<CssRule, CssRuleInsertError> {
         let previous_rule_count = self
@@ -239,7 +239,7 @@ impl LiveStylesheet {
         parent_path: &[usize],
         rule_text: &str,
         index: usize,
-        containing_rule_type_bits: u32,
+        containing_rule_type_bits: u64,
         parse_relative_rule_type: Option<CssRuleType>,
     ) -> Result<(), CssRuleInsertError> {
         let rule = self.parse_nested_rule_for_insert(
@@ -687,7 +687,7 @@ impl LiveStylesheet {
         &self,
         rule_path: &[usize],
         selector_text: &str,
-        containing_rule_type_bits: u32,
+        containing_rule_type_bits: u64,
         parse_relative_rule_type: Option<CssRuleType>,
     ) -> Result<(), CssRuleInsertError> {
         if !matches!(
@@ -848,7 +848,7 @@ impl LiveStylesheet {
     fn parse_style_rule_selectors(
         &self,
         selector_text: &str,
-        containing_rule_type_bits: u32,
+        containing_rule_type_bits: u64,
         parse_relative_rule_type: Option<CssRuleType>,
     ) -> Result<SelectorList<SelectorImpl>, CssRuleInsertError> {
         self.with_parser_context(CssRuleType::Style, parse_relative_rule_type, |context| {
@@ -879,7 +879,7 @@ impl LiveStylesheet {
         parent_path: &[usize],
         rule_text: &str,
         index: usize,
-        containing_rule_type_bits: u32,
+        containing_rule_type_bits: u64,
         parse_relative_rule_type: Option<CssRuleType>,
         replacing: bool,
     ) -> Result<CssRule, CssRuleInsertError> {

@@ -182,6 +182,21 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
                 scope, prototype,
             );
         }
+        "CSSMixinRule" => {
+            mixin_rules::CssMixinRulePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
+        "CSSApplyBlockRule" => {
+            mixin_rules::CssApplyBlockRulePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
+        "CSSApplyStatementRule" => {
+            mixin_rules::CssApplyStatementRulePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "CSSFunctionDeclarations" => {
             function_rules::CssFunctionDeclarationsPrototypeDeclaration::initialize_prototype_template(
                 scope, prototype,

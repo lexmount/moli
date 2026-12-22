@@ -1433,6 +1433,26 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::CssRule,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSMixinRule::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSApplyBlockRule::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSContentsBlockRule::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSApplyStatementRule::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSContentsStatementRule::DESCRIPTOR,
+        kind: ConstructorKind::CssRule,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CSSFunctionDeclarations::DESCRIPTOR,
         kind: ConstructorKind::CssRule,
     },

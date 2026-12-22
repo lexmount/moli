@@ -210,6 +210,11 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSFunctionDeclarations: CSSRule;
     CSSFunctionDescriptors: CSSStyleDeclaration;
     CSSFunctionRule: CSSGroupingRule;
+    CSSMixinRule: CSSGroupingRule;
+    CSSApplyBlockRule: CSSGroupingRule;
+    CSSContentsBlockRule: CSSGroupingRule;
+    CSSApplyStatementRule: CSSRule;
+    CSSContentsStatementRule: CSSRule;
     CSSGroupingRule: CSSRule;
     CSSHSL: CSSColorValue;
     CSSHWB: CSSColorValue;

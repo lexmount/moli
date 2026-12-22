@@ -39,6 +39,9 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
         | CssRuleType::LayerBlock
         | CssRuleType::StartingStyle
         | CssRuleType::Function
+        | CssRuleType::Mixin
+        | CssRuleType::ApplyBlock
+        | CssRuleType::ContentsBlock
         | CssRuleType::Page => Some(CSS_AT_RULE_NESTED_RULES_SLOT),
         _ => None,
     }
@@ -234,6 +237,11 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
         CssRuleType::Scope => "CSSScopeRule",
         CssRuleType::StartingStyle => "CSSStartingStyleRule",
         CssRuleType::Function => "CSSFunctionRule",
+        CssRuleType::Mixin => "CSSMixinRule",
+        CssRuleType::ApplyBlock => "CSSApplyBlockRule",
+        CssRuleType::ContentsBlock => "CSSContentsBlockRule",
+        CssRuleType::ApplyStatement => "CSSApplyStatementRule",
+        CssRuleType::ContentsStatement => "CSSContentsStatementRule",
         CssRuleType::FunctionDeclarations => "CSSFunctionDeclarations",
         _ => "CSSRule",
     }

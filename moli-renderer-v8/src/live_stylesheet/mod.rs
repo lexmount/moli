@@ -409,6 +409,7 @@ fn css_rules_ptr_eq(left: &CssRule, right: &CssRule) -> bool {
         || same_variant!(NestedDeclarations)
         || same_variant!(ViewTransition)
         || same_variant!(Function)
+        || same_variant!(Mixin)
         || same_variant!(FunctionDeclarations)
 }
 

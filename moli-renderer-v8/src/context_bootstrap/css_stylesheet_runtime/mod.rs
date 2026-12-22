@@ -8,6 +8,7 @@ mod grouping_rule;
 mod indexed;
 mod install;
 mod media_list;
+mod mixin_rules;
 mod mutations;
 mod native_stylesheet;
 mod rule_callbacks;

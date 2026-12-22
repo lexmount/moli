@@ -26,6 +26,7 @@ impl NativeStylesheetRule {
             Self::Css(CssRule::StartingStyle(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::AppearanceBase(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::Function(rule)) => Some(rule.rules.clone()),
+            Self::Css(CssRule::Mixin(rule)) => rule.rules.clone(),
             _ => None,
         }
     }

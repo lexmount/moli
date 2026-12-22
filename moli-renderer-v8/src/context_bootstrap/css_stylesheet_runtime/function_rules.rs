@@ -5,7 +5,7 @@ use moli_webapi::interfaces as web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use style::stylesheets::{
     CssRule, CssRuleType, Namespaces,
-    function_rule::{FunctionRule, FunctionSignature},
+    function_rule::{FunctionParameter, FunctionRule, FunctionSignature},
 };
 use style_traits::ToCss;
 
@@ -122,13 +122,21 @@ fn css_function_rule_return_type<'s>(
 fn css_function_rule_parameters<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(signature) = function_signature(scope, args.this()) else {
         return;
     };
-    let mut objects = Vec::with_capacity(signature.parameters.len());
-    for parameter in &signature.parameters {
+    return_parameters(scope, &signature.parameters, rv);
+}
+
+pub(super) fn return_parameters<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    parameters: &[FunctionParameter],
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let mut objects = Vec::with_capacity(parameters.len());
+    for parameter in parameters {
         let parameter = FunctionParameterObject {
             name: parameter.name.0.to_string(),
             syntax: parameter.syntax.to_css_string(),
