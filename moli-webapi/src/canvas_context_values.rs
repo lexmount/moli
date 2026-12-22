@@ -196,6 +196,7 @@ fn bind_offscreen_canvas<'s>(
     let object = OffscreenCanvasObjectDeclaration::new(f64::from(width), f64::from(height))
         .bind_or_initialize(scope, receiver)
         .ok()?;
+    crate::event_target::initialize_simple_event_target(scope, object);
     // A fresh OffscreenCanvas has no HTMLCanvasElement or attached context.
     // Allocate its initial pixels once; native drawing attaches its owner later.
     if let Some(bytes) = moli_canvas::byte_len(width, height)

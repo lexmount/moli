@@ -124,18 +124,30 @@
     gl1.bindBuffer(gl1.ARRAY_BUFFER, buffer);
     check(gl1.getError() === gl1.INVALID_OPERATION, "foreign object");
     const loss = gl.getExtension("WEBGL_lose_context");
+    const order = [];
     const lost = new Promise(resolve => canvas.addEventListener("webglcontextlost", e => {
+        order.push("lost");
         e.preventDefault();
         resolve(e.isTrusted && e instanceof WebGLContextEvent);
     }));
     const restored = new Promise(resolve => canvas.addEventListener("webglcontextrestored", resolve));
     loss.loseContext();
+    check(!order.length && gl.isContextLost(), "loss before event");
+    check(gl.getError() === gl.CONTEXT_LOST_WEBGL && !gl.getError(), "single loss error");
     check(await lost && gl.isContextLost(), "context loss");
     loss.restoreContext();
+    check(gl.isContextLost(), "deferred restore");
     await restored;
     check(!gl.isContextLost(), "context restore");
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     check(gl.getError() === gl.INVALID_OPERATION, "stale buffer");
+
+    const offLoss = gl1.getExtension("WEBGL_lose_context");
+    offLoss.loseContext();
+    const event = await new Promise(resolve => off.addEventListener("webglcontextlost", resolve));
+    check(event.cancelable && gl1.getError() === gl1.CONTEXT_LOST_WEBGL, "offscreen loss");
+    offLoss.restoreContext();
+    check(gl1.getError() === gl1.INVALID_OPERATION && gl1.isContextLost(), "uncanceled loss");
 
     const workerUrl = URL.createObjectURL(new Blob([`onmessage = () => {
         const gl = new OffscreenCanvas(4, 4).getContext("webgl2");

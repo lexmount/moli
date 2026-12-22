@@ -1,6 +1,7 @@
 //! Optional WebGL bindings. Canvas mode selection and JS objects stay in the
 //! renderer. Only the graphics helper can touch EGL.
 mod args;
+mod loss;
 mod objects;
 
 use super::{
@@ -28,6 +29,7 @@ pub(crate) struct State {
     cfg: Cell<Config>,
     client: RefCell<Client>,
     error: Cell<u32>,
+    phase: Cell<loss::Phase>,
     draw_framebuffer: Cell<u32>,
     discard_before_use: Cell<bool>,
     dirty: Cell<bool>,
@@ -184,6 +186,7 @@ pub(crate) fn open<'s>(
         cfg: Cell::new(cfg),
         client: RefCell::new(client),
         error: Cell::new(0),
+        phase: Cell::new(loss::Phase::Active),
         dirty: Cell::new(false),
         discard_before_use: Cell::new(false),
         draw_framebuffer: Cell::new(0),
@@ -214,17 +217,18 @@ fn dispatch_context_event<'s>(
     canvas: v8::Local<'s, v8::Object>,
     name: &str,
     message: &str,
-) {
+) -> bool {
     let Some(event) =
         moli_webapi::events::value::construct_native_webgl_context_event(scope, name, message)
     else {
-        return;
+        return false;
     };
     crate::context_bootstrap::events::mark_event_trusted(scope, event);
     if let Some((host, handle)) = html_canvas_identity(scope, canvas) {
-        let _ = crate::native_bridge::element::dispatch_public_event(scope, host, handle, event);
+        !crate::native_bridge::element::dispatch_public_event(scope, host, handle, event)
+            .allows_default()
     } else {
-        crate::context_bootstrap::dispatch_simple_event_target_event(scope, canvas, name, event);
+        !crate::context_bootstrap::dispatch_simple_event_target_event(scope, canvas, name, event)
     }
 }
 
@@ -299,9 +303,17 @@ fn attribute<'s>(
     };
     let key = args.data().to_rust_string_lossy(scope);
     let cfg = state.cfg.get();
+    // EGL backs an empty canvas with a one-pixel pbuffer.
+    let extent = |n: u32| {
+        if state.client.borrow().lost() {
+            0
+        } else {
+            n.max(1)
+        }
+    };
     match key.as_str() {
-        "drawingBufferWidth" => rv.set_uint32(cfg.width),
-        "drawingBufferHeight" => rv.set_uint32(cfg.height),
+        "drawingBufferWidth" => rv.set_uint32(extent(cfg.width)),
+        "drawingBufferHeight" => rv.set_uint32(extent(cfg.height)),
         _ if args.length() == 0 => rv.set(v8str(scope, "srgb").into()),
         _ => {
             let _ = args.get(0).to_string(scope);
@@ -318,8 +330,12 @@ fn invoke<'s>(
         return;
     };
     let m = &METHODS[index as usize];
-    let ctx = args.this();
-    let Some(state) = state(scope, ctx).filter(|s| s.cfg.get().version >= m.version) else {
+    let receiver = args.this();
+    let extension = get_private_object(scope, receiver, objects::EXTENSION_CONTEXT);
+    let ctx = extension.unwrap_or(receiver);
+    let Some(state) =
+        state(scope, ctx).filter(|s| extension.is_some() || s.cfg.get().version >= m.version)
+    else {
         return throw_type_error(scope, "Illegal invocation");
     };
     if args.length() < m.params.len() as i32 {
@@ -332,6 +348,9 @@ fn invoke<'s>(
         return;
     };
     use Op::*;
+    if state.client.borrow().lost() {
+        loss::notify(scope, ctx, &state, false);
+    }
     if m.op == IsContextLost {
         rv.set_bool(state.client.borrow().lost());
         return;
@@ -340,13 +359,10 @@ fn invoke<'s>(
         rv.set_uint32(state.error.replace(0));
         return;
     }
-    if state.client.borrow().lost() {
-        if m.op == GetError {
-            rv.set_uint32(0)
-        } else if m.query {
-            rv.set_null()
-        }
-        return;
+    if state.client.borrow().lost()
+        || (extension.is_some() && !objects::current_owner(scope, receiver, ctx))
+    {
+        return loss::result(scope, m.op, rv);
     }
     if m.op == GetContextAttributes {
         rv.set(objects::attributes(scope, state.cfg.get()).into());
@@ -402,13 +418,8 @@ fn invoke<'s>(
     }
     let result = state.client.borrow_mut().call(call);
     if state.client.borrow().lost() {
-        state.error.set(0x9242);
-        dispatch_context_event(
-            scope,
-            canvas,
-            "webglcontextlost",
-            "Graphics process unavailable",
-        );
+        loss::notify(scope, ctx, &state, false);
+        return loss::result(scope, op, rv);
     } else if changes && state.draw_framebuffer.get() == 0 {
         state.changed(scope, canvas)
     }

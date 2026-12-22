@@ -36,6 +36,7 @@ pub(crate) struct Device {
     alpha_write: u8,
     buffers: HashMap<u32, usize>,
     buffer_bytes: usize,
+    vao_extension: bool,
     uniform_types: HashMap<u32, HashMap<i32, u32>>,
 }
 
@@ -57,6 +58,7 @@ impl Device {
             alpha_write: 1,
             buffers: HashMap::new(),
             buffer_bytes: 0,
+            vao_extension: false,
             uniform_types: HashMap::new(),
         };
         device.clear_drawing_buffer();
@@ -120,6 +122,28 @@ impl Device {
         let b = |n: usize| u8::from(c.args[n] != 0.);
         let offset = |n: usize| c.args[n] as isize;
         if super::METHODS[c.op as usize].version > self.cfg.version {
+            if self.vao_extension {
+                // In ES2 the core VAO entry points are not available.
+                unsafe {
+                    return match c.op {
+                        BindVertexArray => {
+                            g.BindVertexArrayOES(u(0));
+                            Value::Void
+                        }
+                        CreateVertexArray => {
+                            let mut id = 0;
+                            g.GenVertexArraysOES(1, &mut id);
+                            Value::Object(Kind::VertexArrayObject, id)
+                        }
+                        DeleteVertexArray => {
+                            g.DeleteVertexArraysOES(1, &u(0));
+                            Value::Void
+                        }
+                        IsVertexArray => Value::Bool(g.IsVertexArrayOES(u(0)) != 0),
+                        _ => self.fail(INVALID_OPERATION),
+                    };
+                }
+            }
             return self.fail(INVALID_OPERATION);
         }
         let extent = match c.op {

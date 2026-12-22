@@ -5,12 +5,18 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    Registry::new(Api::Gles2, (3, 0), Profile::Core, Fallbacks::None, [])
-        .write_bindings(
-            StructGenerator,
-            &mut std::fs::File::create(out.join("gles.rs")).unwrap(),
-        )
-        .unwrap();
+    Registry::new(
+        Api::Gles2,
+        (3, 0),
+        Profile::Core,
+        Fallbacks::None,
+        ["GL_OES_vertex_array_object"],
+    )
+    .write_bindings(
+        StructGenerator,
+        &mut std::fs::File::create(out.join("gles.rs")).unwrap(),
+    )
+    .unwrap();
     // Use the Web IDL, not every native driver enum, for the JS surface.
     let mut constants = std::fs::File::create(out.join("constants.rs")).unwrap();
     let mut installed = std::collections::BTreeSet::new();

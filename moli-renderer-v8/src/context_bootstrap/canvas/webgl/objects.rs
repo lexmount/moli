@@ -1,6 +1,7 @@
 use super::*;
 use moli_webapi::{interfaces as api, webgl_values};
 use moli_webgl::INVALID_VALUE;
+pub(super) const EXTENSION_CONTEXT: &str = "__moliGLExtensionContext";
 const ID: &str = "__moliGLName";
 const TYPE: &str = "__moliGLKind";
 const OWNER: &str = "__moliGLOwner";
@@ -50,6 +51,16 @@ fn key<'s>(scope: &mut v8::PinScope<'s, '_>, kind: Kind, id: u32) -> v8::Local<'
     v8::Number::new(scope, ((kind as u64) << 32 | u64::from(id)) as f64).into()
 }
 
+pub(super) fn current_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    obj: v8::Local<'s, v8::Object>,
+    ctx: v8::Local<'s, v8::Object>,
+) -> bool {
+    get_private_value(scope, obj, OWNER)
+        .zip(map(scope, ctx))
+        .is_some_and(|(owner, registry)| owner.strict_equals(registry.into()))
+}
+
 pub(super) fn handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     ctx: v8::Local<'s, v8::Object>,
@@ -64,8 +75,7 @@ pub(super) fn handle<'s>(
         return None;
     }
     let id = get_private_value(scope, obj, ID)?.uint32_value(scope)?;
-    let owner = get_private_value(scope, obj, OWNER)?;
-    if !owner.strict_equals(map(scope, ctx)?.into()) {
+    if !current_owner(scope, obj, ctx) {
         if METHODS[op as usize].name.starts_with("is") {
             return None;
         }
@@ -146,6 +156,24 @@ fn object<'s>(
             existing
         });
     }
+    let obj = wrapper(scope, kind, id)?;
+    set_private_value(scope, obj, OWNER, registry.into());
+    if kind == Kind::UniformLocation {
+        let program = args.get(0).try_cast::<v8::Object>().ok()?;
+        let generation = get_private_value(scope, program, GENERATION)?;
+        set_private_value(scope, obj, PROGRAM, program.into());
+        set_private_value(scope, obj, GENERATION, generation);
+    } else {
+        registry.set(scope, k, obj.into())?;
+    }
+    Some(obj.into())
+}
+
+pub(super) fn wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: Kind,
+    id: u32,
+) -> Option<v8::Local<'s, v8::Object>> {
     let interface = match kind {
         Kind::Texture => api::WebGLTexture::DESCRIPTOR,
         Kind::Buffer => api::WebGLBuffer::DESCRIPTOR,
@@ -173,16 +201,7 @@ fn object<'s>(
         TYPE,
         v8::Integer::new(scope, kind as i32).into(),
     );
-    set_private_value(scope, obj, OWNER, registry.into());
-    if kind == Kind::UniformLocation {
-        let program = args.get(0).try_cast::<v8::Object>().ok()?;
-        let generation = get_private_value(scope, program, GENERATION)?;
-        set_private_value(scope, obj, PROGRAM, program.into());
-        set_private_value(scope, obj, GENERATION, generation);
-    } else {
-        registry.set(scope, k, obj.into())?;
-    }
-    Some(obj.into())
+    Some(obj)
 }
 
 fn extension<'s>(
@@ -191,7 +210,12 @@ fn extension<'s>(
     name: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let key = format!("__moliWebGLExt_{name}");
-    if let Some(ext) = get_private_value(scope, ctx, &key) {
+    let owner = if name == "WEBGL_lose_context" {
+        ctx
+    } else {
+        map(scope, ctx)?.into()
+    };
+    if let Some(ext) = get_private_value(scope, owner, &key) {
         return Some(ext);
     }
     let ext = match name {
@@ -199,11 +223,13 @@ fn extension<'s>(
             moli_webapi::webgl::build_webgl_debug_renderer_info_object(scope)?
         }
         "WEBGL_lose_context" => {
-            let ext = moli_webapi::webgl::build_webgl_lose_context_object(scope)?;
-            let lose = v8::Function::builder(lose_context)
+            // Workers support the extension without exposing its constructor.
+            let ext = moli_webapi::webgl::build_webgl_lose_context_object(scope)
+                .unwrap_or_else(|| v8::Object::new(scope));
+            let lose = v8::Function::builder(loss::lose_context)
                 .data(ctx.into())
                 .build(scope)?;
-            let restore = v8::Function::builder(restore_context)
+            let restore = v8::Function::builder(loss::restore_context)
                 .data(ctx.into())
                 .build(scope)?;
             ext.create_data_property(scope, v8str(scope, "loseContext").into(), lose.into());
@@ -217,6 +243,26 @@ fn extension<'s>(
                     ("TEXTURE_MAX_ANISOTROPY_EXT", 0x84fe),
                     ("MAX_TEXTURE_MAX_ANISOTROPY_EXT", 0x84ff),
                 ],
+                "OES_vertex_array_object" => {
+                    set_private_value(scope, ext, EXTENSION_CONTEXT, ctx.into());
+                    set_private_value(scope, ext, OWNER, owner.into());
+                    for op in [
+                        Op::CreateVertexArray,
+                        Op::BindVertexArray,
+                        Op::IsVertexArray,
+                        Op::DeleteVertexArray,
+                    ] {
+                        let method = &METHODS[op as usize];
+                        let function = v8::Function::builder(invoke)
+                            .data(v8::Integer::new(scope, op as i32).into())
+                            .length(method.params.len() as i32)
+                            .constructor_behavior(v8::ConstructorBehavior::Throw)
+                            .build(scope)?;
+                        let name = v8_string(scope, &format!("{}OES", method.name))?;
+                        ext.create_data_property(scope, name.into(), function.into());
+                    }
+                    &[("VERTEX_ARRAY_BINDING_OES", 0x85b5)]
+                }
                 "OES_texture_half_float" => &[("HALF_FLOAT_OES", 0x8d61)],
                 "OES_standard_derivatives" => &[("FRAGMENT_SHADER_DERIVATIVE_HINT_OES", 0x8b8b)],
                 "EXT_color_buffer_half_float" => &[
@@ -237,51 +283,8 @@ fn extension<'s>(
             ext
         }
     };
-    set_private_value(scope, ctx, &key, ext.into());
+    set_private_value(scope, owner, &key, ext.into());
     Some(ext.into())
-}
-
-fn lose_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _: v8::ReturnValue<'s>,
-) {
-    if let Ok(ctx) = args.data().try_cast::<v8::Object>()
-        && let Some(s) = state(scope, ctx)
-        && !s.client.borrow().lost()
-    {
-        s.client.borrow_mut().lose();
-        s.error.set(0x9242);
-        if let Some(canvas) = canvas_owner_from_context(scope, ctx) {
-            dispatch_context_event(scope, canvas, "webglcontextlost", "");
-        }
-    }
-}
-fn restore_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _: v8::ReturnValue<'s>,
-) {
-    if let Ok(ctx) = args.data().try_cast::<v8::Object>()
-        && let Some(s) = state(scope, ctx)
-        && s.client.borrow().lost()
-    {
-        let mut cfg = s.cfg.get();
-        if let Some(client) = Client::open(&mut cfg) {
-            s.client.replace(client);
-            s.error.set(0);
-            s.draw_framebuffer.set(0);
-            s.discard_before_use.set(false);
-            s.dirty.set(false);
-            let registry = v8::Map::new(scope);
-            set_private_value(scope, ctx, OBJECTS, registry.into());
-            set_private_value(scope, ctx, PROGRAM, v8::null(scope).into());
-            if let Some(canvas) = canvas_owner_from_context(scope, ctx) {
-                s.changed(scope, canvas);
-                dispatch_context_event(scope, canvas, "webglcontextrestored", "");
-            }
-        }
-    }
 }
 
 pub(super) fn result<'s>(
