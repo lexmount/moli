@@ -303,9 +303,16 @@ impl SelectionRecordRegistry {
     }
 
     fn direction(&self, handle: SelectionRecordHandle) -> Option<&'static str> {
-        self.records
-            .get(&handle)
-            .map(|record| record.direction.as_str())
+        let record = self.records.get(&handle)?;
+        // getRangeAt() and the observable endpoints can be collapsed while a
+        // composed selection still spans shadow trees. Its direction belongs
+        // to the composed selection, independently of that DOM projection.
+        if let (Some(start), Some(end)) = (record.composed_start, record.composed_end)
+            && start == end
+        {
+            return Some("none");
+        }
+        Some(record.direction.as_str())
     }
 
     fn boundary(

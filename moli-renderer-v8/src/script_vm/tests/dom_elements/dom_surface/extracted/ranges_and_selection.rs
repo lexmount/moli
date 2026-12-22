@@ -1788,3 +1788,27 @@ fn selection_serializes_block_boundaries_without_mutating_the_range() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn selection_direction_clears_when_text_edits_collapse_both_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const text = document.body.appendChild(document.createTextNode('abcde'));
+            const s = getSelection();
+            for (const [anchor, focus, direction] of [[1, 4, 'forward'], [4, 1, 'backward']]) {
+                text.data = 'abcde';
+                s.setBaseAndExtent(text, anchor, text, focus);
+                if (s.direction !== direction) return false;
+                text.deleteData(1, 3);
+                if (!s.isCollapsed || s.anchorOffset !== 1 || s.direction !== 'none') return false;
+            }
+            return true;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
