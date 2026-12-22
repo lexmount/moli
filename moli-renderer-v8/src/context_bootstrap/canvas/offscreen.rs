@@ -12,7 +12,7 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi::canvas_context_values::build_offscreen_canvas_rendering_context_2d_object;
 use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, web_api_object_target};
 
 const OFFSCREEN_CANVAS_CONTEXT_SLOT: &str = "__moliOffscreenCanvasContext";
 const OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT: &str = "__moliOffscreenCanvasContextKind";
@@ -74,6 +74,7 @@ fn offscreen_canvas_attribute_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let canvas = web_api_object_target(scope, args.this()).expect("validated OffscreenCanvas");
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -83,7 +84,7 @@ fn offscreen_canvas_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let value = get_private_value(scope, args.this(), slot)
+    let value = get_private_value(scope, canvas, slot)
         .and_then(|value| value.number_value(scope))
         .unwrap_or(0.0) as u32;
     rv.set_uint32(value);
@@ -94,6 +95,7 @@ fn offscreen_canvas_attribute_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    let canvas = web_api_object_target(scope, args.this()).expect("validated OffscreenCanvas");
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -121,11 +123,11 @@ fn offscreen_canvas_attribute_setter_callback<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        canvas,
         slot,
         v8::Number::new(scope, value as f64).into(),
     );
-    reset_canvas_like_backing_store(scope, args.this());
+    reset_canvas_like_backing_store(scope, canvas);
     rv.set_undefined();
 }
 
@@ -142,6 +144,7 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    let canvas = web_api_object_target(scope, args.this()).expect("validated OffscreenCanvas");
     let Some(parsed) = webidl::parse_args::<OffscreenCanvasGetContextArgs>(scope, &args) else {
         return;
     };
@@ -157,8 +160,8 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     } else {
         None
     };
-    if let Some(context) = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_SLOT) {
-        let same_kind = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT)
+    if let Some(context) = get_private_value(scope, canvas, OFFSCREEN_CANVAS_CONTEXT_SLOT) {
+        let same_kind = get_private_value(scope, canvas, OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT)
             .and_then(|value| value.to_string(scope))
             .is_some_and(|value| value.to_rust_string_lossy(scope) == kind.label());
         if same_kind {
@@ -168,8 +171,7 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         }
         return;
     }
-    let realm = args
-        .this()
+    let realm = canvas
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, realm);
@@ -185,23 +187,18 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     };
     // Reacquiring a context must retain its GL state, and an OffscreenCanvas
     // cannot switch context modes after the first successful acquisition.
-    set_private_value(
-        scope,
-        args.this(),
-        OFFSCREEN_CANVAS_CONTEXT_SLOT,
-        context.into(),
-    );
+    set_private_value(scope, canvas, OFFSCREEN_CANVAS_CONTEXT_SLOT, context.into());
     let kind = v8str(scope, kind.label());
     set_private_value(
         scope,
-        args.this(),
+        canvas,
         OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT,
         kind.into(),
     );
     if let Some(settings) = settings {
         settings.initialize(scope, context);
     }
-    attach_canvas_like_context_object(scope, args.this(), context);
+    attach_canvas_like_context_object(scope, canvas, context);
     rv.set(context.into());
 }
 
@@ -213,8 +210,7 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ConvertToBlobArgs>(scope, &args) else {
         return;
     };
-    let canvas = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated OffscreenCanvas");
+    let canvas = web_api_object_target(scope, args.this()).expect("validated OffscreenCanvas");
     if !canvas_like_origin_clean(scope, canvas) {
         webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
         return;
@@ -256,7 +252,7 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     const PREFIX: &str = "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas'";
-    let canvas = args.this();
+    let canvas = web_api_object_target(scope, args.this()).expect("validated OffscreenCanvas");
     if !canvas_like_has_context(scope, canvas) {
         webidl::throw_dom_exception(
             scope,

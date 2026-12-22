@@ -23,6 +23,46 @@ fn transfer_to_image_bitmap_is_an_enumerable_prototype_method_of_length_zero() {
 }
 
 #[test]
+fn offscreen_canvas_dimensions_context_and_transfer_share_a_registered_target() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-native.test/");
+    vm.eval(r#"globalThis.nativeOffscreen = new OffscreenCanvas(2, 1);"#)
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "nativeOffscreen");
+        let target =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        let key = crate::util::v8str(scope, "offscreenProxy");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        const proto = OffscreenCanvas.prototype;
+        const context = proto.getContext.call(offscreenProxy, '2d');
+        if (nativeOffscreen.getContext('2d') !== context || context.canvas !== nativeOffscreen) throw Error('context');
+        if (offscreenProxy.getContext('webgl') !== null) throw Error('context kind');
+        context.fillRect(0, 0, 1, 1);
+        offscreenProxy.width = 3;
+        nativeOffscreen.height = 2;
+        if (nativeOffscreen.width !== 3 || offscreenProxy.height !== 2) throw Error('dimensions');
+        if (context.getImageData(0, 0, 1, 1).data[3] !== 0) throw Error('resize');
+        const bitmap = proto.transferToImageBitmap.call(offscreenProxy);
+        if (bitmap.width !== 3 || bitmap.height !== 2) throw Error('transfer');
+        let calls = 0, error;
+        try { proto.getContext.call(new Proxy(offscreenProxy, {}), {toString() { calls++; return '2d'; }}); }
+        catch (e) { error = e; }
+        return error instanceof TypeError && calls === 0;
+    })()"#).unwrap(), "true");
+}
+
+#[test]
 fn transfer_to_image_bitmap_without_a_context_throws_invalid_state_error() {
     let result = run("return caught(() => new OffscreenCanvas(4, 3).transferToImageBitmap());");
     assert_eq!(
