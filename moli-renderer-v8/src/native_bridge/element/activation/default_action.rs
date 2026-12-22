@@ -1436,7 +1436,7 @@ fn dispatch_button_command_event_if_needed(
     if !runtime.dom_host().is_html_element_named(handle, "button") {
         return false;
     }
-    let command = normalized_button_command(runtime.dom_host().get_attribute(handle, "command"));
+    let command = normalized_button_command(runtime, handle);
     if command.is_empty() {
         return false;
     };

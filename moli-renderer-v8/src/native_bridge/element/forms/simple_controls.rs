@@ -1161,9 +1161,10 @@ pub(in crate::native_bridge::element) fn is_dialog_command(command: &str) -> boo
 }
 
 pub(in crate::native_bridge::element) fn normalized_button_command(
-    value: Option<String>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
 ) -> String {
-    let Some(mut value) = value else {
+    let Some(mut value) = runtime.dom_host().get_attribute(handle, "command") else {
         return String::new();
     };
     if value.starts_with("--") {
@@ -1185,11 +1186,7 @@ pub(in crate::native_bridge) fn button_command_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let command = normalized_button_command(
-        unsafe { &*runtime_ptr }
-            .dom_host()
-            .get_attribute(handle, "command"),
-    );
+    let command = normalized_button_command(unsafe { &*runtime_ptr }, handle);
     let Some(command) = v8_string(scope, &command) else {
         rv.set_empty_string();
         return;
