@@ -1,6 +1,6 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, set_private_value};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 const FILE_LIST_LENGTH_SLOT: &str = "__lmFileListLength";
@@ -16,7 +16,7 @@ struct FileListObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileList)]
 struct FileListPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = file_list_length_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = file_list_length_getter_callback, enumerable)]
     length: (),
 }
 
@@ -72,8 +72,13 @@ pub fn sync_file_list_contents<'s>(
     let Ok(length) = u32::try_from(files.len()) else {
         return;
     };
+    let Some(instance) = web_api_interfaces::FileList::DESCRIPTOR.resolve_instance(scope, object)
+    else {
+        return;
+    };
+    let object = instance.target();
     let contents = build_file_list_contents_array(scope, files);
-    let previous_length = file_list_length_from_object(scope, object)
+    let previous_length = file_list_length_from_target(scope, object)
         .filter(|value| {
             value.is_finite()
                 && *value >= 0.0
@@ -124,10 +129,10 @@ pub fn file_list_files_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<v8::Local<'s, v8::Object>>> {
-    if !is_file_list_object(scope, object) {
-        return None;
-    }
-    let length = file_list_length_from_object(scope, object)?;
+    let object = web_api_interfaces::FileList::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
+    let length = file_list_length_from_target(scope, object)?;
     if !length.is_finite() || length < 0.0 || length.fract() != 0.0 || length > f64::from(u32::MAX)
     {
         return None;
@@ -148,15 +153,14 @@ pub fn file_list_files_from_object<'s>(
 
 pub fn file_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<FileListItemArgs>(scope, &args) else {
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("FileList receiver validated by WebIDL");
-    let Some(value) = get_private_value(scope, receiver, FILE_LIST_FILES_SLOT)
+    let Some(value) = get_private_value(scope, instance.target(), FILE_LIST_FILES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .filter(|files| parsed.index < files.length())
         .and_then(|files| files.get_index(scope, parsed.index))
@@ -173,20 +177,20 @@ pub fn file_list_item_callback<'s>(
 
 fn file_list_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = file_list_length_from_object(scope, args.this())
+    let length = file_list_length_from_target(scope, instance.target())
         .filter(|value| value.is_finite() && *value >= 0.0)
         .unwrap_or(0.0);
     rv.set(v8::Number::new(scope, length).into());
 }
 
-fn file_list_length_from_object<'s>(
+fn file_list_length_from_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
     get_private_value(scope, object, FILE_LIST_LENGTH_SLOT)
         .and_then(|value| value.number_value(scope))
 }
@@ -194,7 +198,7 @@ fn file_list_length_from_object<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileList, enumerable)]
 struct FileListTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = file_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = file_list_item_callback)]
     item: (),
 
     #[webapi(

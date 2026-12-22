@@ -79,6 +79,44 @@ fn standalone_file_list_sync_preserves_native_contents_and_prototype() {
     });
 }
 #[test]
+fn registered_file_lists_share_the_live_contents_and_reject_author_proxies() {
+    with_values(|scope| {
+        let file = v8::Object::new(scope);
+        let list = file_list::build_file_list_object(scope, &[]).unwrap();
+        let handler = v8::Object::new(scope);
+        let wrapper = v8::Proxy::new(scope, list, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, wrapper).unwrap();
+        publish(scope, "list", list);
+        publish(scope, "wrapper", wrapper.into());
+        publish(scope, "file", file);
+        file_list::sync_file_list_contents(scope, wrapper.into(), &[file]);
+        assert_eq!(
+            file_list::file_list_files_from_object(scope, wrapper.into()).unwrap(),
+            [file]
+        );
+        eval(
+            scope,
+            r#"
+            if (wrapper.length !== 1 || wrapper.item(0) !== file || list[0] !== file)
+                throw 'divergent file list';
+            let converted = false;
+            try {
+                FileList.prototype.item.call(new Proxy(list, {}), { valueOf() { converted = true; return 0; } });
+                throw 'accepted author proxy';
+            } catch (e) {
+                if (!(e instanceof TypeError) || converted) throw e;
+            }
+        "#,
+        );
+        file_list::sync_file_list_contents(scope, list, &[]);
+        eval(
+            scope,
+            "if (wrapper.length || wrapper.item(0) !== null) throw 'stale files';",
+        );
+    });
+}
+
+#[test]
 fn standalone_native_iterator_retains_live_set_and_captured_intrinsics() {
     with_values(|scope| {
         let global = scope.get_current_context().global(scope);

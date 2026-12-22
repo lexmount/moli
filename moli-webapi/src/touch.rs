@@ -2,7 +2,7 @@ use crate::events::subclasses::InputEventCoordinates;
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{callback_data_index_value, get_private_value, v8str};
 use moli_v8_util::{callback_data_item, throw_type_error};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -34,35 +34,35 @@ struct TouchObjectDeclaration {}
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Touch)]
 struct TouchPrototypeDeclaration {
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 0), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 0), enumerable)]
     identifier: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 1), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 1), enumerable)]
     target: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 2), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 2), enumerable)]
     screen_x: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 3), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 3), enumerable)]
     screen_y: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 4), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 4), enumerable)]
     client_x: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 5), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 5), enumerable)]
     client_y: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 6), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 6), enumerable)]
     page_x: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 7), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 7), enumerable)]
     page_y: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 8), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 8), enumerable)]
     radius_x: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 9), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 9), enumerable)]
     radius_y: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 10), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 10), enumerable)]
     rotation_angle: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 11), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 11), enumerable)]
     force: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 12), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 12), enumerable)]
     altitude_angle: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 13), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 13), enumerable)]
     azimuth_angle: (),
-    #[webapi(accessor_property, getter = touch_getter, data = callback_data_index_value(scope, 14), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 14), enumerable)]
     touch_type: (),
 }
 
@@ -80,19 +80,19 @@ struct TouchEventObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TouchEvent)]
 struct TouchEventPrototypeDeclaration {
-    #[webapi(accessor_property, getter = touch_event_getter, data = callback_data_index_value(scope, 0), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_getter, data = callback_data_index_value(scope, 0), enumerable)]
     touches: (),
-    #[webapi(accessor_property, getter = touch_event_getter, data = callback_data_index_value(scope, 1), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_getter, data = callback_data_index_value(scope, 1), enumerable)]
     target_touches: (),
-    #[webapi(accessor_property, getter = touch_event_getter, data = callback_data_index_value(scope, 2), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_getter, data = callback_data_index_value(scope, 2), enumerable)]
     changed_touches: (),
-    #[webapi(accessor_property, getter = touch_event_modifier_getter, data = v8str(scope, "altKey"), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_modifier_getter, data = v8str(scope, "altKey"), enumerable)]
     alt_key: (),
-    #[webapi(accessor_property, getter = touch_event_modifier_getter, data = v8str(scope, "metaKey"), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_modifier_getter, data = v8str(scope, "metaKey"), enumerable)]
     meta_key: (),
-    #[webapi(accessor_property, getter = touch_event_modifier_getter, data = v8str(scope, "ctrlKey"), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_modifier_getter, data = v8str(scope, "ctrlKey"), enumerable)]
     ctrl_key: (),
-    #[webapi(accessor_property, getter = touch_event_modifier_getter, data = v8str(scope, "shiftKey"), enumerable)]
+    #[webapi(accessor_property, resolved_getter = touch_event_modifier_getter, data = v8str(scope, "shiftKey"), enumerable)]
     shift_key: (),
 }
 
@@ -213,6 +213,7 @@ pub fn construct_native_touch<'s>(
 
 fn touch_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -221,7 +222,7 @@ fn touch_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = web_api_object_target(scope, args.this()).expect("native Touch receiver");
+    let receiver = instance.target();
     match get_private_value(scope, receiver, slot) {
         Some(value) => rv.set(value),
         None => rv.set_undefined(),
@@ -230,6 +231,7 @@ fn touch_getter<'s>(
 
 fn touch_event_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -242,8 +244,7 @@ fn touch_event_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = web_api_object_target(scope, args.this()).expect("native TouchEvent receiver");
-    let receiver = crate::events::state::event_backing(scope, receiver);
+    let receiver = crate::events::state::event_backing(scope, instance.target());
     match get_private_value(scope, receiver, slot) {
         Some(value) => rv.set(value),
         None => rv.set_undefined(),
@@ -252,11 +253,11 @@ fn touch_event_getter<'s>(
 
 fn touch_event_modifier_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = web_api_object_target(scope, args.this()).expect("native TouchEvent receiver");
-    let state = crate::events::state::event_backing(scope, receiver);
+    let state = crate::events::state::event_backing(scope, instance.target());
     if let Some(value) = state.get(scope, args.data()) {
         rv.set(value);
     }

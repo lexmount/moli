@@ -6,7 +6,7 @@ use crate::context_bootstrap::indexed_db::{
 
 use crate::util::v8str;
 use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IDBFactory, enumerable)]
@@ -24,15 +24,15 @@ struct IdbFactoryPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IDBRequest, enumerable)]
 struct IdbRequestPrototypeDeclaration {
-    #[webapi(accessor_property, getter = idb_request_result_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_request_result_getter)]
     result: (),
-    #[webapi(accessor_property, getter = idb_request_error_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_request_error_getter)]
     error: (),
-    #[webapi(accessor_property, getter = idb_request_source_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_request_source_getter)]
     source: (),
-    #[webapi(accessor_property, getter = idb_request_transaction_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_request_transaction_getter)]
     transaction: (),
-    #[webapi(accessor_property, getter = idb_request_ready_state_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_request_ready_state_getter)]
     ready_state: (),
 }
 
@@ -54,44 +54,52 @@ pub(super) fn install_factory_template_bindings<'s>(
 
 fn idb_request_result_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    request_attribute_getter(scope, args.this(), IndexedDbRequestValue::Result, rv);
+    request_attribute_getter(scope, instance.target(), IndexedDbRequestValue::Result, rv);
 }
 
 fn idb_request_error_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    request_attribute_getter(scope, args.this(), IndexedDbRequestValue::Error, rv);
+    request_attribute_getter(scope, instance.target(), IndexedDbRequestValue::Error, rv);
 }
 
 fn idb_request_source_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    request_attribute_getter(scope, args.this(), IndexedDbRequestValue::Source, rv);
+    request_attribute_getter(scope, instance.target(), IndexedDbRequestValue::Source, rv);
 }
 
 fn idb_request_transaction_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    request_attribute_getter(scope, args.this(), IndexedDbRequestValue::Transaction, rv);
+    request_attribute_getter(
+        scope,
+        instance.target(),
+        IndexedDbRequestValue::Transaction,
+        rv,
+    );
 }
 
 fn idb_request_ready_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let request = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("IDBRequest receiver was validated");
-    if let Some(state) = indexed_db_request_ready_state(scope, request) {
+    if let Some(state) = indexed_db_request_ready_state(scope, instance.target()) {
         rv.set(v8str(scope, state.as_str()).into());
     }
 }
@@ -102,8 +110,6 @@ fn request_attribute_getter<'s>(
     field: IndexedDbRequestValue,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let request = moli_webapi_declare::web_api_object_target(scope, request)
-        .expect("IDBRequest receiver was validated");
     // All five attributes read the native request state, even if script shadows
     // a public property. Only result and error are unavailable while pending.
     if matches!(

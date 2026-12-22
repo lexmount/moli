@@ -4,9 +4,7 @@ use crate::{dom_rect, geometry as geometry_runtime, interfaces as web_api_interf
 use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_object, throw_type_error,
 };
-use moli_webapi_declare::{
-    WebApiFunctionTemplate, WebApiInstance, WebApiObject, web_api_object_target,
-};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 const DOM_QUAD_P1_SLOT: &str = "__moliDomQuadP1";
@@ -41,28 +39,28 @@ struct DomQuadJsonDeclaration<'scope> {
 struct DomQuadPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = dom_quad_point_getter_callback,
+        resolved_getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     p1: (),
     #[webapi(
         accessor_property,
-        getter = dom_quad_point_getter_callback,
+        resolved_getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     p2: (),
     #[webapi(
         accessor_property,
-        getter = dom_quad_point_getter_callback,
+        resolved_getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     p3: (),
     #[webapi(
         accessor_property,
-        getter = dom_quad_point_getter_callback,
+        resolved_getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
@@ -70,7 +68,7 @@ struct DomQuadPrototypeDeclaration {
 
     #[webapi(
         method = "getBounds",
-        callback = dom_quad_get_bounds_callback,
+        resolved_callback = dom_quad_get_bounds_callback,
         length = 0,
         enumerable
     )]
@@ -78,7 +76,7 @@ struct DomQuadPrototypeDeclaration {
 
     #[webapi(
         method = "toJSON",
-        callback = dom_quad_to_json_callback,
+        resolved_callback = dom_quad_to_json_callback,
         length = 0,
         enumerable
     )]
@@ -204,6 +202,7 @@ fn dom_quad_from_quad_callback<'s>(
 
 fn dom_quad_point_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -212,9 +211,7 @@ fn dom_quad_point_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver =
-        web_api_object_target(scope, args.this()).expect("DOMQuad receiver was validated");
-    let Some(point) = get_private_object(scope, receiver, slot) else {
+    let Some(point) = get_private_object(scope, instance.target(), slot) else {
         rv.set_undefined();
         return;
     };
@@ -223,10 +220,11 @@ fn dom_quad_point_getter_callback<'s>(
 
 fn dom_quad_get_bounds_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(points) = dom_quad_points(scope, args.this()) else {
+    let Some(points) = dom_quad_points_from_instance(scope, instance) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -238,10 +236,11 @@ fn dom_quad_get_bounds_callback<'s>(
 
 fn dom_quad_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some([p1, p2, p3, p4]) = dom_quad_points(scope, args.this()) else {
+    let Some([p1, p2, p3, p4]) = dom_quad_points_from_instance(scope, instance) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
