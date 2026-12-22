@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use moli_input::{InputModifiers, Point, ScrollAction};
 use moli_layout::{LayoutFlushReason, PaintCaptureRequest};
 use moli_page_types::ViewportSurface;
+use parking_lot::Mutex;
 use tokio::sync::{Notify, watch};
 
 use super::{
@@ -35,6 +36,47 @@ pub struct RendererViewportSubscription {
     pub cursor: watch::Sender<Option<RendererViewportCursor>>,
     pub display_tick_requests: watch::Sender<Option<u64>>,
     pub resource_wake: Arc<Notify>,
+    pub mouse_moves: Arc<RendererViewportMouseMoves>,
+}
+
+type MouseMove = (
+    RendererViewportPointerInput,
+    Vec<RendererViewportPointerSample>,
+);
+
+/// Shared by the native view and its renderer for the lifetime of a viewport.
+#[derive(Default)]
+pub struct RendererViewportMouseMoves(Mutex<Vec<MouseMove>>);
+
+impl RendererViewportMouseMoves {
+    /// Only the first move since the last snapshot needs to request a frame.
+    pub fn push(&self, input: RendererViewportPointerInput, sampled_at: Instant) -> bool {
+        debug_assert_eq!(input.event, "mousemove");
+        let sample = RendererViewportPointerSample {
+            position: input.position,
+            sampled_at,
+        };
+        let mut pending = self.0.lock();
+        let first = pending.is_empty();
+        if let Some((previous, samples)) = pending.last_mut()
+            && previous.document == input.document
+            && previous.viewport_revision == input.viewport_revision
+            && previous.button == input.button
+            && previous.buttons == input.buttons
+            && previous.modifiers == input.modifiers
+        {
+            *previous = input;
+            samples.push(sample);
+        } else {
+            pending.push((input, vec![sample]));
+        }
+        first
+    }
+
+    /// Detach the entire snapshot before running JS. Further moves belong to the next frame.
+    pub fn take(&self) -> Vec<MouseMove> {
+        std::mem::take(&mut *self.0.lock())
+    }
 }
 
 impl RendererViewportWheelPhase {
@@ -106,6 +148,7 @@ impl ViewportFrameState {
     }
 
     pub(super) fn discard_document(&mut self) {
+        self.subscription.mouse_moves.take();
         self.painted = None;
         self.editing = Default::default();
         self.last_mouse_position = None;
@@ -202,6 +245,17 @@ impl PageVm {
             .as_ref()
             .and_then(|state| state.pressed_pointer_for(document))
             .map_or(0, |pointer| pointer.buttons)
+    }
+
+    pub(super) fn flush_viewport_mouse_moves(&mut self) {
+        let Some(state) = self.viewport_frames.active.as_ref() else {
+            return;
+        };
+        for (input, samples) in state.subscription.mouse_moves.take() {
+            if let Err(error) = self.dispatch_viewport_pointer(input, samples) {
+                tracing::warn!(%error, "could not dispatch viewport mouse move");
+            }
+        }
     }
 
     pub(super) fn dispatch_viewport_pointer(
@@ -883,4 +937,80 @@ fn visible_pointer_position(
             && (0.0..f64::from(surface.inner_width)).contains(&x)
             && (0.0..f64::from(surface.inner_height)).contains(&y)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{
+        PageId, RendererDocumentToken, RendererFrameToken, RendererLifecycleEpoch,
+    };
+
+    #[test]
+    fn realtime_viewport_snapshots_all_compatible_mouse_moves() {
+        let page_id = PageId::new_for_testing(1);
+        let drag = RendererViewportPointerInput {
+            document: RendererDocumentLifecycleIdentity {
+                frame: RendererFrameToken { page_id },
+                document: RendererDocumentToken::new_for_testing(page_id, 1),
+                epoch: RendererLifecycleEpoch(0),
+            },
+            viewport_revision: 1,
+            position: (10., 10.),
+            event: "mousemove",
+            button: -1,
+            buttons: 1,
+            click_count: 0,
+            modifiers: 0,
+        };
+        let moves = RendererViewportMouseMoves::default();
+        for i in 0..600 {
+            let input = RendererViewportPointerInput {
+                position: (f64::from(i), 10.),
+                ..drag
+            };
+            assert_eq!(moves.push(input, Instant::now()), i == 0);
+        }
+        let snapshot = moves.take();
+        // Arrivals during dispatch cannot extend the current frame.
+        assert!(moves.push(drag, Instant::now()));
+        let [(latest, samples)] = snapshot.as_slice() else {
+            panic!("expected one drag")
+        };
+        assert_eq!(latest.position, (599., 10.));
+        assert_eq!(samples.len(), 600);
+        for (i, sample) in samples.iter().enumerate() {
+            assert_eq!(sample.position, (i as f64, 10.));
+        }
+        assert!(
+            samples
+                .windows(2)
+                .all(|pair| pair[0].sampled_at <= pair[1].sampled_at)
+        );
+        assert_eq!(moves.take()[0].1.len(), 1);
+
+        let mut navigated = drag;
+        navigated.document.epoch = RendererLifecycleEpoch(1);
+        for boundary in [
+            RendererViewportPointerInput { buttons: 0, ..drag },
+            RendererViewportPointerInput { buttons: 3, ..drag },
+            RendererViewportPointerInput { button: 0, ..drag },
+            RendererViewportPointerInput {
+                modifiers: 1,
+                ..drag
+            },
+            RendererViewportPointerInput {
+                viewport_revision: 2,
+                ..drag
+            },
+            navigated,
+        ] {
+            for input in [drag, boundary, boundary, drag] {
+                moves.push(input, Instant::now());
+            }
+            let snapshot = moves.take();
+            let counts: Vec<_> = snapshot.iter().map(|(_, samples)| samples.len()).collect();
+            assert_eq!(counts, [1, 2, 1]);
+        }
+    }
 }

@@ -791,6 +791,7 @@ fn synthetic_wheel_and_viewport_wheel_share_phases_and_coordinate_free_end() {
             updates,
             cursor,
             display_tick_requests: tokio::sync::watch::Sender::new(None),
+            mouse_moves: Default::default(),
             resource_wake: std::sync::Arc::new(tokio::sync::Notify::new()),
         })
         .unwrap();

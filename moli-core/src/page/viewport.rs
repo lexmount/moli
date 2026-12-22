@@ -4,8 +4,8 @@ use moli_renderer_v8::{
     RendererDevToolsPageReply, RendererPageNavigationState, RendererViewportClipboard,
     RendererViewportClipboardAction, RendererViewportClipboardReply,
     RendererViewportClipboardResult, RendererViewportCursor, RendererViewportFrame,
-    RendererViewportPointerInput, RendererViewportPointerSample, RendererViewportSubscription,
-    RendererViewportWheelInput,
+    RendererViewportMouseMoves, RendererViewportPointerInput, RendererViewportPointerSample,
+    RendererViewportSubscription, RendererViewportWheelInput,
 };
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
@@ -21,6 +21,7 @@ pub struct ViewportFrames {
     /// The viewport revision awaiting display frames, while rendering work is pending.
     pub display_tick_requests: watch::Receiver<Option<u64>>,
     pub resource_wake: Arc<Notify>,
+    pub(super) mouse_moves: Arc<RendererViewportMouseMoves>,
 }
 
 impl Page {
@@ -326,6 +327,7 @@ impl Page {
         let (cursor, cursor_receiver) = watch::channel(None);
         let (display_tick_requests, display_tick_receiver) = watch::channel(None);
         let resource_wake = Arc::new(Notify::new());
+        let mouse_moves = Arc::new(RendererViewportMouseMoves::default());
         self.dispatch_unit_page_command_async(
             RendererPageCommand::SubscribeViewportFrames(RendererViewportSubscription {
                 surface,
@@ -335,6 +337,7 @@ impl Page {
                 cursor,
                 display_tick_requests,
                 resource_wake: Arc::clone(&resource_wake),
+                mouse_moves: Arc::clone(&mouse_moves),
             }),
             "subscribe to viewport frames",
         )
@@ -344,6 +347,7 @@ impl Page {
             cursor: cursor_receiver,
             display_tick_requests: display_tick_receiver,
             resource_wake,
+            mouse_moves,
         })
     }
 

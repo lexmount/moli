@@ -118,6 +118,12 @@ impl PageVm {
                 #[cfg(feature = "molio")]
                 let viewport_frame = self.vm().layout_policy().is_realtime() && task.kind()
                     == crate::page_task_queue::RendererPageRenderingUpdateTaskKind::FrameLifecycle;
+                // Move listeners can replace the document. Check the frame before
+                // taking its input and authorize the rendering task after dispatch.
+                #[cfg(feature = "molio")]
+                if viewport_frame && self.current_rendering_opportunity() == Some(task) {
+                    self.flush_viewport_mouse_moves();
+                }
                 let outcome = self.apply_selected_page_rendering_update_turn(task)?;
                 self.finish_selected_page_task_completion(
                     outcome.action.into_page_task_completion(),
