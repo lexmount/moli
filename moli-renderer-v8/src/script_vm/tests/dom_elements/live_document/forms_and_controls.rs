@@ -1741,3 +1741,35 @@ fn action_and_form_action_share_url_resolution_and_empty_defaults() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn form_target_reflection_preserves_conversion_receiver_and_attribute_name() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [tag, prop] of [['form', 'target'], ['input', 'formTarget'], ['button', 'formTarget']]) {
+                const el = document.createElement(tag);
+                const name = prop.toLowerCase();
+                const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), prop);
+                el.setAttributeNS('urn:other', 'n:' + name, 'other');
+                if (el[prop] !== '') return false;
+                el[prop] = null;
+                if (el.getAttribute(name) !== 'null') return false;
+                let count = 0;
+                const target = {toString() { count++; return 'review'; }};
+                el[prop] = target;
+                if (el[prop] !== 'review' || count !== 1) return false;
+                try {
+                    descriptor.set.call(document.createElement('span'), target);
+                    return false;
+                } catch (e) {
+                    if (!(e instanceof TypeError) || count !== 1) return false;
+                }
+                el.removeAttribute(name);
+                if (el[prop] !== '') return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}

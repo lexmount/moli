@@ -1,7 +1,7 @@
 use super::*;
 use crate::custom_elements::is_form_associated_custom_element_handle;
 use crate::native_bridge::bridge::wrapped_handle_value_for_receiver;
-use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
+use crate::native_bridge::element::html_element_getter_receiver;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 use std::ops::ControlFlow;
 
@@ -548,28 +548,6 @@ pub(in crate::native_bridge) fn form_name_setter_function<'s>(
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn form_target_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) =
-        html_element_getter_receiver(scope, args.this(), "HTMLFormElement", "target", "form")
-    else {
-        rv.set_empty_string();
-        return;
-    };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "target")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
-}
-
 fn form_owner_document_url(runtime: &PageScriptHost, handle: DomHandle) -> String {
     runtime
         .dom_host()
@@ -579,27 +557,6 @@ fn form_owner_document_url(runtime: &PageScriptHost, handle: DomHandle) -> Strin
         .and_then(Node::as_document)
         .map(|document| document.url().to_string())
         .unwrap_or_else(|| runtime.document_url().to_string())
-}
-
-pub(in crate::native_bridge) fn form_target_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) =
-        html_element_setter_receiver(scope, args.this(), "HTMLFormElement", "target", "form")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLFormElement", "target", false)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "target", &value);
-    rv.set_undefined();
 }
 
 // Getter and descriptor reads share value construction and identity policy. Queries,

@@ -319,42 +319,6 @@ pub(in crate::native_bridge) fn input_form_method_setter_function<'s>(
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn input_form_target_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) = input_getter_receiver(scope, args.this(), "formTarget")
-    else {
-        rv.set_empty_string();
-        return;
-    };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "formtarget")
-        .unwrap_or_default();
-    if let Some(value) = v8_string(scope, &value) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
-}
-
-pub(in crate::native_bridge) fn input_form_target_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    set_input_dom_string_attribute_on_receiver(
-        scope,
-        args.this(),
-        "formtarget",
-        args.get(0),
-        "formTarget",
-    );
-    rv.set_undefined();
-}
-
 fn input_unsigned_long_attribute_getter_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
