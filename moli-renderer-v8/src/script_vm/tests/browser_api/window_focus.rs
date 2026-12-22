@@ -356,7 +356,7 @@ fn window_focus_and_blur_validate_the_receiver_in_the_callee_realm() {
 }
 
 #[test]
-fn focus_events_carry_their_document_window_and_window_events_are_plain_events() {
+fn focus_events_use_the_target_windows_realm_and_view() {
     let mut vm = new_storage_html_test_vm("https://focus-event-shape.test/");
     let result = vm
         .eval(
@@ -377,9 +377,10 @@ fn focus_events_carry_their_document_window_and_window_events_are_plain_events()
   }
   const windowEvent = label => e => {
     if (e.target !== e.currentTarget) return;
-    if (Object.getPrototypeOf(e) !== e.currentTarget.Event.prototype)
+    if (Object.getPrototypeOf(e) !== e.currentTarget.FocusEvent.prototype)
       out.push(label + ':' + e.type + ':wrong realm');
-    out.push([label, e.type, e.constructor.name, 'view' in e, e.bubbles, e.cancelable, e.composed].join(':'));
+    out.push([label, e.type, e.constructor.name, e.view === e.target, e.relatedTarget === null,
+              e.isTrusted, e.bubbles, e.cancelable, e.composed].join(':'));
   };
   for (const target of [window, w]) {
     for (const type of ['focus', 'blur'])
@@ -400,14 +401,14 @@ fn focus_events_carry_their_document_window_and_window_events_are_plain_events()
             "a:focusin:FocusEvent:true:false:true:false:true:true:true:false | ",
             "a:blur:FocusEvent:true:false:true:false:true:false:true:false | ",
             "a:focusout:FocusEvent:true:false:true:false:true:true:true:false | ",
-            "top:blur:Event:false:false:false:false | ",
-            "frame:focus:Event:false:false:false:false | ",
+            "top:blur:FocusEvent:true:true:true:false:false:true | ",
+            "frame:focus:FocusEvent:true:true:true:false:false:true | ",
             "b:focus:FocusEvent:false:true:false:true:true:false:true:false | ",
             "b:focusin:FocusEvent:false:true:false:true:true:true:true:false | ",
             "b:blur:FocusEvent:false:true:false:true:true:false:true:false | ",
             "b:focusout:FocusEvent:false:true:false:true:true:true:true:false | ",
-            "frame:blur:Event:false:false:false:false | ",
-            "top:focus:Event:false:false:false:false | ",
+            "frame:blur:FocusEvent:true:true:true:false:false:true | ",
+            "top:focus:FocusEvent:true:true:true:false:false:true | ",
             "a:focus:FocusEvent:true:false:true:false:true:false:true:false | ",
             "a:focusin:FocusEvent:true:false:true:false:true:true:true:false"
         )

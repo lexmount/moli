@@ -1,6 +1,6 @@
 use super::{PageScriptHost, PendingWindowMessageEndpoint};
 use crate::document_runtime::{DomHandle, EventTargetHandle};
-use crate::native_bridge::element::construct_simple_event;
+use crate::native_bridge::element::construct_window_focus_event;
 
 impl PageScriptHost {
     pub(crate) fn document_has_focus(&self, document: DomHandle) -> bool {
@@ -94,15 +94,15 @@ impl PageScriptHost {
         endpoint: PendingWindowMessageEndpoint,
         event_type: &str,
     ) {
-        // A transition can cross realms. Construct each Window's plain Event
+        // A transition can cross realms. Construct each Window's FocusEvent
         // in that Window, even when focus() was invoked from another frame.
         let Some(context) = (unsafe { &*runtime_ptr }).window_endpoint_context(scope, endpoint)
         else {
             return;
         };
         let scope = &mut v8::ContextScope::new(scope, context);
-        let event = construct_simple_event(scope, event_type, false, false, false)
-            .expect("Window focus transition must materialize its Event");
+        let event = construct_window_focus_event(scope, event_type)
+            .expect("Window focus transition must materialize its FocusEvent");
         let runtime = unsafe { &mut *runtime_ptr };
         match endpoint {
             PendingWindowMessageEndpoint::TopWindow => {
