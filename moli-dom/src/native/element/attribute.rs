@@ -166,7 +166,11 @@ impl Attribute {
     }
 }
 
-pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNodeId) -> String {
+pub(super) fn html_aware_text_content(
+    dom: &NativeDom,
+    handle: NativeNodeId,
+    include_alt: bool,
+) -> String {
     let mut out = String::new();
     let mut pending_space = false;
     let mut stack = vec![handle];
@@ -176,10 +180,10 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
         };
         match node.data() {
             NodeData::Text(text) => {
-                append_normalized_option_text(text.data(), &mut out, &mut pending_space)
+                append_normalized_text(text.data(), &mut out, &mut pending_space)
             }
             NodeData::CDataSection(cdata) => {
-                append_normalized_option_text(cdata.data(), &mut out, &mut pending_space)
+                append_normalized_text(cdata.data(), &mut out, &mut pending_space)
             }
             NodeData::Element(element)
                 if element.local_name() == "script"
@@ -187,7 +191,11 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
                         element.namespace(),
                         "http://www.w3.org/1999/xhtml" | "http://www.w3.org/2000/svg"
                     ) => {}
-            NodeData::Element(element) if element.is_html_element("img") => {}
+            NodeData::Element(element) if element.is_html_element("img") => {
+                if include_alt && let Some(alt) = element.attribute("alt") {
+                    append_normalized_text(alt, &mut out, &mut pending_space);
+                }
+            }
             NodeData::Document(_) | NodeData::Element(_) | NodeData::DocumentFragment(_) => {
                 stack.extend(dom.child_ids_reversed(handle));
             }
@@ -199,7 +207,7 @@ pub(super) fn normalized_option_text_content(dom: &NativeDom, handle: NativeNode
     out
 }
 
-fn append_normalized_option_text(text: &str, out: &mut String, pending_space: &mut bool) {
+fn append_normalized_text(text: &str, out: &mut String, pending_space: &mut bool) {
     for (index, word) in text
         .split(|character: char| character.is_ascii_whitespace())
         .enumerate()

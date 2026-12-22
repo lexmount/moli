@@ -367,6 +367,12 @@ fn ax_native_element_name(
         return Ok((!name.value.trim_ascii().is_empty()).then_some(name.value));
     }
 
+    if element.is_html_element("optgroup") {
+        return Ok(element
+            .optgroup_label(document, node_id)
+            .filter(|label| !label.trim_ascii().is_empty()));
+    }
+
     Ok(match element.local_name() {
         "input" => match element.input_type() {
             // Only a missing value supplies the submit/reset default.
