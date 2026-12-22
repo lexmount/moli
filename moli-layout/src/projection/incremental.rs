@@ -7,6 +7,7 @@ use crate::{LayoutCssImageReference, LayoutTreeRetentionMetrics, layout_tree::Fr
 
 pub(crate) struct ScopedOutput {
     order: crate::stacking::OrderEdit,
+    pub(crate) root: Option<LayoutBoxId>,
     prior: Box<RetainedOutput>,
     pub(crate) prefix: usize,
     pub(crate) affected: Vec<LayoutBoxId>,
@@ -16,11 +17,12 @@ impl ScopedOutput {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
         prior: Box<RetainedOutput>,
         world: &LayoutWorld<N>,
-        root: LayoutBoxId,
+        root: Option<LayoutBoxId>,
     ) -> Self {
         let order = crate::stacking::OrderEdit::new(world, root);
         Self {
             order,
+            root,
             prior,
             prefix: world.len(),
             affected: Vec::new(),
@@ -98,9 +100,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         {
             return None;
         }
-        let prefix = output
-            .order
-            .change(world, &mut index.order, &old.events, prefix)?;
+        let prefix =
+            output
+                .order
+                .change(world, output.root, &mut index.order, &old.events, prefix)?;
         if index.last_clip.is_some_and(|i| i >= prefix) {
             return None;
         }

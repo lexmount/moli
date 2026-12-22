@@ -434,11 +434,11 @@ pub(crate) enum BoxEdit<N> {
 }
 
 impl<N> BoxEdit<N> {
-    pub(crate) fn output_root(&self) -> Option<LayoutBoxId> {
+    pub(crate) fn previous_root(&self) -> Option<LayoutBoxId> {
         match self {
             Self::Boundary(scope) => Some(scope.root),
             Self::Inline(scope) => Some(scope.root),
-            Self::InsertPositioned { .. } => None,
+            Self::InsertPositioned { remove, .. } => remove.as_ref().map(|old| old.root),
         }
     }
 }

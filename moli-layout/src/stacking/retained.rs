@@ -18,7 +18,6 @@ struct OrderNode {
 }
 
 pub(crate) struct OrderEdit {
-    root: LayoutBoxId,
     nodes: Vec<OrderNode>,
     top_layer: Vec<LayoutBoxId>,
     closed: bool,
@@ -254,17 +253,19 @@ impl OrderIndex {
 impl OrderEdit {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
-        root: LayoutBoxId,
+        root: Option<LayoutBoxId>,
     ) -> Self {
         Self::snapshot(world, root).0
     }
 
     fn snapshot<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
-        root: LayoutBoxId,
+        root: Option<LayoutBoxId>,
     ) -> (Self, InlineOrder) {
         let mut nodes = Vec::new();
-        collect(world, root, &mut nodes);
+        if let Some(root) = root {
+            collect(world, root, &mut nodes);
+        }
         let slots = nodes.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
         let inline = InlineOrder::collect(world, nodes.iter().map(|b| b.id), Some(slots));
         // The extra slot collects references outside the formatting context.
@@ -296,7 +297,6 @@ impl OrderEdit {
         }
         (
             Self {
-                root,
                 nodes,
                 top_layer: world.top_layer.clone(),
                 closed,
@@ -306,20 +306,20 @@ impl OrderEdit {
     }
 
     pub(crate) fn change<N: Copy + Debug + Eq + Hash>(
-        &self,
+        &mut self,
         world: &LayoutWorld<N>,
+        root: Option<LayoutBoxId>,
         index: &mut OrderIndex,
         events: &[PaintOrderEvent],
         prefix: usize,
     ) -> Option<usize> {
-        let (updated, inline) = Self::snapshot(world, self.root);
+        let (updated, inline) = Self::snapshot(world, root);
         if !self.closed || !updated.closed {
             return None;
         }
         let old = &self.nodes;
         let nodes = &updated.nodes;
         let start = old.iter().zip(nodes).take_while(|(a, b)| a == b).count();
-        let delta = old.len().abs_diff(nodes.len());
         let base = index.sequence.len();
         if prefix < base
             || index
@@ -329,8 +329,8 @@ impl OrderEdit {
         {
             return None;
         }
-        if delta == 0 {
-            if old != nodes || self.top_layer != updated.top_layer {
+        if start == old.len() && start == nodes.len() {
+            if self.top_layer != updated.top_layer {
                 return None;
             }
             // Rebuilding probes also reprojects any inserted groups that
@@ -345,43 +345,53 @@ impl OrderEdit {
                 None
             };
         }
-        // Only the inserted groups may have changed dense slots. Their
-        // events refer to stable handles and survive removal of a sibling.
-        if start == 0 {
-            return None;
-        }
+        // A root edit can replace an entire top-layer context, even with
+        // another of exactly the same size. Its paint order is independent
+        // of both formatting parents. Other edits need a stable ancestor.
+        let (removed, inserted) = if start == 0 {
+            if old
+                .first()
+                .into_iter()
+                .chain(nodes.first())
+                .any(|b| b.role != Role::TopLayer)
+            {
+                return None;
+            }
+            (old.len(), nodes.len())
+        } else {
+            (
+                old.len().saturating_sub(nodes.len()),
+                nodes.len().saturating_sub(old.len()),
+            )
+        };
         let count = base - index.interior_probes.len()
             + index.groups.iter().map(|g| g.count).sum::<usize>();
         let current = world.len() - world.numeric_tree.as_ref()?.static_placeholder_count();
-        if nodes.len() < old.len() {
-            let removed = &old[start..start + delta];
-            let retired = index
+        if old[start + removed..] != nodes[start + inserted..]
+            || current + removed != count + inserted
+        {
+            return None;
+        }
+        if removed != 0 {
+            let retired = &old[start..start + removed];
+            let id = retired[0].id;
+            if !index
                 .groups
                 .iter()
-                .position(|g| g.root == removed[0].id && g.count == delta)?;
-            if old[start + delta..] != nodes[start..]
-                || current + delta != count
-                || removed.iter().any(|n| world.boxes.get(n.id).is_some())
+                .any(|g| g.root == id && g.count == removed)
+                || retired.iter().any(|n| world.boxes.get(n.id).is_some())
             {
                 return None;
             }
-            let root = index.groups[retired].root;
-            if self
-                .top_layer
-                .iter()
-                .filter(|&&id| id != root)
-                .ne(&updated.top_layer)
-            {
-                return None;
-            }
-            index.groups.retain(|g| g.root != root);
-            return Some(base);
+            index.groups.retain(|g| g.root != id);
+            self.top_layer.retain(|&root| root != id);
         }
-        if old[start..] != nodes[start + delta..]
-            || current != count + delta
-            || nodes[start..start + delta]
-                .iter()
-                .any(|b| world.boxes.index_of(b.id) < base)
+        if inserted == 0 {
+            return (self.top_layer == updated.top_layer).then_some(base);
+        }
+        if nodes[start..start + inserted]
+            .iter()
+            .any(|b| world.boxes.index_of(b.id) < base)
         {
             return None;
         }
@@ -400,19 +410,20 @@ impl OrderEdit {
             // Derive each insertion point from the same three phases used by
             // emit_flow. Require an unbroken run of simple block siblings.
             use PaintOrderEvent::*;
-            if delta != 1
+            let root = root?;
+            if inserted != 1
                 || !index.groups.is_empty()
                 || nodes.iter().any(|b| {
                     b.role != Role::Flow
                         || b.inline
                         || b.flattened
                         || b.borders
-                        || (b.id != self.root && b.parent != Some(self.root))
+                        || (b.id != root && b.parent != Some(root))
                 })
             {
                 return None;
             }
-            let mut slots = *index.flows.get(&self.root)?;
+            let mut slots = *index.flows.get(&root)?;
             for child in &nodes[1..start] {
                 let [background, content, outline] = slots;
                 if events.get(background..background + 2)?
@@ -446,7 +457,7 @@ impl OrderEdit {
             return Some(base);
         }
         if (!top_layer && !world.boxes[node.id].style.is_absolute_positioned())
-            || nodes[start + 1..start + delta]
+            || nodes[start + 1..start + inserted]
                 .iter()
                 .any(|b| b.parent.is_none_or(|p| inline.slot(world, p) < start))
         {
@@ -485,7 +496,7 @@ impl OrderEdit {
             index.groups.push(PaintGroup {
                 root: node.id,
                 key: (0, 0),
-                count: delta,
+                count: inserted,
                 slot: events.len(),
                 events: added.into_boxed_slice(),
             });
@@ -533,7 +544,7 @@ impl OrderEdit {
             PaintGroup {
                 root: node.id,
                 key,
-                count: delta,
+                count: inserted,
                 slot,
                 events: added.into_boxed_slice(),
             },

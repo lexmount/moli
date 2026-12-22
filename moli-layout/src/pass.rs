@@ -454,7 +454,10 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .is_some_and(|paint| paint.retains_resources())
     }
 
-    fn take_scoped_output(&mut self, root: crate::LayoutBoxId) -> Option<Box<ScopedOutput>> {
+    fn take_scoped_output(
+        &mut self,
+        root: Option<crate::LayoutBoxId>,
+    ) -> Option<Box<ScopedOutput>> {
         if !self.output.as_deref()?.has_index() {
             return None;
         }
@@ -821,9 +824,7 @@ where
             });
         if let Some(edit) = edit {
             let selection_us = selection_started.map(|t| t.elapsed().as_micros());
-            let mut output = edit
-                .output_root()
-                .and_then(|root| retained.take_scoped_output(root));
+            let mut output = retained.take_scoped_output(edit.previous_root());
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
             // If construction rejects the edit, the partial world must
@@ -1035,10 +1036,7 @@ where
                 Some((scope, output)),
             );
         }
-        BoxScope::RemovedPositioned(_) => {
-            output = None;
-            (None, 0)
-        }
+        BoxScope::RemovedPositioned(_) => (None, 0),
         BoxScope::Boundary(boundary) => {
             let root_inline_owner = world.boxes[root].inline_context_owner;
             let reused =
@@ -1050,6 +1048,9 @@ where
     };
     let inline_preparation_elapsed = phase.elapsed();
     let phase = Instant::now();
+    if let Some(output) = &mut output {
+        output.root = boundary.as_ref().map(|scope| scope.root);
+    }
     let attempt = match boundary {
         Some(scope) => scope.measure(world, prepared.request.viewport)?,
         None => RelayoutScope::finish_removal(world, prepared.request.viewport),
