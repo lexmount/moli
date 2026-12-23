@@ -62,10 +62,10 @@ struct PerformanceObserverRuntimeStateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Performance, enumerable)]
 struct PerformancePrototypeMethodsDeclaration {
-    #[webapi(method, length = 0, callback = performance_now_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_now_callback)]
     now: (),
 
-    #[webapi(method, name = "toJSON", length = 0, callback = performance_to_json_callback)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = performance_to_json_callback)]
     to_json: (),
 
     #[webapi(method, length = 1, callback = performance_mark_callback)]
@@ -93,7 +93,7 @@ struct PerformancePrototypeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Performance, enumerable)]
 struct PerformancePrototypeCommonAccessorsDeclaration {
-    #[webapi(accessor_property, getter = performance_time_origin_getter)]
+    #[webapi(accessor_property, resolved_getter = performance_time_origin_getter)]
     time_origin: (),
 }
 
@@ -649,14 +649,11 @@ pub(super) fn performance_timing_snapshot<'s>(
 
 fn performance_time_origin_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    let time_origin = performance_clock(scope, args.this()).time_origin_millis();
+    let time_origin = performance_clock(scope, instance.target()).time_origin_millis();
     rv.set(v8::Number::new(scope, time_origin).into());
 }
 
@@ -805,10 +802,11 @@ fn ensure_pending_performance_event_counts<'s>(
 
 pub(in crate::context_bootstrap) fn performance_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let mut timing = None;
     let mut navigation = None;
     if is_window_performance(scope, performance) {

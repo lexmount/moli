@@ -98,6 +98,32 @@ async fn removed_iframe_keeps_its_realm_clock() {
 }
 
 #[test]
+fn registered_performance_clocks_share_their_origin_and_json_subobjects() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.api = performance;
+        void (globalThis.clockView = new Proxy(api, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["clockView"]);
+    let result = vm.eval(r###"(() => {
+        if (clockView.timeOrigin !== api.timeOrigin || !Number.isFinite(clockView.timeOrigin)) return 'origin';
+        const before = api.now();
+        const now = clockView.now();
+        if (!Number.isFinite(now) || now < before || now > api.now()) return 'now';
+        const snapshot = clockView.toJSON();
+        if (snapshot.timeOrigin !== api.timeOrigin) return 'json';
+        if (snapshot.timing !== api.timing || snapshot.navigation !== api.navigation) return 'objects';
+        const get = Object.getOwnPropertyDescriptor(Performance.prototype, 'timeOrigin').get;
+        try { get.call({}); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn closed_lightweight_popup_keeps_its_isolation_capability() {
     let url = Url::parse(CLOCK_TEST_URL).unwrap();
     for isolated in [false, true] {
