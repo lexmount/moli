@@ -2536,3 +2536,48 @@ fn boolean_form_properties_ignore_foreign_attributes_before_and_after_insertion(
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn number_keys_step_with_bounds_and_commit_only_effective_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://number-keys.test/",
+        r#"<input type=number min=1 max=2 step=0.25 value=1.5>"#,
+    );
+    vm.eval(
+        r#"
+        const field = document.querySelector("input");
+        const seen = [];
+        for (const name of ["beforeinput","input","change"]) {
+            field.addEventListener(name, () => seen.push(name + ":" + field.value));
+        }
+        field.focus();
+    "#,
+    )
+    .unwrap();
+    let press = |vm: &mut ScriptVm, key: &str| {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        vm.eval("seen.splice(0).join('|')").unwrap()
+    };
+    assert_eq!(
+        press(&mut vm, "ArrowUp"),
+        "beforeinput:1.5|input:1.75|change:1.75"
+    );
+    vm.eval("field.value = '2.00'").unwrap();
+    assert_eq!(press(&mut vm, "ArrowUp"), "");
+    assert_eq!(vm.eval("field.value").unwrap(), "2.00");
+    vm.eval("field.step='any'; field.min='0'; field.value='1.75'")
+        .unwrap();
+    assert_eq!(
+        press(&mut vm, "ArrowDown"),
+        "beforeinput:1.75|input:0.75|change:0.75"
+    );
+    vm.eval("field.onbeforeinput=e=>e.preventDefault()")
+        .unwrap();
+    assert_eq!(press(&mut vm, "ArrowUp"), "beforeinput:0.75");
+    vm.eval("field.onbeforeinput=()=>{field.readOnly=true}")
+        .unwrap();
+    assert_eq!(press(&mut vm, "ArrowUp"), "beforeinput:0.75");
+    assert_eq!(vm.eval("field.value").unwrap(), "0.75");
+}

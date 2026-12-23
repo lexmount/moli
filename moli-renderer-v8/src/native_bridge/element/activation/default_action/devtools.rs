@@ -1,10 +1,79 @@
 use super::*;
 use crate::context_bootstrap::readonly_data_transfer_for_input;
+use crate::dom::forms::{InputStepDirection, InputStepState, step_number_from_user_input};
 use crate::dom::native::SelectedFile;
 use crate::native_bridge::element::{
     cache_input_files_from_selected_files, construct_drop_input_event,
     replace_text_control_selection, update_focus_preserving_selection,
 };
+use crate::native_bridge::element::{dispatch_beforeinput, is_text_control_user_editable};
+
+pub(crate) fn perform_number_input_step(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    direction: InputStepDirection,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return false;
+    };
+    let editable = |runtime: &PageScriptHost| {
+        runtime.dom_host().owner_document_handle(handle) == Some(document)
+            && runtime.document_is_fully_active(document)
+            && is_text_control_user_editable(runtime, handle)
+            && runtime.dom_host().element(handle).is_some_and(|element| {
+                element.is_html_input() && element.input_type() == InputType::Number
+            })
+    };
+    if !editable(runtime) {
+        return false;
+    }
+    let Some(value) = runtime.dom_host().element(handle).and_then(|element| {
+        step_number_from_user_input(
+            InputStepState {
+                input_type: element.input_type(),
+                value: &element.input_value(),
+                min: element.attribute("min"),
+                max: element.attribute("max"),
+                step: element.attribute("step"),
+                value_attribute: element.attribute("value"),
+            },
+            direction,
+        )
+    }) else {
+        return true;
+    };
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, handle)
+    else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if !dispatch_beforeinput(
+        scope,
+        runtime_ptr,
+        handle,
+        TextEditInputType::InsertText,
+        Some(&value),
+    ) {
+        return false;
+    }
+
+    // beforeinput can remove the frame or replace the number editor.
+    let runtime = unsafe { &mut *runtime_ptr };
+    if !editable(runtime) {
+        return false;
+    }
+    if !runtime.set_input_value_from_user_edit(handle, &value) {
+        return true;
+    }
+    // A spin commits immediately. Consume the pending blur change before
+    // running input listeners, which may themselves move focus.
+    runtime.take_text_control_change_commit(handle);
+    dispatch_input_and_change_events(scope, runtime_ptr, handle, true);
+    true
+}
 
 fn data_transfer_selected_files<'s>(
     scope: &mut v8::PinScope<'s, '_>,

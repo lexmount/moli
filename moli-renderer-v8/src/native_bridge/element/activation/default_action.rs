@@ -3,7 +3,7 @@ mod devtools;
 #[cfg(feature = "devtools")]
 pub(crate) use devtools::{
     accepts_drop_default_action, activate_handle_after_pointer_release,
-    perform_auxiliary_link_default_action, perform_drop_default_action,
+    perform_auxiliary_link_default_action, perform_drop_default_action, perform_number_input_step,
 };
 
 use crate::context_bootstrap::selection_value_for_window;

@@ -21,7 +21,7 @@ pub(in crate::native_bridge) use default_action::navigate_form_target_browsing_c
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{
     accepts_drop_default_action, activate_handle_after_pointer_release,
-    perform_auxiliary_link_default_action, perform_drop_default_action,
+    perform_auxiliary_link_default_action, perform_drop_default_action, perform_number_input_step,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{activate_handle_after_touch_release, dispatch_click_event};
