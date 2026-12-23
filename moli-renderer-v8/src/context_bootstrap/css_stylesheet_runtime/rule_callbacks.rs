@@ -271,25 +271,6 @@ pub(crate) fn ensure_css_rule_object<'s>(
     false
 }
 
-pub(crate) fn ensure_css_rule_type_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &str,
-    member: &str,
-    expected_type: u32,
-) -> bool {
-    if web_api_interfaces::CSSRule::is_instance(scope, object)
-        && css_rule_type_from_object(scope, object) == Some(expected_type)
-    {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on '{interface}': Illegal invocation."),
-    );
-    false
-}
-
 fn bind_css_at_rule_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     declaration: CssAtRuleDeclaration<'s>,

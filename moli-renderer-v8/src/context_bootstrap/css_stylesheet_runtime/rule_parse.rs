@@ -675,13 +675,11 @@ pub(crate) fn normalize_cssom_font_feature_values_families(
 
 pub(crate) fn css_page_rule_selector_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSPageRule", "selectorText") {
-        return;
-    }
-    let selector = css_page_rule_read_from_object(scope, args.this())
+    let selector = css_page_rule_read_from_object(scope, instance.target())
         .map(|read| read.selector_text)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &selector));
@@ -689,12 +687,10 @@ pub(crate) fn css_page_rule_selector_text_getter_callback<'s>(
 
 pub(crate) fn css_page_rule_selector_text_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSPageRule", "selectorText") {
-        return;
-    }
     let Some(selector) =
         cssom_dom_string_property_value(scope, args.get(0), "CSSPageRule", "selectorText")
     else {
@@ -703,7 +699,7 @@ pub(crate) fn css_page_rule_selector_text_setter_callback<'s>(
     let Some(selector) = normalize_page_selector_text_with_stylo(&selector) else {
         return;
     };
-    apply_css_page_rule_selector_mutation(scope, args.this(), &selector);
+    apply_css_page_rule_selector_mutation(scope, instance.target(), &selector);
 }
 
 #[cfg(test)]
