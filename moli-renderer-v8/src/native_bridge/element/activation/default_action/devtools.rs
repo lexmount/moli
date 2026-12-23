@@ -1,6 +1,6 @@
 use super::*;
 use crate::context_bootstrap::readonly_data_transfer_for_input;
-use crate::dom::native::SelectedFile;
+use crate::dom::native::{ContentEditableState, SelectedFile};
 use crate::native_bridge::element::{
     cache_input_files_from_selected_files, construct_drop_input_event,
     replace_text_control_selection, update_focus_preserving_selection,
@@ -182,6 +182,16 @@ fn child_index<'s>(
     None
 }
 
+fn is_plaintext_editing_host(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .is_some_and(|element| {
+            element.content_editable_state() == ContentEditableState::PlaintextOnly
+        })
+}
+
 fn perform_contenteditable_drop_default_action<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -190,8 +200,7 @@ fn perform_contenteditable_drop_default_action<'s>(
 ) -> bool {
     let text =
         crate::context_bootstrap::native_data_transfer_get_data(scope, data_transfer, "text/plain");
-    let plaintext_only = element_attribute(unsafe { &*runtime_ptr }, handle, "contenteditable")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("plaintext-only"));
+    let plaintext_only = is_plaintext_editing_host(unsafe { &*runtime_ptr }, handle);
     let html =
         crate::context_bootstrap::native_data_transfer_get_data(scope, data_transfer, "text/html");
     let html = (!html.is_empty()).then_some(html);
@@ -233,8 +242,7 @@ fn perform_contenteditable_drop_default_action<'s>(
         return false;
     };
     // beforeinput can also change the editing host and its inherited mode.
-    let plaintext_only = element_attribute(unsafe { &*runtime_ptr }, handle, "contenteditable")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("plaintext-only"));
+    let plaintext_only = is_plaintext_editing_host(unsafe { &*runtime_ptr }, handle);
     let inserted = if let Some(selection) = window_selection(scope) {
         if !plaintext_only
             && let Some(html) = html

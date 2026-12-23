@@ -317,6 +317,35 @@ window.__target.addEventListener('input',() => window.__input++);
 }
 
 #[test]
+fn drop_rechecks_plaintext_mode_after_beforeinput() {
+    for (mode, expected) in [("PlAiNtExT-OnLy", "payload"), ("true", "rich")] {
+        let mut vm = drag_vm(
+            &format!("<div id=target contenteditable={mode}></div>"),
+            "copy",
+        );
+        vm.eval(
+            r#"
+            document.getElementById("source").addEventListener("dragstart", event => {
+                event.dataTransfer.setData("text/html", "<b>formatted</b>");
+            });
+            __target.addEventListener("beforeinput", event => {
+                window.seen = event.dataTransfer ? "rich" : event.data;
+                __target.contentEditable = "plaintext-only";
+            });
+        "#,
+        )
+        .unwrap();
+        let data = start_drag(&mut vm);
+        vm.dispatch_drag_event_at_point(20.0, 120.0, "dragenter", data.clone(), 0)
+            .unwrap();
+        vm.dispatch_drag_event_at_point(20.0, 120.0, "drop", data, 0)
+            .unwrap();
+        assert_eq!(vm.eval("window.seen").unwrap(), expected);
+        assert_eq!(vm.eval("__target.innerHTML").unwrap(), "payload");
+    }
+}
+
+#[test]
 fn drop_rejects_a_target_removed_or_adopted_during_the_final_over() {
     for mutation in [
         "window.__target.remove();",
