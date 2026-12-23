@@ -119,7 +119,7 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
     enumerable
 )]
 struct AudioContextTemplateDeclaration {
-    #[webapi(method = "close", length = 0, callback = audio_context_close_callback)]
+    #[webapi(method = "close", length = 0, resolved_callback = audio_context_close_callback)]
     close: (),
     #[webapi(method = "createMediaElementSource", length = 1, callback = moli_webapi::web_audio::media_element_source::create)]
     create_media_element_source: (),
@@ -269,10 +269,11 @@ fn audio_context_state_getter<'s>(
 
 fn audio_context_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let context = args.this();
+    let context = instance.target();
     if let Some(module_list) = web_audio_array_slot(scope, context, AUDIO_CONTEXT_MODULE_LIST_SLOT)
     {
         let length = module_list
