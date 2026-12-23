@@ -28,6 +28,41 @@ fn performance_observer_drop_reporting_preserves_flags_and_callback_realms() {
 }
 
 #[test]
+fn registered_performance_entry_lists_preserve_delivery_order_and_filters() {
+    let mut vm = new_storage_test_vm("https://observer-batch.test/");
+    vm.eval(
+        r###"
+        globalThis.observer = new PerformanceObserver(list => {
+            globalThis.batch = list;
+            globalThis.listView = new Proxy(list, {});
+        });
+        observer.observe({entryTypes: ['mark', 'measure']});
+        performance.mark('sample', {startTime: 1});
+        performance.measure('sample', {start: 2, duration: 3});
+        void 0;
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["listView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        observer.disconnect();
+        performance.clearMeasures();
+        performance.clearMarks();
+        const entries = listView.getEntries();
+        if (entries.length !== 2 || entries[0] !== batch.getEntries()[0]) return 'batch';
+        if (listView.getEntriesByType('measure')[0] !== entries[1]) return 'measure';
+        if (listView.getEntriesByName('sample', 'mark')[0] !== entries[0]) return 'mark';
+        if (listView.getEntriesByName('sample').length !== 2) return 'name';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_observer_delivery_follows_registration_order_after_reobserve() {
     let mut vm = new_storage_test_vm("https://performance-observer-registration-order.test/");
     let source = format!(
