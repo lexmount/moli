@@ -3,10 +3,7 @@ use super::super::{
         bridge_descriptor::{InstanceCleanup, SpecializedTemplateInstaller},
         selection_value_for_window,
     },
-    util::{
-        callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-        v8_string, v8str,
-    },
+    util::{get_private_value, set_private_value, v8_string, v8str},
 };
 use super::node::{
     current_or_live_delegate_node_arg_handle, element_name_for_owner_document, node_is_document,

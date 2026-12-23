@@ -892,6 +892,36 @@ fn svg_style_metadata_ignores_foreign_attributes() {
 }
 
 #[test]
+fn svg_style_reflection_checks_the_receiver_before_converting_values() {
+    let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+        const wrong = document.createElement('style');
+        for (const name of ['media', 'title', 'type']) {
+            const { get, set } = Object.getOwnPropertyDescriptor(SVGStyleElement.prototype, name);
+            const marker = {};
+            let reads = 0;
+            const throwing = { toString() { ++reads; throw marker; } };
+            style[name] = 'keep';
+            try { set.call(wrong, throwing); return 'wrong receiver'; }
+            catch (e) { if (!(e instanceof TypeError) || reads) return 'order'; }
+            try { set.call(style, throwing); return 'conversion'; }
+            catch (e) { if (e !== marker || reads !== 1) return 'exception'; }
+            if (get.call(style) !== 'keep' || style.getAttribute(name) !== 'keep') return name;
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_style_element_declares_and_reflects_its_own_attributes() {
     let mut vm = new_storage_test_vm("https://svg-style-reflection.test/");
 

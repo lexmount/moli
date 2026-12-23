@@ -2295,153 +2295,31 @@ pub(super) struct HtmlStyleElementPrototypeDeclaration {
 pub(super) struct SvgStyleElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = svg_style_dom_string_getter_function,
-        setter = svg_style_dom_string_setter_function,
-        data = callback_data_index_value(scope, 0)
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgStyleMedia
     )]
     media: (),
     #[webapi(
         accessor_property,
-        getter = svg_style_dom_string_getter_function,
-        setter = svg_style_dom_string_setter_function,
-        data = callback_data_index_value(scope, 1)
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgStyleTitle
     )]
     title: (),
     #[webapi(
         accessor_property,
-        getter = svg_style_dom_string_getter_function,
-        setter = svg_style_dom_string_setter_function,
-        data = callback_data_index_value(scope, 2)
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgStyleType
     )]
     r#type: (),
     #[webapi(
         accessor_property,
-        getter = svg_style_disabled_getter_function,
-        setter = svg_style_disabled_setter_function
+        getter = style_disabled_getter_function,
+        setter = style_disabled_setter_function
     )]
     disabled: (),
-}
-
-const SVG_STYLE_DOM_STRING_ATTRIBUTES: &[&str] = &["media", "title", "type"];
-
-fn is_svg_style_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(crate::dom::native::Node::as_element)
-        .is_some_and(|element| {
-            element.namespace() == "http://www.w3.org/2000/svg" && element.local_name() == "style"
-        })
-}
-
-fn svg_style_element_getter_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        throw_incompatible_getter_receiver(scope, "SVGStyleElement", member);
-        return None;
-    };
-    if !is_svg_style_element(unsafe { &*runtime_ptr }, handle) {
-        throw_incompatible_getter_receiver(scope, "SVGStyleElement", member);
-        return None;
-    }
-    Some((runtime_ptr, handle))
-}
-
-fn svg_style_element_setter_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        throw_incompatible_setter_receiver(scope, "SVGStyleElement", member);
-        return None;
-    };
-    if !is_svg_style_element(unsafe { &*runtime_ptr }, handle) {
-        throw_incompatible_setter_receiver(scope, "SVGStyleElement", member);
-        return None;
-    }
-    Some((runtime_ptr, handle))
-}
-
-fn svg_style_dom_string_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some(attribute) = callback_data_item(
-        scope,
-        &args,
-        SVG_STYLE_DOM_STRING_ATTRIBUTES,
-        "SVGStyleElement DOMString attributes",
-    ) else {
-        return;
-    };
-    let Some((runtime_ptr, handle)) =
-        svg_style_element_getter_receiver(scope, args.this(), attribute)
-    else {
-        return;
-    };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, attribute)
-        .unwrap_or_default();
-    set_element_string_return_value(scope, &mut rv, &value);
-}
-
-fn svg_style_dom_string_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some(attribute) = callback_data_item(
-        scope,
-        &args,
-        SVG_STYLE_DOM_STRING_ATTRIBUTES,
-        "SVGStyleElement DOMString attributes",
-    ) else {
-        rv.set_undefined();
-        return;
-    };
-    let Some((runtime_ptr, handle)) =
-        svg_style_element_setter_receiver(scope, args.this(), attribute)
-    else {
-        return;
-    };
-    let Some(value) = property_dom_string_value(scope, args.get(0), "SVGStyleElement", attribute)
-    else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
-    rv.set_undefined();
-}
-
-fn svg_style_disabled_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if svg_style_element_getter_receiver(scope, args.this(), "disabled").is_none() {
-        return;
-    }
-    style_disabled_getter_function(scope, args, rv);
-}
-
-fn svg_style_disabled_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if svg_style_element_setter_receiver(scope, args.this(), "disabled").is_none() {
-        return;
-    }
-    style_disabled_setter_function(scope, args, rv);
 }
 
 #[derive(WebApiFunctionTemplate)]

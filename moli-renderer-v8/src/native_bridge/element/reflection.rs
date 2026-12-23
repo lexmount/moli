@@ -275,6 +275,9 @@ pub(super) enum DomStringReflection {
     OlType,
 
     UlType,
+    SvgStyleMedia,
+    SvgStyleTitle,
+    SvgStyleType,
     SvgAnchorDownload,
     SvgAnchorRel,
     SvgAnchorHreflang,
@@ -907,6 +910,18 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::UlType,
             DomStringReflectionDescriptor::new("HTMLUListElement", "type", "type"),
+        ),
+        (
+            DomStringReflection::SvgStyleMedia,
+            DomStringReflectionDescriptor::new("SVGStyleElement", "media", "media"),
+        ),
+        (
+            DomStringReflection::SvgStyleTitle,
+            DomStringReflectionDescriptor::new("SVGStyleElement", "title", "title"),
+        ),
+        (
+            DomStringReflection::SvgStyleType,
+            DomStringReflectionDescriptor::new("SVGStyleElement", "type", "type"),
         ),
         (
             DomStringReflection::SvgAnchorDownload,
