@@ -655,3 +655,25 @@ fn form_named_lookup_preserves_identity_and_live_properties_across_document_scop
     "#).expect("form property behavior must not depend on Document attachment or adoption");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_radio_node_lists_share_the_checked_member_and_first_match() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        document.body.innerHTML = '<form><input type=radio name=pick value=a checked><input type=radio name=pick value=b><input type=radio name=pick value=b></form>';
+        const radios = document.forms[0].elements.namedItem('pick');
+        globalThis.radiosView = new Proxy(radios, {});
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["radiosView"]);
+    let result = vm.eval(r###"(() => {
+        if (radiosView.value !== 'a') return 'initial';
+        radiosView.value = 'b';
+        if (radios[0].checked || !radios[1].checked || radios[2].checked || radios.value !== 'b') return 'first';
+        radiosView.value = 'missing';
+        if (!radios[1].checked) return 'absent';
+        radios[0].checked = true;
+        if (radiosView.value !== 'a') return 'live';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}

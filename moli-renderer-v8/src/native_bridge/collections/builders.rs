@@ -52,8 +52,8 @@ struct RadioNodeListPrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = radio_node_list_value_getter,
-        setter = radio_node_list_value_setter
+        resolved_getter = radio_node_list_value_getter,
+        resolved_setter = radio_node_list_value_setter
     )]
     value: (),
 }
