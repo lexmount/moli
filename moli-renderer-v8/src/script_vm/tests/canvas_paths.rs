@@ -436,6 +436,31 @@ fn canvas_small_invertible_scale_is_not_treated_as_singular() {
 }
 
 #[test]
+fn canvas_empty_curves_and_reopened_subpaths_map_the_start_exactly_once() {
+    for curve in [
+        "ctx.quadraticCurveTo(0,0,20,0)",
+        "ctx.bezierCurveTo(0,0,10,0,20,0)",
+    ] {
+        canvas_pixels(
+            &format!(
+                r#"
+                ctx.translate(16, 12);
+                {curve};
+                ctx.lineTo(0, 20);
+                ctx.closePath();
+                ctx.translate(32, 32);
+                ctx.lineTo(0, -32);
+                ctx.resetTransform();
+                ctx.stroke();
+            "#
+            ),
+            &[(16, 24), (38, 12), (32, 24), (48, 44)],
+            &[255, 255, 0, 0],
+        );
+    }
+}
+
+#[test]
 fn canvas_curves_are_transformed_when_recorded() {
     for curve in [
         "ctx.quadraticCurveTo(5,0,10,0)",

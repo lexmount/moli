@@ -48,7 +48,7 @@ impl Canvas2dPathState {
             }
         }
         if path.has_subpath {
-            path.move_to(path.current.0, path.current.1);
+            path.move_to_canvas(path.current);
         }
         path
     }
@@ -75,7 +75,10 @@ impl Canvas2dPathState {
         if ![x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
-        let (x, y) = self.map_point(x, y);
+        self.move_to_canvas(self.map_point(x, y));
+    }
+
+    fn move_to_canvas(&mut self, (x, y): (f64, f64)) {
         self.elements.push(PaintPathElement::MoveTo(point(x, y)));
         self.current = (x, y);
         self.current_subpath_start = (x, y);
@@ -89,12 +92,7 @@ impl Canvas2dPathState {
             return false;
         }
         if self.just_closed {
-            self.elements.push(PaintPathElement::MoveTo(point(
-                self.current.0,
-                self.current.1,
-            )));
-            self.current_subpath_start = self.current;
-            self.just_closed = false;
+            self.move_to_canvas(self.current);
         }
         true
     }
@@ -116,10 +114,10 @@ impl Canvas2dPathState {
         if ![cpx, cpy, x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
-        if !self.ensure_open_subpath() {
-            self.move_to(cpx, cpy);
-        }
         let (cpx, cpy) = self.map_point(cpx, cpy);
+        if !self.ensure_open_subpath() {
+            self.move_to_canvas((cpx, cpy));
+        }
         let (x, y) = self.map_point(x, y);
         self.elements
             .push(PaintPathElement::QuadTo(point(cpx, cpy), point(x, y)));
@@ -140,10 +138,10 @@ impl Canvas2dPathState {
         {
             return;
         }
-        if !self.ensure_open_subpath() {
-            self.move_to(c1x, c1y);
-        }
         let (c1x, c1y) = self.map_point(c1x, c1y);
+        if !self.ensure_open_subpath() {
+            self.move_to_canvas((c1x, c1y));
+        }
         let (c2x, c2y) = self.map_point(c2x, c2y);
         let (x, y) = self.map_point(x, y);
         self.elements.push(PaintPathElement::CubicTo(
