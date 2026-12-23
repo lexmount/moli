@@ -175,3 +175,31 @@ fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_audio_context_close_only_transitions_the_owner() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new AudioContext();
+        globalThis.other = new AudioContext();
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        globalThis.result = 'pending';
+        view.close().then(() => {
+            result = [audio.state, view.state, other.state !== 'closed'].join(':');
+            other.close();
+        }, error => { result = error.name; });
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("result").unwrap(), "closed:closed:true");
+}
