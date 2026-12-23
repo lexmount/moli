@@ -7,7 +7,7 @@ use crate::{
         FrameDocumentLoadDeliveryAdmission, FrameDocumentLoadDeliveryTask,
         FrameDocumentParserModuleRootStartTask, FrameDocumentTaskOwner, FrameRealmId,
     },
-    resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
+    resource_ready::RendererPageTaskReadyMetadata,
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
 };
 
@@ -266,6 +266,9 @@ impl RendererPageChildFrameTaskOwner {
 
 #[derive(Debug)]
 pub(crate) struct RendererPageChildFrameTask {
+    // Keep the queue position on the task through dispatch. It does not
+    // participate in the identity of the child Document or its action.
+    ready: RendererPageTaskReadyMetadata,
     owner: RendererPageChildFrameTaskOwner,
     payload: RendererPageChildFrameTaskPayload,
 }
@@ -390,13 +393,14 @@ pub(crate) type PageChildClassicScriptSourceLoadTurnOutcome =
     PageOwnerTurnOutcome<PageChildClassicScriptSourceLoadTurnAction>;
 
 impl RendererPageChildFrameTask {
-    fn new(owner: RendererPageChildFrameTaskOwner) -> Self {
+    fn new(owner: RendererPageChildFrameTaskOwner, ready: RendererPageTaskReadyMetadata) -> Self {
         debug_assert!(!matches!(
             owner.target(),
             RendererPageChildFrameTaskTarget::ParserModuleRootStart(_)
                 | RendererPageChildFrameTaskTarget::ClassicScriptSourceLoad(_)
         ));
         Self {
+            ready,
             owner,
             payload: RendererPageChildFrameTaskPayload::None,
         }
@@ -418,6 +422,7 @@ impl RendererPageChildFrameTask {
             "parser module root target and payload must name the same Document owner"
         );
         Self {
+            ready: RendererPageTaskReadyMetadata::at(std::time::Instant::now()),
             owner: RendererPageChildFrameTaskOwner::new(
                 root_document,
                 RendererPageChildFrameTaskTarget::ParserModuleRootStart(target),
@@ -452,12 +457,17 @@ impl RendererPageChildFrameTask {
             "classic source-load target and payload must name the same script"
         );
         Self {
+            ready: RendererPageTaskReadyMetadata::at(std::time::Instant::now()),
             owner: RendererPageChildFrameTaskOwner::new(
                 root_document,
                 RendererPageChildFrameTaskTarget::ClassicScriptSourceLoad(target),
             ),
             payload: RendererPageChildFrameTaskPayload::ClassicScriptSourceLoad(Box::new(task)),
         }
+    }
+
+    pub(crate) const fn ready(&self) -> RendererPageTaskReadyMetadata {
+        self.ready
     }
 
     pub(crate) const fn owner(&self) -> RendererPageChildFrameTaskOwner {
@@ -516,8 +526,7 @@ impl RendererPageChildClassicScriptSourceLoadRouteClosed {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RendererPageChildFrameTaskRoute {
-    task_route:
-        OwnerReadyTaskRoute<ReadyPageTask<RendererPageChildFrameTask>, RendererPageTaskReadySignal>,
+    task_route: OwnerReadyTaskRoute<RendererPageChildFrameTask, RendererPageTaskReadySignal>,
     owner_wake: RendererOwnerWakeSender,
 }
 
@@ -541,8 +550,7 @@ impl RendererPageChildFrameTaskRoute {
 /// PageVm-stamped producer for every scheduler-visible child-frame task kind.
 #[derive(Clone, Debug)]
 pub(crate) struct RendererPageChildFrameTaskSender {
-    task_route:
-        OwnerReadyTaskRoute<ReadyPageTask<RendererPageChildFrameTask>, RendererPageTaskReadySignal>,
+    task_route: OwnerReadyTaskRoute<RendererPageChildFrameTask, RendererPageTaskReadySignal>,
     owner_wake: RendererOwnerWakeSender,
     root_document: RendererDocumentToken,
 }
@@ -576,8 +584,13 @@ impl RendererPageChildFrameTaskSender {
     pub(crate) fn send_host_load(
         &self,
         target: RendererPageChildHostLoadTarget,
+        continuation: Option<RendererPageTaskReadyMetadata>,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        self.send(RendererPageChildFrameTaskTarget::HostLoad(target))
+        let target = RendererPageChildFrameTaskTarget::HostLoad(target);
+        match continuation {
+            Some(ready) => self.send_ready(target, ready),
+            None => self.send(target),
+        }
     }
 
     pub(crate) fn send_parser_module_root_start(
@@ -590,11 +603,8 @@ impl RendererPageChildFrameTaskSender {
             target,
             task,
         );
-        if let Err(error) = self
-            .task_route
-            .send_and_signal_if_newly_ready(ReadyPageTask::new(task))
-        {
-            let (_, task) = error.0.into_parts();
+        if let Err(error) = self.task_route.send_and_signal_if_newly_ready(task) {
+            let task = error.0;
             return Err(RendererPageChildParserModuleRootStartRouteClosed(Box::new(
                 task.into_parser_module_root_start_task(),
             )));
@@ -612,11 +622,8 @@ impl RendererPageChildFrameTaskSender {
             target,
             task,
         );
-        if let Err(error) = self
-            .task_route
-            .send_and_signal_if_newly_ready(ReadyPageTask::new(task))
-        {
-            let (_, task) = error.0.into_parts();
+        if let Err(error) = self.task_route.send_and_signal_if_newly_ready(task) {
+            let task = error.0;
             return Err(RendererPageChildClassicScriptSourceLoadRouteClosed(
                 Box::new(task.into_classic_script_source_load_task()),
             ));
@@ -628,11 +635,20 @@ impl RendererPageChildFrameTaskSender {
         &self,
         target: RendererPageChildFrameTaskTarget,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
+        self.send_ready(
+            target,
+            RendererPageTaskReadyMetadata::at(std::time::Instant::now()),
+        )
+    }
+
+    fn send_ready(
+        &self,
+        target: RendererPageChildFrameTaskTarget,
+        ready: RendererPageTaskReadyMetadata,
+    ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
         let owner = RendererPageChildFrameTaskOwner::new(self.root_document, target);
         self.task_route
-            .send_and_signal_if_newly_ready(ReadyPageTask::new(RendererPageChildFrameTask::new(
-                owner,
-            )))
+            .send_and_signal_if_newly_ready(RendererPageChildFrameTask::new(owner, ready))
             .map_err(|_| RendererPageChildFrameTaskRouteClosed)
     }
 
@@ -646,10 +662,7 @@ impl RendererPageChildFrameTaskSender {
 /// Unique Page-lifetime consumer for the child-frame task family.
 #[derive(Debug)]
 pub(crate) struct RendererPageChildFrameTaskSource {
-    source: OwnerReadyTaskSource<
-        ReadyPageTask<RendererPageChildFrameTask>,
-        RendererPageTaskReadySignal,
-    >,
+    source: OwnerReadyTaskSource<RendererPageChildFrameTask, RendererPageTaskReadySignal>,
     owner_wake: RendererOwnerWakeSender,
 }
 
@@ -672,17 +685,17 @@ impl RendererPageChildFrameTaskSource {
     }
 
     pub(crate) fn next_ready_metadata(&mut self) -> Option<RendererPageTaskReadyMetadata> {
-        self.source.front().map(ReadyPageTask::metadata)
+        self.source.front().map(RendererPageChildFrameTask::ready)
     }
 
     pub(crate) fn next_ready_owner(&mut self) -> Option<RendererPageChildFrameTaskOwner> {
-        self.source.front().map(|ready| ready.value().owner())
+        self.source.front().map(RendererPageChildFrameTask::owner)
     }
 
     pub(crate) fn pop_front(
         &mut self,
     ) -> Option<(RendererPageTaskReadyMetadata, RendererPageChildFrameTask)> {
-        self.source.pop_front().map(ReadyPageTask::into_parts)
+        self.source.pop_front().map(|task| (task.ready(), task))
     }
 
     pub(crate) fn has_ready_task(&mut self) -> bool {

@@ -49,6 +49,64 @@ async fn install_child_document_lifecycle_fixture(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn child_load_precedes_a_message_queued_after_its_complete_transition() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/iframe-message")?,
+        );
+        install_child_document_lifecycle_fixture(&mut page, "sender").await?;
+        page.vm_mut().eval(
+            r#"
+            const child = document.getElementById("sender");
+            const events = __lmChildDocumentLifecycleBoundary;
+            window.addEventListener("message", e => events.push(e.data), {once: true});
+            child.contentDocument.addEventListener("DOMContentLoaded", () => {
+                child.contentWindow.eval("parent.postMessage('early', '*')");
+            });
+            new Promise(resolve => child.onload = resolve).then(() => {
+                events.push("load");
+                window.onmessage = e => events.push(e.data);
+            });
+        "#,
+        )?;
+        for _ in 0..2 {
+            assert!(
+                page.run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::ChildDocumentLifecycle,
+                    &loader,
+                )
+                .await?
+            );
+        }
+        // DOMContentLoaded posted the first message before queuing completion.
+        // A fast fetch can now reply after completion is queued but before it runs.
+        page.vm_mut().eval(
+            r#"
+            events.length = 0;
+            child.contentWindow.eval("parent.postMessage('reply', '*')");
+        "#,
+        )?;
+        for _ in 0..16 {
+            if !page
+                .run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader)
+                .await?
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            page.vm_mut().eval("events.join('|')")?,
+            "early|callback:complete|microtask:complete|load|reply",
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("a listener installed by iframe load should receive the response");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn child_document_lifecycle_body_leaves_reactions_for_selected_completion() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
