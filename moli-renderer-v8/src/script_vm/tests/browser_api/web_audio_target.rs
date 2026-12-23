@@ -50,3 +50,34 @@ fn target_scheduling_renders_and_holds_at_the_requested_sample() {
     .unwrap();
     assert_eq!(vm.eval("targetResult").unwrap(), "true");
 }
+
+#[test]
+fn mixed_automation_keeps_event_kinds_through_cancel_and_hold() {
+    let mut vm = new_storage_test_vm("https://audio-schedule.test/");
+    vm.exec(
+        r#"
+        (async () => {
+            const rate = 8192;
+            const context = new OfflineAudioContext(1, 256, rate);
+            const source = context.createBufferSource();
+            source.buffer = context.createBuffer(1, 256, rate);
+            source.buffer.getChannelData(0).fill(1);
+            const gain = context.createGain();
+            source.connect(gain).connect(context.destination);
+            gain.gain.setValueAtTime(1, 0)
+                .linearRampToValueAtTime(3, 64 / rate)
+                .exponentialRampToValueAtTime(12, 128 / rate)
+                .setTargetAtTime(0, 128 / rate, 32 / rate)
+                .cancelAndHoldAtTime(192 / rate);
+            source.start();
+            const data = (await context.startRendering()).getChannelData(0);
+            return [[32, 2], [96, 6], [160, 12 * Math.exp(-1)], [224, 12 * Math.exp(-2)]]
+                .every(([i, expected]) => Math.abs(data[i] - expected) < 1e-5);
+        })().then(value => globalThis.mixedSchedule = value,
+                  error => globalThis.mixedSchedule = String(error));
+    "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("mixedSchedule").unwrap(), "true");
+}
