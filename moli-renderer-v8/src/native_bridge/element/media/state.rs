@@ -138,12 +138,7 @@ pub(in crate::native_bridge) fn media_volume_setter_function<'s>(
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    let previous = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(Element::media_volume);
-    if runtime.set_media_volume(handle, number) && previous != Some(number) {
+    if runtime.set_media_volume(handle, number) {
         runtime.queue_media_volume_change(scope, handle);
     }
     rv.set_undefined();
