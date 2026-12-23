@@ -234,6 +234,44 @@ fn web_audio_analyser_data_methods_are_shared_on_the_prototype() {
 }
 
 #[test]
+fn registered_wave_shaper_shares_curve_state_but_not_array_copies() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const shaper = ctx.createWaveShaper();
+        globalThis.shapeView = new Proxy(shaper, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["shapeView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const input = new Float32Array([-1, 0, 1]);
+        try { shapeView.curve = new Float32Array(1); return 'short'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        shapeView.curve = input;
+        input[0] = 0;
+        const copy = shapeView.curve;
+        copy[1] = 1;
+        if (shaper.curve.join() !== '-1,0,1') return 'copy';
+        shaper.oversample = '2x';
+        if (shapeView.oversample !== '2x') return 'read';
+        shapeView.oversample = '4x';
+        if (shaper.oversample !== '4x') return 'write';
+        try { shapeView.curve = new Float32Array(2); return 'second curve'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        shapeView.curve = null;
+        if (shaper.curve !== null) return 'clear';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_factories_reject_forged_contexts_and_keep_nodes_independent() {
     let mut vm = new_storage_test_vm("https://audio-factory-receivers.test/");
     let result = vm.eval(r#"
