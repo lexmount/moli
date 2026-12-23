@@ -94,6 +94,36 @@ fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() 
 }
 
 #[test]
+fn svg_matrix_operations_read_updated_components_through_registered_wrappers() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        globalThis.baseMatrix = svg.createSVGTransform().matrix;
+        globalThis.offset = svg.createSVGTransform().matrix.translate(2, 3);
+        baseMatrix.a = 4;
+        baseMatrix.d = 5;
+        globalThis.matrixView = new Proxy(baseMatrix, {});
+        void (globalThis.offsetView = new Proxy(offset, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["matrixView", "offsetView"]);
+    let result = vm.eval(r###"(() => {
+        const product = matrixView.multiply(offsetView);
+        if (product.e !== 8 || product.f !== 15) return 'order';
+        if (matrixView.inverse().a !== 0.25 || matrixView.flipY().d !== -5) return 'inverse';
+        baseMatrix.a = 2;
+        if (matrixView.scaleNonUniform(3, 4).a !== 6 || matrixView.translate(4, 0).e !== 8) return 'updated';
+        if (baseMatrix.e !== 0 || baseMatrix.d !== 5 || offset.e !== 2) return 'source';
+        try { matrixView.rotateFromVector(0, 1); return 'vector'; }
+        catch (e) { if (e.name !== 'InvalidAccessError') throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn wrapped_transform_lists_keep_a_single_native_item_array() {
     let mut vm = new_storage_html_test_vm(
         "https://wrapped-transform-lists-keep-a-single-native-item-array.test/",
