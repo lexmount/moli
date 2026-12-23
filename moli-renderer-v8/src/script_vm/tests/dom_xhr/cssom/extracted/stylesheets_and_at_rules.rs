@@ -1043,6 +1043,38 @@ fn deleted_rule_subtree_becomes_independent_and_clears_stylesheet_parent() {
     );
 }
 #[test]
+fn registered_grouping_rule_edits_its_live_child_list() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@media all { a {} }");
+        const group = sheet.cssRules[0];
+        globalThis.wrappedGroup = new Proxy(group, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["wrappedGroup"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const before = group.cssRules;
+        if (wrappedGroup.cssRules !== before) return 'identity';
+        if (wrappedGroup.insertRule('b {}', 1) !== 1 || before.length !== 2) return 'insert';
+        const second = before[1];
+        if (second.parentRule !== group) return 'parent';
+        try { wrappedGroup.deleteRule(2); return 'out of bounds'; }
+        catch (error) { if (error.name !== 'IndexSizeError') throw error; }
+        wrappedGroup.deleteRule(0);
+        if (before.length !== 1 || before[0] !== second) return 'delete';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_deep_grouping_rule_live_stylesheet_mutation_preserves_stylesheet_path() {
     let mut vm = new_storage_test_vm("https://css-deep-grouping-live-tree.test/");
 
