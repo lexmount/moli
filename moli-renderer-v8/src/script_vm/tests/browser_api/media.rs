@@ -1896,6 +1896,30 @@ fn track_kind_tokens_match_the_public_track_for_missing_and_invalid_values() {
 }
 
 #[test]
+fn preconfigured_track_keeps_its_identity_when_attached_to_media() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const node = document.createElement('track');
+        node.setAttribute('kind', 'CAPTIONS');
+        node.setAttribute('label', '字幕');
+        node.setAttribute('srclang', 'zh-Hans');
+        const track = node.track;
+        if ([track.kind, track.label, track.language].join('|') !== 'captions|字幕|zh-Hans') return 'initial';
+        const video = document.createElement('video');
+        video.appendChild(node);
+        if (video.textTracks[0] !== track || node.track !== track) return 'identity';
+        node.setAttribute('srclang', 'en');
+        node.removeAttribute('label');
+        if (track.language !== 'en' || track.label !== '') return 'stale';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn element_text_track_kind_uses_the_current_attribute_and_its_missing_default() {
     let mut vm = new_storage_test_vm("https://text-track-kind.test/");
     let kinds = vm
