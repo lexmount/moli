@@ -2401,6 +2401,85 @@ async fn realtime_background_samples_skip_an_unaffected_svg_and_respect_explicit
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_layout_settles_all_dirty_branches_before_reusing_children() {
+    tokio::task::LocalSet::new().run_until(async {
+        let mut vm = realtime_vm(
+            r#"<!doctype html><style>
+            #panel {font-size:10px;--size:12px}
+            #leaf {width:var(--size);height:2em;background:blue}
+            #other {width:80px}
+            #inheritor {width:inherit;height:10px;background:red}
+            #row span {width:40px;height:20px;background:orange}
+        </style><div id=panel><div><div id=leaf></div></div></div>
+        <div id=other><div id=inheritor></div></div><div id=row><span></span><span id=item></span></div>
+        <div id=last></div>"#,
+        );
+        let session = RendererScreencastPaintSession::default();
+        paint(&mut vm, &session);
+        let read = "[leaf.offsetWidth,leaf.offsetHeight,inheritor.offsetWidth,item.offsetWidth].join(',')";
+        // Projection can reject an early edit before the other targets have cascaded.
+        // Do not force style resolution with CSSOM reads before painting.
+        for (display, size, expected) in [("flex", 20, "21,40,100,40"), ("block", 13, "14,26,93,0")] {
+            let edit = format!(
+                "last.style.height='{size}px';
+                 panel.style.fontSize='{size}px'; panel.style.setProperty('--size','{}px');
+                 other.style.width='{}px'; row.style.display='{display}'",
+                size + 1, 80 + size,
+            );
+            vm.eval(&edit).unwrap();
+            let snapshot = paint(&mut vm, &session);
+            assert_eq!(vm.eval(read).unwrap(), expected);
+            check_fresh_paint(&vm, &snapshot, &edit);
+        }
+        let edit = "last.style.height='2px'; panel.style.setProperty('--size','37px')";
+        vm.eval(edit).unwrap();
+        let snapshot = paint(&mut vm, &session);
+        assert_eq!(vm.eval(read).unwrap(), "37,26,93,0");
+        check_fresh_paint(&vm, &snapshot, edit);
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_sampled_font_propagates_without_another_inline_edit() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader =
+                crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+                    .unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                #panel {font-size:10px;transition:font-size 1s linear}
+                #leaf {height:2em;background:blue}
+            </style><div id=panel><div><div id=leaf></div></div></div>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            for ms in [0, 250, 500, 1000] {
+                let _time = clock
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms));
+                if ms == 0 {
+                    paint(&mut vm, &session);
+                    vm.eval("panel.style.fontSize='30px'").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(
+                    vm.eval("leaf.offsetHeight").unwrap(),
+                    (20 + ms / 25).to_string()
+                );
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_large_paint_group_does_not_consume_the_next_contexts_hit_order() {
     tokio::task::LocalSet::new().run_until(async {
         let html = format!(r#"<!doctype html><style>

@@ -308,8 +308,8 @@ impl MoliStyleEngine {
         let state = &world.document_state;
         state.finish_screen_style_invalidation();
         ensure!(!state.screen_restyle_is_full(), "full_restyle");
-        let targets = state.screen_damage_nodes.borrow();
-        for &handle in targets.iter() {
+        let targets = state.screen_damage_scopes.borrow();
+        for &handle in targets.keys() {
             let damage = self
                 .dom_adapter
                 .element_restyle_damage(document, handle)
@@ -319,7 +319,7 @@ impl MoliStyleEngine {
                 "layout_damage"
             );
         }
-        Ok(targets.iter().copied().collect())
+        Ok(targets.keys().copied().collect())
     }
 
     #[cfg(test)]
@@ -330,38 +330,11 @@ impl MoliStyleEngine {
         let world = self.world_for_document(document);
         world
             .document_state
-            .screen_damage_nodes
+            .screen_damage_scopes
             .borrow()
-            .iter()
+            .keys()
             .filter_map(|&handle| self.dom_adapter.element_restyle_damage(document, handle))
             .fold(ServoRestyleDamage::empty(), |all, damage| all | damage)
-    }
-
-    pub(crate) fn screen_layout_style_targets(
-        &self,
-        host: &DomHost,
-        document: DomHandle,
-    ) -> Option<Vec<(DomHandle, StyleInvalidationScope)>> {
-        let world = self.document_worlds.active_world(document)?;
-        let state = &world.document_state;
-        if !state.screen_style_dependencies_are_current() {
-            return None;
-        }
-        state.finish_screen_style_invalidation();
-        let mut targets = state.screen_restyle_targets(host, document)?.targets;
-        targets.extend(
-            state
-                .screen_damage_nodes
-                .borrow()
-                .iter()
-                .copied()
-                .filter(|&target| {
-                    host.is_connected(target)
-                        && host.owner_document_handle(target) == Some(document)
-                })
-                .map(|target| (target, StyleInvalidationScope::Subtree)),
-        );
-        Some(targets)
     }
 
     #[cfg(test)]

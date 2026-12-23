@@ -1053,7 +1053,8 @@ impl ResolvedLayoutPseudoStyle {
 pub enum LayoutSourceUpdate {
     /// Walk through this node to reach pending descendant work.
     Descendants,
-    /// Review this node's inputs.
+    /// Review this node's inputs. The caller has already included any
+    /// dependent descendants, including those affected by inheritance.
     Node,
     /// Review this node and all descendants, even if its style matches.
     Subtree,

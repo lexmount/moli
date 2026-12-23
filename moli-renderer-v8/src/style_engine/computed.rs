@@ -943,13 +943,16 @@ fn record_screen_restyle<E: TElement>(
     previous: &ElementStyles,
     data: &ElementData,
     child_hint: RestyleHint,
+    restyles_children: impl FnOnce() -> bool,
 ) -> ServoRestyleDamage {
     let handle = DomHandle::new(element.as_node().debug_id());
     let old_primary = previous.get_primary();
     let new_primary = data.styles.get_primary();
-    world
-        .document_state
-        .record_screen_style_damage(handle, old_primary.is_some(), || {
+    world.document_state.record_screen_style_damage(
+        handle,
+        old_primary.is_some(),
+        restyles_children,
+        || {
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
@@ -992,7 +995,8 @@ fn record_screen_restyle<E: TElement>(
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
             }
             Some(damage)
-        })
+        },
+    )
 }
 
 /// Compare the values actually presented, including intermediate and final

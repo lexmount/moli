@@ -739,19 +739,27 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         root: DomHandle,
+        resolve: impl FnOnce(
+            HashSet<DomHandle>,
+        ) -> Option<indexmap::IndexMap<DomHandle, StyleInvalidationScope>>,
     ) -> Option<(
         Vec<LayoutSourceChange<DomHandle>>,
         impl Fn(DomHandle) -> Option<LayoutSourceUpdate> + '_,
     )> {
         let host = self.dom_host();
         drop(host.tracked_layout_updates(document, root)?);
-        let mut changes: Vec<_> = host
+        let mut changes: indexmap::IndexMap<_, _> = host
             .tracked_layout_targets(document)?
             .into_iter()
-            .map(|(target, change)| match change {
-                LayoutTargetChange::Scroll => LayoutSourceChange::Scroll(target),
-                LayoutTargetChange::Node => LayoutSourceChange::Node(target),
-                LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
+            .map(|(target, change)| {
+                (
+                    target,
+                    match change {
+                        LayoutTargetChange::Scroll => LayoutSourceChange::Scroll(target),
+                        LayoutTargetChange::Node => LayoutSourceChange::Node(target),
+                        LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
+                    },
+                )
             })
             .collect();
         // A second layout within one sample only needs the tracked edits.
@@ -774,41 +782,45 @@ impl PageScriptHost {
             old.animation_sample != self.animation_layout_sample()
                 || old.animation_revision != state.animation_revision.get()
         });
+        let mut samples = HashSet::new();
+        if resample {
+            samples = self.animation_service().ticking_targets();
+            samples.retain(|&node| {
+                host.is_connected(node) && host.owner_document_handle(node) == Some(document)
+            });
+            // A final sample may have retired the effect already.
+            samples.extend(changes.iter().filter_map(|(&node, change)| {
+                (!matches!(change, LayoutSourceChange::Scroll(_)) && host.element(node).is_some())
+                    .then_some(node)
+            }));
+        }
+        let targets = resolve(samples)?;
         host.merge_layout_style_updates(
             document,
-            self.style_engine
-                .screen_layout_style_targets(host, document)?
-                .into_iter()
-                // An effect can change an inherited value between samples
-                // without a DOM mutation. Recheck its entire flat subtree.
-                .chain(
-                    resample
-                        .then(|| self.animation_service().ticking_targets())
-                        .into_iter()
-                        .flatten()
-                        .filter(|&node| {
-                            host.is_connected(node)
-                                && host.owner_document_handle(node) == Some(document)
-                        })
-                        .map(|node| (node, StyleInvalidationScope::Subtree)),
-                )
-                .map(|(target, scope)| {
-                    let (change, update) = match scope {
-                        StyleInvalidationScope::Element => (
-                            LayoutSourceChange::ElementStyle(target),
-                            LayoutUpdateScope::Node,
-                        ),
-                        StyleInvalidationScope::Subtree => (
-                            LayoutSourceChange::Subtree(target),
-                            LayoutUpdateScope::Subtree,
-                        ),
-                    };
-                    changes.push(change);
-                    (target, update)
-                }),
+            targets.into_iter().map(|(target, scope)| {
+                let (change, update) = match scope {
+                    StyleInvalidationScope::Element => (
+                        LayoutSourceChange::ElementStyle(target),
+                        LayoutUpdateScope::Node,
+                    ),
+                    StyleInvalidationScope::Subtree => (
+                        LayoutSourceChange::Subtree(target),
+                        LayoutUpdateScope::Subtree,
+                    ),
+                };
+                // Preserve native edits and stronger earlier observations.
+                // A style-only update can still be skipped if it reverted.
+                let current = changes.entry(target).or_insert(change);
+                if matches!(current, LayoutSourceChange::Scroll(_))
+                    || scope == StyleInvalidationScope::Subtree
+                {
+                    *current = change;
+                }
+                (target, update)
+            }),
         );
         let updates = host.tracked_layout_updates(document, root)?;
-        Some((changes, move |node| {
+        Some((changes.into_values().collect(), move |node| {
             updates.get(&node).map(|scope| match scope {
                 LayoutUpdateScope::Descendants => LayoutSourceUpdate::Descendants,
                 LayoutUpdateScope::Node => LayoutSourceUpdate::Node,

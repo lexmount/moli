@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use moli_selector::{ShadowCascadeMap, StyloDomStyleAdapter};
 use selectors::context::SelectorCaches;
 use style::{
@@ -125,7 +125,7 @@ pub(super) struct StyleDocumentState {
     pub(super) animation_restyles: super::animation_restyles::AnimationRestyles,
     // The damage itself belongs to Stylo ElementData. Keep the touched nodes
     // through a full-layout fallback so a successful publication can clear them.
-    pub(super) screen_damage_nodes: RefCell<IndexSet<DomHandle>>,
+    pub(super) screen_damage_scopes: RefCell<IndexMap<DomHandle, StyleInvalidationScope>>,
     pub(super) style_paths: StylePathCache,
     #[cfg(debug_assertions)]
     completed_style_observation: RefCell<Option<CompletedStyleObservation>>,
@@ -156,7 +156,7 @@ impl StyleDocumentState {
             screen_style_coverage: RefCell::default(),
             screen_style_invalidation: RefCell::default(),
             animation_restyles: Default::default(),
-            screen_damage_nodes: RefCell::default(),
+            screen_damage_scopes: RefCell::default(),
             style_paths: StylePathCache::default(),
             #[cfg(debug_assertions)]
             completed_style_observation: RefCell::new(None),
@@ -296,6 +296,7 @@ impl StyleDocumentState {
         &self,
         handle: DomHandle,
         has_previous_style: bool,
+        restyles_children: impl FnOnce() -> bool,
         compare: impl FnOnce() -> Option<ServoRestyleDamage>,
     ) -> ServoRestyleDamage {
         let mut change = self.screen_style_invalidation.borrow_mut();
@@ -315,12 +316,17 @@ impl StyleDocumentState {
         if matches!(*change, ScreenStyleInvalidation::Clean) {
             *change = Self::pending_screen_style_invalidation(self.style_paths.generation());
         }
-        let mut nodes = self.screen_damage_nodes.borrow_mut();
-        if nodes.len() == MAX_PENDING_RESTYLES && !nodes.contains(&handle) {
+        let mut nodes = self.screen_damage_scopes.borrow_mut();
+        if nodes.len() == MAX_PENDING_RESTYLES && !nodes.contains_key(&handle) {
             *change = ScreenStyleInvalidation::Full;
             return ServoRestyleDamage::empty();
         }
-        nodes.insert(handle);
+        let scope = nodes
+            .entry(handle)
+            .or_insert(StyleInvalidationScope::Element);
+        if *scope == StyleInvalidationScope::Element && restyles_children() {
+            *scope = StyleInvalidationScope::Subtree;
+        }
         observed
     }
 
@@ -333,7 +339,7 @@ impl StyleDocumentState {
             || !self.style_paths.can_compare_after(*after)
         {
             *change = ScreenStyleInvalidation::Full;
-        } else if self.screen_damage_nodes.borrow().is_empty() && targets.is_empty() {
+        } else if self.screen_damage_scopes.borrow().is_empty() && targets.is_empty() {
             *change = ScreenStyleInvalidation::Clean;
         }
     }
@@ -368,7 +374,7 @@ impl StyleDocumentState {
     }
 
     pub(super) fn screen_needs_layout(&self) -> bool {
-        !self.screen_damage_nodes.borrow().is_empty() || self.screen_restyle_is_full()
+        !self.screen_damage_scopes.borrow().is_empty() || self.screen_restyle_is_full()
     }
 
     pub(super) fn screen_style_dependencies_are_current(&self) -> bool {
@@ -411,12 +417,12 @@ impl StyleDocumentState {
 
     pub(super) fn retire_screen_style_publication(&self) {
         self.screen_style_coverage.take();
-        self.consume_screen_style_work();
+        drop(self.consume_screen_style_work());
     }
 
-    pub(super) fn consume_screen_style_work(&self) -> IndexSet<DomHandle> {
+    pub(super) fn consume_screen_style_work(&self) -> impl Iterator<Item = DomHandle> + use<> {
         *self.screen_style_invalidation.borrow_mut() = ScreenStyleInvalidation::Clean;
-        self.screen_damage_nodes.take()
+        self.screen_damage_scopes.take().into_keys()
     }
 
     pub(super) fn screen_uses_lazy_pseudo(&self, handle: DomHandle) -> bool {
