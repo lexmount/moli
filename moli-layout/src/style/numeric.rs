@@ -680,10 +680,7 @@ impl<'a> LayoutStyleView<'a> {
             && left.compressible_replaced_flag() == right.compressible_replaced_flag()
             && left.float() == right.float()
             && left.clear() == right.clear()
-            && left.size() == right.size()
-            && left.min_size() == right.min_size()
-            && left.max_size() == right.max_size()
-            && left.inset() == right.inset()
+            && left.same_dimensions_and_insets(right)
             && left.margin() == right.margin()
             && left.padding() == right.padding()
             && left.border() == right.border()
@@ -708,6 +705,41 @@ impl<'a> LayoutStyleView<'a> {
                 == taffy::GridContainerStyle::grid_auto_flow(right)
             && GridItemStyle::grid_row(left) == GridItemStyle::grid_row(right)
             && GridItemStyle::grid_column(left) == GridItemStyle::grid_column(right)
+    }
+
+    fn same_dimensions_and_insets(&self, other: &Self) -> bool {
+        if self.size() == other.size()
+            && self.min_size() == other.min_size()
+            && self.max_size() == other.max_size()
+            && self.inset() == other.inset()
+        {
+            return true;
+        }
+        // Taffy borrows calc() via CompactLength pointers. Re-parsing
+        // identical style declarations can allocate new expressions.
+        // Compare their owning CSS values only under the same adjustments.
+        let Some((a, b)) = self.css().zip(other.css()) else {
+            return false;
+        };
+        if self.adjustments != other.adjustments
+            || self.overrides != other.overrides
+            || a.writing_mode != b.writing_mode
+            || a.get_box().position != b.get_box().position
+        {
+            return false;
+        }
+        let a = a.get_position();
+        let b = b.get_position();
+        a.width == b.width
+            && a.height == b.height
+            && a.min_width == b.min_width
+            && a.min_height == b.min_height
+            && a.max_width == b.max_width
+            && a.max_height == b.max_height
+            && a.top == b.top
+            && a.right == b.right
+            && a.bottom == b.bottom
+            && a.left == b.left
     }
 
     fn compressible_replaced_flag(&self) -> bool {
