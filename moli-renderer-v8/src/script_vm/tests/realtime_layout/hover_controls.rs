@@ -2014,6 +2014,64 @@ async fn realtime_auto_height_retry_keeps_outside_paragraphs_and_moves_their_hit
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_gradient_mask_samples_repaint_without_hiding_width_damage() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader =
+                crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+                    .unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+            #box { width:80px; height:40px; background:red; transform:translateX(1px);
+                mask-image:linear-gradient(to right, transparent, black 10px); }
+            </style><div id=box></div>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            for ms in [0, 100, 400, 800, 900] {
+                let _sample = clock
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms));
+                if ms == 0 {
+                    vm.eval(
+                        r#"
+                    box.animate({
+                        maskSize:['80px 40px','160px 40px'],
+                        maskImage:['linear-gradient(to right, transparent, black 10px)',
+                                   'linear-gradient(to right, transparent, black 25px)'],
+                        transform:['translateX(1px)','translateX(11px)']
+                    }, 1000); void 0
+                "#,
+                    )
+                    .unwrap();
+                }
+                if ms == 800 {
+                    vm.eval("box.animate([{width:'80px'},{width:'160px'}],1000); void 0")
+                        .unwrap();
+                }
+                let before = solves();
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                if ms == 100 || ms == 400 {
+                    assert_eq!(solves(), before);
+                }
+                if ms == 900 {
+                    assert!(solves() > before);
+                    assert_eq!(vm.eval("box.offsetWidth").unwrap(), "88");
+                }
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
     tokio::task::LocalSet::new()
         .run_until(async {
