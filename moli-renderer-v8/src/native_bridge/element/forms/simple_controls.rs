@@ -833,18 +833,9 @@ pub(in crate::native_bridge) fn button_form_method_setter_function<'s>(
 pub(in crate::native_bridge) fn button_form_no_validate_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = button_getter_receiver(scope, args.this(), "formNoValidate")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    rv.set_bool(
-        unsafe { &*runtime_ptr }
-            .dom_host()
-            .has_attribute(handle, "formnovalidate"),
-    );
+    button_boolean_attribute_getter(scope, args.this(), "formnovalidate", "formNoValidate", rv);
 }
 
 pub(in crate::native_bridge) fn button_form_no_validate_setter_function<'s>(
