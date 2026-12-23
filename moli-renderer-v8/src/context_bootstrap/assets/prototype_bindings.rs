@@ -518,6 +518,12 @@ pub(super) fn install_constructor_template_bindings<'s>(
         template,
         spec.interface.name(),
     );
+    if spec.interface.name() == "Document" {
+        use super::super::runtime_state::DocumentRuntimeDeclaration;
+        DocumentRuntimeDeclaration::initialize_template(scope, template);
+        let prototype = template.prototype_template(scope);
+        DocumentRuntimeDeclaration::initialize_prototype_template(scope, prototype);
+    }
     super::super::web_mcp::install_template_bindings(scope, template, spec.interface.name());
     crate::native_bridge::install_collection_template_bindings(
         scope,

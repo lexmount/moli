@@ -8,7 +8,6 @@ use super::{
     css_runtime::install_css_runtime_state,
     exposed_interfaces::is_lazy_exposed_interface,
     indexed_db::ensure_indexed_db_runtime_state,
-    location_runtime::sync_document_location_runtime_state_from_window,
     navigation_bootstrap::install_window_location_history_navigation_runtime_state,
     navigator_runtime::{bind_window_navigator_identity_seed, install_navigator_runtime_state},
     performance_runtime::install_default_window_performance_seed,
@@ -42,7 +41,7 @@ use crate::{
     window_host,
 };
 use anyhow::{Result, anyhow};
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 pub(crate) const ORIGINAL_WEBASSEMBLY_INSTANCE_CONSTRUCTOR_SLOT: &str =
     "__moliOriginalWebAssemblyInstanceConstructor";
@@ -58,20 +57,15 @@ const WINDOW_STATUS_RUNTIME_SLOT: &str = "__moliWindowStatusRuntime";
 pub(in crate::context_bootstrap) const WINDOW_SECURE_CONTEXT_AVAILABLE_SLOT: &str =
     "__moliWindowSecureContextAvailable";
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Document", enumerable)]
-struct DocumentStaticMethodsDeclaration {
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Document, enumerable)]
+pub(super) struct DocumentRuntimeDeclaration {
     #[webapi(
-        method = "parseHTMLUnsafe",
+        static_method = "parseHTMLUnsafe",
         length = 1,
         callback = document_parse_html_unsafe_callback
     )]
     parse_html_unsafe: (),
-}
-
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Document", enumerable, receiver = web_api_interfaces::Document::is_instance)]
-struct DocumentPrototypeRuntimeDeclaration {
     #[webapi(
         accessor_property = "designMode",
         getter = native_bridge::document::node_document_design_mode_getter_function,
@@ -1429,36 +1423,6 @@ fn document_parse_html_unsafe_callback<'s>(
     rv.set(document.into());
 }
 
-fn install_document_static_methods<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _global: v8::Local<'s, v8::Object>,
-) -> Result<()> {
-    let Some(document_constructor) = global_constructor_object(scope, "Document") else {
-        return Ok(());
-    };
-    DocumentStaticMethodsDeclaration::default()
-        .initialize(scope, document_constructor)
-        .map_err(|err| anyhow!("failed to install Document static methods: {err}"))?;
-    Ok(())
-}
-
-fn install_document_runtime_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> Result<()> {
-    install_document_static_methods(scope, global)?;
-    if let Some(prototype) = global_constructor_prototype(scope, "Document") {
-        DocumentPrototypeRuntimeDeclaration::default().initialize(scope, prototype)?;
-    }
-    if let Some(document) = global
-        .get(scope, v8str(scope, "document").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        sync_document_location_runtime_state_from_window(scope, document, global);
-    }
-    Ok(())
-}
-
 #[cfg(feature = "wpt-extensions")]
 fn webdriver_constructor_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -1946,7 +1910,6 @@ fn install_window_runtime_state<'s>(
     WindowComputedStyleMethodDeclaration::default()
         .initialize(scope, global)
         .map_err(|error| anyhow!(error.to_string()))?;
-    install_document_runtime_state(scope, global)?;
     install_navigator_runtime_state(scope, global, secure_context_available)?;
     let document_loader = runtime
         .current_document_resource_loader()

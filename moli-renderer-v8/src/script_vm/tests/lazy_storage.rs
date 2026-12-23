@@ -36,9 +36,6 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         ("Navigation", 1),
         ("NavigationHistoryEntry", 1),
         ("EventTarget", 1),
-        ("Node", 1),
-        ("Document", 1),
-        ("HTMLDocument", 1),
     ];
 
     let mut vm = new_storage_test_vm("https://lazy-blank-window.test/");
@@ -66,6 +63,42 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
     assert_eq!(
         ready_templates, expected_ready_templates,
         "blank Window must retain only Window and templates required by materialized wrappers"
+    );
+}
+
+#[test]
+fn lazy_document_members_are_available_before_the_window_document() {
+    let mut vm = new_storage_test_vm("https://lazy-document.test/");
+    assert_eq!(vm.eval(r#"(() => {
+        const proto = Document.prototype;
+        const cookie = Object.getOwnPropertyDescriptor(proto, 'cookie');
+        const parse = Object.getOwnPropertyDescriptor(Document, 'parseHTMLUnsafe');
+        return typeof cookie.get === 'function' && typeof cookie.set === 'function' &&
+            cookie.enumerable && cookie.configurable && parse.value.length === 1 &&
+            parse.enumerable && parse.writable && parse.configurable &&
+            typeof proto.exitFullscreen === 'function' && typeof proto.exitPointerLock === 'function';
+    })()"#).unwrap(), "true");
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "HTMLDocument"),
+        0
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const detached = new Document();
+        const doc = window.document;
+        return detached.location === null && doc.location === window.location &&
+            doc === window.document && doc instanceof HTMLDocument &&
+            doc instanceof Document && doc instanceof Node &&
+            Document.parseHTMLUnsafe('<b>test</b>').body.textContent === 'test';
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "HTMLDocument"),
+        1
     );
 }
 
