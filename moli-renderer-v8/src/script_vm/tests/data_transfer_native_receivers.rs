@@ -56,3 +56,43 @@ fn data_transfer_native_receivers_reject_forgery_before_conversion_in_the_callee
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_data_transfer_shares_effects_and_string_data() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const drag = new DataTransfer();
+        globalThis.dragView = new Proxy(drag, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["dragView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (dragView.items !== drag.items || dragView.files !== drag.files) return 'views';
+        dragView.dropEffect = 'move';
+        dragView.effectAllowed = 'copyMove';
+        if (drag.dropEffect !== 'move' || drag.effectAllowed !== 'copyMove') return 'effects';
+        const empty = drag.types;
+        dragView.setData('text/plain', 'value');
+        if (drag.getData('text') !== 'value' || dragView.types !== drag.types ||
+            dragView.types.join() !== 'text/plain' || empty.length !== 0) return 'data';
+        drag.setData('text', 'next');
+        if (dragView.getData('text/plain') !== 'next') return 'update';
+        dragView.clearData();
+        if (drag.items.length !== 0 || drag.types.length !== 0) return 'clear';
+        let touched = false;
+        try {
+            DataTransfer.prototype.getData.call({}, { toString() { touched = true; } });
+            return 'wrong receiver';
+        } catch (e) {
+            if (!(e instanceof TypeError) || touched) return 'conversion order';
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

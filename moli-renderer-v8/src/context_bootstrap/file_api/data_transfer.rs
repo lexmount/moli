@@ -94,23 +94,23 @@ fn item_data_transfer_mode<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DataTransfer)]
 struct DataTransferPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = data_transfer_files_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_files_getter, enumerable)]
     files: (),
-    #[webapi(accessor_property, getter = data_transfer_items_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_items_getter, enumerable)]
     items: (),
-    #[webapi(accessor_property, getter = data_transfer_types_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_types_getter, enumerable)]
     types: (),
     #[webapi(
         accessor_property = "dropEffect",
-        getter = data_transfer_drop_effect_getter,
-        setter = data_transfer_drop_effect_setter,
+        resolved_getter = data_transfer_drop_effect_getter,
+        resolved_setter = data_transfer_drop_effect_setter,
         enumerable
     )]
     drop_effect: (),
     #[webapi(
         accessor_property = "effectAllowed",
-        getter = data_transfer_effect_allowed_getter,
-        setter = data_transfer_effect_allowed_setter,
+        resolved_getter = data_transfer_effect_allowed_getter,
+        resolved_setter = data_transfer_effect_allowed_setter,
         enumerable
     )]
     effect_allowed: (),
@@ -958,40 +958,44 @@ fn ensure_data_transfer_types_snapshot<'s>(
 
 fn data_transfer_files_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), DATA_TRANSFER_FILES_SLOT)
+    let value = get_private_value(scope, instance.target(), DATA_TRANSFER_FILES_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn data_transfer_items_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), DATA_TRANSFER_ITEMS_SLOT)
+    let value = get_private_value(scope, instance.target(), DATA_TRANSFER_ITEMS_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn data_transfer_types_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = ensure_data_transfer_types_snapshot(scope, args.this())
+    let value = ensure_data_transfer_types_snapshot(scope, instance.target())
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn data_transfer_drop_effect_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = private_string_property(scope, args.this(), DATA_TRANSFER_DROP_EFFECT_SLOT)
+    let value = private_string_property(scope, instance.target(), DATA_TRANSFER_DROP_EFFECT_SLOT)
         .and_then(|value| v8_string(scope, &value).map(Into::into))
         .unwrap_or_else(|| v8str(scope, "none").into());
     rv.set(value);
@@ -999,6 +1003,7 @@ fn data_transfer_drop_effect_getter<'s>(
 
 fn data_transfer_drop_effect_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1013,22 +1018,25 @@ fn data_transfer_drop_effect_setter<'s>(
             return;
         }
     };
-    native_set_drag_drop_effect(scope, args.this(), &value);
+    native_set_drag_drop_effect(scope, instance.target(), &value);
 }
 
 fn data_transfer_effect_allowed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = private_string_property(scope, args.this(), DATA_TRANSFER_EFFECT_ALLOWED_SLOT)
-        .and_then(|value| v8_string(scope, &value).map(Into::into))
-        .unwrap_or_else(|| v8str(scope, "uninitialized").into());
+    let value =
+        private_string_property(scope, instance.target(), DATA_TRANSFER_EFFECT_ALLOWED_SLOT)
+            .and_then(|value| v8_string(scope, &value).map(Into::into))
+            .unwrap_or_else(|| v8str(scope, "uninitialized").into());
     rv.set(value);
 }
 
 fn data_transfer_effect_allowed_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1043,14 +1051,16 @@ fn data_transfer_effect_allowed_setter<'s>(
             return;
         }
     };
-    if valid_effect_allowed(&value) && data_transfer_mode(scope, args.this()).can_write_data() {
+    if valid_effect_allowed(&value) && data_transfer_mode(scope, instance.target()).can_write_data()
+    {
         set_private_string(
             scope,
-            args.this(),
+            instance.target(),
             DATA_TRANSFER_EFFECT_ALLOWED_SLOT,
             &value,
         );
-        if let Some(store) = get_private_object(scope, args.this(), DATA_TRANSFER_STORE_SLOT) {
+        if let Some(store) = get_private_object(scope, instance.target(), DATA_TRANSFER_STORE_SLOT)
+        {
             set_private_string(scope, store, DATA_TRANSFER_EFFECT_ALLOWED_SLOT, &value);
         }
     }
@@ -1125,13 +1135,14 @@ pub(crate) fn native_data_transfer_get_data<'s>(
 
 pub(crate) fn data_transfer_get_data_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<DataTransferGetDataArgs>(scope, &args) else {
         return;
     };
-    let value = native_data_transfer_get_data(scope, args.this(), &parsed.format);
+    let value = native_data_transfer_get_data(scope, instance.target(), &parsed.format);
     rv.set(
         v8_string(scope, &value)
             .unwrap_or_else(|| v8str(scope, ""))
@@ -1141,6 +1152,7 @@ pub(crate) fn data_transfer_get_data_callback<'s>(
 
 pub(crate) fn data_transfer_set_data_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1149,7 +1161,7 @@ pub(crate) fn data_transfer_set_data_callback<'s>(
     };
     let normalized_type = normalize_drag_data_type(&parsed.format);
     let value = parsed.data;
-    let Some(store) = DataTransferItemStore::for_owner(scope, args.this()) else {
+    let Some(store) = DataTransferItemStore::for_owner(scope, instance.target()) else {
         return;
     };
     store.set_string_data(scope, &normalized_type, &value);
@@ -1157,6 +1169,7 @@ pub(crate) fn data_transfer_set_data_callback<'s>(
 
 pub(crate) fn data_transfer_clear_data_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1164,7 +1177,7 @@ pub(crate) fn data_transfer_clear_data_callback<'s>(
         return;
     };
     let target_type = parsed.format.as_deref().map(normalize_drag_data_type);
-    let Some(store) = DataTransferItemStore::for_owner(scope, args.this()) else {
+    let Some(store) = DataTransferItemStore::for_owner(scope, instance.target()) else {
         return;
     };
     store.clear_string_data(scope, target_type.as_deref());

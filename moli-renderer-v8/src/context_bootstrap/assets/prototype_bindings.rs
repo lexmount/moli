@@ -212,21 +212,21 @@ struct DataTransferTemplateMethodsDeclaration {
     #[webapi(
         method = "getData",
         length = 1,
-        callback = super::super::file_api::data_transfer_get_data_callback
+        resolved_callback = super::super::file_api::data_transfer_get_data_callback
     )]
     get_data: (),
 
     #[webapi(
         method = "setData",
         length = 2,
-        callback = super::super::file_api::data_transfer_set_data_callback
+        resolved_callback = super::super::file_api::data_transfer_set_data_callback
     )]
     set_data: (),
 
     #[webapi(
         method = "clearData",
         length = 0,
-        callback = super::super::file_api::data_transfer_clear_data_callback
+        resolved_callback = super::super::file_api::data_transfer_clear_data_callback
     )]
     clear_data: (),
 }
