@@ -92,6 +92,29 @@ fn base_audio_context_getters_report_the_whole_last_render_quantum() {
 }
 
 #[test]
+fn registered_audio_contexts_keep_their_rates_destinations_and_quantum() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.a = new OfflineAudioContext(1, 256, 8192);
+        globalThis.b = new OfflineAudioContext(2, 128, 48000);
+        globalThis.audioView = new Proxy(a, {});
+        void (globalThis.stereoView = new Proxy(b, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["audioView", "stereoView"]);
+    let result = vm.eval(r###"(() => {
+        if (audioView.sampleRate !== 8192 || stereoView.sampleRate !== 48000) return 'rates';
+        if (audioView.destination !== a.destination || stereoView.destination !== b.destination) return 'destination';
+        if (audioView.destination.context !== a || stereoView.destination.context !== b) return 'context';
+        if (audioView.renderQuantumSize !== 128 || audioView.renderQuantumSize !== a.renderQuantumSize) return 'quantum';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
     let mut vm = new_storage_test_vm("https://audio-context-readonly-metadata.test/");
     let result = vm.eval(r##"
