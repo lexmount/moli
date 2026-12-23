@@ -285,19 +285,19 @@ pub fn build_constructor_template<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReadableStream, enumerable)]
 struct ReadableStreamPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = readable_stream_get_reader_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_get_reader_callback)]
     get_reader: (),
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_cancel_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_cancel_callback)]
     cancel: (),
-    #[webapi(method, length = 1, callback = readable_stream_pipe_through_callback)]
+    #[webapi(method, length = 1, resolved_callback = readable_stream_pipe_through_callback)]
     pipe_through: (),
-    #[webapi(returns_promise, method, length = 1, callback = readable_stream_pipe_to_callback)]
+    #[webapi(returns_promise, method, length = 1, resolved_callback = readable_stream_pipe_to_callback)]
     pipe_to: (),
-    #[webapi(method, length = 0, callback = readable_stream_tee_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_tee_callback)]
     tee: (),
-    #[webapi(accessor_property, getter = readable_stream_locked_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_locked_getter)]
     locked: (),
-    #[webapi(method, length = 0, callback = readable_stream_async_iterator_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_async_iterator_callback)]
     values: (),
     #[webapi(alias = "values", symbol = "asyncIterator")]
     async_iterator: (),

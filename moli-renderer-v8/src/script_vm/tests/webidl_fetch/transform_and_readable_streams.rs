@@ -1552,3 +1552,34 @@ fn readable_stream_cancel_follows_underlying_source_result() {
         r#"["throw-called:sync","throw:true","resolve:true:true","reject:true:true"]"#
     );
 }
+
+#[test]
+fn registered_readable_stream_acquires_one_lock_for_readers_and_iterators() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const source = new ReadableStream();
+        const split = new ReadableStream({start(c) { c.close(); }});
+        globalThis.sourceView = new Proxy(source, {});
+        globalThis.splitView = new Proxy(split, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["sourceView", "splitView"]);
+    let result = vm.eval(r###"(() => {
+        if (sourceView.locked) return 'initial';
+        const reader = sourceView.getReader();
+        reader.closed.catch(() => {});
+        if (!source.locked || !sourceView.locked) return 'reader';
+        try { source.getReader(); return 'duplicate'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        reader.releaseLock();
+        if (sourceView.locked) return 'release';
+        const iter = sourceView.values({preventCancel:true});
+        if (!source.locked) return 'iterator';
+        iter.return().catch(() => {});
+        const branches = splitView.tee();
+        if (branches.length !== 2 || !split.locked) return 'tee';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
