@@ -25,23 +25,23 @@ struct ObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AnalyserNode, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property = "fftSize", getter = get_number, setter = set_fft_size, data = v8str(scope, FFT_SIZE))]
+    #[webapi(accessor_property = "fftSize", resolved_getter = get_number, resolved_setter = set_fft_size, data = v8str(scope, FFT_SIZE))]
     fft_size: (),
-    #[webapi(accessor_property = "frequencyBinCount", getter = get_bin_count)]
+    #[webapi(accessor_property = "frequencyBinCount", resolved_getter = get_bin_count)]
     frequency_bin_count: (),
-    #[webapi(accessor_property = "minDecibels", getter = get_number, setter = set_number, data = v8str(scope, MIN_DECIBELS), setter_data = v8str(scope, MIN_DECIBELS))]
+    #[webapi(accessor_property = "minDecibels", resolved_getter = get_number, resolved_setter = set_number, data = v8str(scope, MIN_DECIBELS), setter_data = v8str(scope, MIN_DECIBELS))]
     min_decibels: (),
-    #[webapi(accessor_property = "maxDecibels", getter = get_number, setter = set_number, data = v8str(scope, MAX_DECIBELS), setter_data = v8str(scope, MAX_DECIBELS))]
+    #[webapi(accessor_property = "maxDecibels", resolved_getter = get_number, resolved_setter = set_number, data = v8str(scope, MAX_DECIBELS), setter_data = v8str(scope, MAX_DECIBELS))]
     max_decibels: (),
-    #[webapi(accessor_property = "smoothingTimeConstant", getter = get_number, setter = set_number, data = v8str(scope, SMOOTHING), setter_data = v8str(scope, SMOOTHING))]
+    #[webapi(accessor_property = "smoothingTimeConstant", resolved_getter = get_number, resolved_setter = set_number, data = v8str(scope, SMOOTHING), setter_data = v8str(scope, SMOOTHING))]
     smoothing_time_constant: (),
-    #[webapi(method, length = 1, callback = get_float_frequency)]
+    #[webapi(method, length = 1, resolved_callback = get_float_frequency)]
     get_float_frequency_data: (),
-    #[webapi(method, length = 1, callback = get_float_time)]
+    #[webapi(method, length = 1, resolved_callback = get_float_time)]
     get_float_time_domain_data: (),
-    #[webapi(method, length = 1, callback = get_byte_frequency)]
+    #[webapi(method, length = 1, resolved_callback = get_byte_frequency)]
     get_byte_frequency_data: (),
-    #[webapi(method, length = 1, callback = get_byte_time)]
+    #[webapi(method, length = 1, resolved_callback = get_byte_time)]
     get_byte_time_domain_data: (),
 }
 
@@ -140,11 +140,12 @@ fn bind_node<'s>(
 
 fn get_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
@@ -158,13 +159,14 @@ struct NumberArgs {
 
 fn set_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<NumberArgs>(scope, &args) else {
         return;
     };
-    let node = args.this();
+    let node = instance.target();
     let slot = args.data().to_rust_string_lossy(scope);
     let (slot, valid) = match slot.as_str() {
         MIN_DECIBELS => (
@@ -203,6 +205,7 @@ struct FftSizeArgs {
 
 fn set_fft_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -213,9 +216,14 @@ fn set_fft_size<'s>(
         return;
     }
     let size = f64::from(parsed.value);
-    if size != number(scope, args.this(), FFT_SIZE) {
-        set_web_audio_number_slot(scope, args.this(), FFT_SIZE, size);
-        set_private_value(scope, args.this(), SPECTRUM, v8::undefined(scope).into());
+    if size != number(scope, instance.target(), FFT_SIZE) {
+        set_web_audio_number_slot(scope, instance.target(), FFT_SIZE, size);
+        set_private_value(
+            scope,
+            instance.target(),
+            SPECTRUM,
+            v8::undefined(scope).into(),
+        );
     }
 }
 
@@ -234,10 +242,11 @@ fn validate_fft_size(scope: &mut v8::PinScope<'_, '_>, size: u32) -> bool {
 
 fn get_bin_count<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    rv.set_uint32(number(scope, args.this(), FFT_SIZE) as u32 / 2);
+    rv.set_uint32(number(scope, instance.target(), FFT_SIZE) as u32 / 2);
 }
 
 fn number<'s>(
@@ -267,34 +276,38 @@ enum Data {
 
 fn get_float_frequency<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    copy_data(scope, &args, Data::FloatFrequency);
+    copy_data(scope, instance.target(), &args, Data::FloatFrequency);
 }
 
 fn get_float_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    copy_data(scope, &args, Data::FloatTime);
+    copy_data(scope, instance.target(), &args, Data::FloatTime);
 }
 
 fn get_byte_frequency<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    copy_data(scope, &args, Data::ByteFrequency);
+    copy_data(scope, instance.target(), &args, Data::ByteFrequency);
 }
 
 fn get_byte_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    copy_data(scope, &args, Data::ByteTime);
+    copy_data(scope, instance.target(), &args, Data::ByteTime);
 }
 
 fn data_view<'s>(
@@ -336,10 +349,10 @@ fn current_spectrum<'s>(
 
 fn copy_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     kind: Data,
 ) {
-    let node = args.this();
     let fft_size = number(scope, node, FFT_SIZE) as usize;
     let float = matches!(kind, Data::FloatFrequency | Data::FloatTime);
     let array: Option<v8::Local<v8::TypedArray>> = if float {

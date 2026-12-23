@@ -359,6 +359,41 @@ fn web_audio_analyser_constructor_validates_the_complete_options() {
 }
 
 #[test]
+fn registered_analyser_uses_target_fft_size_and_sample_bounds() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const analyser = ctx.createAnalyser();
+        globalThis.analyse = new Proxy(analyser, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["analyse"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        analyse.fftSize = 32;
+        analyse.minDecibels = -80;
+        analyser.maxDecibels = -20;
+        if (analyser.fftSize !== 32 || analyse.frequencyBinCount !== 16 ||
+            analyser.minDecibels !== -80 || analyse.maxDecibels !== -20) return 'configuration';
+        for (const [method, Type, length] of [
+            ['getByteFrequencyData', Uint8Array, 16], ['getFloatFrequencyData', Float32Array, 16],
+            ['getByteTimeDomainData', Uint8Array, 32], ['getFloatTimeDomainData', Float32Array, 32]
+        ]) {
+            const output = new Type(length + 1).fill(17);
+            analyse[method](output);
+            if (output[length - 1] === 17 || output[length] !== 17) return method;
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_analyser_fft_size_validates_and_drives_readonly_bin_count() {
     let mut vm = new_storage_test_vm("https://audio-fft-size.test/");
     let result = vm.eval(r#"
