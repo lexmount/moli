@@ -96,15 +96,15 @@ struct FileReaderPrototypeAccessorsDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = file_reader_ready_state_getter_callback,
+        resolved_getter = file_reader_ready_state_getter_callback,
         enumerable
     )]
     ready_state: (),
 
-    #[webapi(accessor_property, getter = file_reader_result_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = file_reader_result_getter_callback, enumerable)]
     result: (),
 
-    #[webapi(accessor_property, getter = file_reader_error_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = file_reader_error_getter_callback, enumerable)]
     error: (),
 }
 
@@ -124,19 +124,21 @@ pub(in crate::context_bootstrap::file_api) fn install_file_reader_template_bindi
 
 fn file_reader_ready_state_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let ready_state = file_reader_ready_state(scope, args.this());
+    let ready_state = file_reader_ready_state(scope, instance.target());
     rv.set(v8::Number::new(scope, ready_state).into());
 }
 
 fn file_reader_result_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     let result = file_reader_slot_value(scope, result, FILE_READER_RESULT_SLOT)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(result);
@@ -144,10 +146,11 @@ fn file_reader_result_getter_callback<'s>(
 
 fn file_reader_error_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let error = args.this();
+    let error = instance.target();
     let error = file_reader_slot_value(scope, error, FILE_READER_ERROR_SLOT)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(error);

@@ -1170,3 +1170,28 @@ fn blob_members_enforce_webidl_receiver_contracts() {
         r#"{"syncThrows":[true,true,true,true],"promiseRejections":["TypeError","TypeError","TypeError"]}"#
     );
 }
+
+#[test]
+fn registered_file_reader_state_tracks_reads_and_abort_across_views() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const reader = new FileReader();
+        const peer = new FileReader();
+        globalThis.readerView = new Proxy(reader, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["readerView"]);
+    let result = vm.eval(r###"(() => {
+        if (readerView.readyState !== FileReader.EMPTY || readerView.error !== null || readerView.result !== null) return 'initial';
+        reader.readAsText(new Blob(['payload']));
+        if (readerView.readyState !== FileReader.LOADING || readerView.result !== null) return 'loading';
+        readerView.abort();
+        if (readerView.readyState !== FileReader.DONE || reader.readyState !== readerView.readyState ||
+            readerView.result !== null || readerView.error !== reader.error) return 'abort';
+        if (peer.readyState !== FileReader.EMPTY) return 'peer';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
