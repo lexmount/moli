@@ -1,6 +1,12 @@
+use icu_casemap::{
+    CaseMapper, TitlecaseMapper,
+    options::{TitlecaseOptions, TrailingCase},
+};
+use icu_locale_core::{LanguageIdentifier, subtags::Language};
+use icu_segmenter::{WordSegmenter, options::WordBreakInvariantOptions};
 use moli_webapi::dom_options::GetHtmlOptions;
 
-use std::collections::HashSet;
+use std::{borrow::Cow, cell::LazyCell, collections::HashSet};
 
 use crate::{
     context_bootstrap::{self, UnsafeHtmlFragmentArgs, sanitizer::SetHtmlOptions},
@@ -61,41 +67,57 @@ enum InnerTextTransform {
     Capitalize,
 }
 
-impl InnerTextTransform {
-    fn append_to(self, text: &str, white_space: InnerTextWhiteSpace, writer: &mut InnerTextWriter) {
-        match self {
-            Self::None => writer.push_text(text, white_space),
-            Self::Uppercase => {
-                for ch in text.chars() {
-                    for transformed in ch.to_uppercase() {
-                        writer.push_char(transformed, white_space);
-                    }
+fn casing_language(tag: &str) -> Language {
+    LanguageIdentifier::try_from_locale_bytes(tag.as_bytes())
+        .map_or(Language::UNKNOWN, |id| id.language)
+}
+
+fn inherited_casing_language(dom: &DomHost, root: DomHandle) -> Language {
+    // The getter may start below the element that set the language. Follow DOM
+    // parents and shadow hosts, independently of which boxes generated text.
+    let parent = |node| dom.parent_node(node).or_else(|| dom.shadow_root_host(node));
+    std::iter::successors(parent(root), |&node| parent(node))
+        .find_map(|node| dom.element(node)?.language_attribute())
+        .map(casing_language)
+        .or_else(|| {
+            dom.document_default_language_for_node(root)
+                .as_deref()
+                .map(casing_language)
+        })
+        .unwrap_or(Language::UNKNOWN)
+}
+
+struct InnerTextRun<'a> {
+    text: Cow<'a, str>,
+    transform: InnerTextTransform,
+    language: Language,
+    white_space: InnerTextWhiteSpace,
+}
+
+impl InnerTextRun<'_> {
+    fn write(self, writer: &mut InnerTextWriter<'_>) {
+        let language = LanguageIdentifier::from(self.language);
+        let text = &self.text;
+        let mapped = match self.transform {
+            InnerTextTransform::None => Cow::Borrowed(text.as_ref()),
+            InnerTextTransform::Uppercase => CaseMapper::new().uppercase_to_string(text, &language),
+            InnerTextTransform::Lowercase => CaseMapper::new().lowercase_to_string(text, &language),
+            InnerTextTransform::Capitalize => {
+                let words = WordSegmenter::new_auto(WordBreakInvariantOptions::default());
+                let mapper = TitlecaseMapper::new();
+                let mut options = TitlecaseOptions::default();
+                options.trailing_case = Some(TrailingCase::Unchanged);
+                let mut start = 0;
+                for end in words.segment_str(text).skip(1) {
+                    let word =
+                        mapper.titlecase_segment_to_string(&text[start..end], &language, options);
+                    writer.push_text(&word, self.white_space);
+                    start = end;
                 }
+                return;
             }
-            Self::Lowercase => {
-                for ch in text.chars() {
-                    for transformed in ch.to_lowercase() {
-                        writer.push_char(transformed, white_space);
-                    }
-                }
-            }
-            Self::Capitalize => {
-                let mut at_word_start = true;
-                for ch in text.chars() {
-                    if ch.is_whitespace() {
-                        at_word_start = true;
-                        writer.push_char(ch, white_space);
-                    } else if at_word_start {
-                        for transformed in ch.to_uppercase() {
-                            writer.push_char(transformed, white_space);
-                        }
-                        at_word_start = false;
-                    } else {
-                        writer.push_char(ch, white_space);
-                    }
-                }
-            }
-        }
+        };
+        writer.push_text(&mapped, self.white_space);
     }
 }
 
@@ -107,7 +129,8 @@ enum InnerTextWhiteSpace {
 }
 
 #[derive(Default)]
-struct InnerTextWriter {
+struct InnerTextWriter<'a> {
+    pending_run: Option<InnerTextRun<'a>>,
     output: String,
     pending_space: bool,
     segment_has_text: bool,
@@ -118,7 +141,41 @@ struct InnerTextWriter {
     suppress_lf_after_cr: bool,
 }
 
-impl InnerTextWriter {
+impl<'a> InnerTextWriter<'a> {
+    fn push_styled_text(
+        &mut self,
+        text: &'a str,
+        transform: InnerTextTransform,
+        language: Language,
+        white_space: InnerTextWhiteSpace,
+    ) {
+        // Word boundaries and contextual case mappings can cross text nodes
+        // and inline wrappers. Borrow single-node runs until a second part arrives.
+        if let Some(run) = &mut self.pending_run
+            && (run.transform, run.language, run.white_space) == (transform, language, white_space)
+        {
+            run.text.to_mut().push_str(text);
+            return;
+        }
+        self.flush_run();
+        if transform == InnerTextTransform::None {
+            self.push_text(text, white_space);
+        } else {
+            self.pending_run = Some(InnerTextRun {
+                text: Cow::Borrowed(text),
+                transform,
+                language,
+                white_space,
+            });
+        }
+    }
+
+    fn flush_run(&mut self) {
+        if let Some(run) = self.pending_run.take() {
+            run.write(self);
+        }
+    }
+
     fn push_text(&mut self, text: &str, white_space: InnerTextWhiteSpace) {
         match white_space {
             InnerTextWhiteSpace::Collapse => self.push_collapsed_text(text),
@@ -161,14 +218,6 @@ impl InnerTextWriter {
         self.output.push_str(text);
         self.segment_has_text = true;
         self.inline_context_has_content = true;
-    }
-
-    fn push_char(&mut self, ch: char, white_space: InnerTextWhiteSpace) {
-        match white_space {
-            InnerTextWhiteSpace::Collapse => self.push_collapsed_char(ch),
-            InnerTextWhiteSpace::Preserve => self.push_preserved_char(ch),
-            InnerTextWhiteSpace::PreserveBreaks => self.push_preserve_breaks_char(ch),
-        }
     }
 
     fn push_collapsed_char(&mut self, ch: char) {
@@ -241,6 +290,7 @@ impl InnerTextWriter {
     }
 
     fn push_break(&mut self) {
+        self.flush_run();
         self.pending_table_row_boundary = false;
         self.flush_required_line_breaks();
         self.pending_space = false;
@@ -250,6 +300,7 @@ impl InnerTextWriter {
     }
 
     fn push_required_line_breaks(&mut self, count: u8) {
+        self.flush_run();
         debug_assert!((1..=2).contains(&count));
         self.pending_table_row_boundary = false;
         self.pending_space = false;
@@ -273,6 +324,7 @@ impl InnerTextWriter {
     }
 
     fn begin_table_row(&mut self) {
+        self.flush_run();
         self.pending_table_cell_boundary = false;
         if self.pending_table_row_boundary {
             self.flush_required_line_breaks();
@@ -285,6 +337,7 @@ impl InnerTextWriter {
     }
 
     fn begin_table_cell(&mut self) {
+        self.flush_run();
         if !self.pending_table_cell_boundary {
             return;
         }
@@ -297,12 +350,14 @@ impl InnerTextWriter {
     }
 
     fn end_table_cell(&mut self) {
+        self.flush_run();
         self.pending_space = false;
         self.inline_context_has_content = false;
         self.pending_table_cell_boundary = true;
     }
 
     fn end_table_row(&mut self) {
+        self.flush_run();
         self.pending_table_cell_boundary = false;
         self.pending_space = false;
         self.inline_context_has_content = false;
@@ -310,11 +365,13 @@ impl InnerTextWriter {
     }
 
     fn begin_table(&mut self) {
+        self.flush_run();
         self.pending_table_row_boundary = false;
         self.inline_context_has_content = false;
     }
 
     fn end_table(&mut self, required_line_breaks: u8) {
+        self.flush_run();
         self.pending_table_cell_boundary = false;
         self.pending_table_row_boundary = false;
         self.pending_space = false;
@@ -325,6 +382,7 @@ impl InnerTextWriter {
     }
 
     fn begin_inline_atomic(&mut self) {
+        self.flush_run();
         self.pending_table_row_boundary = false;
         let has_intervening_text_box = self.pending_space && self.inline_context_has_content;
         if has_intervening_text_box {
@@ -341,6 +399,7 @@ impl InnerTextWriter {
     }
 
     fn end_inline_atomic(&mut self) {
+        self.flush_run();
         self.pending_space = false;
         // Even an empty atomic inline box separates collapsible whitespace on
         // its two sides. No placeholder byte is emitted; this flag only keeps
@@ -349,7 +408,8 @@ impl InnerTextWriter {
         self.inline_context_has_content = true;
     }
 
-    fn finish(self) -> String {
+    fn finish(mut self) -> String {
+        self.flush_run();
         self.output
     }
 }
@@ -404,6 +464,7 @@ enum InnerTextContext {
 struct PendingInnerTextNode {
     handle: DomHandle,
     include_root_text: bool,
+    language: Option<Language>,
     transform: InnerTextTransform,
     white_space: InnerTextWhiteSpace,
     visible: bool,
@@ -437,17 +498,19 @@ fn element_has_intrinsic_atomic_inline_box(element: &Element) -> bool {
         || element.is_html_element("embed")
 }
 
-fn append_inner_text(
-    runtime: &PageScriptHost,
+fn append_inner_text<'a>(
+    runtime: &'a PageScriptHost,
     style_scope: &mut StyleObservation<'_>,
     root: DomHandle,
     root_style: Option<ElementRenderedStyle>,
     rendered_text_sources: &HashSet<DomHandle>,
-    writer: &mut InnerTextWriter,
+    writer: &mut InnerTextWriter<'a>,
 ) {
+    let inherited_language = LazyCell::new(|| inherited_casing_language(runtime.dom_host(), root));
     let mut pending = vec![PendingInnerTextTask::Node(PendingInnerTextNode {
         handle: root,
         include_root_text: true,
+        language: None,
         transform: InnerTextTransform::None,
         white_space: InnerTextWhiteSpace::Collapse,
         visible: true,
@@ -495,8 +558,12 @@ fn append_inner_text(
                 InnerTextContext::Option => true,
             };
             if task.visible && task.text_participates && has_rendered_text {
-                task.transform
-                    .append_to(text.data(), task.white_space, writer);
+                let language = if task.transform == InnerTextTransform::None {
+                    Language::UNKNOWN
+                } else {
+                    task.language.unwrap_or_else(|| *inherited_language)
+                };
+                writer.push_styled_text(text.data(), task.transform, language, task.white_space);
             }
             continue;
         }
@@ -636,6 +703,11 @@ fn append_inner_text(
                 | ComputedDisplayKind::TableRow
         );
         if !ignores_dom_children {
+            // An empty lang explicitly resets the language to unknown.
+            let language = element
+                .language_attribute()
+                .map(casing_language)
+                .or(task.language);
             pending.extend(
                 runtime
                     .dom_host()
@@ -647,6 +719,7 @@ fn append_inner_text(
                         PendingInnerTextTask::Node(PendingInnerTextNode {
                             handle: child,
                             include_root_text: false,
+                            language,
                             transform,
                             white_space,
                             visible,
@@ -1552,24 +1625,36 @@ pub(in crate::native_bridge) fn node_outer_text_setter_function<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::{InnerTextTransform, InnerTextWhiteSpace, InnerTextWriter};
+    use super::{InnerTextTransform, InnerTextWhiteSpace, InnerTextWriter, Language};
 
     #[test]
     fn inner_text_writer_collapses_segments_without_treating_private_use_text_as_a_break() {
         let mut writer = InnerTextWriter::default();
-        InnerTextTransform::None.append_to(" \talpha ", InnerTextWhiteSpace::Collapse, &mut writer);
-        InnerTextTransform::Uppercase.append_to(
-            " betaß\n",
+        writer.push_styled_text(
+            " \talpha ",
+            InnerTextTransform::None,
+            Language::UNKNOWN,
             InnerTextWhiteSpace::Collapse,
-            &mut writer,
+        );
+        writer.push_styled_text(
+            " betaß\n",
+            InnerTextTransform::Uppercase,
+            Language::UNKNOWN,
+            InnerTextWhiteSpace::Collapse,
         );
         writer.push_break();
-        InnerTextTransform::None.append_to("  \r\n", InnerTextWhiteSpace::Collapse, &mut writer);
-        writer.push_break();
-        InnerTextTransform::None.append_to(
-            " \u{E000} end ",
+        writer.push_styled_text(
+            "  \r\n",
+            InnerTextTransform::None,
+            Language::UNKNOWN,
             InnerTextWhiteSpace::Collapse,
-            &mut writer,
+        );
+        writer.push_break();
+        writer.push_styled_text(
+            " \u{E000} end ",
+            InnerTextTransform::None,
+            Language::UNKNOWN,
+            InnerTextWhiteSpace::Collapse,
         );
 
         assert_eq!(writer.finish(), "alpha BETASS\n\n\u{E000} end");
@@ -1578,10 +1663,11 @@ mod tests {
     #[test]
     fn inner_text_writer_capitalizes_words_while_collapsing_ascii_whitespace() {
         let mut writer = InnerTextWriter::default();
-        InnerTextTransform::Capitalize.append_to(
+        writer.push_styled_text(
             " hello\tworld\nnext ",
+            InnerTextTransform::Capitalize,
+            Language::UNKNOWN,
             InnerTextWhiteSpace::Collapse,
-            &mut writer,
         );
 
         assert_eq!(writer.finish(), "Hello World Next");
