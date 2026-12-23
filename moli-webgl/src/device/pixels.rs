@@ -214,8 +214,13 @@ impl Device {
         format: u32,
         ty: u32,
         is_3d: bool,
+        is_bitmap: bool,
     ) -> Result<(Vec<u8>, u32), u32> {
         use gl::*;
+        // ImageBitmap fixes orientation and alpha at creation. Its uploads
+        // ignore the WebGL unpack transforms, but still honor row/pixel skips.
+        let flip_y = !is_bitmap && self.flip_y;
+        let premultiply = !is_bitmap && self.premultiply;
         let skip = |key| {
             if self.cfg.version == 2 {
                 self.integer(key) as usize
@@ -246,9 +251,7 @@ impl Device {
         if w == 0 || h == 0 || depth == 0 {
             return Ok((Vec::new(), ty));
         }
-        if (w, h, depth, format, ty) == (sw, sh, 1, RGBA, UNSIGNED_BYTE)
-            && !self.flip_y
-            && !self.premultiply
+        if (w, h, depth, format, ty) == (sw, sh, 1, RGBA, UNSIGNED_BYTE) && !flip_y && !premultiply
         {
             return Ok((source, ty));
         }
@@ -281,11 +284,11 @@ impl Device {
         for layer in 0..depth {
             for j in 0..h {
                 let row = y + layer * rows + j;
-                let row = if self.flip_y { sh - 1 - row } else { row };
+                let row = if flip_y { sh - 1 - row } else { row };
                 let start = (sw * row + x) * 4;
                 for &[r, g, b, a] in source[start..start + 4 * w].as_chunks::<4>().0 {
                     let mut pixel = [r, g, b, a];
-                    if self.premultiply {
+                    if premultiply {
                         for v in &mut pixel[..3] {
                             *v = ((u16::from(*v) * u16::from(a) + 127) / 255) as u8;
                         }
@@ -353,7 +356,12 @@ impl Device {
         let image = matches!(c.source, Source::Image { .. });
         let mut ty = u(format + 1);
         let mut unpack = Vec::new();
-        if let Source::Image { width, height } = c.source {
+        if let Source::Image {
+            width,
+            height,
+            is_bitmap,
+        } = c.source
+        {
             (c.bytes, ty) = match self.image_bytes(
                 c.bytes,
                 [width as usize, height as usize],
@@ -361,6 +369,7 @@ impl Device {
                 u(format),
                 ty,
                 is_3d,
+                is_bitmap,
             ) {
                 Ok(data) => data,
                 Err(code) => return self.fail(code),

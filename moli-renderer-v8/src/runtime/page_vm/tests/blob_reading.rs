@@ -2,6 +2,44 @@ use super::blob_support::run_blob_fixture;
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn create_image_bitmap_decodes_webp_from_a_fetched_blob_url() {
+    run_blob_fixture(
+        r#"
+const checks = [];
+const check = (name, passed) => checks.push({name, passed});
+(async () => {
+    // A 2x2 red lossless WebP, embedded in a larger buffer like a glTF texture.
+    const bytes = Uint8Array.from(atob("UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAcQ/Y/+ByKi/wEA"),
+                                  c => c.charCodeAt(0));
+    const source = new Blob(["prefix", bytes, "suffix"]).slice(6, 6 + bytes.length, "image/webp");
+    const url = URL.createObjectURL(source);
+    const blob = await (await fetch(url)).blob();
+    URL.revokeObjectURL(url);
+    blob.arrayBuffer = () => { throw new Error("unexpected public Blob read"); };
+    const bitmap = await createImageBitmap(blob, {
+        premultiplyAlpha: "none", colorSpaceConversion: "none"
+    });
+    check("bitmap", bitmap instanceof ImageBitmap && bitmap.width === 2 && bitmap.height === 2);
+    const ctx = new OffscreenCanvas(2, 2).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    check("pixels", ctx.getImageData(1, 1, 1, 1).data.join() === "255,0,0,255");
+    for (const bad of [new Blob(), new Blob(["bad"], {type: "image/webp"})]) {
+        const error = await createImageBitmap(bad).catch(e => e);
+        check("invalid image", error instanceof DOMException && error.name === "InvalidStateError");
+    }
+})().catch(error => check(String(error), false)).finally(() => {
+    globalThis.__uiEventResults = {checks};
+});
+"#,
+        "JSON.stringify(checks)",
+        "https://bitmap-blob.test/",
+        4,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn blob_text_stream_decodes_split_utf8_in_the_blob_realm() {
     run_blob_fixture(
         r#"

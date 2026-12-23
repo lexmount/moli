@@ -1,5 +1,5 @@
 use super::*;
-use crate::{native_bridge::CanvasImageSize, webidl};
+use crate::{native_bridge::CanvasImageSize, web_api_interfaces, webidl};
 use moli_webgl::{INVALID_VALUE, MAX_TRANSFER, Method, Source};
 use webidl::AllowSharedBufferSource as Buffer;
 
@@ -251,6 +251,7 @@ pub(super) fn convert<'s>(
                     c.source = Source::Image {
                         width: w,
                         height: h,
+                        is_bitmap: web_api_interfaces::ImageBitmap::is_instance(scope, obj),
                     };
                     continue;
                 }

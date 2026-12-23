@@ -409,6 +409,27 @@ async fn worker_unhandledrejection_notification_precedes_nested_message_port_tur
 }
 
 #[tokio::test]
+async fn worker_create_image_bitmap_decodes_a_multipart_blob_slice() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        (async () => {
+            const gif = Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
+                                        c => c.charCodeAt(0));
+            // Keep the backing parts separate and omit the MIME type.
+            const source = new Blob([new Uint8Array(65536), gif]).slice(65536);
+            const bitmap = await createImageBitmap(source);
+            postMessage([bitmap instanceof ImageBitmap, bitmap.width, bitmap.height]);
+        })().catch(error => postMessage(String(error))).finally(() => close());
+        "#
+        .into(),
+        "test://worker_create_image_bitmap_from_blob".into(),
+    );
+
+    assert_eq!(recv_post_json(&mut handle).await, "[true,1,1]");
+}
+
+#[tokio::test]
 async fn worker_create_image_bitmap_rejects_invalid_blob_with_dom_exception() {
     ensure_v8();
     let mut handle = spawn_worker(

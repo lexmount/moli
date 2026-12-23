@@ -59,6 +59,7 @@ pub enum Source {
     Image {
         width: u32,
         height: u32,
+        is_bitmap: bool,
     },
 }
 
