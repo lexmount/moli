@@ -51,7 +51,7 @@ struct BaseAudioContextNodeFactoryDeclaration {
     create_convolver: (),
     #[webapi(method = "createIIRFilter", length = 2, callback = iir::create)]
     create_iir_filter: (),
-    #[webapi(method, length = 2, callback = periodic_wave::create)]
+    #[webapi(method, length = 2, resolved_callback = periodic_wave::create)]
     create_periodic_wave: (),
     #[webapi(method, length = 0, callback = channel_nodes::create_channel_merger)]
     create_channel_merger: (),
@@ -78,7 +78,7 @@ struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(
         method = "createOscillator",
         length = 0,
-        callback = oscillator::create
+        resolved_callback = oscillator::create
     )]
     create_oscillator: (),
 

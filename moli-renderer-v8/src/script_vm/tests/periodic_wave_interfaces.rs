@@ -23,6 +23,31 @@ fn copied_coefficients<'s>(
 }
 
 #[test]
+fn registered_oscillator_factories_share_waves_and_sample_rate() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(1, 128, 48000);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        const wave = view.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0]));
+        const oscillator = view.createOscillator();
+        if (oscillator.context !== audio || oscillator.frequency.maxValue !== 24000) return 'sample rate';
+        oscillator.setPeriodicWave(wave);
+        const second = audio.createOscillator();
+        second.setPeriodicWave(wave);
+        if (oscillator.type !== 'custom' || second.type !== 'custom') return 'wave';
+        oscillator.connect(audio.destination);
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn periodic_waves_and_oscillators_use_native_interfaces_and_webidl_controls() {
     let mut vm = new_storage_page_task_executor_test_vm("https://periodic-waves.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
