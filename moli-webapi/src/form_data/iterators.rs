@@ -30,7 +30,7 @@ struct FormDataIteratorDeclaration<'scope> {
     enumerable
 )]
 struct FormDataIteratorPrototypeDeclaration {
-    #[webapi(method = "next", callback = form_data_iterator_next_callback)]
+    #[webapi(method = "next", resolved_callback = form_data_iterator_next_callback)]
     next: (),
 }
 
@@ -62,10 +62,11 @@ pub(super) fn live_form_data_iterator<'s>(
 
 fn form_data_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let iterator = args.this();
+    let iterator = instance.target();
     let Some(target) = get_private_object(scope, iterator, FORM_DATA_ITERATOR_TARGET_SLOT) else {
         rv.set_null();
         return;
