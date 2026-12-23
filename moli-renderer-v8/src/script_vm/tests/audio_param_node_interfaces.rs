@@ -76,6 +76,40 @@ fn stereo_gain_holds_a_partial_ramp_until_the_next_scheduled_value() {
 }
 
 #[test]
+fn registered_convolver_preserves_the_previous_impulse_on_rejection() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const convolver = ctx.createConvolver();
+        globalThis.convolverView = new Proxy(convolver, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["convolverView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const impulse = ctx.createBuffer(2, 64, 48000);
+        convolverView.buffer = impulse;
+        if (convolver.buffer !== impulse || convolverView.buffer !== impulse) return 'identity';
+        convolver.normalize = false;
+        if (convolverView.normalize !== false) return 'read';
+        convolverView.normalize = true;
+        if (!convolver.normalize) return 'write';
+        try { convolverView.buffer = ctx.createBuffer(3, 32, 48000); return 'channels'; }
+        catch (e) { if (e.name !== 'NotSupportedError') throw e; }
+        if (convolver.buffer !== impulse) return 'lost response';
+        convolverView.buffer = null;
+        if (convolver.buffer !== null) return 'clear';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_param_nodes_reject_unsupported_processing_without_committing_render_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-param-node-backend.test/");
     vm.eval(&format!("({}).then(value => globalThis.__paramNodesDone = value, error => globalThis.__paramNodesDone = String(error));", include_str!("audio_param_node_backend_guards.js"))).unwrap();
