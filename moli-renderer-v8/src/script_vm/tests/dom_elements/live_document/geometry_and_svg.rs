@@ -284,6 +284,59 @@ fn retained_svg_lengths_do_not_undo_list_attribute_replacement() {
 }
 
 #[test]
+fn svg_lengths_reflect_their_initial_value_for_out_of_range_writes() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-length-range.test/",
+        r#"<!doctype html><svg width="-4px"><rect x="-7" width="-5%" /></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const svg = document.querySelector("svg");
+              const rect = svg.firstElementChild;
+              if (svg.width.baseVal.valueAsString !== "100%" ||
+                  rect.width.baseVal.valueAsString !== "0" || rect.x.baseVal.value !== -7)
+                return "markup";
+
+              for (const [tag, name, initial] of [
+                ["svg", "height", "100%"], ["rect", "width", "0"],
+                ["foreignObject", "width", "0"], ["pattern", "height", "0"],
+                ["circle", "r", "0"], ["ellipse", "rx", "0"], ["rect", "ry", "0"],
+                ["radialGradient", "r", "50%"], ["radialGradient", "fr", "0%"],
+                ["marker", "markerWidth", "3"], ["text", "textLength", "0"],
+              ]) {
+                const element = document.createElementNS(svg.namespaceURI, tag);
+                const {baseVal, animVal} = element[name];
+                baseVal.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX, -2);
+                if (element.getAttribute(name) !== "-2px") return tag + " serialization";
+                for (const value of [baseVal, animVal]) {
+                  const unit = initial.endsWith("%") ? SVGLength.SVG_LENGTHTYPE_PERCENTAGE
+                                                     : SVGLength.SVG_LENGTHTYPE_NUMBER;
+                  if (value.valueAsString !== initial || value.unitType !== unit ||
+                      value.valueInSpecifiedUnits !== parseFloat(initial))
+                    return tag + "." + name;
+                }
+                baseVal.valueAsString = "0px";
+                if (animVal.valueAsString !== "0px") return tag + " zero";
+                element.setAttribute(name, "8%");
+                if (baseVal.valueAsString !== "8%" || animVal.valueAsString !== "8%")
+                  return tag + " recovery";
+              }
+              const mask = document.createElementNS(svg.namespaceURI, "mask");
+              for (const length of [svg.createSVGLength(), rect.x.baseVal, mask.width.baseVal]) {
+                length.valueAsString = "-2px";
+                if (length.valueAsString !== "-2px") return "signed length";
+              }
+              return "ok";
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_animated_lengths_reflect_initial_and_content_attribute_values() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-length-reflection.test/",

@@ -2530,7 +2530,9 @@ fn svg_animated_length_attribute_value<'s>(
         && spec.grammar == SvgAttributeGrammar::Length
     {
         return match state {
-            SvgAttributeState::Valid(SvgValue::Length(length)) => {
+            SvgAttributeState::Valid(SvgValue::Length(length))
+                if !spec.non_negative_length || length.value >= 0.0 =>
+            {
                 svg_parsed_length_from_svg_length(length)
             }
             _ => parse_svg_length_value(spec.initial.unwrap_or(initial_value)).unwrap_or_default(),

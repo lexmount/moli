@@ -186,11 +186,19 @@ const fn spec(
         property,
         grammar,
         initial,
+        non_negative_length: false,
         animation: match grammar {
             Grammar::PreserveAspectRatio | Grammar::UriReference => SvgAnimationKind::Discrete,
             _ => SvgAnimationKind::Interpolated,
         },
         presentation,
+    }
+}
+
+impl SvgAttributeSpec {
+    const fn non_negative(mut self) -> Self {
+        self.non_negative_length = true;
+        self
     }
 }
 
@@ -232,13 +240,13 @@ const URI_ATTRIBUTES: &[SvgAttributeSpec] = &[
 
 const X: SvgAttributeSpec = geometry_length(Property::X);
 const Y: SvgAttributeSpec = geometry_length(Property::Y);
-const WIDTH: SvgAttributeSpec = geometry_length(Property::Width);
-const HEIGHT: SvgAttributeSpec = geometry_length(Property::Height);
+const WIDTH: SvgAttributeSpec = geometry_length(Property::Width).non_negative();
+const HEIGHT: SvgAttributeSpec = geometry_length(Property::Height).non_negative();
 const CX: SvgAttributeSpec = geometry_length(Property::Cx);
 const CY: SvgAttributeSpec = geometry_length(Property::Cy);
-const RX: SvgAttributeSpec = geometry_length(Property::Rx);
-const RY: SvgAttributeSpec = geometry_length(Property::Ry);
-const CIRCLE: &[SvgAttributeSpec] = &[CX, CY, geometry_length(Property::R)];
+const RX: SvgAttributeSpec = geometry_length(Property::Rx).non_negative();
+const RY: SvgAttributeSpec = geometry_length(Property::Ry).non_negative();
+const CIRCLE: &[SvgAttributeSpec] = &[CX, CY, geometry_length(Property::R).non_negative()];
 const ELLIPSE: &[SvgAttributeSpec] = &[CX, CY, RX, RY];
 const RECT: &[SvgAttributeSpec] = &[X, Y, WIDTH, HEIGHT, RX, RY];
 const GRAPHICS_BOX: &[SvgAttributeSpec] = &[X, Y, WIDTH, HEIGHT];
@@ -254,8 +262,8 @@ const POINTS: &[SvgAttributeSpec] = &[spec(Property::Points, Grammar::Points, So
 const SVG_ROOT: &[SvgAttributeSpec] = &[
     X,
     Y,
-    length(Property::Width, "100%"),
-    length(Property::Height, "100%"),
+    length(Property::Width, "100%").non_negative(),
+    length(Property::Height, "100%").non_negative(),
 ];
 const FILTER_REGION: &[SvgAttributeSpec] = &[
     length(Property::X, "-10%"),
@@ -292,23 +300,23 @@ const LINEAR_GRADIENT: &[SvgAttributeSpec] = &[
 const RADIAL_GRADIENT: &[SvgAttributeSpec] = &[
     length(Property::Cx, "50%"),
     length(Property::Cy, "50%"),
-    length(Property::R, "50%"),
+    length(Property::R, "50%").non_negative(),
     length(Property::Fx, "50%"),
     length(Property::Fy, "50%"),
-    length(Property::Fr, "0%"),
+    length(Property::Fr, "0%").non_negative(),
     GRADIENT_TRANSFORM,
 ];
 const MARKER: &[SvgAttributeSpec] = &[
     length(Property::RefX, "0"),
     length(Property::RefY, "0"),
-    length(Property::MarkerWidth, "3"),
-    length(Property::MarkerHeight, "3"),
+    length(Property::MarkerWidth, "3").non_negative(),
+    length(Property::MarkerHeight, "3").non_negative(),
 ];
 const PATTERN: &[SvgAttributeSpec] = &[
     length(Property::X, "0"),
     length(Property::Y, "0"),
-    length(Property::Width, "0"),
-    length(Property::Height, "0"),
+    length(Property::Width, "0").non_negative(),
+    length(Property::Height, "0").non_negative(),
     spec(
         Property::PatternTransform,
         Grammar::TransformList,
@@ -322,9 +330,9 @@ const TEXT: &[SvgAttributeSpec] = &[
     spec(Property::Dx, Grammar::LengthList, Some(""), None),
     spec(Property::Dy, Grammar::LengthList, Some(""), None),
     spec(Property::Rotate, Grammar::NumberList, Some(""), None),
-    length(Property::TextLength, "0"),
+    length(Property::TextLength, "0").non_negative(),
 ];
 const TEXT_PATH: &[SvgAttributeSpec] = &[
-    length(Property::TextLength, "0"),
+    length(Property::TextLength, "0").non_negative(),
     length(Property::StartOffset, "0"),
 ];
