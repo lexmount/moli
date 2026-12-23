@@ -2869,6 +2869,30 @@ fn svg_filter_pairs_and_stop_percentages_follow_their_numeric_grammar() {
 }
 
 #[test]
+fn svg_and_html_fetch_priority_share_keyword_and_namespace_rules() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        const svg = 'http://www.w3.org/2000/svg';
+        for (const el of [document.createElementNS(svg, 'image'), document.createElementNS(svg, 'script'),
+                          document.createElement('img'), document.createElement('script')]) {
+            el.setAttributeNS('urn:other', 'fetchpriority', 'high');
+            if (el.fetchPriority !== 'auto') return el.localName + ' default';
+            for (const [raw, expected] of [['hIgH', 'high'], ['LOW', 'low'], [' low', 'auto']]) {
+                el.fetchPriority = raw;
+                if (el.getAttributeNS(null, 'fetchpriority') !== raw || el.fetchPriority !== expected)
+                    return el.localName + ' ' + raw;
+            }
+            el.removeAttributeNS(null, 'fetchpriority');
+            if (el.fetchPriority !== 'auto') return 'removed';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-number.test/",
