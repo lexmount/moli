@@ -399,6 +399,30 @@ fn frame_legacy_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        for (const link of [document.createElement('a'), document.createElement('area'),
+                            document.createElementNS('http://www.w3.org/2000/svg', 'a')]) {
+            link.setAttributeNS('urn:test', 'ping', 'other');
+            if (link.ping !== '') return 'foreign';
+            link.ping = './a  \ud800\t../b';
+            const expected = './a  \ufffd\t../b';
+            if (link.ping !== expected || link.getAttributeNS(null, 'ping') !== expected) return 'tokens';
+            if (link.getAttributeNS('urn:test', 'ping') !== 'other') return 'namespace';
+            const marker = {};
+            try { link.ping = { toString() { throw marker; } }; return 'accepted'; }
+            catch (error) { if (error !== marker || link.ping !== expected) return 'exception'; }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_image_srcset_reflects_candidates_as_a_usv_string() {
     let mut vm = new_storage_html_test_vm("https://link-image-srcset.test/");
     let result = vm.eval(r##"
