@@ -626,3 +626,52 @@ fn scroll_snap_type_style_maps_retain_explicit_strictness() {
         .unwrap();
     assert_eq!(result, "x mandatory");
 }
+
+#[test]
+fn overflow_clip_margin_style_maps_preserve_box_length_and_pair() {
+    let mut vm = new_parsed_test_vm(
+        "https://overflow-clip-margin.test/",
+        "<!doctype html><style>div { overflow-clip-margin: padding-box 0px }</style><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'overflow-clip-margin';
+                const [first, second] = document.querySelectorAll('div');
+                const map = first.attributeStyleMap;
+                const computed = first.computedStyleMap();
+                const pair = document.styleSheets[0].cssRules[0].styleMap.get(property);
+                const opaque = (value, text) => value.constructor === CSSStyleValue && String(value) === text;
+                const padding = value => value instanceof CSSKeywordValue && value.value === 'padding-box';
+                const pixels = (value, number) =>
+                    value instanceof CSSUnitValue && value.unit === 'px' && value.value === number;
+                if (!opaque(pair, '0px') || !opaque(computed.get(property), '0px')) return 'rule';
+                map.set(property, new CSSKeywordValue('padding-box'));
+                if (!padding(map.get(property)) || !padding(computed.get(property)) ||
+                    first.style.getPropertyValue(property) !== '0px') return 'box';
+                map.set(property, CSS.px(0));
+                if (!pixels(map.get(property), 0) || !pixels(computed.get(property), 0)) return 'length';
+                map.set(property, pair);
+                if (!opaque(map.getAll(property)[0], '0px') || !opaque(computed.get(property), '0px'))
+                    return 'copy from rule';
+                const other = second.attributeStyleMap;
+                other.set(property, CSSStyleValue.parse(property, '0px border-box'));
+                if (!opaque(other.get(property), 'border-box')) return 'reverse order';
+                map.set(property, CSS.px(-4));
+                if (!pixels(map.get(property), -4) || !pixels(computed.get(property), -4)) return 'signed';
+                first.style.setProperty(property, 'calc(1px - 3px)');
+                if (!pixels(computed.get(property), -2)) return 'calculation';
+                try {
+                    map.set(property, CSS.percent(5));
+                    return 'accepted percentage';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                }
+                return getComputedStyle(first).getPropertyValue(property);
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "-2px");
+}
