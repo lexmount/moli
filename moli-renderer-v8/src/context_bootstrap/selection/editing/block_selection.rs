@@ -143,11 +143,17 @@ pub(super) fn is_table_row_container(node: &Node) -> bool {
 
 fn is_editing_block_limit(node: &Node) -> bool {
     is_table_row_container(node)
-        || (node.namespace() == Some(XHTML_NS)
-            && matches!(node.local_name(), Some("td" | "th" | "caption")))
+        || is_block_content_container(node)
         || node
             .as_element()
             .is_some_and(|element| element.content_editable_state() == ContentEditableState::True)
+}
+
+// A block command may include all the contents of these elements, but
+// extending a selection to include the container would move or remove it.
+pub(super) fn is_block_content_container(node: &Node) -> bool {
+    node.namespace() == Some(XHTML_NS)
+        && matches!(node.local_name(), Some("body" | "td" | "th" | "caption"))
 }
 
 fn at_block_boundary(runtime: &PageScriptHost, point: Boundary, after: bool) -> bool {

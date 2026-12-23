@@ -634,7 +634,7 @@ fn update_editing_selection_for_keyboard(
     let runtime = unsafe { &*runtime_ptr };
     let host = editing_host_for_input(runtime, handle)?;
     let document = runtime.dom_host().owner_document_handle(host)?;
-    let current = runtime.document_editing_selection(document)?;
+    let current = runtime.document_selection_range(document)?;
     let next_focus = |runtime: &PageScriptHost| {
         crate::context_bootstrap::keyboard_editing_caret(
             runtime, document, host, current, key, extend,
@@ -655,7 +655,7 @@ fn update_editing_selection_for_keyboard(
         }
         // The listener may replace the text, change selection or leave this editor.
         let runtime = unsafe { &*runtime_ptr };
-        if runtime.document_editing_selection(document) != Some(current)
+        if runtime.document_selection_range(document) != Some(current)
             || runtime.focused_document_and_element() != focused
             || next_focus(runtime) != Some(focus)
         {
@@ -742,7 +742,7 @@ fn update_editing_selection_for_mouse(
             caret.offset,
         )
     };
-    let current = runtime.document_editing_selection(document);
+    let current = runtime.document_selection_range(document);
     let was_backward = runtime.document_selection_is_backward(document);
     let mut selection = DocumentSelectionSnapshot {
         start: caret,
@@ -4311,7 +4311,7 @@ impl ScriptVm {
                     && runtime
                         .dom_host()
                         .owner_document_handle(editing_host)
-                        .and_then(|document| runtime.document_editing_selection(document))
+                        .and_then(|document| runtime.document_selection_range(document))
                         .is_some_and(|selection| selection.start == selection.end);
                 return Ok(input_dispatch_outcome(replace_contenteditable_selection(
                     scope,

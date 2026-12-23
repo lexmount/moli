@@ -2698,6 +2698,156 @@ fn keyboard_backspace_joins_an_indented_paragraph_at_the_previous_line() {
     }
 }
 
+#[test]
+fn block_commands_on_the_html_selection_stay_inside_the_original_body() {
+    let mut vm = new_parsed_test_vm(
+        "https://edit-body-blocks.test/",
+        "<!doctype html><title>keep</title><body>abc</body>",
+    );
+    vm.eval(r#"
+        const root = document.documentElement, head = document.head, body = document.body;
+        const selection = getSelection();
+        for (const design of [false, true]) {
+          if (design) {
+            root.removeAttribute("contenteditable");
+            document.designMode = "on";
+          } else {
+            root.contentEditable = "true";
+          }
+          for (const [command, value, expected] of [
+            ["insertParagraph", "", "<br><div><br></div>"],
+            ["insertHorizontalRule", "", "<hr>"],
+            ["indent", "", "<blockquote>abc</blockquote>"],
+            ["insertOrderedList", "", "<ol><li>abc</li></ol>"],
+            ["formatBlock", "p", "<p>abc</p>"],
+          ]) {
+            selection.setBaseAndExtent(root, 2, root, 0);
+            if (!document.execCommand(command, false, value) || document.body !== body ||
+                root.childNodes.length !== 2 || document.head !== head || body.innerHTML !== expected)
+              throw new Error(command + " edit " + root.innerHTML);
+            if (!document.execCommand("undo") || body.innerHTML !== "abc" ||
+                selection.anchorNode !== root || selection.anchorOffset !== 2 ||
+                selection.focusNode !== root || selection.focusOffset !== 0)
+              throw new Error(command + " undo " + root.innerHTML);
+          }
+        }
+    "#).expect("block edits must preserve the document elements and original selection");
+}
+
+#[test]
+fn editing_across_a_body_edge_respects_partial_and_uneditable_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://edit-body-edge.test/",
+        "<!doctype html><html contenteditable><title>keep</title><body>abc</body></html>",
+    );
+    vm.eval(r#"
+        const root = document.documentElement, head = document.head, body = document.body;
+        const selection = getSelection();
+        selection.setBaseAndExtent(root, 0, body.firstChild, 2);
+        if (!document.execCommand("delete") || body.innerHTML !== "c" ||
+            document.head !== head || document.body !== body || !body.contains(selection.anchorNode))
+          throw new Error("prefix: " + root.innerHTML);
+        body.textContent = "abc";
+        selection.setBaseAndExtent(root, 2, body.firstChild, 1);
+        if (!document.execCommand("insertText", false, "x") || body.innerHTML !== "ax")
+          throw new Error("suffix: " + root.innerHTML);
+        for (const attr of ["contenteditable", "inert", "hidden"]) {
+          body.setAttribute(attr, attr === "contenteditable" ? "false" : "");
+          selection.selectAllChildren(root);
+          document.execCommand("delete");
+          document.execCommand("insertText", false, "x");
+          if (document.body !== body || body.innerHTML !== "ax" || document.head !== head)
+            throw new Error(attr + ": " + root.innerHTML);
+          body.removeAttribute(attr);
+        }
+    "#).expect("only editable text inside the selected part of the body should change");
+}
+
+#[test]
+fn editing_a_selection_on_html_keeps_the_document_structure_and_undo_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://edit-document.test/",
+        "<!doctype html><html contenteditable><title>keep</title><body>abc</body></html>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement, head = document.head, body = document.body;
+  const title = head.firstChild, selection = getSelection();
+  const observer = new MutationObserver(() => {});
+  observer.observe(root, {childList: true});
+  for (const command of ["delete", "forwardDelete", "insertText"]) {
+    const typing = command === "insertText";
+    if (command === "delete") selection.selectAllChildren(root);
+    else selection.setBaseAndExtent(root, 2, root, typing ? 1 : 0);
+    const range = selection.getRangeAt(0);
+    const before = [selection.anchorOffset, selection.focusOffset];
+    const edited = () => document.body === body && document.head === head &&
+      title === head.firstChild && document.title === "keep" &&
+      body.innerHTML === (typing ? "x" : "<br>") &&
+      selection.isCollapsed && body.contains(selection.anchorNode);
+    if (!document.execCommand(command, false, "x") || !edited())
+      return command + " edit " + root.innerHTML;
+    if (!document.execCommand("undo") || body.innerHTML !== "abc" ||
+        selection.anchorNode !== root || selection.focusNode !== root ||
+        selection.anchorOffset !== before[0] || selection.focusOffset !== before[1])
+      return command + " undo " + root.innerHTML;
+    if (!document.execCommand("redo") || !edited() || !document.execCommand("undo") ||
+        observer.takeRecords().length || range.commonAncestorContainer !== root)
+      return command + " redo " + root.innerHTML;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_of_the_html_selection_targets_the_body_contents() {
+    let mut vm = new_parsed_test_vm(
+        "https://edit-document.test/",
+        "<!doctype html><html contenteditable><title>keep</title><body>abc</body></html>",
+    );
+    vm.eval(r#"
+        const root = document.documentElement, head = document.head, body = document.body;
+        const selection = getSelection(), events = [];
+        root.focus();
+        root.addEventListener("beforeinput", event => {
+            const [range] = event.getTargetRanges();
+            events.push(event.target === root && range.startContainer === body.firstChild &&
+              range.startOffset === 0 && range.endContainer === body.firstChild && range.endOffset === 3);
+            if (events.length === 1) event.preventDefault();
+        });
+        root.addEventListener("input", event => events.push(event.inputType));
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", "a", "KeyA", "", 2, false, false)
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.join() + '|' + body.innerHTML + '|' + selection.isCollapsed")
+            .unwrap(),
+        "true|abc|false"
+    );
+    vm.eval("selection.selectAllChildren(root)").unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"[
+          events.join(), document.head === head, document.body === body, body.innerHTML,
+          selection.isCollapsed, selection.anchorNode === body, selection.anchorOffset
+        ].join("|")"#
+        )
+        .unwrap(),
+        "true,true,deleteContentForward|true|true|<br>|true|true|0"
+    );
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn keyboard_deletion_joins_paragraphs_without_detaching_document_metadata() {

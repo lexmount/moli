@@ -125,7 +125,7 @@ fn capture<'s, R>(
     let edit = Edit {
         document,
         host,
-        selection: host_runtime.document_editing_selection(document),
+        selection: host_runtime.document_selection_range(document),
         backward: host_runtime.document_selection_is_backward(document),
         changes: Vec::new(),
     };
@@ -386,11 +386,24 @@ pub(super) fn apply<'s>(
             .entries(opposite)
             .push_back(inverse);
         if let Some(selection) = edit.selection {
+            // In designMode a whole-document selection can have endpoints
+            // on html even though only its body was edited.
+            let host = unsafe { &*runtime };
+            let dom = host.dom_host();
+            let selection_root = if host.document_design_mode_enabled(document)
+                && dom.document_body_handle_for_document(document) == Some(edit.host)
+                && let Some(root) = dom.parent_node(edit.host)
+                && (selection.start.container == root || selection.end.container == root)
+            {
+                root
+            } else {
+                edit.host
+            };
             crate::context_bootstrap::restore_editing_selection(
                 scope,
                 runtime,
                 document,
-                edit.host,
+                selection_root,
                 selection,
                 edit.backward,
             );

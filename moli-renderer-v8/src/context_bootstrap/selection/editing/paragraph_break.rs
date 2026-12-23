@@ -46,6 +46,18 @@ pub(crate) fn replace_editable_selection_paragraph(
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let mut bounds = ordered_selection(runtime, document)?;
+    // The body can inherit editability from html. Split its paragraphs,
+    // never the body itself.
+    let host = if dom.is_html_element_named(host, "html")
+        && let Some(body) = dom.document_body_handle_for_document(document)
+        && bounds
+            .iter()
+            .all(|point| dom.dom().contains(body, point.container))
+    {
+        body
+    } else {
+        host
+    };
     let mut at_grid_boundary = false;
     if bounds[0] == bounds[1] {
         if let Some(point) = outside_replaced_element(dom, host, bounds[0]) {

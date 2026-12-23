@@ -234,7 +234,7 @@ fn selection_cursor(
     backwards: bool,
 ) -> Option<(DomHandle, WalkEdge, u32)> {
     let selection = runtime
-        .document_editing_selection(document)
+        .document_selection_range(document)
         .or_else(|| runtime.document_selection_snapshot(document))?;
     let point = if backwards {
         selection.start
