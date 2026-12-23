@@ -1353,3 +1353,33 @@ async fn borrowed_worklet_add_module_uses_receiver_document_base() {
         server.await.expect("server should finish");
     }).await;
 }
+
+#[tokio::test]
+async fn audio_worklet_loading_and_ports_ignore_replaced_global_constructors() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm_with_document_url(Url::parse("https://worklet-constructors.test/").unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                (async () => {
+                    const context = new AudioContext();
+                    const reads = [];
+                    for (const key of ["Worker", "MessageChannel"]) {
+                        Object.defineProperty(globalThis, key, { configurable: true, get() {
+                            reads.push(key);
+                            throw new Error(key);
+                        } });
+                    }
+                    const source = 'registerProcessor("intrinsics", class extends AudioWorkletProcessor {});';
+                    await context.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(source));
+                    const node = new AudioWorkletNode(context, 'intrinsics');
+                    return [node.port instanceof MessagePort, reads.length].join('|');
+                })().then(value => globalThis.workletResult = value,
+                          error => globalThis.workletResult = String(error));
+            "#)?;
+            drive_websocket_until_done(&mut page_vm, "String(globalThis.workletResult !== undefined)", "Worklet construction should settle").await?;
+            page_vm.vm_mut().eval("workletResult")
+        }).await.expect("Worklet construction fixture should finish");
+        assert_eq!(result, "true|0");
+    }).await;
+}

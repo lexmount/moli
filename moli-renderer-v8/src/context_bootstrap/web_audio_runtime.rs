@@ -741,10 +741,7 @@ fn construct_module_worker<'s>(
     script_url: v8::Local<'s, v8::Value>,
     credentials: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    let worker_constructor = global
-        .get(scope, v8str(scope, "Worker").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
+    let worker_constructor = ensure_intrinsic_interface_constructor(scope, "Worker").ok()?;
     let options = AudioWorkletWorkerOptionsDeclaration::new("module", credentials)
         .bind(scope)
         .expect("AudioWorklet Worker options declaration should bind");
@@ -836,10 +833,7 @@ postMessage({{ __moliAudioWorkletType: "module-loaded", url: {module_url_literal
 fn new_message_channel_ports<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
-    let global = scope.get_current_context().global(scope);
-    let constructor = global
-        .get(scope, v8str(scope, "MessageChannel").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
+    let constructor = ensure_intrinsic_interface_constructor(scope, "MessageChannel").ok()?;
     let channel = constructor.new_instance(scope, &[])?;
     let port1 = object_property_as_object(scope, channel, "port1")?;
     let port2 = object_property_as_object(scope, channel, "port2")?;
