@@ -493,7 +493,7 @@ impl DomHost {
         let change = if stacks_above_another {
             LayoutInputChange::Native(LayoutTargetChange::Node)
         } else {
-            LayoutInputChange::Style(LayoutTargetChange::Node)
+            LayoutInputChange::Style
         };
         self.record_mutation_with_layout_input(MutationScope::LocalState, [handle], change);
         let mut effects = DomMutationEffects::changed();

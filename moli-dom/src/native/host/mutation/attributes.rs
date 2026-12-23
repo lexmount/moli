@@ -99,7 +99,7 @@ impl DomHost {
         let affects_native_layout =
             self.attribute_affects_native_layout(handle, namespace, local_name);
         let change = if namespace.is_none() && local_name == "style" {
-            LayoutInputChange::Style(LayoutTargetChange::Node)
+            LayoutInputChange::Style
         } else {
             LayoutInputChange::Native(LayoutTargetChange::Node)
         };

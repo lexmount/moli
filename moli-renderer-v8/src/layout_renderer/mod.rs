@@ -414,15 +414,24 @@ fn measure_document_layout_pass<'host, R>(
             environment_override,
             document_coverage.as_mut(),
             |styles| {
-                let updates = if let Some(work) = &retained
+                let mut local_damage = std::collections::HashMap::new();
+                let mut updates = if let Some(work) = &retained
                     && !source.has_text_selection()
                 {
                     runtime.retained_box_tree_updates(document, root, |samples| {
-                        styles.screen_layout_style_targets(work, samples)
+                        styles.screen_layout_style_targets(work, samples, &mut local_damage)
                     })
                 } else {
                     None
                 };
+                // Only the canonical screen owns a matching publication.
+                if collect_screen_styles
+                    && let (Some(work), Some((changes, _))) = (&mut retained, &mut updates)
+                {
+                    work.stage_independent_styles(changes, &local_damage, styles, |a, b| {
+                        crate::style_engine::published_style_difference(a, b).damage
+                    })?;
+                }
                 if collect_screen_styles {
                     runtime.begin_screen_style_layout(document);
                 }

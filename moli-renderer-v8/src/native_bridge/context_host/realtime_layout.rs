@@ -756,6 +756,9 @@ impl PageScriptHost {
                     target,
                     match change {
                         LayoutTargetChange::Scroll => LayoutSourceChange::Scroll(target),
+                        LayoutTargetChange::ElementStyle => {
+                            LayoutSourceChange::ElementStyle(target)
+                        }
                         LayoutTargetChange::Node => LayoutSourceChange::Node(target),
                         LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
                     },

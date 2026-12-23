@@ -1873,6 +1873,123 @@ async fn realtime_repaint_tracks_shared_inline_styles_across_text_replacement() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_mixed_styles_only_solve_the_dependent_branch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #panel {display:flow-root;overflow:hidden;width:120px;height:40px}
+                    #size {width:50px;height:25px;background:orange}
+                    #tile,#ink {width:40px;height:20px;background:red}
+                    #tile {transform:translateX(1px)}
+                </style><div id=panel><div id=size></div></div>
+                <div id=tile></div><div id=ink></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (width, x) in [(70, 60), (45, 80)] {
+                let edit = format!(
+                    "size.style.width='{width}px'; ink.style.opacity='0.{width}';
+                     tile.style.transform='translateX({x}px)'; size.offsetWidth"
+                );
+                assert_eq!(vm.eval(&edit).unwrap(), width.to_string());
+                let hit = format!("document.elementFromPoint({},50)===tile", x + 5);
+                assert_eq!(vm.eval(&hit).unwrap(), "true");
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+
+            // Creating the first inline formatting context can require a
+            // wider layout. Its text must still survive the style edit.
+            vm.eval(
+                "size.textContent='first'; size.style.opacity='0.35';
+                 tile.style.transform='translateX(10px)'",
+            )
+            .unwrap();
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "first inline content and placement");
+
+            // Replacing existing text keeps the local root. The native edit
+            // on this source must win over its simultaneous opacity change.
+            vm.eval(
+                "size.textContent='new'; size.style.opacity='0.5';
+                 tile.style.transform='translateX(12px)'",
+            )
+            .unwrap();
+            let snapshot = paint(&mut vm, &session);
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+            check_fresh_paint(&vm, &snapshot, "native edit and placement");
+
+            // A later placement edit must retain the earlier observed width damage.
+            vm.eval(
+                "tile.style.width='90px'; getComputedStyle(tile).color;
+                 size.style.width='65px'; tile.style.transform='translateX(20px)'",
+            )
+            .unwrap();
+            let snapshot = paint(&mut vm, &session);
+            assert_eq!(
+                vm.eval("[size.offsetWidth,tile.offsetWidth].join(',')")
+                    .unwrap(),
+                "65,90"
+            );
+            check_fresh_paint(&vm, &snapshot, "mixed layout");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_mixed_animation_samples_use_the_same_dirty_paths_as_inline_styles() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader = crate::network::ResourceRequestClient::new(
+                &moli_fetch::FetchConfig::default(),
+            ).unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #panel {display:flow-root;overflow:hidden;width:160px;height:40px}
+                    #size {width:50px;height:20px;transition:width 1s linear;background:blue}
+                    #tile {width:30px;height:20px;background:red;transform:translateX(0);
+                           transition:transform 1s linear}
+                </style><div id=panel><div id=size></div></div><div id=tile></div>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            for ms in [0, 500, 1000] {
+                let _time = clock.animation_clock.enter_script_time(
+                    start + std::time::Duration::from_millis(ms),
+                );
+                if ms == 0 {
+                    paint(&mut vm, &session);
+                    vm.eval("size.style.width='150px'; tile.style.transform='translateX(100px)'").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                if ms != 0 {
+                    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                    assert_eq!(metrics.subtree_layout_root_count, 1, "{ms} {metrics:?}");
+                    assert_eq!(
+                        vm.eval(
+                            "[size.offsetWidth, Math.round(tile.getBoundingClientRect().left)].join(',')"
+                        ).unwrap(),
+                        format!("{},{}", 50 + ms / 10, ms / 10)
+                    );
+                }
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retain_paint_across_transition_samples() {
     tokio::task::LocalSet::new()
         .run_until(async {
