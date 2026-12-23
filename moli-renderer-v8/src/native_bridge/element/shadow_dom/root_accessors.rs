@@ -158,18 +158,20 @@ pub(in crate::native_bridge) fn shadow_root_host_getter_function<'s>(
 
 pub(crate) fn shadow_root_adopted_style_sheets_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    get_shadow_root_adopted_style_sheets_for_receiver(scope, args.this(), &mut rv);
+    get_shadow_root_adopted_style_sheets_for_receiver(scope, instance.target(), &mut rv);
 }
 
 pub(crate) fn shadow_root_adopted_style_sheets_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    set_shadow_root_adopted_style_sheets_for_receiver(scope, args.this(), args.get(0));
+    set_shadow_root_adopted_style_sheets_for_receiver(scope, instance.target(), args.get(0));
     rv.set_undefined();
 }
 
@@ -190,17 +192,13 @@ fn get_shadow_root_adopted_style_sheets_for_receiver<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(holder) = node_backing_object(scope, receiver) else {
-        rv.set_undefined();
-        return;
-    };
     ensure_shadow_root_adopted_style_sheets_initialized(
         scope,
         unsafe { &mut *runtime_ptr },
         handle,
-        holder,
+        receiver,
     );
-    if let Some(array) = get_private_value(scope, holder, SHADOW_ROOT_ADOPTED_STYLE_SHEETS_SLOT)
+    if let Some(array) = get_private_value(scope, receiver, SHADOW_ROOT_ADOPTED_STYLE_SHEETS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         && let Some(proxy) = adopted_style_sheets_proxy(scope, array)
     {

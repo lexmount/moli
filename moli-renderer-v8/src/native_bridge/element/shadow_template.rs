@@ -65,8 +65,8 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "adoptedStyleSheets",
         enumerable,
-        getter = shadow_root_adopted_style_sheets_getter_function,
-        setter = shadow_root_adopted_style_sheets_setter_function
+        resolved_getter = shadow_root_adopted_style_sheets_getter_function,
+        resolved_setter = shadow_root_adopted_style_sheets_setter_function
     )]
     adopted_style_sheets: (),
     #[webapi(method = "getHTML", callback = node_get_html_callback)]
