@@ -317,6 +317,33 @@ fn record_failed_script_resource(vm: &mut ScriptVm, document_url: &Url, resource
 }
 
 #[test]
+fn registered_legacy_performance_objects_preserve_native_timing_fields() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.timing = performance.timing;
+        globalThis.nav = performance.navigation;
+        globalThis.timingView = new Proxy(timing, {});
+        void (globalThis.navView = new Proxy(nav, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["timingView", "navView"]);
+    let result = vm.eval(r###"(() => {
+        const expected = timing.toJSON();
+        if (timingView.navigationStart !== timing.navigationStart || timingView.fetchStart !== timing.fetchStart) return 'clock';
+        if (navView.type !== nav.type || navView.redirectCount !== nav.redirectCount) return 'navigation';
+        Object.defineProperty(timing, 'navigationStart', {value: -42});
+        if (JSON.stringify(timingView.toJSON()) !== JSON.stringify(expected)) return 'timing';
+        if (JSON.stringify(navView.toJSON()) !== JSON.stringify(nav.toJSON())) return 'json';
+        try { PerformanceTiming.prototype.toJSON.call(navView); return 'brand'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn resource_timing_ignores_non_http_resources() {
     let mut vm = new_storage_test_vm("https://resource-scheme.test/");
     install_test_resource_recorder(&mut vm);
