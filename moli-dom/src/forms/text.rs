@@ -66,12 +66,7 @@ pub fn parse_non_negative_integer_prefix(value: &str) -> i32 {
 }
 
 pub fn parse_positive_integer_prefix(value: &str) -> Option<u32> {
-    let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-    let value = value.strip_prefix('+').unwrap_or(value);
-    let end = value.bytes().take_while(u8::is_ascii_digit).count();
-    value[..end]
-        .parse::<i32>()
-        .ok()
+    parse_html_integer_prefix(value)
         .filter(|value| *value > 0)
         .map(|value| value as u32)
 }
@@ -86,7 +81,6 @@ pub fn apply_textarea_wrapping_transformation(
     }
     let character_width = cols_attribute
         .and_then(parse_positive_integer_prefix)
-        .filter(|width| *width <= i32::MAX as u32)
         .unwrap_or(20);
     hard_wrap_textarea_value(&value, character_width)
 }

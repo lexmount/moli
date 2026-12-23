@@ -82,6 +82,21 @@ fn integer_prefix_parsers_follow_html_attribute_rules() {
 }
 
 #[test]
+fn hard_wrap_width_uses_the_positive_html_prefix_and_rejects_overflow() {
+    let wrap =
+        |cols| apply_textarea_wrapping_transformation("abcd\nefg".into(), Some("hard"), Some(cols));
+    assert_eq!(wrap(" \t+2cols"), "ab\ncd\nef\ng");
+    assert_eq!(
+        parse_positive_integer_prefix("2147483647cols"),
+        Some(i32::MAX as u32)
+    );
+    for invalid in ["-0", "+0", "-2", "++2", "2147483648cols", "\u{a0}2"] {
+        assert_eq!(wrap(invalid), "abcd\nefg", "{invalid}");
+        assert_eq!(parse_positive_integer_prefix(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
 fn textarea_wrapping_transformation_respects_hard_state_and_character_width() {
     let wrap = |value: &str, wrap, cols| {
         apply_textarea_wrapping_transformation(value.to_owned(), wrap, cols)
