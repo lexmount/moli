@@ -605,6 +605,38 @@ async fn environment_media_and_visibility_changes_reach_existing_child_documents
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn document_visibility_properties_agree_through_activity_transitions() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://visibility.test/");
+    vm.eval(
+        r#"
+        globalThis.seen = [];
+        const detached = document.implementation.createHTMLDocument();
+        const record = () => seen.push([
+            document.hidden, document.visibilityState,
+            detached.hidden, detached.visibilityState
+        ].join("/"));
+        record();
+        document.addEventListener("visibilitychange", record);
+    "#,
+    )
+    .unwrap();
+    for visible in [false, true] {
+        vm.set_document_activity(moli_page_types::DocumentActivity::new(visible, visible))
+            .unwrap();
+        assert!(
+            vm.run_one_rendering_update_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        vm.eval("seen.join('|')").unwrap(),
+        "false/visible/true/hidden|true/hidden/true/hidden|false/visible/true/hidden"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn activity_events_observe_each_focus_and_visibility_transition() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm("https://activity-events.test/");
