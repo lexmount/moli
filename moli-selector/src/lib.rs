@@ -1009,6 +1009,8 @@ mod tests {
             "::slotted(div)::before, #target",
             "::before::marker, #target",
             "::cue(div), :is(#target, ::target-text)",
+            "::search-text:not(:current), #target",
+            "#target, div::target-text",
             "#target, div::after",
             "::part(label):hover, #target, ::slotted(div)",
             "::before, :is(#target, .other), div::after",
@@ -1036,6 +1038,7 @@ mod tests {
         }
         for invalid in [
             "#target, ::unknown",
+            "::search-text:hover, #target",
             "::before, #target, :unsupported-pseudo-class",
             "#target, ::before::after",
             "#target, ::cue(div > b)",
