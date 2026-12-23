@@ -60,6 +60,14 @@ async fn paused_animations_hold_their_clock_until_resumed() {
         </style></head><body><div id=box></div><div id=witness></div></body></html>"#,
         &loader,
     );
+    // Keep the 40 ms animation on its initial sample until the start
+    // listener's pause has reached the next style update.
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let initial_frame = host
+        .borrow()
+        .common
+        .animation_clock
+        .enter_script_time(std::time::Instant::now());
     vm.eval(r#"
       globalThis.events=[];globalThis.box=document.getElementById('box');globalThis.witnessDone=false;
       for(const type of ['animationstart','animationend','animationcancel']) box.addEventListener(type,e=>events.push(e.type));
@@ -67,6 +75,9 @@ async fn paused_animations_hold_their_clock_until_resumed() {
       document.getElementById('witness').onanimationend=()=>{witnessDone=true};
       document.body.className='active';
     "#).unwrap();
+    wait_for_css_events(&mut vm, &loader, "events.join('|')", "animationstart").await;
+    vm.run_animation_frame_for_test(&loader).await.unwrap();
+    drop(initial_frame);
     wait_for_css_events(&mut vm, &loader, "witnessDone.toString()", "true").await;
     assert_eq!(vm.eval("events.join('|')").unwrap(), "animationstart");
     vm.eval("box.style.animationPlayState='running'").unwrap();
