@@ -1641,6 +1641,11 @@ impl ResolvedLayoutStyle {
         else {
             return false;
         };
+        // A projected style cannot change the image references collected
+        // during box construction. Gradients only consume computed values.
+        let local_image = |image: &style::values::computed::Image| {
+            matches!(image, GenericImage::None | GenericImage::Gradient(_))
+        };
         (self.numeric.same_snapshot(&next.numeric)
             || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
@@ -1652,12 +1657,22 @@ impl ResolvedLayoutStyle {
             && self.scrollbar_colors == next.scrollbar_colors
             && self.scroll_chaining_axes() == next.scroll_chaining_axes()
             && self.generated_content == next.generated_content
-            // Gradients are projected directly from style. Rebuild only
-            // when the set of references collected by the builder can change.
             && (old.background_image_equals(new)
-                || old.get_background().background_image.0.iter()
+                || old
+                    .get_background()
+                    .background_image
+                    .0
+                    .iter()
                     .chain(new.get_background().background_image.0.iter())
-                    .all(|image| matches!(image, GenericImage::None | GenericImage::Gradient(_))))
+                    .all(local_image))
+            && (old.get_svg().mask_image == new.get_svg().mask_image
+                || old
+                    .get_svg()
+                    .mask_image
+                    .0
+                    .iter()
+                    .chain(new.get_svg().mask_image.0.iter())
+                    .all(local_image))
             && old.get_border().border_image_source == new.get_border().border_image_source
     }
 
