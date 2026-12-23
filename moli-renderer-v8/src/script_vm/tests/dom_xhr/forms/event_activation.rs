@@ -1,5 +1,41 @@
 use super::*;
 
+#[test]
+fn synthetic_click_skips_disabled_controls_without_suppressing_dispatch_event() {
+    let mut vm = new_parsed_test_vm(
+        "https://disabled-click.test/",
+        r#"<fieldset disabled>
+            <legend><button type=button id=legend>First</button></legend>
+            <button type=button id=child>Second</button>
+        </fieldset><input type=checkbox id=box disabled>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const fieldset = document.querySelector("fieldset");
+        const box = document.getElementById("box");
+        const child = document.getElementById("child");
+        const detached = document.createElement("input");
+        detached.id = "detached";
+        detached.disabled = true;
+        const seen = [];
+        for (const control of [child, box, detached, document.getElementById("legend")]) {
+            control.addEventListener("click", () => seen.push(control.id));
+            control.click();
+        }
+        seen.push(String(box.checked));
+        child.dispatchEvent(new MouseEvent("click"));
+        fieldset.disabled = false;
+        child.click();
+        detached.disabled = false;
+        detached.click();
+        seen.join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "legend|false|child|child|detached");
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn script_control_click_preserves_focus_and_pending_text_commit() {
