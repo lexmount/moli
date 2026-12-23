@@ -191,6 +191,10 @@ pub struct ParserScriptPreparationRequest {
 }
 
 impl ParserScriptPreparationRequest {
+    pub fn node_id(&self) -> NativeNodeId {
+        self.node_id
+    }
+
     pub fn needs_microtask_checkpoint(&self) -> bool {
         self.needs_microtask_checkpoint
     }

@@ -51,6 +51,9 @@ enum FragmentParserPhase {
 pub(super) struct FragmentStreamProgress {
     parser: Option<HtmlFragmentStream>,
     parser_abort: HtmlFragmentStreamAbortHandle,
+    // html5ever has already popped this script, but the end tag's microtask
+    // checkpoint still runs before the script is prepared.
+    checkpoint_script: Option<DomHandle>,
     phase: FragmentParserPhase,
     queued_chunks: VecDeque<String>,
     leading_surrogate: Option<u16>,
@@ -63,6 +66,7 @@ impl FragmentStreamProgress {
     pub(super) fn new(parser: HtmlFragmentStream) -> Self {
         Self {
             parser_abort: parser.abort_handle(),
+            checkpoint_script: None,
             parser: Some(parser),
             phase: FragmentParserPhase::Open,
             queued_chunks: VecDeque::new(),
@@ -148,7 +152,7 @@ impl FragmentStream {
         scope: &mut v8::PinScope<'s, '_>,
         reason: Option<v8::Local<'s, v8::Value>>,
     ) {
-        let (parser, phase) = {
+        let (parser, phase, checkpoint_script) = {
             let mut progress = self.progress.borrow_mut();
             progress.parser_abort.request();
             progress.queued_chunks.clear();
@@ -157,8 +161,17 @@ impl FragmentStream {
             (
                 progress.parser.take(),
                 mem::replace(&mut progress.phase, FragmentParserPhase::Aborted),
+                progress.checkpoint_script.take(),
             )
         };
+        if let Some(script) = checkpoint_script {
+            // An observer can clone the script before the checkpoint returns.
+            // SAFETY: this slot is set only while the live owner is pumping
+            // this parser. No host borrow spans the microtask checkpoint.
+            let dom = unsafe { &mut *self.owner.host }.dom_host_mut();
+            dom.set_script_already_started(script, true);
+            dom.set_script_parser_inserted_for_prepare(script, false);
+        }
         if let FragmentParserPhase::Closing(close) = phase
             && let Some(reason) = reason
         {
@@ -266,16 +279,19 @@ impl FragmentStream {
             unsafe { &mut *host_ptr }.pump_html_fragment_stream(scope, host_ptr, parser)?;
         match result {
             ParserPumpStep::Yield(ParserYield::ScriptPreparation(request)) => {
-                if request.needs_microtask_checkpoint()
-                    && let Err(error) =
+                if request.needs_microtask_checkpoint() {
+                    self.progress.borrow_mut().checkpoint_script = Some(request.node_id());
+                    if let Err(error) =
                         crate::script_cleanup::perform_parser_script_preparation_checkpoint(scope)
-                {
-                    tracing::debug!(%error, "streamed script preparation checkpoint did not finish");
+                    {
+                        tracing::debug!(%error, "streamed script preparation checkpoint did not finish");
+                    }
                 }
                 if self.progress.borrow().is_aborted() || scope.is_execution_terminating() {
                     self.abort_parser(scope, None);
                     return Ok(());
                 }
+                self.progress.borrow_mut().checkpoint_script = None;
                 let handoff = unsafe { &mut *host_ptr }
                     .prepare_html_fragment_script(scope, host_ptr, parser, *request);
                 self.handle_script_handoff(scope, handoff);
