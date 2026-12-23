@@ -228,42 +228,42 @@ impl PerformanceResourceTimingJsonSnapshotDeclaration {
 struct PerformanceEntryPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = performance_entry_base_attribute_getter_callback,
+        resolved_getter = performance_entry_base_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     id: (),
     #[webapi(
         accessor_property,
-        getter = performance_entry_base_attribute_getter_callback,
+        resolved_getter = performance_entry_base_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     name: (),
     #[webapi(
         accessor_property,
-        getter = performance_entry_base_attribute_getter_callback,
+        resolved_getter = performance_entry_base_attribute_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     entry_type: (),
     #[webapi(
         accessor_property,
-        getter = performance_entry_base_attribute_getter_callback,
+        resolved_getter = performance_entry_base_attribute_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     start_time: (),
     #[webapi(
         accessor_property,
-        getter = performance_entry_base_attribute_getter_callback,
+        resolved_getter = performance_entry_base_attribute_getter_callback,
         data = callback_data_index_value(scope, 4),
         enumerable
     )]
     duration: (),
     #[webapi(
         accessor_property,
-        getter = performance_entry_base_attribute_getter_callback,
+        resolved_getter = performance_entry_base_attribute_getter_callback,
         data = callback_data_index_value(scope, 5),
         enumerable
     )]
@@ -277,7 +277,7 @@ struct PerformanceEntryPrototypeMethodsDeclaration {
         method,
         name = "toJSON",
         length = 0,
-        callback = performance_entry_to_json_callback
+        resolved_callback = performance_entry_to_json_callback
     )]
     to_json: (),
 }
@@ -503,10 +503,12 @@ pub fn install_performance_entry_template_bindings<'s>(
 
 fn performance_entry_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(snapshot) = PerformanceEntryJsonSnapshotDeclaration::from_entry(scope, args.this())
+    let Some(snapshot) =
+        PerformanceEntryJsonSnapshotDeclaration::from_entry(scope, instance.target())
     else {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -543,6 +545,7 @@ pub fn resource_timing_json_snapshot<'s>(
 
 fn performance_entry_base_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -555,7 +558,7 @@ fn performance_entry_base_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    performance_entry_attribute_getter(scope, args.this(), slot, &mut rv);
+    performance_entry_attribute_getter(scope, instance.target(), slot, &mut rv);
 }
 
 fn performance_entry_detail_attribute_getter_callback<'s>(
