@@ -16,7 +16,6 @@ pub(crate) use callbacks::{
     wrapped_handle_value, wrapped_handle_value_for_receiver,
 };
 pub(crate) use dom_exception::throw_dom_exception;
-pub(crate) use lifecycle::install_detached_bridge_methods;
 pub(crate) use validation::{
     validate_attribute_name, validate_class_list_token, validate_class_list_token_pair,
     validate_element_name, validate_qualified_element_name_and_namespace,

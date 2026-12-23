@@ -15,22 +15,6 @@ const DETACHED_DOCUMENT_IMPLEMENTATION_SLOT: &str = "__moliDetachedDOMImplementa
 const DOM_IMPLEMENTATION_SINGLETON_SLOT: &str = "__moliDOMImplementationSingleton";
 const DOM_IMPLEMENTATION_OWNER_DOCUMENT_SLOT: &str = "__moliDOMImplementationOwnerDocument";
 const DETACHED_ACTIVE_ELEMENT_SLOT: &str = "__moliDetachedActiveElement";
-const DETACHED_NODE_ITERATOR_NODES_SLOT: &str = "__moliDetachedNodeIteratorNodes";
-const DETACHED_NODE_ITERATOR_INDEX_SLOT: &str = "__moliDetachedNodeIteratorIndex";
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::NodeIterator)]
-struct DetachedNodeIteratorDeclaration<'scope> {
-    #[webapi(slot = DETACHED_NODE_ITERATOR_NODES_SLOT)]
-    nodes: v8::Local<'scope, v8::Array>,
-    #[webapi(slot = DETACHED_NODE_ITERATOR_INDEX_SLOT)]
-    index: u32,
-    #[webapi(method = "nextNode", callback = detached_node_iterator_next_node_callback)]
-    next_node: (),
-    #[webapi(to_string_tag)]
-    to_string_tag: &'static str,
-}
-
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::DOMImplementation, prototype = "Object")]
 struct DetachedDomImplementationDeclaration<'scope> {
@@ -396,84 +380,6 @@ detached_bridge_method_forwarder!(
     "__detachedGetElementsByName"
 );
 detached_bridge_method_forwarder!(detached_matches_method_callback, "__detachedMatches");
-
-pub(in crate::native_bridge::document) fn detached_create_node_iterator_method_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(root) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set_null();
-        return;
-    };
-    let what_to_show = args.get(1).uint32_value(scope).unwrap_or(u32::MAX);
-    let mut nodes = Vec::new();
-    collect_detached_node_iterator_nodes(scope, root, what_to_show, &mut nodes);
-
-    let node_array = build_object_array(scope, &nodes);
-    let Some(iterator) = DetachedNodeIteratorDeclaration::new(node_array, 0, "NodeIterator")
-        .bind(scope)
-        .ok()
-    else {
-        rv.set_null();
-        return;
-    };
-    rv.set(iterator.into());
-}
-
-fn collect_detached_node_iterator_nodes<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    what_to_show: u32,
-    out: &mut Vec<v8::Local<'s, v8::Object>>,
-) {
-    if detached_node_type(scope, node).is_some_and(|node_type| {
-        let bit = node_type
-            .checked_sub(1)
-            .and_then(|shift| 1_u32.checked_shl(shift as u32))
-            .unwrap_or(0);
-        bit != 0 && (what_to_show & bit) != 0
-    }) {
-        out.push(node);
-    }
-    let children = detached_child_node_objects(scope, node);
-    for child in children {
-        collect_detached_node_iterator_nodes(scope, child, what_to_show, out);
-    }
-}
-
-fn detached_node_iterator_next_node_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let iterator = args.this();
-    let Some(nodes) = get_private_object(scope, iterator, DETACHED_NODE_ITERATOR_NODES_SLOT) else {
-        rv.set_null();
-        return;
-    };
-    let index = get_private_value(scope, iterator, DETACHED_NODE_ITERATOR_INDEX_SLOT)
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    let length = nodes
-        .get(scope, v8str(scope, "length").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    if index >= length {
-        rv.set_null();
-        return;
-    }
-    set_private_value(
-        scope,
-        iterator,
-        DETACHED_NODE_ITERATOR_INDEX_SLOT,
-        v8::Integer::new_from_unsigned(scope, index + 1).into(),
-    );
-    match nodes.get_index(scope, index) {
-        Some(node) => rv.set(node),
-        None => rv.set_null(),
-    }
-}
 
 fn detached_document_active_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
