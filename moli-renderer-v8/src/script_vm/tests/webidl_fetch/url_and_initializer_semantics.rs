@@ -1751,3 +1751,35 @@ fn webidl_records_observe_mutations_and_propagate_abrupt_completion() {
 "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_form_data_uses_one_live_ordered_entry_list() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const data = new FormData();
+        data.append('a', 'one');
+        data.append('b', 'two');
+        data.append('a', 'three');
+        globalThis.dataView = new Proxy(data, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["dataView"]);
+    let result = vm.eval(r###"(() => {
+        if (!dataView.has('b') || dataView.get('a') !== 'one' || dataView.getAll('a').join() !== 'one,three') return 'read';
+        const keys = dataView.keys();
+        if (keys.next().value !== 'a') return 'start';
+        const file = new File(['payload'], 'file.txt');
+        dataView.append('f', file);
+        if (data.get('f') !== file || Array.from(keys).join() !== 'b,a,f') return 'iteration';
+        dataView.set('a', 'changed');
+        if (Array.from(data.keys()).join() !== 'a,b,f' || data.get('a') !== 'changed') return 'replace';
+        dataView.delete('b');
+        const seen = [];
+        dataView.forEach((value,key) => seen.push(key));
+        if (seen.join() !== 'a,f' || data.has('b') || Array.from(dataView.values())[1] !== file) return 'delete';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
