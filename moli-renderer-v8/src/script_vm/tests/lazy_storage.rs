@@ -120,6 +120,37 @@ fn lazy_window_interface_feature_detection_does_not_materialize_constructors() {
 }
 
 #[test]
+fn window_wrapper_template_is_deferred_until_the_first_popup() {
+    fn cached_template(vm: &mut ScriptVm) -> Option<v8::Global<v8::ObjectTemplate>> {
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            Ok(crate::native_bridge::cached_window_wrapper_template(scope)
+                .map(|template| v8::Global::new(scope, template)))
+        })
+        .unwrap()
+    }
+
+    let mut vm = new_storage_test_vm("https://window-wrapper.test/");
+    vm.eval("void window.document; void Window.prototype;")
+        .unwrap();
+    assert!(cached_template(&mut vm).is_none());
+    vm.eval("globalThis.first = open('about:blank#first');")
+        .unwrap();
+    let first_template = cached_template(&mut vm).expect("first popup should build its template");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const second = open('about:blank#second');
+            return first !== second && first.opener === window && second.opener === window &&
+                first.location.hash === '#first' && second.location.hash === '#second';
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(cached_template(&mut vm).unwrap(), first_template);
+}
+
+#[test]
 fn first_public_read_builds_one_interface_template_once() {
     let mut vm = new_storage_test_vm("https://lazy-template-first-read.test/");
     let before = vm

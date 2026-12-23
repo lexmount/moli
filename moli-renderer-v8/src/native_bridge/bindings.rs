@@ -252,7 +252,6 @@ pub(crate) struct NativeBridgeTemplates {
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
     bridge_template: v8::Global<v8::ObjectTemplate>,
     node_wrapper_templates: Rc<NodeWrapperTemplates>,
-    window_wrapper_template: v8::Global<v8::ObjectTemplate>,
     collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
     live_collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
@@ -344,7 +343,6 @@ impl NativeBridgeTemplates {
     ) -> Self {
         let node_wrapper_templates = NodeWrapperTemplates::for_isolate(scope);
         let bridge_template = build_native_bridge_template(scope);
-        let window_wrapper_template = window::build_window_wrapper_template(scope);
         let collection_wrapper_template = collections::build_collection_wrapper_template(scope);
         let static_handle_node_list_wrapper_template =
             collections::build_static_handle_node_list_wrapper_template(scope);
@@ -367,7 +365,6 @@ impl NativeBridgeTemplates {
             ),
             bridge_template: v8::Global::new(scope, bridge_template),
             node_wrapper_templates,
-            window_wrapper_template: v8::Global::new(scope, window_wrapper_template),
             collection_wrapper_template: v8::Global::new(scope, collection_wrapper_template),
             static_handle_node_list_wrapper_template: v8::Global::new(
                 scope,
@@ -436,7 +433,7 @@ impl NativeBridgeTemplates {
     ) -> v8::Local<'s, v8::Object> {
         let prototype_name = prototype_name_for_handle(host_ptr, &handle);
         let wrapper_kind = wrapper_kind_for_handle(&handle);
-        let template = match wrapper_kind {
+        let wrapper = match wrapper_kind {
             WrapperKind::Node => {
                 let template = self
                     .node_wrapper_templates
@@ -447,15 +444,14 @@ impl NativeBridgeTemplates {
                     });
                 return template.instantiate(scope, reflector_id);
             }
-            WrapperKind::Window => self.window_wrapper_template(),
-            WrapperKind::ClassList => self.dom_token_list_wrapper_template(),
-            WrapperKind::Dataset => self.dom_string_map_wrapper_template(),
-            WrapperKind::Style | WrapperKind::ComputedStyle => self.style_wrapper_template(),
-        };
-
-        let wrapper = template
-            .new_instance(scope)
-            .unwrap_or_else(|| panic!("failed to instantiate `{prototype_name}` wrapper"));
+            WrapperKind::Window => window::window_wrapper_template(scope).new_instance(scope),
+            WrapperKind::ClassList => self.dom_token_list_wrapper_template().new_instance(scope),
+            WrapperKind::Dataset => self.dom_string_map_wrapper_template().new_instance(scope),
+            WrapperKind::Style | WrapperKind::ComputedStyle => {
+                self.style_wrapper_template().new_instance(scope)
+            }
+        }
+        .unwrap_or_else(|| panic!("failed to instantiate `{prototype_name}` wrapper"));
         if matches!(wrapper_kind, WrapperKind::Window) {
             // Window brand checks can cross realm boundaries, so the small
             // number of Window wrappers retain their object-local host marker.
@@ -488,8 +484,7 @@ impl NativeBridgeTemplates {
         scope: &mut v8::PinScope<'s, 'i>,
         host_ptr: *mut PageScriptHost,
     ) -> v8::Local<'s, v8::Object> {
-        let wrapper = self
-            .window_wrapper_template()
+        let wrapper = window::window_wrapper_template(scope)
             .new_instance(scope)
             .expect("failed to instantiate synthetic Window wrapper");
         let host_external = v8::External::new(scope, host_ptr as *mut c_void);
@@ -588,10 +583,6 @@ impl NativeBridgeTemplates {
         let template = self.node_wrapper_templates.entries.get(prototype_name)?;
         let factory = template.factory(scope);
         Some(v8::Local::new(scope, factory.objects.template()))
-    }
-
-    fn window_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.window_wrapper_template)
     }
 
     fn dom_token_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {

@@ -3,9 +3,25 @@ use crate::util::v8str;
 
 // ── Layer 1: isolate-level template build (C = ()) ────────────────────────────
 
-pub(super) fn build_window_wrapper_template<'s, 'i>(
+// Window globals have their own template. Only reflected Window objects
+// and lightweight popup shells need this second set of member templates.
+// The host and reflector live on each instance, so pages can share the
+// template without sharing their Window state.
+struct WindowWrapperTemplate(v8::Global<v8::ObjectTemplate>);
+
+pub(crate) fn cached_window_wrapper_template<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+) -> Option<v8::Local<'s, v8::ObjectTemplate>> {
+    let cached = scope.get_slot::<WindowWrapperTemplate>()?;
+    Some(v8::Local::new(scope, &cached.0))
+}
+
+pub(super) fn window_wrapper_template<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i, ()>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
+    if let Some(template) = cached_window_wrapper_template(scope) {
+        return template;
+    }
     let template = v8::ObjectTemplate::new(scope);
     // Unlike the high-cardinality Node wrappers, Window wrappers retain an
     // object-local host pointer for cross-realm WebIDL brand checks. Field 1
@@ -17,6 +33,8 @@ pub(super) fn build_window_wrapper_template<'s, 'i>(
     // global interface surface from Window.prototype because [Global]
     // interface members are own properties in Blink and Web IDL.
     crate::context_bootstrap::install_window_own_template_bindings(scope, template);
+    let cached = WindowWrapperTemplate(v8::Global::new(scope, template));
+    scope.set_slot(cached);
     template
 }
 
