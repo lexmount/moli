@@ -49,6 +49,34 @@ fn install_inert_media_tracks(vm: &mut ScriptVm) {
 }
 
 #[test]
+fn registered_media_streams_keep_membership_snapshots_and_clones_distinct() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tracks.test/");
+    vm.eval(
+        r###"
+        globalThis.stream = new MediaStream();
+        globalThis.track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+        globalThis.streamView = new Proxy(stream, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["streamView"]);
+    let result = vm.eval(r###"(() => {
+        if (streamView.active || streamView.getTracks().length) return 'initial';
+        streamView.addTrack(track);
+        streamView.addTrack(track);
+        const tracks = stream.getTracks();
+        if (!streamView.active || tracks.length !== 1 || streamView.getTrackById(track.id) !== track) return 'lookup';
+        if (streamView.getVideoTracks()[0] !== track || streamView.getAudioTracks().length) return 'filter';
+        const copy = streamView.clone();
+        streamView.removeTrack(track);
+        if (stream.active || tracks[0] !== track || streamView.getTrackById(track.id) !== null) return 'removal';
+        if (!copy.active || copy.getTracks()[0] === track) return 'clone';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_media_track_sets_snapshots_clones_and_stop_use_private_identity() {
     let mut vm = new_storage_page_task_executor_test_vm("https://native-media-streams.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")

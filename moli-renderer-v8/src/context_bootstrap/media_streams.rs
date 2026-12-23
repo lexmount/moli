@@ -71,25 +71,25 @@ struct TrackSlots<'s> {
 struct StreamPrototype {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, ID))]
     id: (),
-    #[webapi(accessor_property, getter = active_getter)]
+    #[webapi(accessor_property, resolved_getter = active_getter)]
     active: (),
     #[webapi(accessor_property, getter = slot_getter, setter = handler_setter, data = v8str(scope, "__moliMediaHandlerOnaddtrack"))]
     onaddtrack: (),
     #[webapi(accessor_property, getter = slot_getter, setter = handler_setter, data = v8str(scope, "__moliMediaHandlerOnremovetrack"))]
     onremovetrack: (),
-    #[webapi(method, length = 0, callback = tracks_getter, data = v8str(scope, "audio"))]
+    #[webapi(method, length = 0, resolved_callback = tracks_getter, data = v8str(scope, "audio"))]
     get_audio_tracks: (),
-    #[webapi(method, length = 0, callback = tracks_getter, data = v8str(scope, "video"))]
+    #[webapi(method, length = 0, resolved_callback = tracks_getter, data = v8str(scope, "video"))]
     get_video_tracks: (),
-    #[webapi(method, length = 0, callback = tracks_getter, data = v8str(scope, ""))]
+    #[webapi(method, length = 0, resolved_callback = tracks_getter, data = v8str(scope, ""))]
     get_tracks: (),
-    #[webapi(method, length = 1, callback = track_by_id)]
+    #[webapi(method, length = 1, resolved_callback = track_by_id)]
     get_track_by_id: (),
-    #[webapi(method, length = 1, callback = add_track)]
+    #[webapi(method, length = 1, resolved_callback = add_track)]
     add_track: (),
-    #[webapi(method, length = 1, callback = remove_track)]
+    #[webapi(method, length = 1, resolved_callback = remove_track)]
     remove_track: (),
-    #[webapi(method, length = 0, callback = clone_stream)]
+    #[webapi(method, length = 0, resolved_callback = clone_stream)]
     clone: (),
 }
 
@@ -415,10 +415,11 @@ fn content_hint_setter<'s>(
 
 fn active_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = target(scope, args.this());
+    let stream = instance.target();
     let active = track_set(scope, stream)
         .iter()
         .any(|track| track_live(scope, *track));
@@ -427,10 +428,11 @@ fn active_getter<'s>(
 
 fn tracks_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = target(scope, args.this());
+    let stream = instance.target();
     let context = stream
         .get_creation_context(scope)
         .expect("MediaStream realm");
@@ -448,13 +450,14 @@ fn tracks_getter<'s>(
 
 fn track_by_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdArgs>(scope, &args) else {
         return;
     };
-    let stream = target(scope, args.this());
+    let stream = instance.target();
     let id = v8::String::new_from_two_byte(scope, &parsed.id.0, v8::NewStringType::Normal)
         .expect("track id query");
     let found = track_set(scope, stream).into_iter().find(|track| {
@@ -482,13 +485,14 @@ fn replace_tracks<'s>(
 
 fn add_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<TrackArgs>(scope, &args) else {
         return;
     };
-    let stream = target(scope, args.this());
+    let stream = instance.target();
     let identity = target(scope, parsed.track);
     let mut tracks = track_set(scope, stream);
     if tracks
@@ -504,13 +508,14 @@ fn add_track<'s>(
 
 fn remove_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<TrackArgs>(scope, &args) else {
         return;
     };
-    let stream = target(scope, args.this());
+    let stream = instance.target();
     let identity = target(scope, parsed.track);
     let tracks: Vec<_> = track_set(scope, stream)
         .into_iter()
@@ -521,10 +526,11 @@ fn remove_track<'s>(
 
 fn clone_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = target(scope, args.this());
+    let stream = instance.target();
     let context = stream
         .get_creation_context(scope)
         .expect("MediaStream realm");
