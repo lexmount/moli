@@ -382,24 +382,24 @@ pub struct CssMarginRulePrototypeDeclaration {
 pub struct CssFontFeatureValuesRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_font_feature_values_rule_font_family_getter_callback,
-        setter = css_font_feature_values_rule_font_family_setter_callback
+        resolved_getter = css_font_feature_values_rule_font_family_getter_callback,
+        resolved_setter = css_font_feature_values_rule_font_family_setter_callback
     )]
     pub font_family: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_annotation_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_annotation_getter_callback)]
     pub annotation: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_ornaments_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_ornaments_getter_callback)]
     pub ornaments: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_stylistic_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_stylistic_getter_callback)]
     pub stylistic: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_styleset_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_styleset_getter_callback)]
     pub styleset: (),
     #[webapi(
         accessor_property,
-        getter = css_font_feature_values_rule_character_variant_getter_callback
+        resolved_getter = css_font_feature_values_rule_character_variant_getter_callback
     )]
     pub character_variant: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_swash_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_swash_getter_callback)]
     pub swash: (),
 }
 
