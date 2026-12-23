@@ -29,7 +29,7 @@ use super::{
     boolean_attribute_property_getter_from_object_or_detached, close_dialog_element,
     construct_simple_event, construct_simple_event_for_target, construct_submit_event,
     dispatch_public_event, html_element_getter_receiver, html_element_setter_receiver,
-    navigate_form_target_browsing_context, parse_non_negative_dimension,
+    navigate_form_target_browsing_context, node_direct_text_content, parse_non_negative_dimension,
     queue_deferred_named_iframe_target_navigation_from_document,
     queue_deferred_named_iframe_target_request, reflected_element_attribute_handle,
     set_attribute_property_on_object_or_detached, set_reflected_attribute,
@@ -330,14 +330,6 @@ fn normalized_form_enctype(value: &str) -> &'static str {
     FormEnctype::from_str(value.trim())
         .map(Into::into)
         .unwrap_or("application/x-www-form-urlencoded")
-}
-
-pub(super) fn node_direct_text_content(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    let dom = runtime.dom_host().dom();
-    dom.node(handle).map(|node| node.direct_text_content(dom))
 }
 
 #[cfg(test)]

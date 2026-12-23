@@ -40,6 +40,38 @@ fn cloned_and_imported_inputs_preserve_dirty_values_and_checkedness() {
 }
 
 #[test]
+fn textarea_reset_reads_the_latest_direct_text_children() {
+    let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const form = document.createElement('form');
+        const field = document.createElement('textarea');
+        form.appendChild(field);
+        document.body.appendChild(form);
+        const first = document.createTextNode('left');
+        const nested = document.createElement('span');
+        nested.textContent = 'ignored';
+        field.append(first, document.createComment('skip'), nested, 'right');
+        field.value = 'edited';
+        first.data = 'new';
+        if (field.defaultValue !== 'newright' || field.value !== 'edited') return 'dirty';
+        form.reset();
+        if (field.value !== field.defaultValue || field.value !== 'newright') return 'reset';
+        field.value = 'second edit';
+        first.remove();
+        form.reset();
+        return field.value === 'right' ? 'ok' : field.value;
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn textarea_default_value_preserves_dirty_values_equal_to_defaults() {
     let mut vm = new_parsed_test_vm(
         "https://textarea-default-value-dirty.test/",
