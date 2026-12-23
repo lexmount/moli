@@ -408,3 +408,35 @@ async fn media_session_state_belongs_to_each_window_and_resets_on_navigation() {
         "[\"playing\",\"none\",\"paused\",false]"
     );
 }
+
+#[test]
+fn registered_media_source_bindings_preserve_element_and_context_identity() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new AudioContext();
+        globalThis.first = document.createElement('audio');
+        globalThis.second = document.createElement('video');
+        globalThis.node = audio.createMediaElementSource(first);
+        globalThis.view = new Proxy(audio, {});
+        void (globalThis.sourceView = new Proxy(node, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view", "sourceView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (sourceView.mediaElement !== first) return 'element';
+        const other = view.createMediaElementSource(second);
+        if (other.context !== audio || other.mediaElement !== second) return 'binding';
+        try { audio.createMediaElementSource(second); return 'duplicate'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        other.connect(audio.destination);
+        audio.close();
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

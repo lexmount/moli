@@ -16,7 +16,7 @@ struct MediaElementSourceObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaElementAudioSourceNode, enumerable)]
 struct MediaElementSourcePrototypeDeclaration {
-    #[webapi(accessor_property, getter = media_element)]
+    #[webapi(accessor_property, resolved_getter = media_element)]
     media_element: (),
 }
 
@@ -88,13 +88,14 @@ pub fn install<'s>(
 
 pub fn create<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<CreateSourceArgs>(scope, &args) else {
         return;
     };
-    let context = args.this();
+    let context = instance.target();
     let realm = context
         .get_creation_context(scope)
         .expect("Audio context realm");
@@ -140,10 +141,11 @@ pub fn bind_native_source<'s>(
 
 fn media_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), ELEMENT) {
+    if let Some(value) = get_private_value(scope, instance.target(), ELEMENT) {
         rv.set(value);
     }
 }
