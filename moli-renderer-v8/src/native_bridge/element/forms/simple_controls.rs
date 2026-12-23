@@ -181,17 +181,16 @@ fn detached_legend_fieldset_object<'s>(
 pub(in crate::native_bridge) fn fieldset_disabled_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = fieldset_getter_receiver(scope, args.this(), "disabled")
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    rv.set_bool(
-        unsafe { &*runtime_ptr }
-            .dom_host()
-            .has_attribute(handle, "disabled"),
+    crate::native_bridge::element::global_attributes::html_boolean_attribute_getter(
+        scope,
+        args.this(),
+        "HTMLFieldSetElement",
+        "disabled",
+        "fieldset",
+        "disabled",
+        rv,
     );
 }
 
@@ -213,14 +212,10 @@ pub(in crate::native_bridge) fn fieldset_disabled_setter_function<'s>(
         args.get(0).boolean_value(scope),
     );
     let runtime = unsafe { &*runtime_ptr };
-    if runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute("disabled"))
-        && runtime
-            .active_element_handle()
-            .is_some_and(|active| node_contains(runtime, handle, active))
+    if runtime.dom_host().has_attribute(handle, "disabled")
+        && let Some(active) = runtime.active_element_handle()
+        && node_contains(runtime, handle, active)
+        && super::owner::form_control_is_effectively_disabled(runtime, active)
     {
         update_focus(scope, runtime_ptr, None);
     }

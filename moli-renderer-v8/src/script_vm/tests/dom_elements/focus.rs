@@ -29,6 +29,33 @@ fn fieldset_disabled_setter_preserves_focus_for_foreign_attribute() {
 }
 
 #[test]
+fn fieldset_disabling_blurs_only_effectively_disabled_descendants() {
+    let mut vm = new_parsed_test_vm("https://fieldset.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const group = document.createElement('fieldset');
+        group.innerHTML = '<legend><input id=first></legend><legend><input id=later></legend>' +
+                          '<a href="#target" id=link>link</a>';
+        document.body.append(group);
+        for (const id of ['first', 'link', 'later']) {
+            group.disabled = false;
+            const target = document.getElementById(id);
+            target.focus();
+            if (document.activeElement !== target) return 'initial ' + id;
+            group.disabled = true;
+            if ((document.activeElement === target) !== (id !== 'later')) return 'after ' + id;
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [
         (
