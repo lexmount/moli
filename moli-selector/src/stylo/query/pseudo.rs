@@ -14,7 +14,7 @@ use crate::{
 };
 
 impl<'a> QueryElement<'a> {
-    pub(in crate::stylo) fn computed_state(self) -> ElementState {
+    pub(in crate::stylo) fn computed_state(self, inherited: Option<CssDirection>) -> ElementState {
         let element = self.element();
         let mut state = ElementState::empty();
 
@@ -112,7 +112,11 @@ impl<'a> QueryElement<'a> {
                 state |= ElementState::SEEKING;
             }
         }
-        match self.resolved_direction() {
+        let direction = match inherited {
+            Some(parent) => self.directionality_hint().unwrap_or(parent),
+            None => self.resolved_direction(),
+        };
+        match direction {
             CssDirection::Ltr => state |= ElementState::LTR,
             CssDirection::Rtl => state |= ElementState::RTL,
         }

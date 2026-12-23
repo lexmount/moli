@@ -184,7 +184,7 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn state(&self) -> ElementState {
-        self.computed_state()
+        self.computed_state(None)
     }
 
     fn has_part_attr(&self) -> bool {
