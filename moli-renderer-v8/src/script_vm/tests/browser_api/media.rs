@@ -111,6 +111,57 @@ fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
 }
 
 #[test]
+fn cue_bindings_use_the_registered_target_for_slots_and_methods() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://cue.test/");
+    vm.eval("globalThis.original = globalThis.cue = new VTTCue(0, 3, 'one')")
+        .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "cue");
+        let target =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        cue.startTime = 1;
+        cue.text = 'two';
+        cue.pauseOnExit = true;
+        const enter = () => {};
+        cue.onenter = enter;
+        if (original.startTime !== 1 || original.text !== 'two' ||
+            !original.pauseOnExit || original.onenter !== enter) return 'write';
+        original.id = 'updated';
+        if (cue.id !== 'updated' || cue.endTime !== 3 ||
+            cue.getCueAsHTML().textContent !== 'two') return 'read';
+        let converted = false;
+        const setter = Object.getOwnPropertyDescriptor(TextTrackCue.prototype, 'startTime').set;
+        try {
+            setter.call(new Proxy(original, {}), { valueOf() { converted = true; return 0; } });
+            return 'author proxy accepted';
+        } catch (e) {
+            if (!(e instanceof TypeError) || converted) return 'conversion order';
+        }
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn cue_ids_match_exact_utf16_units_in_live_cue_lists() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
