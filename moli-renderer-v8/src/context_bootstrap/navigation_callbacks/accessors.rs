@@ -1,3 +1,4 @@
+use super::super::location_runtime::document_location;
 use super::*;
 use crate::util::{context_host_ptr_from_window_object, get_private_value};
 use crate::webidl;
@@ -58,10 +59,7 @@ pub(in crate::context_bootstrap) fn window_location_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args, "location") else {
         return;
     };
-    let Some(value) = get_private_value(scope, receiver, WINDOW_LOCATION_SLOT)
-        .filter(|v| !v.is_undefined())
-        .or_else(|| global_location_slot_value(scope))
-    else {
+    let Some(value) = window_location_for_holder(scope, receiver) else {
         webidl::throw_type_error(
             scope,
             "Window.location getter called on incompatible receiver.",
@@ -69,7 +67,7 @@ pub(in crate::context_bootstrap) fn window_location_getter<'s>(
         rv.set_null();
         return;
     };
-    rv.set(value);
+    rv.set(value.into());
 }
 
 pub(in crate::context_bootstrap) fn document_location_getter<'s>(
@@ -94,8 +92,8 @@ pub(in crate::context_bootstrap) fn document_location_getter<'s>(
         rv.set_null();
         return;
     }
-    match object_location_slot_value(scope, receiver).filter(|value| !value.is_undefined()) {
-        Some(value) => rv.set(value),
+    match document_location(scope, receiver) {
+        Some(value) => rv.set(value.into()),
         None => rv.set_null(),
     }
 }
@@ -120,9 +118,8 @@ pub(in crate::context_bootstrap) fn document_location_setter<'s>(
     };
     let location = unsafe { &*host }
         .document_is_fully_active(document)
-        .then(|| object_location_slot_value(scope, receiver))
-        .flatten()
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+        .then(|| document_location(scope, receiver))
+        .flatten();
     let Some(location) = location else {
         webidl::throw_type_error(scope, "Cannot assign href to a null Location.");
         return;
@@ -136,25 +133,12 @@ pub(in crate::context_bootstrap) fn document_location_setter<'s>(
     rv.set_undefined();
 }
 
-fn object_location_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    object_window_slot_value(scope, object, WINDOW_LOCATION_SLOT)
-}
-
 fn object_window_slot_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     get_private_value(scope, object, slot).filter(|value| !value.is_undefined())
-}
-
-fn global_location_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    global_window_slot_value(scope, WINDOW_LOCATION_SLOT)
 }
 
 fn global_window_slot_value<'s>(

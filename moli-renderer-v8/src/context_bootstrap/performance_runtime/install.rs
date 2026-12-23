@@ -320,10 +320,7 @@ fn performance_navigation_entry_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> String {
-    let location = get_private_value(scope, window, WINDOW_LOCATION_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    location
-        .and_then(|location| object_string_property(scope, location, "href"))
+    super::super::location_runtime::window_location_href(scope, window)
         .unwrap_or_else(|| "document".to_owned())
 }
 

@@ -1,4 +1,6 @@
+use super::super::navigation_window::window_location_for_holder;
 use super::*;
+const DOCUMENT_LOCATION_WINDOW_SLOT: &str = "__moliDocumentLocationWindow";
 use crate::util::{get_private_value, set_private_value};
 use crate::webidl;
 use moli_webapi_declare::WebApiObject;
@@ -59,7 +61,7 @@ pub(crate) fn install_constructed_document_location_runtime_state<'s>(
     set_private_value(
         scope,
         document,
-        WINDOW_LOCATION_SLOT,
+        DOCUMENT_LOCATION_WINDOW_SLOT,
         v8::null(scope).into(),
     );
     install_document_location_accessor(scope, document)
@@ -113,20 +115,26 @@ pub(crate) fn sync_document_location_runtime_state_from_window<'s>(
     document: v8::Local<'s, v8::Object>,
     window: v8::Local<'s, v8::Object>,
 ) {
-    let Some(location) = window_location_slot_value(scope, window) else {
-        return;
-    };
-    set_private_value(scope, document, WINDOW_LOCATION_SLOT, location);
+    set_private_value(
+        scope,
+        document,
+        DOCUMENT_LOCATION_WINDOW_SLOT,
+        window.into(),
+    );
     install_public_location_accessor(scope, document);
 }
 
+pub(in crate::context_bootstrap) fn document_location<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let window = crate::util::get_private_object(scope, document, DOCUMENT_LOCATION_WINDOW_SLOT)?;
+    window_location_for_holder(scope, window)
+}
+
 pub(crate) fn sync_global_location_runtime_state(scope: &mut v8::PinScope<'_, '_>, href: &str) {
-    let Some(location) = global_location_slot_value(scope)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    sync_location_object(scope, location, href);
+    let global = scope.get_current_context().global(scope);
+    sync_window_location_runtime_state(scope, global, href);
 }
 
 pub(crate) fn sync_window_location_runtime_state<'s>(
@@ -134,21 +142,23 @@ pub(crate) fn sync_window_location_runtime_state<'s>(
     window: v8::Local<'s, v8::Object>,
     href: &str,
 ) {
-    let Some(location) = window_location_slot_value(scope, window)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    sync_location_object(scope, location, href);
-    install_public_window_location_accessor(scope, window);
+    if let Some(location) = crate::util::get_private_object(scope, window, WINDOW_LOCATION_SLOT) {
+        sync_location_object(scope, location, href);
+    } else if let Some(url) = v8_string(scope, href) {
+        set_private_value(scope, window, WINDOW_LOCATION_SLOT, url.into());
+    }
 }
 
 pub(crate) fn window_location_href<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    let location =
-        v8::Local::<v8::Object>::try_from(window_location_slot_value(scope, window)?).ok()?;
+    let owner = super::super::history_runtime::state::history_window_owner(scope, window);
+    let slot = get_private_value(scope, owner, WINDOW_LOCATION_SLOT)?;
+    if let Ok(href) = v8::Local::<v8::String>::try_from(slot) {
+        return Some(href.to_rust_string_lossy(scope));
+    }
+    let location = v8::Local::<v8::Object>::try_from(slot).ok()?;
     super::slots::location_href_slot(scope, location)
 }
 
@@ -213,14 +223,14 @@ fn window_location_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Some(value) = window_location_slot_value(scope, receiver) else {
+    let Some(value) = window_location_for_holder(scope, receiver) else {
         webidl::throw_type_error(
             scope,
             "Window.location getter called on incompatible receiver.",
         );
         return;
     };
-    rv.set(value);
+    rv.set(value.into());
 }
 
 pub(in crate::context_bootstrap) fn window_location_setter<'s>(
@@ -229,9 +239,7 @@ pub(in crate::context_bootstrap) fn window_location_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Some(location) = window_location_slot_value(scope, receiver)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
+    let Some(location) = window_location_for_holder(scope, receiver) else {
         webidl::throw_type_error(
             scope,
             "Window.location setter called on incompatible receiver.",
@@ -243,26 +251,12 @@ pub(in crate::context_bootstrap) fn window_location_setter<'s>(
     }
 }
 
-fn window_location_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    window_runtime_slot_value(scope, window, WINDOW_LOCATION_SLOT)
-}
-
 fn window_runtime_slot_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     get_private_value(scope, window, slot).filter(|value| !value.is_undefined())
-}
-
-fn global_location_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let global = scope.get_current_context().global(scope);
-    window_runtime_slot_value(scope, global, WINDOW_LOCATION_SLOT)
 }
 
 fn window_history_getter<'s>(
