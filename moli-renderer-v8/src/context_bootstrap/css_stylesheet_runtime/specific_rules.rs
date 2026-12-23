@@ -1366,30 +1366,26 @@ pub(crate) fn css_namespace_rule_prefix_getter_callback<'s>(
 
 pub(crate) fn css_style_rule_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSStyleRule", "style") {
-        return;
-    }
-    let style = css_style_rule_style_object(scope, args.this());
+    let style = css_style_rule_style_object(scope, instance.target());
     rv.set(style.into());
 }
 
 pub(crate) fn css_style_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSStyleRule", "style") {
-        return;
-    }
     let Some(css_text) =
         cssom_dom_string_property_value(scope, args.get(0), "CSSStyleDeclaration", "cssText")
     else {
         return;
     };
-    let style = css_style_rule_style_object(scope, args.this());
+    let style = css_style_rule_style_object(scope, instance.target());
     set_style_object_css_text(scope, style, &css_text);
 }
 
@@ -1412,37 +1408,34 @@ pub(crate) fn css_style_rule_style_object<'s>(
 
 pub(crate) fn css_style_rule_css_rules_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSStyleRule", "cssRules") {
-        return;
-    }
-    rv.set(css_grouping_rule_rules_array(scope, args.this()).into());
+    rv.set(css_grouping_rule_rules_array(scope, instance.target()).into());
 }
 
 pub(crate) fn css_nested_declarations_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    rv.set(css_nested_declarations_style_object(scope, args.this()).into());
+    rv.set(css_nested_declarations_style_object(scope, instance.target()).into());
 }
 
 pub(crate) fn css_nested_declarations_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSNestedDeclarations", "style") {
-        return;
-    }
     let Some(css_text) =
         cssom_dom_string_property_value(scope, args.get(0), "CSSStyleDeclaration", "cssText")
     else {
         return;
     };
-    let style = css_nested_declarations_style_object(scope, args.this());
+    let style = css_nested_declarations_style_object(scope, instance.target());
     set_style_object_css_text(scope, style, &css_text);
 }
 
