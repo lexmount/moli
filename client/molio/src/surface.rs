@@ -1172,6 +1172,7 @@ impl Render for MoliSurface {
 fn native_cursor(cursor: moli_core::RendererViewportCursor) -> CursorStyle {
     use RendererViewportCursorKind as Kind;
     match cursor.kind {
+        Kind::None => CursorStyle::Hidden,
         Kind::Pointer => CursorStyle::PointingHand,
         Kind::Text => CursorStyle::IBeam,
         Kind::VerticalText => CursorStyle::IBeamCursorForVerticalLayout,
@@ -1199,7 +1200,6 @@ fn native_cursor(cursor: moli_core::RendererViewportCursor) -> CursorStyle {
         // The platform API only exposes a subset of CSS cursor keywords.
         Kind::Auto
         | Kind::Default
-        | Kind::None
         | Kind::Help
         | Kind::Progress
         | Kind::Wait
@@ -1407,6 +1407,22 @@ mod tests {
             document: RendererDocumentToken::new_for_testing(page_id, 1),
             epoch: RendererLifecycleEpoch(0),
         }
+    }
+
+    #[test]
+    fn css_cursor_none_is_distinct_from_the_default_cursor() {
+        use RendererViewportCursorKind as Kind;
+
+        let style = |kind| {
+            native_cursor(moli_core::RendererViewportCursor {
+                document: test_document(),
+                viewport_revision: 1,
+                kind,
+            })
+        };
+        assert_eq!(style(Kind::None), CursorStyle::Hidden);
+        assert_eq!(style(Kind::Default), CursorStyle::Arrow);
+        assert_eq!(style(Kind::Pointer), CursorStyle::PointingHand);
     }
 
     #[test]
