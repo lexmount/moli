@@ -720,10 +720,16 @@ fn append_svg_style_presentation_declarations(
         let Ok(property) = PropertyId::parse_enabled_for_all_content(property_name) else {
             continue;
         };
-        // An invalid image dimension must fall back to auto so the other
-        // dimension can use the image's intrinsic aspect ratio. Zero is valid.
+        // A negative radius or image dimension is an invalid hint. Let
+        // CSS enforce the range without losing valid unitless lengths.
+        // Ellipse geometry still distinguishes a negative radius (use the
+        // other axis) from auto (currently resolved to zero).
+        let enforce_range = matches!(
+            (element.local_name(), property_name),
+            ("circle", "r") | ("rect", "rx" | "ry") | ("image", "width" | "height")
+        );
         let mut mode = ParsingMode::ALLOW_UNITLESS_LENGTH;
-        if !matches!(property_name, "width" | "height") || element.local_name() != "image" {
+        if !enforce_range {
             mode |= ParsingMode::ALLOW_ALL_NUMERIC_VALUES;
         }
         let mut declarations = SourcePropertyDeclaration::default();

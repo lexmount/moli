@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn svg_negative_radii_on_circles_and_rectangles_are_invalid_presentation_hints() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-negative-radii.test/",
+        r#"<!doctype html><svg>
+            <circle cx="-5" r="-3"/>
+            <rect rx="-2px" ry="-10%"/>
+        </svg>"#,
+    );
+    let values = vm
+        .eval(
+            r#"
+        (() => {
+            const [circle, rect] = document.querySelector('svg').children;
+            const radius = getComputedStyle(circle);
+            const corners = getComputedStyle(rect);
+            const result = [radius.cx, radius.r, corners.rx, corners.ry];
+            rect.setAttribute('rx', '0');
+            rect.setAttribute('ry', '12');
+            result.push(corners.rx, corners.ry);
+            rect.ry.baseVal.valueAsString = '-4px';
+            result.push(rect.getAttribute('ry'), corners.ry);
+            rect.style.ry = '8px';
+            result.push(corners.ry);
+            rect.style.removeProperty('ry');
+            result.push(corners.ry);
+            rect.setAttribute('ry', '6');
+            result.push(corners.ry);
+            return result.join(',');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(values, "-5px,0px,auto,auto,0px,12px,-4px,auto,8px,auto,6px");
+}
+
+#[test]
 fn svg_image_negative_dimensions_leave_the_css_size_auto() {
     let mut vm = new_parsed_test_vm(
         "https://svg-negative-size.test/",
