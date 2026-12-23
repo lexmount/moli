@@ -475,10 +475,13 @@ where
     } else if layouts.is_empty() {
         return None;
     }
-    // Only changes sharing an outer boundary need a common replay root.
-    // Keep source order so that validation and shaping are deterministic.
-    let mut groups = Vec::<(Vec<LayoutBoxId>, Vec<S::NodeId>)>::new();
-    let mut by_outer = HashMap::<_, usize>::new();
+    // Walk the retained numeric owners as well as the current flat paths.
+    // A positioned child can skip its formatting parent. Only stop at a
+    // stable owner that still contains the edit in the source tree.
+    let mut paths = Vec::new();
+    let mut stops = HashSet::new();
+    let mut nested = false;
+    let multiple = changes.clone().nth(1).is_some();
     for change in changes {
         let node = change.node();
         let mut candidates = Vec::new();
@@ -504,10 +507,7 @@ where
         // The resolver can report style damage from an intermediate
         // computation even when the current style matches the publication.
         if matches!(change, LayoutSourceChange::ElementStyle(_))
-            && by_outer
-                .get(&outer)
-                .and_then(|&index| groups[index].0.first())
-                .is_none_or(|root| !candidates.contains(root))
+            && candidates.first().is_none_or(|id| !stops.contains(id))
             && world.source_box(node).is_some_and(|id| {
                 styles.can_reuse_element_style(node, &world.boxes[id].style)
                     && !world
@@ -521,21 +521,79 @@ where
         if outer.is_none() && hosts.is_empty() {
             return None;
         }
-        let index = *by_outer.entry(outer).or_insert(groups.len());
-        if let Some((common, damage)) = groups.get_mut(index) {
-            common.retain(|root| candidates.contains(root));
-            damage.push(node);
-        } else {
-            groups.push((candidates, vec![node]));
+        if let Some(outer) = outer.filter(|_| multiple) {
+            let mut stop = outer;
+            if candidates.len() > 1 {
+                let mut owner = world.source_box(node);
+                while let Some(id) = owner {
+                    if id == outer {
+                        break;
+                    }
+                    let item = &world.boxes[id];
+                    if let Some(snapshot) = layouts.get(id)
+                        && !snapshot.needs_block_constraints(item)
+                        && candidates.contains(&id)
+                    {
+                        stop = id;
+                        nested = true;
+                        break;
+                    }
+                    owner = item.layout_parent;
+                }
+            }
+            stops.insert(stop);
         }
+        paths.push((node, candidates));
     }
     if !hosts.is_empty()
         && let Some(edit) = positioned_edit(source, styles, world, tree, hosts, nodes)
     {
         return Some(vec![edit]);
     }
-    if groups.is_empty() {
+    if paths.is_empty() {
         return None;
+    }
+    // A rejected inner root (for example one whose own width changed)
+    // can still be absorbed by a common enclosing boundary.
+    if nested
+        && stops.len() > 1
+        && let Some(edits) =
+            prepare_boundary_groups(source, styles, world, tree, &paths, Some(&stops))
+    {
+        return Some(edits);
+    }
+    prepare_boundary_groups(source, styles, world, tree, &paths, None)
+}
+
+fn prepare_boundary_groups<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &LayoutWorld<S::NodeId>,
+    tree: &NumericTree,
+    paths: &[(S::NodeId, Vec<LayoutBoxId>)],
+    stops: Option<&HashSet<LayoutBoxId>>,
+) -> Option<Vec<BoxEdit<S::NodeId>>>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let layouts = world.relayout_boundaries.as_ref()?;
+    let mut groups = Vec::<(Vec<LayoutBoxId>, Vec<S::NodeId>)>::new();
+    let mut by_root = HashMap::<_, usize>::new();
+    for (node, path) in paths {
+        // The outermost dirty owner covers its descendants regardless of
+        // input order. Keep the first change's order between disjoint roots.
+        let end = path
+            .iter()
+            .rposition(|id| stops.is_none_or(|set| set.contains(id)))?;
+        let candidates = &path[..=end];
+        let index = *by_root.entry(path[end]).or_insert(groups.len());
+        if let Some((common, damage)) = groups.get_mut(index) {
+            common.retain(|root| candidates.contains(root));
+            damage.push(*node);
+        } else {
+            groups.push((candidates.to_vec(), vec![*node]));
+        }
     }
     let multiple = groups.len() > 1;
     let mut covered = HashSet::new();
@@ -568,7 +626,9 @@ where
             }
         }
         let Some(scope) = selected else {
-            rejection?.trace("selection", None);
+            if stops.is_none() {
+                rejection?.trace("selection", None);
+            }
             return None;
         };
         // Flat paths can differ from the retained formatting tree after a

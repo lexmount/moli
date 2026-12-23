@@ -2737,3 +2737,51 @@ async fn realtime_script_animation_commands_refresh_both_targets_without_erasing
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_nested_animations_replay_their_own_layout_roots() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader = crate::network::ResourceRequestClient::new(
+                &moli_fetch::FetchConfig::default(),
+            ).unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    main, section {display:flow-root;overflow:hidden;width:180px;height:100px}
+                    section {height:40px}
+                    div {height:20px;width:40px;background:blue;transition:width 1s linear}
+                </style><main><section><div id=a></div></section>
+                   <section><div id=b></div></section><aside></aside></main>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            for ms in [0, 250, 500, 1000] {
+                let _time = clock.animation_clock.enter_script_time(
+                    start + std::time::Duration::from_millis(ms),
+                );
+                if ms == 0 {
+                    paint(&mut vm, &session);
+                    vm.eval("a.style.width='240px'; b.style.width='140px'").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                if ms != 0 {
+                    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                    assert_eq!(metrics.subtree_layout_root_count, 2, "{ms} {metrics:?}");
+                    let width = 40 + ms / 5;
+                    let hit = if width > 120 { "a" } else { "" };
+                    assert_eq!(
+                        vm.eval("[a.offsetWidth, b.offsetWidth, a.parentNode.scrollWidth, document.elementFromPoint(120, 10).id].join(',')").unwrap(),
+                        format!("{width},{},{},{hit}", 40 + ms / 10, width.max(180))
+                    );
+                }
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        }).await;
+}

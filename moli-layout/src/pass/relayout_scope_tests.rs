@@ -1213,8 +1213,75 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
     }
 }
 
+#[track_caller]
+fn replay_roots(
+    before: &Fixture,
+    after: &Fixture,
+    previous: &mut LayoutPassResult<u8>,
+    changed: &[u8],
+    expected: &[u8],
+    services: &mut DocumentLayoutServices,
+) -> LayoutPassResult<u8> {
+    let changes = changed
+        .iter()
+        .copied()
+        .map(LayoutSourceChange::ElementStyle)
+        .collect::<Vec<_>>();
+    let request = request(true);
+    let prepared = prepare_layout_pass_reusing(
+        after,
+        &mut after.styles_since(before),
+        request,
+        previous.take_retained_layout(),
+        Some(&changes),
+    )
+    .unwrap();
+    let measured = measure_prepared_layout_pass(prepared, services).unwrap();
+    let roots = measured
+        .numeric_metrics
+        .relayout_roots
+        .iter()
+        .map(|&id| measured.prepared.world.boxes[id].source.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(roots, expected, "changes {changed:?}");
+    finish_and_compare(measured, after, request, services)
+}
+
 #[test]
-fn finds_the_common_boundary_and_updates_positioned_root_sizes() {
+fn nested_damage_stops_at_independent_owners_and_coalesces_overlaps() {
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.insert(3, vec![4, 5, 9]);
+    for (id, child) in [(4, 6), (5, 8)] {
+        before.styles.insert(id, before.styles[&3].clone());
+        before.children.insert(id, vec![child]);
+        before.set_size(child, 10., 10.);
+    }
+    before.set_size(9, 10., 10.);
+    let mut result = before.cold(&mut services, request(true));
+    for (i, (changes, panel_height, roots)) in [
+        (&[6, 8][..], 80., &[4, 5][..]),
+        (&[8, 6, 8], 80., &[5, 4]),
+        (&[6, 9, 8], 80., &[3]),
+        (&[8, 6, 4], 80., &[3]),
+        // A different block size changes the baseline seen by the parent.
+        (&[4, 8, 6], 10., &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut after = before.clone();
+        for &node in changes {
+            let height = if node == 4 { panel_height } else { 10. };
+            after.set_size(node, 20. + i as f32, height);
+        }
+        result = replay_roots(&before, &after, &mut result, changes, roots, &mut services);
+        before = after;
+    }
+}
+
+#[test]
+fn positioned_siblings_replay_below_a_shared_containing_block() {
     let request = request(true);
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(true);
@@ -1236,17 +1303,13 @@ fn finds_the_common_boundary_and_updates_positioned_root_sizes() {
     let mut after = before.clone();
     after.set_size(6, 20.0, 10.0);
     after.set_size(8, 20.0, 10.0);
-    let mut retained = relayout(
+    let mut retained = replay_roots(
         &before,
         &after,
         &mut initial,
-        &[
-            LayoutSourceChange::ElementStyle(6),
-            LayoutSourceChange::ElementStyle(8),
-        ],
-        request,
+        &[6, 8],
+        &[4, 5],
         &mut services,
-        ExpectedLayout::Subtree(3),
     );
     let mut wider = after.clone();
     wider.set_size(4, 50.0, 40.0);
