@@ -183,7 +183,7 @@ fn initialize<'s>(
     options: Options,
 ) -> bool {
     graph::initialize_node(scope, node, context);
-    if !node::apply_options(scope, node, options.node) {
+    if !options.node.apply(scope, node) {
         return false;
     }
     for (name, value) in [
