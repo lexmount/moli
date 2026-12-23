@@ -460,7 +460,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
     fn take_scoped_output(
         &mut self,
-        root: Option<crate::LayoutBoxId>,
+        previous_roots: impl Iterator<Item = crate::LayoutBoxId>,
     ) -> Option<Box<ScopedOutput>> {
         if !self.output.as_deref()?.has_index() {
             return None;
@@ -468,7 +468,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         Some(Box::new(ScopedOutput::new(
             self.output.take()?,
             &self.world,
-            root,
+            previous_roots,
         )))
     }
 
@@ -829,12 +829,8 @@ where
             });
         if let Some(edits) = edits {
             let selection_us = selection_started.map(|t| t.elapsed().as_micros());
-            // Fragment patches describe one contiguous edit. A disjoint
-            // batch shares one new projection after all roots have settled.
-            let mut output = match edits.as_slice() {
-                [edit] => retained.take_scoped_output(edit.previous_root()),
-                _ => None,
-            };
+            let mut output =
+                retained.take_scoped_output(edits.iter().filter_map(|edit| edit.previous_root()));
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
             // If construction rejects the edit, the partial world must
@@ -859,6 +855,14 @@ where
                     tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_refresh",
                         root = ?scopes[0].root(), root_count = scopes.len(), member_count = members,
                         selection_us, refresh_us = t.elapsed().as_micros());
+                }
+                if let Some(output) = &mut output {
+                    output
+                        .roots
+                        .extend(scopes.iter().filter_map(|scope| match scope {
+                            BoxScope::RemovedPositioned(_) => None,
+                            _ => Some(scope.root()),
+                        }));
                 }
                 let plan = NumericLayoutPlan::Scoped(scopes, output);
                 (world, count, pruned, plan)
@@ -1054,20 +1058,10 @@ where
     let mut pending = scopes.into_iter();
     let attempt = loop {
         let attempt = match pending.next().expect("nonempty relayout") {
-            BoxScope::Boundary(boundary) => {
-                if let Some(output) = &mut output {
-                    output.root = Some(boundary.root);
-                }
-                boundary.measure(world, prepared.request.viewport)?
-            }
-            BoxScope::RemovedPositioned(_) => {
-                if let Some(output) = &mut output {
-                    output.root = None;
-                }
-                RelayoutScope::finish_removal(world, prepared.request.viewport)
-            }
+            BoxScope::Boundary(boundary) => boundary.measure(world)?,
+            BoxScope::RemovedPositioned(_) => RelayoutScope::finish_removal(world),
             BoxScope::Inline(scope) => {
-                debug_assert!(pending.len() == 0 && relayout_roots.len() == 1);
+                debug_assert_eq!(relayout_roots.len(), 1);
                 return measure_document_layout(
                     prepared,
                     services,
@@ -1078,26 +1072,42 @@ where
                 );
             }
         };
-        match attempt {
-            ScopeAttempt::Applied { overflow, .. } if pending.len() > 0 => {
-                world.layout_results = Some(Box::new(overflow));
-            }
-            other => break other,
+        if pending.len() == 0 || matches!(attempt, ScopeAttempt::RetryDocument(_)) {
+            break attempt;
         }
+        // A disjoint batch always keeps its accepted numeric topology.
+        debug_assert!(matches!(
+            attempt,
+            ScopeAttempt::Applied {
+                graph_rebuilt: false
+            }
+        ));
     };
     let (numeric_metrics, overflow_projection) = match attempt {
-        ScopeAttempt::Applied {
-            overflow,
-            graph_rebuilt,
-            affected,
-        } => {
+        ScopeAttempt::Applied { graph_rebuilt } => {
+            // clear_layout_caches marked every member in LayoutResults.
+            // Each trial checked that its numeric writes stayed in those
+            // members. Resolve their shared ancestors once, after acceptance.
+            let overflow_started = Instant::now();
+            let mut overflow = *world
+                .layout_results
+                .take()
+                .expect("validated layout results");
+            let affected = overflow.refresh(world, prepared.request.viewport, &[]);
+            let overflow_detection_elapsed = overflow_started.elapsed();
+            if moli_trace::cpu_profile_enabled() {
+                tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_overflow",
+                    root_count = relayout_roots.len(), affected_count = affected.len(),
+                    overflow_us = overflow_detection_elapsed.as_micros());
+            }
             if let Some(output) = &mut output {
                 output.affected = affected;
             }
             (
                 NumericLayoutMetrics {
                     pass_count: 1,
-                    first_pass_elapsed: phase.elapsed(),
+                    first_pass_elapsed: overflow_started.duration_since(phase),
+                    overflow_detection_elapsed,
                     reused_tree: !graph_rebuilt,
                     reused_overflow_projection: true,
                     relayout_roots,
