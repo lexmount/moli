@@ -204,9 +204,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let world = &self.world;
         let viewport = self.viewport;
         ensure!(
-            old.viewport == viewport
-                && old.boxes.len() == world.boxes.len()
-                && old.embedded_frames().next().is_none(),
+            old.viewport == viewport && old.boxes.len() == world.boxes.len(),
             "projection"
         );
         let overflow = LayoutResults::new(world, viewport);
@@ -229,7 +227,22 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 projection.diagnostics.clone(),
             )
         });
-        let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
+        // The child Document owns its layout. Preserve its binding only
+        // while the same box supplies the same viewport and placement.
+        let frames = old.embedded_frames().copied().collect();
+        let mut tree = projection.into_frozen_tree(old.source_root(), size, frames, scroll);
+        for frame in tree.embedded_frames() {
+            let id = frame.parent_box();
+            let owner = world.source_box(frame.source).context("frame_owner")?;
+            ensure!(
+                world.output_id(owner) == id
+                    && old.box_geometry(id).context("old_frame")?.content_box
+                        == tree.box_geometry(id).context("new_frame")?.content_box
+                    && old.frame_placement(id).context("old_placement")?
+                        == tree.frame_placement(id).context("new_placement")?,
+                "frame_placement"
+            );
+        }
         let mut svg = old.published_svg_layouts.clone();
         for layout in svg.iter_mut().flat_map(|svg| &mut svg.layouts) {
             let viewport = &mut layout.viewport;
