@@ -112,7 +112,9 @@ pub(in crate::streams) fn readable_stream_constructor_callback<'s>(
             return;
         }
     };
-    let byte_stream = source.as_ref().is_some_and(|source| source.byte_stream);
+    let byte_stream = source
+        .as_ref()
+        .is_some_and(|source| source.is_byte_stream());
     if byte_stream && strategy.size.is_some() {
         throw_range_error(
             scope,

@@ -577,6 +577,7 @@ pub(in crate::streams) fn initialize_webidl_readable_stream_object<'s>(
         );
         return;
     };
+    let owning = source.is_owning();
     let WebIdlReadableStreamSource {
         object,
         auto_allocate_chunk_size,
@@ -599,6 +600,9 @@ pub(in crate::streams) fn initialize_webidl_readable_stream_object<'s>(
         byte_stream,
         auto_allocate_chunk_size,
     );
+    if owning {
+        set_stream_slot_bool(scope, stream, READABLE_STREAM_OWNING_SLOT, true);
+    }
     finish_webidl_readable_stream_start(scope, stream, object, start, true);
 }
 

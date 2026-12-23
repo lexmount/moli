@@ -6,6 +6,7 @@ pub(super) const READABLE_STREAM_LOCKED_SLOT: &str = "__moliReadableStreamLocked
 pub(super) const READABLE_STREAM_DISTURBED_SLOT: &str = "__moliReadableStreamDisturbed";
 pub const READABLE_STREAM_HWM_SLOT: &str = "__moliReadableStreamHighWaterMark";
 pub const READABLE_STREAM_CONTROLLER_SLOT: &str = "__moliReadableStreamController";
+pub(super) const READABLE_STREAM_OWNING_SLOT: &str = "__moliReadableStreamOwning";
 pub(super) const READABLE_STREAM_BYTE_STREAM_SLOT: &str = "__moliReadableStreamByteStream";
 pub(super) const READABLE_BYTE_STREAM_AUTO_ALLOCATE_CHUNK_SIZE_SLOT: &str =
     "__moliReadableByteStreamAutoAllocateChunkSize";
