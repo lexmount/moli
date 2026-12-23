@@ -12,9 +12,7 @@ use super::{
     navigator_runtime::{bind_window_navigator_identity_seed, install_navigator_runtime_state},
     performance_runtime::install_default_window_performance_seed,
     trusted_types::install_trusted_types_runtime_state,
-    web_storage::{
-        install_storage_runtime_state, window_local_storage_getter, window_session_storage_getter,
-    },
+    web_storage::{window_local_storage_getter, window_session_storage_getter},
     window_accessors::{
         WINDOW_DOCUMENT_SLOT, window_document_getter_template, window_inner_width_getter,
         window_length_getter, window_outer_height_getter,
@@ -1929,7 +1927,6 @@ fn install_window_runtime_state<'s>(
     install_css_runtime_state(scope, global)?;
     install_default_window_performance_seed(scope, global)?;
     install_chrome_runtime_state(scope, global)?;
-    install_storage_runtime_state(scope, global)?;
     install_public_window_surface_accessors(scope, global)?;
     super::install_window_bar_props(scope, global, None)?;
 

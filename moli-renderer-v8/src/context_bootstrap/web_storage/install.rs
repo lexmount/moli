@@ -20,8 +20,8 @@ use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
-#[derive(Default, WebApiObject)]
-#[webapi(plain, enumerable)]
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Storage, enumerable)]
 struct StoragePrototypeMethodsDeclaration {
     #[webapi(method, length = 1, callback = storage_get_item_callback)]
     get_item: (),
@@ -38,37 +38,12 @@ struct StoragePrototypeMethodsDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Storage")]
-struct StoragePrototypeMetadataDeclaration {
-    #[webapi(to_string_tag, init = string("Storage"))]
-    to_string_tag: (),
-}
-
-#[derive(Default, WebApiObject)]
 #[webapi(plain, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
 struct StorageAliasesDeclaration {
     #[webapi(accessor_property = "localStorage", getter = window_local_storage_getter)]
     local_storage: (),
     #[webapi(accessor_property = "sessionStorage", getter = window_session_storage_getter)]
     session_storage: (),
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct StorageConstructorGlobalDeclaration<'scope> {
-    #[webapi(data_property = "Storage")]
-    constructor: v8::Local<'scope, v8::Function>,
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Storage, constructor = "illegal", constructor_length = 0)]
-struct StorageConstructorTemplateDeclaration {}
-
-pub(in crate::context_bootstrap) fn install_storage_runtime_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> Result<()> {
-    install_storage_constructor_runtime_state(scope, global).map(|_| ())
 }
 
 pub(in crate::context_bootstrap) fn ensure_storage_runtime_state_for_window<'s>(
@@ -83,7 +58,11 @@ pub(in crate::context_bootstrap) fn ensure_storage_runtime_state_for_window<'s>(
         return Some(storage);
     }
 
-    let prototype = global_constructor_prototype(scope, "Storage");
+    // A public Storage binding may have been replaced before first access.
+    // Always use the receiving Window's intrinsic prototype.
+    let context = window.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let prototype = super::super::ensure_intrinsic_interface_prototype(scope, "Storage").ok()?;
     install_named_storage_runtime_state(scope, window, slot_name, storage_kind, prototype).ok()
 }
 
@@ -107,9 +86,9 @@ fn install_named_storage_runtime_state<'s>(
     global: v8::Local<'s, v8::Object>,
     slot_name: &'static str,
     storage_kind: &str,
-    prototype: Option<v8::Local<'s, v8::Object>>,
+    prototype: v8::Local<'s, v8::Object>,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    let storage = build_storage_object_template(scope)
+    let storage = storage_object_template(scope)
         .new_instance(scope)
         .ok_or_else(|| anyhow!("failed to instantiate storage object"))?;
     let storage_kind_value = v8_string(scope, storage_kind)
@@ -126,9 +105,7 @@ fn install_named_storage_runtime_state<'s>(
     };
     let owner_value = v8::BigInt::new_from_u64(scope, owner);
     let _ = storage.set_internal_field(STORAGE_OWNER_INTERNAL_FIELD_INDEX, owner_value.into());
-    if let Some(prototype) = prototype
-        && storage.set_prototype(scope, prototype.into()) != Some(true)
-    {
+    if storage.set_prototype(scope, prototype.into()) != Some(true) {
         return Err(anyhow!("failed to set Storage prototype"));
     }
     web_api_interfaces::Storage::DESCRIPTOR.initialize(scope, storage)?;
@@ -136,9 +113,16 @@ fn install_named_storage_runtime_state<'s>(
     Ok(storage)
 }
 
-fn build_storage_object_template<'s>(
+// Interceptors contain no origin or area state. Only the two instance
+// fields distinguish local/session storage and their owning Windows.
+struct StorageObjectTemplate(v8::Global<v8::ObjectTemplate>);
+
+fn storage_object_template<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
+    if let Some(cached) = scope.get_slot::<StorageObjectTemplate>() {
+        return v8::Local::new(scope, &cached.0);
+    }
     let template = v8::ObjectTemplate::new(scope);
     let _ = template.set_internal_field_count(2);
     template.set_indexed_property_handler(
@@ -160,14 +144,15 @@ fn build_storage_object_template<'s>(
             .definer(storage_named_definer)
             .descriptor(storage_named_descriptor),
     );
+    let cached = StorageObjectTemplate(v8::Global::new(scope, template));
+    scope.set_slot(cached);
     template
 }
 
-fn install_storage_constructor_runtime_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> Result<v8::Local<'s, v8::Object>> {
-    let template = StorageConstructorTemplateDeclaration::build(scope);
+pub(in crate::context_bootstrap) fn install_storage_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
     let prototype_template = template.prototype_template(scope);
     // V8 indexed interceptors do not mask numeric properties that already
     // exist on the prototype chain. Keep Storage.prototype numeric descriptors
@@ -183,21 +168,5 @@ fn install_storage_constructor_runtime_state<'s>(
             .definer(storage_prototype_indexed_definer)
             .descriptor(storage_prototype_indexed_descriptor),
     );
-    let constructor = template
-        .get_function(scope)
-        .ok_or_else(|| anyhow!("failed to build Storage constructor"))?;
-    StorageConstructorGlobalDeclaration::new(constructor)
-        .initialize(scope, global)
-        .map_err(|error| anyhow!("failed to initialize Storage constructor global: {error}"))?;
-    let prototype = constructor
-        .get(scope, v8str(scope, "prototype").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .ok_or_else(|| anyhow!("failed to extract Storage.prototype"))?;
-    StoragePrototypeMethodsDeclaration::default()
-        .initialize(scope, prototype)
-        .map_err(|error| anyhow!("failed to initialize Storage prototype methods: {error}"))?;
-    StoragePrototypeMetadataDeclaration::default()
-        .initialize(scope, prototype)
-        .map_err(|error| anyhow!("failed to initialize Storage prototype metadata: {error}"))?;
-    Ok(prototype)
+    StoragePrototypeMethodsDeclaration::initialize_prototype_template(scope, prototype_template);
 }
