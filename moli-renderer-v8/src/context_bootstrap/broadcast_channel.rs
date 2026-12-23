@@ -52,7 +52,7 @@ struct BroadcastChannelObjectDeclaration<'scope> {
 struct BroadcastChannelPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = broadcast_channel_name_getter_callback,
+        resolved_getter = broadcast_channel_name_getter_callback,
         enumerable
     )]
     name: (),
@@ -60,17 +60,17 @@ struct BroadcastChannelPrototypeDeclaration {
     #[webapi(
         method = "postMessage",
         length = 1,
-        callback = broadcast_channel_post_message_callback
+        resolved_callback = broadcast_channel_post_message_callback
     )]
     post_message: (),
 
-    #[webapi(method, length = 0, callback = broadcast_channel_close_callback)]
+    #[webapi(method, length = 0, resolved_callback = broadcast_channel_close_callback)]
     close: (),
 
     #[webapi(
         accessor_property,
-        getter = broadcast_channel_event_handler_getter_callback,
-        setter = broadcast_channel_event_handler_setter_callback,
+        resolved_getter = broadcast_channel_event_handler_getter_callback,
+        resolved_setter = broadcast_channel_event_handler_setter_callback,
         data = crate::util::callback_data_index_value(scope, 0),
         enumerable
     )]
@@ -78,8 +78,8 @@ struct BroadcastChannelPrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = broadcast_channel_event_handler_getter_callback,
-        setter = broadcast_channel_event_handler_setter_callback,
+        resolved_getter = broadcast_channel_event_handler_getter_callback,
+        resolved_setter = broadcast_channel_event_handler_setter_callback,
         data = crate::util::callback_data_index_value(scope, 1),
         enumerable
     )]
@@ -395,16 +395,18 @@ fn forget_broadcast_channel_wrapper(
 
 fn broadcast_channel_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), BROADCAST_CHANNEL_NAME_SLOT)
+    let value = get_private_value(scope, instance.target(), BROADCAST_CHANNEL_NAME_SLOT)
         .unwrap_or_else(|| v8str(scope, "").into());
     rv.set(value);
 }
 
 fn broadcast_channel_event_handler_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -417,7 +419,7 @@ fn broadcast_channel_event_handler_getter_callback<'s>(
         rv.set_null();
         return;
     };
-    let value = get_private_value(scope, args.this(), handler.slot_name)
+    let value = get_private_value(scope, instance.target(), handler.slot_name)
         .unwrap_or_else(|| v8::null(scope).into());
     if value.is_null_or_undefined() {
         rv.set_null();
@@ -428,6 +430,7 @@ fn broadcast_channel_event_handler_getter_callback<'s>(
 
 fn broadcast_channel_event_handler_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -441,7 +444,7 @@ fn broadcast_channel_event_handler_setter_callback<'s>(
     };
     simple_object_event_set_handler(
         scope,
-        args.this(),
+        instance.target(),
         handler.event_type,
         handler.slot_name,
         args.get(0),
@@ -450,10 +453,11 @@ fn broadcast_channel_event_handler_setter_callback<'s>(
 
 fn broadcast_channel_post_message_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if broadcast_channel_is_closed(scope, args.this()) {
+    if broadcast_channel_is_closed(scope, instance.target()) {
         throw_broadcast_channel_invalid_state(scope);
         return;
     }
@@ -472,7 +476,7 @@ fn broadcast_channel_post_message_callback<'s>(
         );
         return;
     }
-    let Some(channel_id) = broadcast_channel_id_from_object(scope, args.this()) else {
+    let Some(channel_id) = broadcast_channel_id_from_object(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
@@ -502,10 +506,11 @@ fn throw_broadcast_channel_invalid_state(scope: &mut v8::PinScope<'_, '_>) {
 
 fn broadcast_channel_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    close_broadcast_channel_object(scope, args.this());
+    close_broadcast_channel_object(scope, instance.target());
     rv.set_undefined();
 }
 
