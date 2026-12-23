@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn console_overrides_are_lazy_data_properties_in_the_owning_realm() {
+    use crate::console_forwarding::CONSOLE_METHOD_BUILDS;
+
+    let before = CONSOLE_METHOD_BUILDS.get();
+    let mut vm = new_storage_html_test_vm("https://lazy-console.test/");
+    assert_eq!(CONSOLE_METHOD_BUILDS.get(), before);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const names = Object.keys(console);
+            if (!names.includes("log") || !Object.hasOwn(console, "profileEnd")) return false;
+            console.time = 42;
+            return console.time === 42 && delete console.clear && !("clear" in console);
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(CONSOLE_METHOD_BUILDS.get(), before);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const descriptor = Object.getOwnPropertyDescriptor(console, "log");
+            const log = descriptor.value;
+            return descriptor.writable && descriptor.configurable && descriptor.enumerable &&
+                log === console.log && log.name === "log" && log.length === 0 &&
+                !Object.hasOwn(log, "prototype") && log.call(null, "test") === undefined;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(CONSOLE_METHOD_BUILDS.get(), before + 1);
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const frame = document.createElement('iframe');
+            document.documentElement.appendChild(frame);
+            const child = frame.contentWindow;
+            const method = Reflect.get(child.console, 'timeLog', console);
+            return method === child.console.timeLog && method !== console.timeLog &&
+                method.name === "timeLog" && Object.getPrototypeOf(method) === child.Function.prototype;
+        })()"#).unwrap(),
+        "true"
+    );
+    assert_eq!(CONSOLE_METHOD_BUILDS.get(), before + 3);
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn inspector_can_read_console_memory_in_side_effect_free_evaluation() {
