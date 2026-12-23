@@ -2892,3 +2892,41 @@ async fn realtime_disjoint_roots_publish_one_fragment_update_or_retry_together()
             }
         }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_projected_styles_preserve_independent_replay_constraints() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    section {display:flow-root;width:160px;height:30px;overflow:hidden}
+                    div {height:20px;width:50px;background:red}
+                </style><section id=x><div id=a></div></section>
+                <section id=y><div id=b></div></section>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, width) in [
+                ("x.style.backgroundColor='green'", 190),
+                ("x.style.opacity='.5'", 90),
+                ("x.style.transform='translateX(2px)'", 210),
+            ] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                vm.eval(edit).unwrap();
+                let painted = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{edit}");
+                check_fresh_paint(&vm, &painted, edit);
+
+                vm.eval(&format!("a.style.width='{width}px';b.style.width='{}px'", width / 2)).unwrap();
+                let resized = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 2, "{edit}: {metrics:?}");
+                assert_eq!(
+                    vm.eval("[a.offsetWidth, b.offsetWidth, x.scrollWidth, document.elementFromPoint(100, 10).id].join(',')").unwrap(),
+                    format!("{width},{},{},{}", width/2, width.max(160), if width>100 {"a"} else {"x"})
+                );
+                check_fresh_paint(&vm, &resized, edit);
+            }
+        }).await;
+}
