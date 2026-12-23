@@ -292,62 +292,62 @@ struct DomMatrixReadOnlyPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable)]
 struct DomMatrixReadOnlyPrototypeMethodsDeclaration {
-    #[webapi(method = "toJSON", enumerable, callback = dom_matrix_to_json_callback)]
+    #[webapi(method = "toJSON", enumerable, resolved_callback = dom_matrix_to_json_callback)]
     to_json: (),
 
-    #[webapi(method = "toFloat32Array", callback = dom_matrix_to_float32_array_callback)]
+    #[webapi(method = "toFloat32Array", resolved_callback = dom_matrix_to_float32_array_callback)]
     to_float32_array: (),
 
-    #[webapi(method = "toFloat64Array", callback = dom_matrix_to_float64_array_callback)]
+    #[webapi(method = "toFloat64Array", resolved_callback = dom_matrix_to_float64_array_callback)]
     to_float64_array: (),
 
-    #[webapi(method = "translate", callback = dom_matrix_translate_callback)]
+    #[webapi(method = "translate", resolved_callback = dom_matrix_translate_callback)]
     translate: (),
 
-    #[webapi(method = "scale", callback = dom_matrix_scale_callback)]
+    #[webapi(method = "scale", resolved_callback = dom_matrix_scale_callback)]
     scale: (),
 
-    #[webapi(method = "scaleNonUniform", callback = dom_matrix_scale_non_uniform_callback)]
+    #[webapi(method = "scaleNonUniform", resolved_callback = dom_matrix_scale_non_uniform_callback)]
     scale_non_uniform: (),
 
-    #[webapi(method = "scale3d", callback = dom_matrix_scale_3d_callback)]
+    #[webapi(method = "scale3d", resolved_callback = dom_matrix_scale_3d_callback)]
     scale_3d: (),
 
-    #[webapi(method = "rotate", callback = dom_matrix_rotate_callback)]
+    #[webapi(method = "rotate", resolved_callback = dom_matrix_rotate_callback)]
     rotate: (),
 
-    #[webapi(method = "rotateFromVector", callback = dom_matrix_rotate_from_vector_callback)]
+    #[webapi(method = "rotateFromVector", resolved_callback = dom_matrix_rotate_from_vector_callback)]
     rotate_from_vector: (),
 
-    #[webapi(method = "rotateAxisAngle", callback = dom_matrix_rotate_axis_angle_callback)]
+    #[webapi(method = "rotateAxisAngle", resolved_callback = dom_matrix_rotate_axis_angle_callback)]
     rotate_axis_angle: (),
 
-    #[webapi(method = "skewX", callback = dom_matrix_skew_x_callback)]
+    #[webapi(method = "skewX", resolved_callback = dom_matrix_skew_x_callback)]
     skew_x: (),
 
-    #[webapi(method = "skewY", callback = dom_matrix_skew_y_callback)]
+    #[webapi(method = "skewY", resolved_callback = dom_matrix_skew_y_callback)]
     skew_y: (),
 
-    #[webapi(method = "multiply", callback = dom_matrix_multiply_callback)]
+    #[webapi(method = "multiply", resolved_callback = dom_matrix_multiply_callback)]
     multiply: (),
 
-    #[webapi(method = "flipX", callback = dom_matrix_flip_x_callback)]
+    #[webapi(method = "flipX", resolved_callback = dom_matrix_flip_x_callback)]
     flip_x: (),
 
-    #[webapi(method = "flipY", callback = dom_matrix_flip_y_callback)]
+    #[webapi(method = "flipY", resolved_callback = dom_matrix_flip_y_callback)]
     flip_y: (),
 
-    #[webapi(method = "inverse", callback = dom_matrix_inverse_callback)]
+    #[webapi(method = "inverse", resolved_callback = dom_matrix_inverse_callback)]
     inverse: (),
 
-    #[webapi(method = "transformPoint", callback = dom_matrix_transform_point_callback)]
+    #[webapi(method = "transformPoint", resolved_callback = dom_matrix_transform_point_callback)]
     transform_point: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable)]
 struct DomMatrixReadOnlyWindowPrototypeMethodsDeclaration {
-    #[webapi(method = "toString", callback = dom_matrix_to_string_callback)]
+    #[webapi(method = "toString", resolved_callback = dom_matrix_to_string_callback)]
     to_string: (),
 }
 
@@ -1463,10 +1463,11 @@ pub fn build_dom_matrix_clone_object<'s>(
 
 fn dom_matrix_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let declaration = DomMatrixJsonDeclaration {
         a: dom_matrix_json_number(scope, this, DOM_MATRIX_M11_SLOT, 1.0),
         b: dom_matrix_json_number(scope, this, DOM_MATRIX_M12_SLOT, 0.0),
@@ -1510,10 +1511,11 @@ fn dom_matrix_json_number<'s>(
 
 fn dom_matrix_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(text) = dom_matrix_css_text(scope, args.this()) else {
+    let Some(text) = dom_matrix_css_text(scope, instance.target()) else {
         return;
     };
     let Some(text) = v8_string(scope, &text) else {
@@ -1524,30 +1526,33 @@ fn dom_matrix_to_string_callback<'s>(
 
 fn dom_matrix_to_float32_array_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let components = dom_matrix_components(scope, args.this());
+    let components = dom_matrix_components(scope, instance.target());
     let array = build_dom_matrix_float32_array(scope, components);
     rv.set(array);
 }
 
 fn dom_matrix_to_float64_array_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let components = dom_matrix_components(scope, args.this());
+    let components = dom_matrix_components(scope, instance.target());
     let array = build_dom_matrix_float64_array(scope, components);
     rv.set(array);
 }
 
 fn dom_matrix_translate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(translation) = dom_matrix_translate_args(scope, &args) else {
         return;
     };
@@ -1569,10 +1574,11 @@ fn dom_matrix_translate_self_callback<'s>(
 
 fn dom_matrix_scale_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(scale) = dom_matrix_scale_args(scope, &args) else {
         return;
     };
@@ -1594,10 +1600,11 @@ fn dom_matrix_scale_self_callback<'s>(
 
 fn dom_matrix_scale_non_uniform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(scale_x) = geometry_number_arg(scope, &args, 0, 1.0, "DOMMatrix") else {
         return;
     };
@@ -1610,10 +1617,11 @@ fn dom_matrix_scale_non_uniform_callback<'s>(
 
 fn dom_matrix_scale_3d_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some((scale, origin_x, origin_y, origin_z)) = dom_matrix_scale_3d_args(scope, &args) else {
         return;
     };
@@ -1643,10 +1651,11 @@ fn dom_matrix_scale_3d_self_callback<'s>(
 
 fn dom_matrix_rotate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(rotation) = dom_matrix_rotation_args(scope, &args) else {
         return;
     };
@@ -1668,6 +1677,7 @@ fn dom_matrix_rotate_self_callback<'s>(
 
 fn dom_matrix_rotate_from_vector_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1682,7 +1692,7 @@ fn dom_matrix_rotate_from_vector_callback<'s>(
     } else {
         y.atan2(x).to_degrees()
     };
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     apply_dom_matrix_rotate_z(scope, matrix, degrees);
     rv.set(matrix.into());
 }
@@ -1709,10 +1719,11 @@ fn dom_matrix_rotate_from_vector_self_callback<'s>(
 
 fn dom_matrix_rotate_axis_angle_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(x) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1752,10 +1763,11 @@ fn dom_matrix_rotate_axis_angle_self_callback<'s>(
 
 fn dom_matrix_skew_x_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(degrees) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1777,10 +1789,11 @@ fn dom_matrix_skew_x_self_callback<'s>(
 
 fn dom_matrix_skew_y_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(degrees) = geometry_number_arg(scope, &args, 0, 0.0, "DOMMatrix") else {
         return;
     };
@@ -1802,10 +1815,11 @@ fn dom_matrix_skew_y_self_callback<'s>(
 
 fn dom_matrix_multiply_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let Some(other) = dom_matrix_argument_value(scope, &args, 0) else {
         return;
     };
@@ -1847,30 +1861,33 @@ fn dom_matrix_pre_multiply_self_callback<'s>(
 
 fn dom_matrix_flip_x_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     apply_dom_matrix_scale_2d(scope, matrix, -1.0, 1.0);
     rv.set(matrix.into());
 }
 
 fn dom_matrix_flip_y_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     apply_dom_matrix_scale_2d(scope, matrix, 1.0, -1.0);
     rv.set(matrix.into());
 }
 
 fn dom_matrix_inverse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = copied_dom_matrix(scope, args.this());
+    let matrix = copied_dom_matrix(scope, instance.target());
     let inverted = dom_matrix_components(scope, matrix).inverse();
     set_dom_matrix_components(scope, matrix, inverted);
     rv.set(matrix.into());
@@ -1909,6 +1926,7 @@ fn dom_matrix_set_matrix_value_callback<'s>(
 
 fn dom_matrix_transform_point_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1916,7 +1934,7 @@ fn dom_matrix_transform_point_callback<'s>(
     else {
         return;
     };
-    let matrix = dom_matrix_value(scope, args.this());
+    let matrix = dom_matrix_value(scope, instance.target());
     rv.set(build_transformed_dom_point(scope, matrix, init).into());
 }
 
