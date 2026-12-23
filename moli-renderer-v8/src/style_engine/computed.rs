@@ -996,6 +996,34 @@ pub(crate) fn published_style_difference(
 ) -> style::matching::StyleDifference {
     let mut difference =
         ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(old, new);
+    // Stylo conservatively reconstructs boxes for changes to mask layers.
+    // Gradient-only layers are painted from computed style and introduce no
+    // image resources. Compare all remaining properties independently so a
+    // simultaneous layout change still wins, including on the last sample.
+    if difference.damage == ServoRestyleDamage::RELAYOUT {
+        use style::values::generics::image::GenericImage;
+        let a = old.get_svg();
+        let b = new.get_svg();
+        if (a.mask_image != b.mask_image || a.mask_size != b.mask_size)
+            && !a.mask_image.0.is_empty()
+            && !b.mask_image.0.is_empty()
+            && a.mask_image
+                .0
+                .iter()
+                .chain(b.mask_image.0.iter())
+                .all(|image| matches!(image, GenericImage::Gradient(_)))
+        {
+            let mut other = new.clone();
+            let svg = other.mutate_svg();
+            svg.mask_image.clone_from(&a.mask_image);
+            svg.mask_size.clone_from(&a.mask_size);
+            difference.damage = ServoRestyleDamage::compute_style_difference::<
+                moli_selector::StyloElement<'_>,
+            >(old, &other)
+            .damage
+                | ServoRestyleDamage::REBUILD_STACKING_CONTEXT;
+        }
+    }
     if old.effective_zoom != new.effective_zoom || old.writing_mode != new.writing_mode {
         difference.damage |= ServoRestyleDamage::RELAYOUT;
     }
