@@ -141,22 +141,22 @@ pub struct StyleSheetBasePrototypeDeclaration {
     r#type: (),
     #[webapi(
         accessor_property,
-        getter = css_style_sheet_disabled_getter_callback,
-        setter = css_style_sheet_disabled_setter_callback
+        resolved_getter = css_style_sheet_disabled_getter_callback,
+        resolved_setter = css_style_sheet_disabled_setter_callback
     )]
     pub disabled: (),
-    #[webapi(accessor_property, getter = css_style_sheet_owner_node_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_owner_node_getter_callback)]
     pub owner_node: (),
-    #[webapi(accessor_property, getter = css_style_sheet_parent_style_sheet_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_parent_style_sheet_getter_callback)]
     pub parent_style_sheet: (),
-    #[webapi(accessor_property, getter = css_style_sheet_href_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_href_getter_callback)]
     pub href: (),
-    #[webapi(accessor_property, getter = css_style_sheet_title_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_title_getter_callback)]
     pub title: (),
     #[webapi(
         accessor_property,
-        getter = css_style_sheet_media_getter_callback,
-        setter = css_style_sheet_media_setter_callback
+        resolved_getter = css_style_sheet_media_getter_callback,
+        resolved_setter = css_style_sheet_media_setter_callback
     )]
     pub media: (),
 }
@@ -164,23 +164,23 @@ pub struct StyleSheetBasePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleSheet, enumerable)]
 pub struct CssStyleSheetPrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_style_sheet_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_css_rules_getter_callback)]
     pub css_rules: (),
-    #[webapi(accessor_property, getter = css_style_sheet_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_css_rules_getter_callback)]
     pub rules: (),
-    #[webapi(accessor_property, getter = css_style_sheet_owner_rule_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_owner_rule_getter_callback)]
     pub owner_rule: (),
-    #[webapi(method, length = 1, callback = css_style_sheet_insert_rule_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_style_sheet_insert_rule_callback)]
     pub insert_rule: (),
-    #[webapi(method, length = 1, callback = css_style_sheet_delete_rule_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_style_sheet_delete_rule_callback)]
     pub delete_rule: (),
-    #[webapi(method, length = 1, returns_promise, callback = css_style_sheet_replace_callback)]
+    #[webapi(method, length = 1, returns_promise, resolved_callback = css_style_sheet_replace_callback)]
     pub replace: (),
-    #[webapi(method, length = 1, callback = css_style_sheet_replace_sync_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_style_sheet_replace_sync_callback)]
     pub replace_sync: (),
-    #[webapi(method, length = 0, callback = css_style_sheet_remove_rule_callback)]
+    #[webapi(method, length = 0, resolved_callback = css_style_sheet_remove_rule_callback)]
     pub remove_rule: (),
-    #[webapi(method, length = 0, callback = css_style_sheet_add_rule_callback)]
+    #[webapi(method, length = 0, resolved_callback = css_style_sheet_add_rule_callback)]
     pub add_rule: (),
 }
 
