@@ -1118,7 +1118,7 @@ mod tests {
         .into();
         let after = ResolvedLayoutStyle::from_stylo(ServoArc::new(computed));
         assert!(before.numeric().same_scalar_values(&after.numeric()));
-        assert!(!before.can_repaint_with(&after));
+        assert!(!before.can_project_style_with(&after));
     }
 
     #[test]

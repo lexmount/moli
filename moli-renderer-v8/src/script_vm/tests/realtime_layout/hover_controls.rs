@@ -2930,3 +2930,42 @@ async fn realtime_projected_styles_preserve_independent_replay_constraints() {
             }
         }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_pointer_events_follow_inheritance_without_numeric_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #under, #over {position:absolute;inset:0 auto auto 0;width:180px;height:50px}
+                    #under {background:green}
+                    #over {background:orange}
+                    #over div {width:80px;height:20px}
+                    #allow {pointer-events:auto}
+                </style><div id=under></div><div id=over><div id=label>sample</div><div id=allow></div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, hit) in [
+                ("over.style.pointerEvents='none'", "under,allow,under"),
+                ("over.style.pointerEvents='auto'", "label,allow,over"),
+                ("over.style.cssText='pointer-events:none;transform:translateX(10px)'", "under,allow,under"),
+                ("over.style.pointerEvents='auto'", "label,allow,over"),
+            ] {
+                let before = vm.layout_pass_observability_for_test().1;
+                assert_eq!(
+                    vm.eval(&format!("{edit}; [[22,8],[22,26],[120,10]].map(([x,y])=>document.elementFromPoint(x,y).id).join(',')")).unwrap(),
+                    hit, "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            // Real sizing damage in the same update must still be resolved.
+            let before = vm.layout_pass_observability_for_test().1;
+            assert_eq!(vm.eval("over.style.cssText='pointer-events:none;width:65px'; [over.offsetWidth, document.elementFromPoint(22,8).id].join(',')").unwrap(), "65,under");
+            assert!(vm.layout_pass_observability_for_test().1 > before);
+            assert_eq!(vm.layout_pass_observability_for_test().3.unwrap().subtree_layout_root_count, 1);
+        }).await;
+}
