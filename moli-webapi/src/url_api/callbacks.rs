@@ -82,10 +82,11 @@ pub(super) fn url_constructor_callback<'s>(
 
 pub(super) fn url_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     if let Some(href) = url_href_slot(scope, this)
         && let Some(href) = v8_string(scope, &href)
     {
@@ -93,14 +94,6 @@ pub(super) fn url_to_string_callback<'s>(
         return;
     }
     rv.set(v8::undefined(scope).into());
-}
-
-pub(super) fn url_to_json_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    url_to_string_callback(scope, args, rv);
 }
 
 pub(super) fn url_parse_callback<'s>(
