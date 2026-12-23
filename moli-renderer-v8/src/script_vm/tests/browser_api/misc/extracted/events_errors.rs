@@ -1298,6 +1298,34 @@ fn clipboard_change_event_frozen_arrays_follow_constructor_realm_with_foreign_ne
 }
 
 #[test]
+fn popover_beforetoggle_reports_the_transition_again_after_a_veto() {
+    let mut vm = new_storage_html_test_vm("https://toggle.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const popover = document.createElement("div");
+        popover.setAttribute("popover", "manual");
+        document.body.appendChild(popover);
+        const events = [];
+        popover.addEventListener("beforetoggle", event => {
+            events.push([event.oldState, event.newState, event.cancelable].join("/"));
+            if (events.length === 1) event.preventDefault();
+        });
+        popover.showPopover();
+        popover.showPopover();
+        popover.hidePopover();
+        const expected = ["closed/open/true", "closed/open/true", "open/closed/false"];
+        return events.join() === expected.join() ? "ok" : events.join();
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn menulist_uses_auto_popover_behavior_without_reflecting_an_attribute() {
     let mut vm = new_parsed_test_vm(
         "https://menulist.test/",

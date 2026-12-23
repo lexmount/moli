@@ -50,17 +50,7 @@ fn queue_details_toggle_event(
     handle: DomHandle,
     open: bool,
 ) {
-    let (old_state, new_state) = if open {
-        (
-            RendererPageElementToggleEventState::Closed,
-            RendererPageElementToggleEventState::Open,
-        )
-    } else {
-        (
-            RendererPageElementToggleEventState::Open,
-            RendererPageElementToggleEventState::Closed,
-        )
-    };
+    let (old_state, new_state) = RendererPageElementToggleEventState::transition(open);
     queue_element_toggle_event(
         scope,
         runtime_ptr,

@@ -148,17 +148,7 @@ fn transition_single_popover(
         return open;
     }
     let old_style_state = runtime.retained_current_element_state(handle);
-    let (old_state, new_state) = if open {
-        (
-            RendererPageElementToggleEventState::Closed,
-            RendererPageElementToggleEventState::Open,
-        )
-    } else {
-        (
-            RendererPageElementToggleEventState::Open,
-            RendererPageElementToggleEventState::Closed,
-        )
-    };
+    let (old_state, new_state) = RendererPageElementToggleEventState::transition(open);
     if let Some(event) = construct_popover_toggle_event(
         scope,
         "beforetoggle",

@@ -32,6 +32,14 @@ pub(crate) enum RendererPageElementToggleEventState {
 }
 
 impl RendererPageElementToggleEventState {
+    pub(crate) const fn transition(open: bool) -> (Self, Self) {
+        if open {
+            (Self::Closed, Self::Open)
+        } else {
+            (Self::Open, Self::Closed)
+        }
+    }
+
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Closed => "closed",
