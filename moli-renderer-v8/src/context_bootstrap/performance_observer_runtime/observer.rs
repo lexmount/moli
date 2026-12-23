@@ -95,6 +95,7 @@ pub(in crate::context_bootstrap) fn performance_observer_constructor_callback<'s
 
 pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -126,7 +127,7 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
     } else {
         ObserveMode::Single
     };
-    let current_mode = performance_observer_mode(scope, args.this());
+    let current_mode = performance_observer_mode(scope, instance.target());
     if current_mode == ObserveMode::Single && requested_mode == ObserveMode::Multiple {
         webidl::throw_dom_exception(
             scope,
@@ -148,7 +149,7 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
         let value = v8::Integer::new_from_unsigned(scope, requested_mode as u32);
         set_performance_observer_slot_value(
             scope,
-            args.this(),
+            instance.target(),
             PERFORMANCE_OBSERVER_MODE_SLOT,
             value.into(),
         );
@@ -159,7 +160,7 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
     // requests its cumulative count on the next nonempty delivery.
     set_performance_observer_bool_slot(
         scope,
-        args.this(),
+        instance.target(),
         PERFORMANCE_OBSERVER_REQUIRES_DROPPED_ENTRIES_SLOT,
         true,
     );
@@ -168,7 +169,7 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
             rv.set_undefined();
             return;
         }
-        let entry_types = performance_observer_entry_types(scope, args.this())
+        let entry_types = performance_observer_entry_types(scope, instance.target())
             .unwrap_or_else(|| v8::Array::new(scope, 0));
         if !array_contains_string(scope, entry_types, observed_type) {
             let value = v8_string(scope, observed_type)
@@ -192,7 +193,7 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     // Web IDL conversion and option validation above use the method Realm.
@@ -217,53 +218,57 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
         .and_then(|value| v8_string(scope, value))
         .map(|value| value.into())
         .unwrap_or_else(|| v8::null(scope).into());
-    set_performance_observer_type(scope, args.this(), observed_type);
-    set_performance_observer_entry_types(scope, args.this(), observed_entry_types);
-    let activated = PerformanceObserverRegistration::from_observer(scope, args.this())
+    set_performance_observer_type(scope, instance.target(), observed_type);
+    set_performance_observer_entry_types(scope, instance.target(), observed_entry_types);
+    let activated = PerformanceObserverRegistration::from_observer(scope, instance.target())
         .is_some_and(|registration| registration.activate(scope));
     if !activated {
-        set_performance_observer_active(scope, args.this(), false);
+        set_performance_observer_active(scope, instance.target(), false);
         let pending = v8::Array::new(scope, 0);
-        set_performance_observer_pending(scope, args.this(), pending);
+        set_performance_observer_pending(scope, instance.target(), pending);
         rv.set_undefined();
         return;
     }
-    set_performance_observer_active(scope, args.this(), true);
+    set_performance_observer_active(scope, instance.target(), true);
     if init.buffered.unwrap_or(false) && has_type_member {
         if let Some(performance) = performance {
-            enqueue_buffered_performance_entries(scope, performance, args.this());
+            enqueue_buffered_performance_entries(scope, performance, instance.target());
         }
-        queue_performance_observer_delivery(scope, args.this());
+        queue_performance_observer_delivery(scope, instance.target());
     }
     rv.set_undefined();
 }
 
 pub(in crate::context_bootstrap) fn performance_observer_disconnect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_performance_observer_active(scope, args.this(), false);
-    if let Some(registration) = PerformanceObserverRegistration::from_observer(scope, args.this()) {
+    set_performance_observer_active(scope, instance.target(), false);
+    if let Some(registration) =
+        PerformanceObserverRegistration::from_observer(scope, instance.target())
+    {
         registration.deactivate(scope);
     }
     let pending = v8::Array::new(scope, 0);
-    set_performance_observer_pending(scope, args.this(), pending);
+    set_performance_observer_pending(scope, instance.target(), pending);
     let entry_types = v8::Array::new(scope, 0);
-    set_performance_observer_entry_types(scope, args.this(), entry_types);
-    set_performance_observer_type(scope, args.this(), v8::null(scope).into());
+    set_performance_observer_entry_types(scope, instance.target(), entry_types);
+    set_performance_observer_type(scope, instance.target(), v8::null(scope).into());
     rv.set_undefined();
 }
 
 pub(in crate::context_bootstrap) fn performance_observer_take_records_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let records = performance_observer_pending(scope, args.this())
+    let records = performance_observer_pending(scope, instance.target())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     let pending = v8::Array::new(scope, 0);
-    set_performance_observer_pending(scope, args.this(), pending);
+    set_performance_observer_pending(scope, instance.target(), pending);
     rv.set(records.into());
 }
 
