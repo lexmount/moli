@@ -1,8 +1,9 @@
-use crate::dom::native::Node;
 use crate::util::throw_type_error;
+use crate::{document_runtime::DomHandle, dom::native::Node};
 use crate::{web_api_interfaces, webidl};
 
 use super::super::super::{
+    PageScriptHost,
     node::{
         node_is_element, node_or_foreign_arg_handle_allow_detached,
         node_runtime_and_handle_from_args_or_detached,
@@ -61,6 +62,27 @@ fn parse_insert_adjacent_position_or_throw(
     position
 }
 
+fn can_insert_adjacent_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    target: DomHandle,
+    position: InsertAdjacentPosition,
+) -> bool {
+    let Some(context) = insert_adjacent_context_handle(runtime, target, position) else {
+        return false;
+    };
+    if runtime
+        .dom_host()
+        .node(context)
+        .and_then(Node::as_document)
+        .is_some()
+    {
+        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
+        return false;
+    }
+    true
+}
+
 fn throw_insert_adjacent_element_type_error(scope: &mut v8::PinScope<'_, '_>) {
     throw_type_error(
         scope,
@@ -85,30 +107,8 @@ pub(in crate::native_bridge) fn node_insert_adjacent_element_callback<'s>(
     let Some(position) = parse_insert_adjacent_position_or_throw(scope, &parsed.position) else {
         return;
     };
-    let needs_parent = matches!(
-        position,
-        InsertAdjacentPosition::BeforeBegin | InsertAdjacentPosition::AfterEnd
-    );
-    if needs_parent
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(target)
-            .and_then(Node::parent_node)
-            .is_none()
-    {
+    if !can_insert_adjacent_node(scope, unsafe { &*runtime_ptr }, target, position) {
         rv.set_null();
-        return;
-    }
-    if needs_parent
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(target)
-            .and_then(Node::parent_node)
-            .and_then(|parent| unsafe { &*runtime_ptr }.dom_host().node(parent))
-            .and_then(Node::as_document)
-            .is_some()
-    {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     }
     let document_handle =
@@ -151,30 +151,8 @@ pub(in crate::native_bridge) fn node_insert_adjacent_text_callback<'s>(
     let Some(position) = parse_insert_adjacent_position_or_throw(scope, &parsed.position) else {
         return;
     };
-    let needs_parent = matches!(
-        position,
-        InsertAdjacentPosition::BeforeBegin | InsertAdjacentPosition::AfterEnd
-    );
-    if needs_parent
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(target)
-            .and_then(Node::parent_node)
-            .is_none()
-    {
+    if !can_insert_adjacent_node(scope, unsafe { &*runtime_ptr }, target, position) {
         rv.set_undefined();
-        return;
-    }
-    if needs_parent
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(target)
-            .and_then(Node::parent_node)
-            .and_then(|parent| unsafe { &*runtime_ptr }.dom_host().node(parent))
-            .and_then(Node::as_document)
-            .is_some()
-    {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };

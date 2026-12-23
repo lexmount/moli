@@ -410,6 +410,33 @@ fn detached_node_remove_child_and_remove_refresh_parent_surface() {
 }
 
 #[test]
+fn adjacent_node_insertion_checks_parent_before_moving_the_argument() {
+    let mut vm = new_parsed_test_vm("https://adjacent.test/", "<!doctype html><body>");
+    let result = vm.eval(r###"
+    (() => {
+
+        const detached = document.createElement('span');
+        const node = document.createElement('i');
+        document.body.appendChild(node);
+        for (const where of ['beforebegin', 'afterend']) {
+            if (detached.insertAdjacentElement(where, node) !== null) return 'element result';
+            if (detached.insertAdjacentText(where, 'x') !== undefined) return 'text result';
+            for (const [method, value] of [['insertAdjacentElement', node], ['insertAdjacentText', 'x']]) {
+                try { document.documentElement[method](where, value); return method; }
+                catch (error) { if (error.name !== 'HierarchyRequestError') return error.name; }
+            }
+            if (node.parentNode !== document.body) return 'moved';
+        }
+        detached.insertAdjacentText('beforeend', 'tail');
+        if (detached.insertAdjacentElement('afterbegin', node) !== node ||
+            detached.firstChild !== node || detached.textContent !== 'tail') return 'children';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn element_insert_adjacent_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://insert-adjacent-webidl.test/");
 
