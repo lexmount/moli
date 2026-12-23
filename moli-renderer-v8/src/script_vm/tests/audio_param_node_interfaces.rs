@@ -70,6 +70,32 @@ fn audio_param_nodes_use_native_interfaces_options_and_receiver_checks() {
 }
 
 #[test]
+fn registered_parameter_factories_keep_the_graph_across_delay_conversion() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(2, 256, 44100);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        let panner;
+        const delay = view.createDelay({valueOf() { panner = view.createStereoPanner(); return 2; }});
+        if (delay.context !== audio || panner.context !== audio) return 'graph';
+        if (delay.delayTime !== delay.delayTime || panner.pan !== panner.pan) return 'parameters';
+        delay.delayTime.value = 1.5;
+        panner.pan.value = -0.25;
+        if (delay.delayTime.value !== 1.5 || panner.pan.value !== -0.25) return 'values';
+        delay.connect(panner);
+        panner.connect(audio.destination);
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_single_parameter_nodes_return_the_original_audio_param() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(

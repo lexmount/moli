@@ -57,9 +57,9 @@ struct BaseAudioContextNodeFactoryDeclaration {
     create_channel_merger: (),
     #[webapi(method, length = 0, callback = channel_nodes::create_channel_splitter)]
     create_channel_splitter: (),
-    #[webapi(method, length = 0, callback = param_nodes::create_delay)]
+    #[webapi(method, length = 0, resolved_callback = param_nodes::create_delay)]
     create_delay: (),
-    #[webapi(method, length = 0, callback = param_nodes::create_stereo_panner)]
+    #[webapi(method, length = 0, resolved_callback = param_nodes::create_stereo_panner)]
     create_stereo_panner: (),
     #[webapi(method, length = 0, callback = source::create_buffer_source)]
     create_buffer_source: (),

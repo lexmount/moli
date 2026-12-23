@@ -216,12 +216,11 @@ pub fn stereo_panner_constructor<'s>(
 
 fn create<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    context: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'s>,
     kind: Kind,
     max_delay: f64,
 ) {
-    let context = args.this();
     let realm = context
         .get_creation_context(scope)
         .expect("Audio context realm");
@@ -234,7 +233,7 @@ fn create<'s>(
         value: kind.default_value(),
         max_delay,
     };
-    if initialize(scope, node, args.this(), kind, options) {
+    if initialize(scope, node, context, kind, options) {
         rv.set(node.into());
     }
 }
@@ -248,19 +247,27 @@ struct DelayArgs {
 
 pub fn create_delay<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<DelayArgs>(scope, &args) else {
         return;
     };
-    create(scope, args, rv, Kind::Delay, parsed.max_delay_time);
+    create(
+        scope,
+        instance.target(),
+        rv,
+        Kind::Delay,
+        parsed.max_delay_time,
+    );
 }
 
 pub fn create_stereo_panner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    create(scope, args, rv, Kind::StereoPanner, 1.0);
+    create(scope, instance.target(), rv, Kind::StereoPanner, 1.0);
 }
