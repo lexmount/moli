@@ -1945,6 +1945,38 @@ async fn realtime_responsive_grid_keeps_an_unrelated_frame_outside_its_solve() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_auto_height_retry_keeps_outside_paragraphs_and_moves_their_hits() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            body {margin:0;font:14px/20px monospace}
+            section {display:flex}
+            #item {width:64px;height:20px;background:red}
+            </style><main><section><div id=item></div></section>
+            <div id=next>following paragraph</div></main><footer><div>outside</div></footer>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for height in [50, 25, 45, 20] {
+                let edit = format!(
+                    "item.style.height='{height}px'; [next.getBoundingClientRect().top,
+                 document.elementFromPoint(2, {height}+2).id].join(',')"
+                );
+                assert_eq!(vm.eval(&edit).unwrap(), format!("{height},next"));
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 0);
+                assert!(metrics.reused_overflow_projection);
+                assert!(metrics.retained_numeric_layout_hits > 0, "{metrics:?}");
+                assert_eq!(metrics.reused_inline_contexts, 0);
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
     tokio::task::LocalSet::new()
         .run_until(async {
