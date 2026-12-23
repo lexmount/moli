@@ -9,21 +9,24 @@ pub(super) fn class_list_tokens(
     existing_tokens(runtime, handle, kind).unwrap_or_default()
 }
 
+pub(super) fn attribute_tokens(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    kind: DomTokenListKind,
+) -> Option<impl Iterator<Item = &str>> {
+    runtime
+        .dom_host()
+        .dom()
+        .find_attribute(handle, token_list_attribute_name(kind))
+        .map(|attr| attr.value().split_ascii_whitespace())
+}
+
 pub(super) fn existing_tokens(
     runtime: &PageScriptHost,
     handle: DomHandle,
     kind: DomTokenListKind,
 ) -> Option<IndexSet<String>> {
-    runtime
-        .dom_host()
-        .dom()
-        .find_attribute(handle, token_list_attribute_name(kind))
-        .map(|attr| {
-            attr.value()
-                .split_ascii_whitespace()
-                .map(str::to_owned)
-                .collect()
-        })
+    attribute_tokens(runtime, handle, kind).map(|tokens| tokens.map(str::to_owned).collect())
 }
 
 pub(super) fn set_class_list_tokens(
@@ -67,11 +70,8 @@ pub(super) fn indexed_tokens(
     kind: DomTokenListKind,
 ) -> impl Iterator<Item = &str> {
     let mut seen = std::collections::HashSet::new();
-    runtime
-        .dom_host()
-        .dom()
-        .find_attribute(handle, token_list_attribute_name(kind))
+    attribute_tokens(runtime, handle, kind)
         .into_iter()
-        .flat_map(|attribute| attribute.value().split_ascii_whitespace())
+        .flatten()
         .filter(move |&token| seen.insert(token))
 }

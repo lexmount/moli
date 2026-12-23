@@ -1,9 +1,7 @@
 pub(super) use super::properties::class_list_value_getter_callback as class_list_to_string_callback;
 use super::{
     identity::class_list_runtime_handle_and_kind_from_object,
-    tokens::{
-        class_list_tokens, existing_tokens, set_class_list_tokens, token_list_attribute_name,
-    },
+    tokens::{attribute_tokens, class_list_tokens, existing_tokens, set_class_list_tokens},
     *,
 };
 use crate::{util::throw_type_error, webidl};
@@ -145,15 +143,10 @@ pub(super) fn class_list_contains_callback<'s>(
     };
     // Conversion can mutate the attribute. Read it now and compare code
     // units directly without materializing the ordered set for a lookup.
-    let dom = unsafe { &*runtime_ptr }.dom_host();
     rv.set_bool(
-        dom.dom()
-            .find_attribute(handle, token_list_attribute_name(kind))
-            .is_some_and(|attr| {
-                attr.value()
-                    .split_ascii_whitespace()
-                    .any(|token| token.encode_utf16().eq(parsed.token.iter().copied()))
-            }),
+        attribute_tokens(unsafe { &*runtime_ptr }, handle, kind).is_some_and(|mut tokens| {
+            tokens.any(|token| token.encode_utf16().eq(parsed.token.iter().copied()))
+        }),
     );
 }
 

@@ -1729,6 +1729,35 @@ fn generic_boolean_reflection() {
 }
 
 #[test]
+fn token_lists_agree_on_separators_across_lookup_index_and_update() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const output = document.createElement("output");
+        const tokens = output.htmlFor;
+        tokens.remove("missing");
+        if (output.hasAttribute("for")) return "created missing attribute";
+        output.setAttributeNS("urn:other", "for", "ignored");
+        output.setAttributeNS(null, "for", "\ta\nb\rc\fd d a\u00a0b a");
+        const expected = ["a", "b", "c", "d", "a\u00a0b"];
+        if (tokens.length !== expected.length || tokens.contains("ignored")) return "length";
+        for (const [i, token] of expected.entries()) {
+            if (tokens.item(i) !== token || !tokens.contains(token)) return token;
+        }
+        tokens.remove("b");
+        if (output.getAttributeNS(null, "for") !== "a c d a\u00a0b") return "serialized";
+        return "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn token_list_contains_compares_code_units_after_conversion() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"
