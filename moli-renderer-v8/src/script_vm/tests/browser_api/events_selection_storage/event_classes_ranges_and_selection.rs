@@ -1510,6 +1510,33 @@ fn range_intersects_node_uses_exclusive_adjacent_boundaries() {
 }
 
 #[test]
+fn registered_abstract_ranges_distinguish_live_and_static_offsets() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        globalThis.textNode = document.createTextNode('abcd');
+        globalThis.live = document.createRange();
+        live.setStart(textNode, 1);
+        live.setEnd(textNode, 3);
+        globalThis.fixed = new StaticRange({startContainer:textNode, startOffset:1, endContainer:textNode, endOffset:3});
+        globalThis.liveView = new Proxy(live, {});
+        void (globalThis.fixedView = new Proxy(fixed, {}));
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["liveView", "fixedView"]);
+    let result = vm.eval(r###"(() => {
+        for (const range of [liveView, fixedView]) {
+            if (range.startContainer !== textNode || range.endContainer !== textNode ||
+                range.startOffset !== 1 || range.endOffset !== 3 || range.collapsed) return 'boundary';
+        }
+        if (liveView.commonAncestorContainer !== textNode) return 'ancestor';
+        textNode.insertData(0, 'x');
+        if (liveView.startOffset !== 2 || liveView.endOffset !== 4) return 'live';
+        if (fixedView.startOffset !== 1 || fixedView.endOffset !== 3) return 'static';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn static_range_constructor_sets_immutable_abstract_range_boundaries() {
     let mut vm = new_storage_test_vm("https://static-range.test/");
 

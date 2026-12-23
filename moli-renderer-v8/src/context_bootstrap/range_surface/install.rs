@@ -30,7 +30,7 @@ struct DocumentRangePrototypeDeclaration {
 struct RangePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = super::accessors::range_attribute_getter_callback,
+        resolved_getter = super::accessors::range_attribute_getter_callback,
         data = crate::util::callback_data_index_value(scope, 5)
     )]
     common_ancestor_container: (),
@@ -90,35 +90,35 @@ struct RangePrototypeDeclaration {
 struct AbstractRangePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = super::accessors::range_attribute_getter_callback,
+        resolved_getter = super::accessors::range_attribute_getter_callback,
         data = crate::util::callback_data_index_value(scope, 0),
         enumerable
     )]
     start_container: (),
     #[webapi(
         accessor_property,
-        getter = super::accessors::range_attribute_getter_callback,
+        resolved_getter = super::accessors::range_attribute_getter_callback,
         data = crate::util::callback_data_index_value(scope, 1),
         enumerable
     )]
     start_offset: (),
     #[webapi(
         accessor_property,
-        getter = super::accessors::range_attribute_getter_callback,
+        resolved_getter = super::accessors::range_attribute_getter_callback,
         data = crate::util::callback_data_index_value(scope, 2),
         enumerable
     )]
     end_container: (),
     #[webapi(
         accessor_property,
-        getter = super::accessors::range_attribute_getter_callback,
+        resolved_getter = super::accessors::range_attribute_getter_callback,
         data = crate::util::callback_data_index_value(scope, 3),
         enumerable
     )]
     end_offset: (),
     #[webapi(
         accessor_property,
-        getter = super::accessors::range_attribute_getter_callback,
+        resolved_getter = super::accessors::range_attribute_getter_callback,
         data = crate::util::callback_data_index_value(scope, 4),
         enumerable
     )]
