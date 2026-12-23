@@ -1009,6 +1009,7 @@ pub(super) fn mutation_observer_constructor_callback<'s>(
 
 pub(super) fn mutation_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1042,7 +1043,7 @@ pub(super) fn mutation_observer_observe_callback<'s>(
         rv.set_undefined();
         return;
     };
-    dom_access::observe_mutation_target(scope, host_ptr, args.this(), target, options);
+    dom_access::observe_mutation_target(scope, host_ptr, instance.target(), target, options);
     rv.set_undefined();
 }
 
@@ -1069,27 +1070,30 @@ fn is_detached_node_value<'s>(
 
 pub(super) fn mutation_observer_disconnect_callback(
     scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    instance: moli_webapi_declare::WebApiInstance<'_>,
+    _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set_undefined();
         return;
     };
-    dom_access::disconnect_mutation_observer(scope, host_ptr, args.this());
+    dom_access::disconnect_mutation_observer(scope, host_ptr, instance.target());
     rv.set_undefined();
 }
 
 pub(super) fn mutation_observer_take_records_callback(
     scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    instance: moli_webapi_declare::WebApiInstance<'_>,
+    _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
-    let Some(records) = dom_access::take_mutation_records(scope, host_ptr, args.this()) else {
+    let Some(records) = dom_access::take_mutation_records(scope, host_ptr, instance.target())
+    else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
