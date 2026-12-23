@@ -70,6 +70,36 @@ fn hash_change_event_payload_accessors_use_native_state_and_callee_receiver_chec
 }
 
 #[test]
+fn ui_event_pseudo_target_uses_the_inherited_interface_brand() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.input = new InputEvent('input');
+        void (globalThis.view = new Proxy(input, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const get = Object.getOwnPropertyDescriptor(UIEvent.prototype, 'pseudoTarget').get;
+        for (const event of [view, new UIEvent('x'), new KeyboardEvent('x'), new FocusEvent('x'),
+            new MouseEvent('x'), new PointerEvent('x'), new WheelEvent('x')]) {
+            if (get.call(event) !== null) return event.constructor.name;
+        }
+        for (const fake of [new Event('x'), Object.create(UIEvent.prototype), {}]) {
+            try { get.call(fake); return 'receiver'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_create_event_preserves_legacy_interfaces_and_native_dispatch() {
     let mut vm = new_parsed_test_vm(
         "https://document-create-event.test/",
