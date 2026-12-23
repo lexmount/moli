@@ -416,7 +416,12 @@ fn worker_create_image_bitmap_callback<'s>(
         return;
     };
     let promise = resolver.get_promise(scope);
-    if let Ok(source) = args.get(0).try_cast::<v8::Object>()
+    let source = args.get(0).try_cast::<v8::Object>();
+    if let Ok(source) = source
+        && let Some(blob) = crate::blob::blob_data_from_object(scope, source)
+    {
+        crate::context_bootstrap::canvas::create_image_bitmap_from_blob(scope, resolver, blob);
+    } else if let Ok(source) = source
         && moli_webapi::interfaces::ImageBitmap::is_instance(scope, source)
         && let Some(bitmap) = moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source)
     {

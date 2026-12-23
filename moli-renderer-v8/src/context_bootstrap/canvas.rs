@@ -151,7 +151,8 @@ pub(crate) use context2d::{
     canvas_path_quadratic_curve_to_callback, canvas_path_rect_callback,
     install_canvas_rect_bindings,
 };
-pub(crate) use image_bitmap::window_create_image_bitmap_callback;
+pub(super) use image_bitmap::settle_blob_bitmap;
+pub(crate) use image_bitmap::{create_image_bitmap_from_blob, window_create_image_bitmap_callback};
 pub(crate) use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 pub(crate) use offscreen::{
     offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,

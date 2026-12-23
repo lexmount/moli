@@ -5766,6 +5766,51 @@ fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
 #[cfg(feature = "webgl")]
 #[test]
 #[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
+fn webgl_image_bitmap_upload_ignores_flip_and_premultiply_without_changing_unpack_state() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://webgl-bitmap.test/");
+    vm.eval(
+        r#"
+        globalThis.uploads = [];
+        (async () => {
+            const data = new ImageData(new Uint8ClampedArray([255,0,0,128, 0,255,0,255]), 1, 2);
+            const bitmap = await createImageBitmap(data, {premultiplyAlpha: "none"});
+            for (const kind of ["webgl", "webgl2"]) {
+                const gl = new OffscreenCanvas(1, 2).getContext(kind);
+                const texture = gl.createTexture();
+                gl.bindTexture(gl.TEXTURE_2D, texture);
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+                if (kind === "webgl2") {
+                    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 2);
+                    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+                } else {
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+                }
+                gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+                const read = () => {
+                    const pixels = new Uint8Array(8);
+                    gl.readPixels(0, 0, 1, 2, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+                    return [...pixels];
+                };
+                const fromBitmap = read();
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+                uploads.push([fromBitmap, read(), gl.getError()]);
+            }
+        })()
+        "#,
+    )
+    .unwrap();
+    let expected = "[[255,0,0,128,0,255,0,255],[0,255,0,255,128,0,0,128],0]";
+    assert_eq!(
+        vm.eval("JSON.stringify(uploads)").unwrap(),
+        format!("[{expected},{expected}]")
+    );
+}
+
+#[cfg(feature = "webgl")]
+#[test]
+#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
 fn webgl_collects_unbound_objects_but_preserves_gl_references() {
     let mut vm = new_storage_page_task_executor_test_vm("https://webgl-gc.test/");
     let collect = |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {
