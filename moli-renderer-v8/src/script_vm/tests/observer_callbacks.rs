@@ -1057,3 +1057,44 @@ fn inner_html_disconnected_reactions_see_the_final_replacement_in_tree_order() {
     )
     .unwrap();
 }
+
+#[test]
+fn registered_intersection_observer_reads_options_and_updates_original_targets() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const root = document.body.appendChild(document.createElement('main'));
+        const item = root.appendChild(document.createElement('div'));
+        const observer = new IntersectionObserver(() => {}, {
+            root, threshold: [0.75, 0.25], rootMargin: '2px'
+        });
+        globalThis.observerView = new Proxy(observer, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["observerView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (observerView.root !== root || observerView.rootMargin !== observer.rootMargin ||
+            observerView.thresholds.join() !== '0.25,0.75') return 'options';
+        observerView.observe(item);
+        observer.unobserve(item);
+        observer.observe(item);
+        observerView.unobserve(item);
+        observerView.observe(item);
+        observerView.disconnect();
+        if (observerView.takeRecords().length !== 0 || observer.takeRecords().length !== 0)
+            return 'records';
+        try {
+            IntersectionObserver.prototype.observe.call({}, item);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
