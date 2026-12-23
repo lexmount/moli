@@ -7,20 +7,22 @@ pub(in crate::context_bootstrap::indexed_db) const DATABASE_VERSION_SLOT: &str =
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_name_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), DATABASE_NAME_SLOT) {
+    if let Some(value) = get_private_value(scope, instance.target(), DATABASE_NAME_SLOT) {
         rv.set(value);
     }
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_version_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), DATABASE_VERSION_SLOT) {
+    if let Some(value) = get_private_value(scope, instance.target(), DATABASE_VERSION_SLOT) {
         rv.set(value);
     }
 }
@@ -38,10 +40,13 @@ pub(in crate::context_bootstrap::indexed_db) fn set_indexed_db_database_version(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_object_store_names_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let names =
-        crate::context_bootstrap::indexed_db::indexed_db_database_store_names(scope, args.this());
+    let names = crate::context_bootstrap::indexed_db::indexed_db_database_store_names(
+        scope,
+        instance.target(),
+    );
     rv.set(crate::context_bootstrap::indexed_db::new_idb_name_list(scope, &names).into());
 }

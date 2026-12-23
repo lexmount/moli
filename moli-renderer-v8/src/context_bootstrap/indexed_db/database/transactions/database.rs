@@ -22,13 +22,14 @@ struct IdbDatabaseTransactionArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbDatabaseTransactionArgs>(scope, &args) else {
         return;
     };
-    let database = args.this();
+    let database = instance.target();
     let Some(handle) = database_handle_from_value(scope, database.into()) else {
         rv.set_undefined();
         return;
@@ -171,10 +172,11 @@ fn create_regular_transaction<'s>(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let database = args.this();
+    let database = instance.target();
     let Some(context) = database.get_creation_context(scope) else {
         return;
     };

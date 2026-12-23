@@ -20,6 +20,7 @@ struct IdbDatabaseCreateObjectStoreArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_create_object_store_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -29,7 +30,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_create_object_store
     let name = moli_indexeddb::IndexedDbName::from_utf16(parsed.name.0);
     let key_path = parsed.options.key_path;
     let auto_increment = parsed.options.auto_increment;
-    let database = args.this();
+    let database = instance.target();
     let Some(transaction) = version_change_transaction(scope, database) else {
         return;
     };
