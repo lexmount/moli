@@ -1,6 +1,6 @@
 use crate::interfaces as web_api_interfaces;
 use crate::performance::clock;
-use moli_v8_util::{get_private_value, throw_type_error};
+use moli_v8_util::get_private_value;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 const IDLE_DEADLINE_DID_TIMEOUT_SLOT: &str = "__moliIdleDeadlineDidTimeout";
 const IDLE_DEADLINE_MS_SLOT: &str = "__moliIdleDeadlineMs";
@@ -18,13 +18,13 @@ struct IdleDeadlineDeclaration {
 struct IdleDeadlinePrototypeDeclaration {
     #[webapi(
         accessor_property = "didTimeout",
-        getter = window_idle_deadline_did_timeout_getter
+        resolved_getter = window_idle_deadline_did_timeout_getter
     )]
     did_timeout: (),
     #[webapi(
         method,
         length = 0,
-        callback = window_idle_deadline_time_remaining_callback
+        resolved_callback = window_idle_deadline_time_remaining_callback
     )]
     time_remaining: (),
 }
@@ -39,25 +39,13 @@ pub fn install_idle_deadline_template_bindings<'s>(
     );
 }
 
-fn idle_deadline_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::IdleDeadline::is_instance(scope, receiver) {
-        return Some(receiver);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
-}
-
 fn window_idle_deadline_did_timeout_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(deadline) = idle_deadline_receiver(scope, args.this()) else {
-        return;
-    };
+    let deadline = instance.target();
     let did_timeout = get_private_value(scope, deadline, IDLE_DEADLINE_DID_TIMEOUT_SLOT)
         .is_some_and(|value| value.boolean_value(scope));
     rv.set_bool(did_timeout);
@@ -65,12 +53,11 @@ fn window_idle_deadline_did_timeout_getter<'s>(
 
 fn window_idle_deadline_time_remaining_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(deadline) = idle_deadline_receiver(scope, args.this()) else {
-        return;
-    };
+    let deadline = instance.target();
     let remaining_ms = (|| {
         let clock = clock::get(scope, deadline)?;
         let deadline_ms =
