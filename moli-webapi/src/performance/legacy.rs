@@ -140,65 +140,65 @@ pub struct PerformanceNavigationTimingSlotDeclaration {
 struct PerformanceNavigationTimingPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 0)
     )]
     unload_event_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 1)
     )]
     unload_event_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 2)
     )]
     dom_interactive: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 3)
     )]
     dom_content_loaded_event_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 4)
     )]
     dom_content_loaded_event_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 5)
     )]
     dom_complete: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 6)
     )]
     load_event_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 7)
     )]
     load_event_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 8)
     )]
     r#type: (),
     #[webapi(
         accessor_property,
-        getter = performance_navigation_timing_attribute_getter_callback,
+        resolved_getter = performance_navigation_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 9)
     )]
     redirect_count: (),
-    #[webapi(method, name = "toJSON", length = 0, callback = performance_navigation_timing_to_json_callback)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = performance_navigation_timing_to_json_callback)]
     to_json: (),
 }
 
@@ -293,6 +293,7 @@ pub fn legacy_timing_epoch_millis(epoch_millis: f64) -> u64 {
 
 pub fn performance_navigation_timing_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -306,7 +307,7 @@ pub fn performance_navigation_timing_attribute_getter_callback<'s>(
         return;
     };
     rv.set(
-        performance_entry_slot_value(scope, args.this(), slot)
+        performance_entry_slot_value(scope, instance.target(), slot)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
@@ -418,10 +419,12 @@ pub fn performance_navigation_to_json_callback<'s>(
 
 pub fn performance_navigation_timing_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(output) = super::entries::resource_timing_json_snapshot(scope, args.this()) else {
+    let Some(output) = super::entries::resource_timing_json_snapshot(scope, instance.target())
+    else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -442,7 +445,7 @@ pub fn performance_navigation_timing_to_json_callback<'s>(
     .iter()
     .zip(PERFORMANCE_NAVIGATION_TIMING_ATTRIBUTE_SLOTS)
     {
-        let value = get_private_value(scope, args.this(), slot)
+        let value = get_private_value(scope, instance.target(), slot)
             .expect("native PerformanceNavigationTiming should retain its attributes");
         let _ = output.create_data_property(scope, v8str(scope, name).into(), value);
     }
