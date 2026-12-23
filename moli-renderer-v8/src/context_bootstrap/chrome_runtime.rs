@@ -70,6 +70,39 @@ pub(in crate::context_bootstrap) fn install_chrome_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
+    global
+        .set_lazy_data_property_with_configuration(
+            scope,
+            v8str(scope, "chrome").into(),
+            v8::LazyDataPropertyConfiguration::new(chrome_getter)
+                .property_attribute(v8::PropertyAttribute::DONT_DELETE),
+        )
+        .unwrap_or(false)
+        .then_some(())
+        .ok_or_else(|| anyhow!("failed to define window.chrome"))
+}
+
+fn chrome_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // When the parent first reads frame.contentWindow.chrome, the namespace
+    // and all its functions must still have prototypes from the child realm.
+    let Some(context) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    match build_chrome_namespace(scope) {
+        Ok(chrome) => rv.set(chrome.into()),
+        Err(error) => super::shared::throw_error(scope, &error.to_string()),
+    }
+}
+
+fn build_chrome_namespace<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Result<v8::Local<'s, v8::Object>> {
     let chrome = v8::Object::new(scope);
     let load_times = v8::Function::builder(chrome_load_times)
         .length(0)
@@ -95,16 +128,7 @@ pub(in crate::context_bootstrap) fn install_chrome_runtime_state<'s>(
     define_chrome_member(scope, chrome, "csi", csi.into())?;
     define_chrome_member(scope, chrome, "app", app.into())?;
 
-    global
-        .define_own_property(
-            scope,
-            v8str(scope, "chrome").into(),
-            chrome.into(),
-            v8::PropertyAttribute::DONT_DELETE,
-        )
-        .unwrap_or(false)
-        .then_some(())
-        .ok_or_else(|| anyhow!("failed to define window.chrome"))
+    Ok(chrome)
 }
 
 fn define_chrome_member<'s>(
