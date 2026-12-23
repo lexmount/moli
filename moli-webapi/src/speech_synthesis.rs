@@ -56,21 +56,21 @@ struct SpeechSynthesisObjectDeclaration {
 struct SpeechSynthesisPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = speech_synthesis_state_getter,
+        resolved_getter = speech_synthesis_state_getter,
         data = callback_data_index_value(scope, 0)
     )]
     pending: (),
 
     #[webapi(
         accessor_property,
-        getter = speech_synthesis_state_getter,
+        resolved_getter = speech_synthesis_state_getter,
         data = callback_data_index_value(scope, 1)
     )]
     speaking: (),
 
     #[webapi(
         accessor_property,
-        getter = speech_synthesis_state_getter,
+        resolved_getter = speech_synthesis_state_getter,
         data = callback_data_index_value(scope, 2)
     )]
     paused: (),
@@ -92,8 +92,8 @@ struct SpeechSynthesisPrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = speech_synthesis_onvoiceschanged_getter,
-        setter = speech_synthesis_onvoiceschanged_setter
+        resolved_getter = speech_synthesis_onvoiceschanged_getter,
+        resolved_setter = speech_synthesis_onvoiceschanged_setter
     )]
     onvoiceschanged: (),
 }
@@ -149,8 +149,8 @@ struct SpeechSynthesisUtteranceObjectDeclaration<'scope> {
 struct SpeechSynthesisUtterancePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = speech_utterance_string_getter,
-        setter = speech_utterance_string_setter,
+        resolved_getter = speech_utterance_string_getter,
+        resolved_setter = speech_utterance_string_setter,
         data = callback_data_index_value(scope, 0),
         setter_data = callback_data_index_value(scope, 0)
     )]
@@ -158,8 +158,8 @@ struct SpeechSynthesisUtterancePrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = speech_utterance_string_getter,
-        setter = speech_utterance_string_setter,
+        resolved_getter = speech_utterance_string_getter,
+        resolved_setter = speech_utterance_string_setter,
         data = callback_data_index_value(scope, 1),
         setter_data = callback_data_index_value(scope, 1)
     )]
@@ -167,15 +167,15 @@ struct SpeechSynthesisUtterancePrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = speech_utterance_voice_getter,
-        setter = speech_utterance_voice_setter
+        resolved_getter = speech_utterance_voice_getter,
+        resolved_setter = speech_utterance_voice_setter
     )]
     voice: (),
 
     #[webapi(
         accessor_property,
-        getter = speech_utterance_float_getter,
-        setter = speech_utterance_float_setter,
+        resolved_getter = speech_utterance_float_getter,
+        resolved_setter = speech_utterance_float_setter,
         data = callback_data_index_value(scope, 0),
         setter_data = callback_data_index_value(scope, 0)
     )]
@@ -183,8 +183,8 @@ struct SpeechSynthesisUtterancePrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = speech_utterance_float_getter,
-        setter = speech_utterance_float_setter,
+        resolved_getter = speech_utterance_float_getter,
+        resolved_setter = speech_utterance_float_setter,
         data = callback_data_index_value(scope, 1),
         setter_data = callback_data_index_value(scope, 1)
     )]
@@ -192,51 +192,51 @@ struct SpeechSynthesisUtterancePrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = speech_utterance_float_getter,
-        setter = speech_utterance_float_setter,
+        resolved_getter = speech_utterance_float_getter,
+        resolved_setter = speech_utterance_float_setter,
         data = callback_data_index_value(scope, 2),
         setter_data = callback_data_index_value(scope, 2)
     )]
     pitch: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 0), setter_data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 0), setter_data = callback_data_index_value(scope, 0))]
     onstart: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 1), setter_data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 1), setter_data = callback_data_index_value(scope, 1))]
     onend: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 2), setter_data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 2), setter_data = callback_data_index_value(scope, 2))]
     onerror: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 3), setter_data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 3), setter_data = callback_data_index_value(scope, 3))]
     onpause: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 4), setter_data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 4), setter_data = callback_data_index_value(scope, 4))]
     onresume: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 5), setter_data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 5), setter_data = callback_data_index_value(scope, 5))]
     onmark: (),
 
-    #[webapi(accessor_property, getter = speech_utterance_event_handler_getter, setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 6), setter_data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = speech_utterance_event_handler_getter, resolved_setter = speech_utterance_event_handler_setter, data = callback_data_index_value(scope, 6), setter_data = callback_data_index_value(scope, 6))]
     onboundary: (),
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SpeechSynthesisVoice, enumerable)]
 struct SpeechSynthesisVoicePrototypeDeclaration {
-    #[webapi(accessor_property = "voiceURI", getter = speech_voice_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "voiceURI", resolved_getter = speech_voice_getter, data = callback_data_index_value(scope, 0))]
     voice_uri: (),
 
-    #[webapi(accessor_property, getter = speech_voice_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = speech_voice_getter, data = callback_data_index_value(scope, 1))]
     name: (),
 
-    #[webapi(accessor_property, getter = speech_voice_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = speech_voice_getter, data = callback_data_index_value(scope, 2))]
     lang: (),
 
-    #[webapi(accessor_property = "localService", getter = speech_voice_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "localService", resolved_getter = speech_voice_getter, data = callback_data_index_value(scope, 3))]
     local_service: (),
 
-    #[webapi(accessor_property = "default", getter = speech_voice_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property = "default", resolved_getter = speech_voice_getter, data = callback_data_index_value(scope, 4))]
     is_default: (),
 }
 
@@ -397,12 +397,10 @@ pub fn speech_synthesis_utterance_constructor_callback<'s>(
 
 fn speech_synthesis_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -412,7 +410,7 @@ fn speech_synthesis_state_getter<'s>(
         rv.set_bool(false);
         return;
     };
-    let value = get_private_value(scope, args.this(), slot)
+    let value = get_private_value(scope, instance.target(), slot)
         .unwrap_or_else(|| v8::Boolean::new(scope, false).into());
     rv.set(value);
 }
@@ -422,9 +420,6 @@ fn speech_synthesis_speak_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     if args.length() == 0 {
         throw_type_error(
             scope,
@@ -454,74 +449,62 @@ fn speech_synthesis_speak_callback<'s>(
 }
 
 fn speech_synthesis_cancel_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     rv.set_undefined();
 }
 
 fn speech_synthesis_pause_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     rv.set_undefined();
 }
 
 fn speech_synthesis_resume_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     rv.set_undefined();
 }
 
 fn speech_synthesis_get_voices_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     rv.set(v8::Array::new(scope, 0).into());
 }
 
 fn speech_synthesis_onvoiceschanged_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     rv.set(
-        get_private_value(scope, args.this(), SPEECH_SYNTHESIS_ONVOICESCHANGED_SLOT)
-            .unwrap_or_else(|| v8::null(scope).into()),
+        get_private_value(
+            scope,
+            instance.target(),
+            SPEECH_SYNTHESIS_ONVOICESCHANGED_SLOT,
+        )
+        .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn speech_synthesis_onvoiceschanged_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesis") {
-        return;
-    }
     simple_object_event_set_handler(
         scope,
-        args.this(),
+        instance.target(),
         "voiceschanged",
         SPEECH_SYNTHESIS_ONVOICESCHANGED_SLOT,
         args.get(0),
@@ -530,12 +513,10 @@ fn speech_synthesis_onvoiceschanged_setter<'s>(
 
 fn speech_utterance_string_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -546,19 +527,17 @@ fn speech_utterance_string_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), slot)
+        get_private_value(scope, instance.target(), slot)
             .unwrap_or_else(|| v8::String::empty(scope).into()),
     );
 }
 
 fn speech_utterance_string_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -570,36 +549,32 @@ fn speech_utterance_string_setter<'s>(
     let Some(value) = args.get(0).to_string(scope) else {
         return;
     };
-    set_private_value(scope, args.this(), slot, value.into());
+    set_private_value(scope, instance.target(), slot, value.into());
 }
 
 fn speech_utterance_voice_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     rv.set(
-        get_private_value(scope, args.this(), SPEECH_UTTERANCE_VOICE_SLOT)
+        get_private_value(scope, instance.target(), SPEECH_UTTERANCE_VOICE_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn speech_utterance_voice_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let value = args.get(0);
     if value.is_null_or_undefined() {
         set_private_value(
             scope,
-            args.this(),
+            instance.target(),
             SPEECH_UTTERANCE_VOICE_SLOT,
             v8::null(scope).into(),
         );
@@ -615,17 +590,15 @@ fn speech_utterance_voice_setter<'s>(
         );
         return;
     }
-    set_private_value(scope, args.this(), SPEECH_UTTERANCE_VOICE_SLOT, value);
+    set_private_value(scope, instance.target(), SPEECH_UTTERANCE_VOICE_SLOT, value);
 }
 
 fn speech_utterance_float_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let Some(attribute) = callback_data_item(
         scope,
         &args,
@@ -636,19 +609,17 @@ fn speech_utterance_float_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), attribute.slot)
+        get_private_value(scope, instance.target(), attribute.slot)
             .unwrap_or_else(|| v8::Number::new(scope, 1.0).into()),
     );
 }
 
 fn speech_utterance_float_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let Some(attribute) = callback_data_item(
         scope,
         &args,
@@ -670,7 +641,7 @@ fn speech_utterance_float_setter<'s>(
     let number = number.clamp(attribute.minimum, attribute.maximum) as f32 as f64;
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         attribute.slot,
         v8::Number::new(scope, number).into(),
     );
@@ -678,12 +649,10 @@ fn speech_utterance_float_setter<'s>(
 
 fn speech_utterance_event_handler_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let Some(handler) = callback_data_item(
         scope,
         &args,
@@ -694,19 +663,17 @@ fn speech_utterance_event_handler_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), handler.slot)
+        get_private_value(scope, instance.target(), handler.slot)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn speech_utterance_event_handler_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisUtterance") {
-        return;
-    }
     let Some(handler) = callback_data_item(
         scope,
         &args,
@@ -717,7 +684,7 @@ fn speech_utterance_event_handler_setter<'s>(
     };
     simple_object_event_set_handler(
         scope,
-        args.this(),
+        instance.target(),
         handler.event_type,
         handler.slot,
         args.get(0),
@@ -726,12 +693,10 @@ fn speech_utterance_event_handler_setter<'s>(
 
 fn speech_voice_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_brand(scope, args.this(), "SpeechSynthesisVoice") {
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -742,20 +707,7 @@ fn speech_voice_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
-}
-
-fn require_brand<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> bool {
-    if web_api_interfaces::descriptor(slot)
-        .is_some_and(|interface| interface.is_instance(scope, receiver))
-    {
-        return true;
-    }
-    throw_type_error(scope, "Illegal invocation");
-    false
 }
