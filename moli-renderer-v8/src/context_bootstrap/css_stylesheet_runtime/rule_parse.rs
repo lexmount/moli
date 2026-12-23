@@ -738,34 +738,31 @@ pub(crate) fn serialize_css_string(value: &str) -> String {
 
 pub(crate) fn css_style_rule_selector_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSStyleRule", "selectorText") {
-        return;
-    }
-    let selector_text = css_style_rule_selector_text_from_live_stylesheet_rule(scope, args.this())
-        .unwrap_or_default();
+    let selector_text =
+        css_style_rule_selector_text_from_live_stylesheet_rule(scope, instance.target())
+            .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &selector_text));
 }
 
 pub(crate) fn css_style_rule_selector_text_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSStyleRule", "selectorText") {
-        return;
-    }
     let Some(selector) =
         cssom_dom_string_property_value(scope, args.get(0), "CSSStyleRule", "selectorText")
     else {
         return;
     };
-    let parent_rule = get_private_value(scope, args.this(), CSS_RULE_PARENT_RULE_SLOT)
+    let parent_rule = get_private_value(scope, instance.target(), CSS_RULE_PARENT_RULE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, parent_rule);
-    let selector_context = css_style_rule_selector_namespace_context(scope, args.this());
+    let selector_context = css_style_rule_selector_namespace_context(scope, instance.target());
     let selector = match canonicalize_cssom_style_rule_selector_text(
         &selector,
         &selector_context.style_rule_namespace_context(),
@@ -777,7 +774,7 @@ pub(crate) fn css_style_rule_selector_text_setter_callback<'s>(
             return;
         }
     };
-    apply_css_style_rule_selector_mutation(scope, args.this(), &selector);
+    apply_css_style_rule_selector_mutation(scope, instance.target(), &selector);
     rv.set_undefined();
 }
 

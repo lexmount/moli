@@ -496,17 +496,17 @@ pub struct CssNamespaceRulePrototypeDeclaration {
 pub struct CssStyleRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_style_rule_selector_text_getter_callback,
-        setter = css_style_rule_selector_text_setter_callback
+        resolved_getter = css_style_rule_selector_text_getter_callback,
+        resolved_setter = css_style_rule_selector_text_setter_callback
     )]
     pub selector_text: (),
     #[webapi(
         accessor_property,
-        getter = css_style_rule_style_getter_callback,
-        setter = css_style_rule_style_setter_callback
+        resolved_getter = css_style_rule_style_getter_callback,
+        resolved_setter = css_style_rule_style_setter_callback
     )]
     pub style: (),
-    #[webapi(accessor_property, getter = css_style_rule_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_rule_css_rules_getter_callback)]
     pub css_rules: (),
 }
 
@@ -515,8 +515,8 @@ pub struct CssStyleRulePrototypeDeclaration {
 pub struct CssNestedDeclarationsPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_nested_declarations_style_getter_callback,
-        setter = css_nested_declarations_style_setter_callback
+        resolved_getter = css_nested_declarations_style_getter_callback,
+        resolved_setter = css_nested_declarations_style_setter_callback
     )]
     pub style: (),
 }

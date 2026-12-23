@@ -3068,6 +3068,36 @@ fn cssom_stylesheet_text_uses_prior_namespace_rules_for_attribute_case_flags() {
     );
 }
 #[test]
+fn registered_style_and_nested_rules_keep_declarations_on_their_targets() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("a { color: red; & b {} color: green; }");
+        const rule = sheet.cssRules[0];
+        const nested = rule.cssRules[1];
+        globalThis.wrappedStyle = new Proxy(rule, {});
+        globalThis.wrappedNested = new Proxy(nested, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["wrappedStyle", "wrappedNested"]);
+    let result = vm.eval(r###"(() => {
+        if (wrappedStyle.style !== rule.style || wrappedStyle.cssRules !== rule.cssRules)
+            return 'identity';
+        wrappedStyle.selectorText = 'section';
+        if (rule.selectorText !== 'section' || wrappedStyle.selectorText !== 'section') return 'selector';
+        wrappedStyle.style = 'color: blue';
+        if (rule.style.color !== 'blue') return 'declarations';
+        if (wrappedNested.style !== nested.style) return 'nested style';
+        wrappedNested.style = 'color: purple';
+        if (nested.style.color !== 'purple') return 'nested declarations';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn cssom_namespaced_css_text_setter_uses_parent_stylesheet_context() {
     let mut vm = new_storage_test_vm("https://cssom-csstext-namespace-context.test/");
 
