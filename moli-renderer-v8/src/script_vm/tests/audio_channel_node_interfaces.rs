@@ -42,6 +42,36 @@ fn audio_graph_derived_arguments_preserve_ports_and_late_conversion_errors() {
 }
 
 #[test]
+fn registered_channel_factories_share_ports_with_the_context_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(2, 128, 44100);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const split = view.createChannelSplitter(3);
+        const merge = view.createChannelMerger(3);
+        if (split.context !== audio || merge.context !== audio) return 'graph';
+        if (split.numberOfOutputs !== 3 || merge.numberOfInputs !== 3) return 'ports';
+        audio.createGain().connect(split);
+        split.connect(merge, 2, 1);
+        merge.connect(audio.destination);
+        try { split.connect(merge, 3, 0); return 'invalid output'; }
+        catch (e) { if (e.name !== 'IndexSizeError') throw e; }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_channel_nodes_use_native_interfaces_and_port_constraints() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-channel-nodes.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
