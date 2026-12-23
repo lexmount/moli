@@ -52,7 +52,6 @@ pub(super) use font_face_set::{
     font_face_set_add_callback, font_face_set_check_callback, font_face_set_clear_callback,
     font_face_set_delete_callback, font_face_set_entries_callback, font_face_set_for_each_callback,
     font_face_set_has_callback, font_face_set_keys_callback, font_face_set_load_callback,
-    font_face_set_values_callback,
 };
 pub(crate) use loading::{
     bind_stylesheet_font_face, finish_font_face_url_load, publish_font_face_load_changes,

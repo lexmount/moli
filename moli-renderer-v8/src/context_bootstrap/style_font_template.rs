@@ -4,8 +4,8 @@ use super::{
         font_face_set_clear_callback, font_face_set_delete_callback,
         font_face_set_entries_callback, font_face_set_for_each_callback,
         font_face_set_has_callback, font_face_set_keys_callback, font_face_set_load_callback,
-        font_face_set_values_callback, install_font_face_set_event_handler_accessors,
-        install_font_face_set_template_accessors, install_font_face_template_accessors,
+        install_font_face_set_event_handler_accessors, install_font_face_set_template_accessors,
+        install_font_face_template_accessors,
     },
     specs::ConstructorSpec,
 };
@@ -23,37 +23,37 @@ struct FontFaceTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FontFaceSet, enumerable)]
 struct FontFaceSetTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = font_face_set_add_callback)]
+    #[webapi(method, length = 1, resolved_callback = font_face_set_add_callback)]
     add: (),
 
-    #[webapi(method, length = 1, callback = font_face_set_has_callback)]
+    #[webapi(method, length = 1, resolved_callback = font_face_set_has_callback)]
     has: (),
 
-    #[webapi(method, length = 1, callback = font_face_set_delete_callback)]
+    #[webapi(method, length = 1, resolved_callback = font_face_set_delete_callback)]
     r#delete: (),
 
-    #[webapi(method, length = 0, callback = font_face_set_clear_callback)]
+    #[webapi(method, length = 0, resolved_callback = font_face_set_clear_callback)]
     clear: (),
 
-    #[webapi(method, length = 1, callback = font_face_set_check_callback)]
+    #[webapi(method, length = 1, resolved_callback = font_face_set_check_callback)]
     check: (),
 
-    #[webapi(method, length = 1, callback = font_face_set_load_callback, returns_promise)]
+    #[webapi(method, length = 1, resolved_callback = font_face_set_load_callback, returns_promise)]
     load: (),
 
-    #[webapi(method, length = 0, callback = font_face_set_keys_callback)]
+    #[webapi(method, length = 0, resolved_callback = font_face_set_keys_callback)]
     keys: (),
 
-    #[webapi(method, length = 0, callback = font_face_set_values_callback)]
+    #[webapi(method, length = 0, resolved_callback = font_face_set_keys_callback)]
     values: (),
 
     #[webapi(alias = "values", symbol = "iterator")]
     iterator: (),
 
-    #[webapi(method, length = 0, callback = font_face_set_entries_callback)]
+    #[webapi(method, length = 0, resolved_callback = font_face_set_entries_callback)]
     entries: (),
 
-    #[webapi(method, length = 1, callback = font_face_set_for_each_callback)]
+    #[webapi(method, length = 1, resolved_callback = font_face_set_for_each_callback)]
     for_each: (),
 }
 

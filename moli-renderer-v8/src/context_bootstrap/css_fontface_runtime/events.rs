@@ -40,8 +40,8 @@ const FONT_FACE_SET_EVENT_HANDLERS: &[FontFaceSetEventHandler] = &[
 struct FontFaceSetEventHandlerAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = font_face_set_event_handler_getter,
-        setter = font_face_set_event_handler_setter,
+        resolved_getter = font_face_set_event_handler_getter,
+        resolved_setter = font_face_set_event_handler_setter,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
@@ -49,8 +49,8 @@ struct FontFaceSetEventHandlerAccessorsDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = font_face_set_event_handler_getter,
-        setter = font_face_set_event_handler_setter,
+        resolved_getter = font_face_set_event_handler_getter,
+        resolved_setter = font_face_set_event_handler_setter,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
@@ -58,8 +58,8 @@ struct FontFaceSetEventHandlerAccessorsDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = font_face_set_event_handler_getter,
-        setter = font_face_set_event_handler_setter,
+        resolved_getter = font_face_set_event_handler_getter,
+        resolved_setter = font_face_set_event_handler_setter,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
@@ -90,6 +90,7 @@ pub(super) fn initialize_font_face_set_event_target<'s>(
 
 fn font_face_set_event_handler_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -103,13 +104,14 @@ fn font_face_set_event_handler_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), handler.slot_name)
+        get_private_value(scope, instance.target(), handler.slot_name)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn font_face_set_event_handler_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -123,7 +125,7 @@ fn font_face_set_event_handler_setter<'s>(
     };
     simple_object_event_set_handler(
         scope,
-        args.this(),
+        instance.target(),
         handler.event_type,
         handler.slot_name,
         args.get(0),

@@ -904,6 +904,37 @@ fn font_face_set_bindings_share_event_target_and_validate_native_receivers() {
     );
 }
 #[test]
+fn registered_font_sets_share_membership_readiness_and_handlers() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const fonts = document.fonts;
+        const face = new FontFace('Manual', 'local(Manual)');
+        globalThis.fontsView = new Proxy(fonts, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["fontsView"]);
+    let result = vm.eval(r###"(() => {
+        const initial = fonts.size;
+        if (fontsView.ready !== fonts.ready || fontsView.status !== fonts.status) return 'ready';
+        fontsView.add(face);
+        if (!fonts.has(face) || !fontsView.has(face) || fontsView.size !== initial + 1) return 'add';
+        if (!Array.from(fontsView.values()).includes(face) ||
+            !Array.from(fontsView.entries()).some(([k, v]) => k === face && v === face)) return 'iteration';
+        const handler = () => {};
+        fontsView.onloading = handler;
+        if (fonts.onloading !== handler) return 'handler';
+        if (!fontsView.delete(face) || fonts.has(face)) return 'delete';
+        fonts.add(face);
+        fontsView.clear();
+        if (fonts.has(face) || fonts.size !== initial) return 'clear';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn font_face_set_declared_slots_ignore_prototype_spoofing() {
     let mut vm = new_storage_test_vm("https://font-face-set-declared-slots.test/");
 
