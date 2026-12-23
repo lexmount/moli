@@ -306,8 +306,12 @@ fn relayout(
     )
     .unwrap();
     let planned_root = match &prepared.numeric_plan {
-        NumericLayoutPlan::Scoped(BoxScope::Inline(_), _) | NumericLayoutPlan::Document(_) => None,
-        NumericLayoutPlan::Scoped(scope, _) => Some(scope.root()),
+        NumericLayoutPlan::Document(_) => None,
+        NumericLayoutPlan::Scoped(scopes, _) => match scopes.as_slice() {
+            [BoxScope::Inline(_)] => None,
+            [scope] => Some(scope.root()),
+            _ => panic!("expected a single root"),
+        },
     };
     match expected {
         ExpectedLayout::Document => assert_eq!(planned_root, None),
@@ -318,7 +322,7 @@ fn relayout(
         ),
     }
     let measured = measure_prepared_layout_pass(prepared, services).unwrap();
-    let actual_root = measured.numeric_metrics.relayout_root.map(|id| {
+    let actual_root = measured.numeric_metrics.relayout_roots.first().map(|&id| {
         assert_eq!(measured.numeric_metrics.pass_count, 1);
         measured.prepared.world.boxes[id].source.unwrap()
     });
@@ -372,6 +376,57 @@ fn finish_and_compare(
         );
     }
     retained
+}
+
+#[test]
+fn separate_boundaries_replay_once_each_and_fall_back_as_a_batch() {
+    let request = request(true).with_published_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.get_mut(&1).unwrap().push(5);
+    before.children.insert(5, vec![6]);
+    before
+        .styles
+        .insert(5, (LayoutDisplay::Block, absolute(70.0, 40.0)));
+    before.set_size(6, 42.0, 20.0);
+    let mut pass = before.cold(&mut services, request);
+    for (width, change_owner) in [(50., false), (200., false), (23., true)] {
+        let mut after = before.clone();
+        after.set_size(4, width, 16.);
+        after.set_size(6, width + 10., 25.);
+        if change_owner {
+            // The second root loses its accepted positioning inputs.
+            after.styles.get_mut(&5).unwrap().1.position = Position::Static;
+        }
+        let changes = [
+            LayoutSourceChange::Node(4),
+            LayoutSourceChange::Node(5),
+            LayoutSourceChange::ElementStyle(6),
+        ];
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            pass.take_retained_layout(),
+            Some(&changes),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        let roots: Vec<_> = measured
+            .numeric_metrics
+            .relayout_roots
+            .iter()
+            .map(|&id| measured.prepared.world.boxes[id].source.unwrap())
+            .collect();
+        if change_owner {
+            assert!(roots.is_empty());
+        } else {
+            assert_eq!(roots, [3, 5]);
+        }
+        pass = finish_and_compare(measured, &after, request, &mut services);
+        assert_eq!(pass.metrics.subtree_layout_root_count, roots.len());
+        before = after;
+    }
 }
 
 #[test]
@@ -563,12 +618,12 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
         )
         .unwrap();
         assert!(
-            matches!(&prepared.numeric_plan, NumericLayoutPlan::Scoped(BoxScope::Boundary(scope), _) if scope.root == root)
+            matches!(&prepared.numeric_plan, NumericLayoutPlan::Scoped(scopes, _) if matches!(scopes.as_slice(), [BoxScope::Boundary(scope)] if scope.root == root))
         );
         assert_eq!(prepared.world.source_box(2), Some(outside));
         assert_eq!(prepared.world.source_box(8), None);
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
-        assert_eq!(measured.numeric_metrics.relayout_root, Some(root));
+        assert_eq!(measured.numeric_metrics.relayout_roots, [root]);
         assert_eq!(measured.numeric_metrics.pass_count, 1);
         let measured = measured.with_publication_request(request).unwrap();
         let mut retained = finish_and_compare(measured, &after, request, &mut services);
@@ -2029,7 +2084,7 @@ fn replacing_a_line_run_validates_the_original_publication() {
         )
         .unwrap();
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
-        assert!(measured.numeric_metrics.relayout_root.is_some());
+        assert!(!measured.numeric_metrics.relayout_roots.is_empty());
         let mut tree = initial.into_tree();
         let pass = finish_measured_screen_layout_pass(
             measured,

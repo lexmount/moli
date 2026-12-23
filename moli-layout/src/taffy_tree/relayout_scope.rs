@@ -853,11 +853,12 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         }
         round_subtree(world, self.root);
         let overflow_started = profile.then(Instant::now);
+        let numeric_touch_count = touched.len();
         touched.extend(members.iter().copied());
         let result = Self::finish_overflow(world, viewport, &touched, graph_rebuilt);
         if let Some(started) = overflow_started {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
-                root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),
+                root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(), numeric_touch_count,
                 graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us,
                 overflow_us = started.elapsed().as_micros());
         }
