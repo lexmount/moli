@@ -573,13 +573,11 @@ pub(crate) fn css_container_rule_conditions_getter_callback<'s>(
 
 pub(crate) fn css_layer_block_rule_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSLayerBlockRule", "name") {
-        return;
-    }
-    let name = css_layer_rule_read_from_object(scope, args.this())
+    let name = css_layer_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::LayerBlock)
         .and_then(|view| view.name)
         .unwrap_or_default();
@@ -588,13 +586,11 @@ pub(crate) fn css_layer_block_rule_name_getter_callback<'s>(
 
 pub(crate) fn css_layer_statement_rule_name_list_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSLayerStatementRule", "nameList") {
-        return;
-    }
-    let names = css_layer_rule_read_from_object(scope, args.this())
+    let names = css_layer_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::LayerStatement)
         .map(|view| view.names)
         .unwrap_or_default();
@@ -603,13 +599,11 @@ pub(crate) fn css_layer_statement_rule_name_list_getter_callback<'s>(
 
 pub(crate) fn css_scope_rule_start_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSScopeRule", "start") {
-        return;
-    }
-    let start = css_condition_rule_read_from_object(scope, args.this())
+    let start = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Scope)
         .and_then(|view| view.scope_start);
     match start {
@@ -620,13 +614,11 @@ pub(crate) fn css_scope_rule_start_getter_callback<'s>(
 
 pub(crate) fn css_scope_rule_end_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSScopeRule", "end") {
-        return;
-    }
-    let end = css_condition_rule_read_from_object(scope, args.this())
+    let end = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Scope)
         .and_then(|view| view.scope_end);
     match end {

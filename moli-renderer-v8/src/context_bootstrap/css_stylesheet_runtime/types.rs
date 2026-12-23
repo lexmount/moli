@@ -314,23 +314,23 @@ pub struct CssContainerRulePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSLayerBlockRule, enumerable)]
 pub struct CssLayerBlockRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_layer_block_rule_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_layer_block_rule_name_getter_callback)]
     pub name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSLayerStatementRule, enumerable)]
 pub struct CssLayerStatementRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_layer_statement_rule_name_list_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_layer_statement_rule_name_list_getter_callback)]
     pub name_list: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSScopeRule, enumerable)]
 pub struct CssScopeRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_scope_rule_start_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_scope_rule_start_getter_callback)]
     pub start: (),
-    #[webapi(accessor_property, getter = css_scope_rule_end_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_scope_rule_end_getter_callback)]
     pub end: (),
 }
 
