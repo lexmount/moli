@@ -417,7 +417,8 @@ fn control_suffers_required_value_missing(
     }
 
     match element.local_name() {
-        "input" => input_suffers_required_value_missing(runtime, handle, element),
+        "input" if element.input_type() == InputType::Checkbox => !element.checked(),
+        "input" => element.input_value().is_empty(),
         "select" => select_suffers_required_value_missing(runtime, handle),
         "textarea" => text_control_value(runtime, handle).is_empty(),
         _ => false,
@@ -496,21 +497,6 @@ pub(crate) fn control_has_datalist_ancestor(runtime: &PageScriptHost, handle: Do
     runtime
         .dom_host()
         .form_control_has_datalist_ancestor(handle)
-}
-
-fn input_suffers_required_value_missing(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    match element.input_type() {
-        InputType::Checkbox => !element.checked(),
-        InputType::Radio => {
-            !element.attribute("name").unwrap_or_default().is_empty()
-                && !radio_group_has_checked_control(runtime, handle)
-        }
-        _ => element.input_value().is_empty(),
-    }
 }
 
 fn control_suffers_type_mismatch(
@@ -717,37 +703,19 @@ pub(in crate::native_bridge::element::forms) fn input_step_base(element: &Elemen
     )
 }
 
-fn radio_group_has_checked_control(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .radio_group_members(handle)
-        .into_iter()
-        .any(|candidate| {
-            runtime
-                .dom_host()
-                .node(candidate)
-                .and_then(Node::as_element)
-                .is_some_and(Element::checked)
-        })
-}
-
 fn radio_group_suffers_required_value_missing(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let members = runtime.dom_host().radio_group_members(handle);
-    let has_required = members.iter().any(|candidate| {
-        runtime
-            .dom_host()
-            .node(*candidate)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("required"))
-    });
-    has_required
-        && !members.into_iter().any(|candidate| {
-            runtime
-                .dom_host()
-                .node(candidate)
-                .and_then(Node::as_element)
-                .is_some_and(Element::checked)
-        })
+    let dom = runtime.dom_host();
+    let mut required = false;
+    for member in dom.radio_group_members(handle) {
+        let Some(radio) = dom.dom().element(member) else {
+            continue;
+        };
+        if radio.checked() {
+            return false;
+        }
+        required |= radio.has_attribute("required");
+    }
+    required
 }
 
 fn select_suffers_required_value_missing(runtime: &PageScriptHost, handle: DomHandle) -> bool {
