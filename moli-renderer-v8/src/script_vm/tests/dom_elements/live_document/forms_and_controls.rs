@@ -597,6 +597,41 @@ fn option_element_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn numeric_validity_uses_one_live_value_and_preserves_decimal_alignment() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.defaultValue = '0.1';
+        input.step = '0.2';
+        input.value = '0.3';
+        if (input.validity.stepMismatch) return 'decimal';
+        input.min = '0.4';
+        if (!input.validity.rangeUnderflow || !input.validity.stepMismatch) return 'base';
+        input.step = 'any';
+        input.max = '0.6';
+        input.value = '0.9';
+        if (!input.validity.rangeOverflow || input.validity.stepMismatch) return 'any';
+        input.value = '';
+        if (input.validity.rangeOverflow || input.validity.rangeUnderflow) return 'empty';
+        input.type = 'time';
+        input.min = '22:00';
+        input.max = '04:00';
+        input.value = '12:00';
+        if (!input.validity.rangeUnderflow || !input.validity.rangeOverflow) return 'time';
+        input.value = '23:00';
+        return input.validity.valid ? 'ok' : 'midnight';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_step_state_separates_the_live_editor_value_and_content_step_base() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm

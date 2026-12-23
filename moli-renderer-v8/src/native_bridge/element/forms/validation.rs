@@ -362,18 +362,21 @@ fn control_validity(
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return ControlValidity::default();
     };
-    ControlValidity {
+    let (too_long, too_short) = text_length_violations(runtime, handle, element);
+    let mut validity = ControlValidity {
         value_missing: control_suffers_required_value_missing(runtime, handle, element),
         type_mismatch: control_suffers_type_mismatch(runtime, handle, element),
         pattern_mismatch: control_suffers_pattern_mismatch(scope, element),
-        too_long: control_suffers_too_long(runtime, handle, element),
-        too_short: control_suffers_too_short(runtime, handle, element),
-        range_underflow: control_suffers_range_underflow(runtime, handle, element),
-        range_overflow: control_suffers_range_overflow(runtime, handle, element),
-        step_mismatch: control_suffers_step_mismatch(runtime, handle, element),
+        too_long,
+        too_short,
         bad_input: control_suffers_bad_input(runtime, handle, element),
         custom_error: !element.custom_validation_message().is_empty(),
+        ..Default::default()
+    };
+    if element.is_html_input() && element.input_type().supports_value_as_number() {
+        apply_numeric_validity(element, &mut validity);
     }
+    validity
 }
 
 fn control_suffers_bad_input(
@@ -569,138 +572,49 @@ fn pattern_mismatches_value(
         .is_some_and(|matched| !matched)
 }
 
-fn control_suffers_too_long(
+fn text_length_violations(
     runtime: &PageScriptHost,
     handle: DomHandle,
     element: &Element,
-) -> bool {
+) -> (bool, bool) {
     if !element.input_value_user_edited()
-        || !text_control_length_validation_applies(runtime, handle, element)
-    {
-        return false;
-    }
-    form_text_control_suffers_too_long(
-        &text_control_value(runtime, handle),
-        element.attribute("maxlength"),
-    )
-}
-
-fn control_suffers_too_short(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    if !element.input_value_user_edited()
-        || !text_control_length_validation_applies(runtime, handle, element)
-    {
-        return false;
-    }
-    form_text_control_suffers_too_short(
-        &text_control_value(runtime, handle),
-        element.attribute("minlength"),
-    )
-}
-
-fn text_control_length_validation_applies(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    element_is_constraint_validation_candidate(runtime, handle, element)
-        && (element.is_html_textarea()
+        || !(element.is_html_textarea()
             || (element.is_html_input() && element.input_type().supports_text_length_validation()))
-}
-
-fn control_suffers_range_underflow(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let Some(value) = input_value_for_numeric_validity(runtime, handle, element) else {
-        return false;
-    };
-    input_range_underflow(
-        element.input_type(),
-        value,
-        element.attribute("min"),
-        element.attribute("max"),
-    )
-}
-
-fn control_suffers_range_overflow(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let Some(value) = input_value_for_numeric_validity(runtime, handle, element) else {
-        return false;
-    };
-    input_range_overflow(
-        element.input_type(),
-        value,
-        element.attribute("min"),
-        element.attribute("max"),
-    )
-}
-
-fn control_suffers_step_mismatch(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    element: &Element,
-) -> bool {
-    let Some(value) = input_value_for_numeric_validity(runtime, handle, element) else {
-        return false;
-    };
-    if let Some(mismatch) = control_suffers_number_step_mismatch(element) {
-        return mismatch;
+    {
+        return (false, false);
     }
-    let Some(step) = input_step(element) else {
-        return false;
+    let max = element.attribute("maxlength");
+    let min = element.attribute("minlength");
+    if (min.is_none() && max.is_none())
+        || !element_is_constraint_validation_candidate(runtime, handle, element)
+    {
+        return (false, false);
+    }
+    let value = text_control_value(runtime, handle);
+    (
+        form_text_control_suffers_too_long(&value, max),
+        form_text_control_suffers_too_short(&value, min),
+    )
+}
+
+fn apply_numeric_validity(element: &Element, validity: &mut ControlValidity) {
+    let state = element.input_step_state();
+    let Some(value) = parse_input_numeric_value_for_type(state.input_type, state.value) else {
+        return;
     };
-    let base = input_step_base(element);
-    !number_aligns_to_step(value, base, step)
-}
-
-fn control_suffers_number_step_mismatch(element: &Element) -> Option<bool> {
-    if !element.is_html_input() || element.input_type() != InputType::Number {
-        return None;
+    validity.range_underflow = input_range_underflow(state.input_type, value, state.min, state.max);
+    validity.range_overflow = input_range_overflow(state.input_type, value, state.min, state.max);
+    if state.input_type == InputType::Number
+        && let Some(mismatch) =
+            number_step_mismatch(state.value, state.step, state.min, state.value_attribute)
+    {
+        validity.step_mismatch = mismatch;
+        return;
     }
-    number_step_mismatch(
-        &element.input_value(),
-        element.attribute("step"),
-        element.attribute("min"),
-        element.attribute("value"),
-    )
-}
-
-fn input_value_for_numeric_validity(
-    _runtime: &PageScriptHost,
-    _handle: DomHandle,
-    element: &Element,
-) -> Option<f64> {
-    if !element.is_html_input() || !element_type_supports_intrinsic_validation(element) {
-        return None;
+    if let Some(step) = form_input_step(state.input_type, state.step) {
+        let base = form_input_step_base(state.input_type, state.min, state.value_attribute);
+        validity.step_mismatch = !number_aligns_to_step(value, base, step);
     }
-    parse_input_numeric_value(element, &element.input_value())
-}
-
-pub(in crate::native_bridge::element::forms) fn parse_input_numeric_value(
-    element: &Element,
-    value: &str,
-) -> Option<f64> {
-    parse_input_numeric_value_for_type(element.input_type(), value)
-}
-
-pub(in crate::native_bridge::element::forms) fn input_step(element: &Element) -> Option<f64> {
-    form_input_step(element.input_type(), element.attribute("step"))
-}
-
-pub(in crate::native_bridge::element::forms) fn input_step_base(element: &Element) -> f64 {
-    form_input_step_base(
-        element.input_type(),
-        element.attribute("min"),
-        element.attribute("value"),
-    )
 }
 
 fn radio_group_suffers_required_value_missing(runtime: &PageScriptHost, handle: DomHandle) -> bool {
