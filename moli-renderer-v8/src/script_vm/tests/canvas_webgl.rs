@@ -2716,6 +2716,31 @@ fn html_canvas_put_and_get_image_data_round_trip_pixels() {
 }
 
 #[test]
+fn image_data_declarations_keep_view_dimensions_and_storage_identity() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const bytes = new Uint8ClampedArray(32);
+        const view = bytes.subarray(4, 28);
+        view[0] = 37;
+        const supplied = new ImageData(view, 2);
+        const blank = new ImageData(2, 3);
+        const clone = structuredClone(supplied);
+        for (const value of [supplied, blank, clone]) {
+            if (value.width !== 2 || value.height !== 3 || value.data.length !== 24) return 'dimensions';
+            if (value.pixelFormat !== 'rgba-unorm8' || value.colorSpace !== 'srgb') return 'format';
+        }
+        if (supplied.data !== view || blank.data[0] !== 0) return 'constructor';
+        view[0] = 64;
+        if (clone.data[0] !== 37 || supplied.data[0] !== 64) return 'clone';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn image_data_constructor_converts_settings_before_validating_dimensions() {
     let mut vm = new_storage_html_test_vm("https://image-data-size-conversion.test/");
     let result = vm.eval(r##"
