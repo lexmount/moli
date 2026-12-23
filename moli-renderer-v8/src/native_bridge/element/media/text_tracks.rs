@@ -1266,8 +1266,8 @@ fn text_track_cue_list_get_cue_by_id_callback<'s>(
 #[derive(crate::webidl::WebIdlArgs)]
 #[webidl(prefix = "TextTrackList.getTrackById")]
 struct GetTrackByIdArgs {
-    #[webidl(required, converter = "dom_string")]
-    id: String,
+    #[webidl(required, converter = "dom_string16")]
+    id: Vec<u16>,
 }
 
 fn text_track_list_get_track_by_id_callback<'s>(
@@ -1286,12 +1286,8 @@ fn text_track_list_get_track_by_id_callback<'s>(
         let Ok(track) = v8::Local::<v8::Object>::try_from(item) else {
             continue;
         };
-        let track_id = track
-            .get(scope, v8str(scope, "id").into())
-            .and_then(|value| value.to_string(scope))
-            .map(|value| value.to_rust_string_lossy(scope))
-            .unwrap_or_default();
-        if track_id == id {
+        let track_id = text_track_metadata(scope, track, "id", None).unwrap_or_default();
+        if track_id.encode_utf16().eq(id.iter().copied()) {
             rv.set(track.into());
             return;
         }

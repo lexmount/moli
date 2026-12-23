@@ -3320,6 +3320,35 @@ fn text_track_cache_keeps_list_identity_when_a_source_is_replaced() {
 }
 
 #[test]
+fn get_track_by_id_uses_live_owner_metadata_after_argument_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const video = document.createElement('video');
+        const el = document.createElement('track');
+        el.id = 'first';
+        video.append(el);
+        const list = video.textTracks;
+        const track = el.track;
+        Object.defineProperty(track, 'id', {get() { throw Error('author getter'); }});
+        if (list.getTrackById('first') !== track) return 'initial';
+        const argument = { toString() { el.id = 'live'; return 'live'; } };
+        if (list.getTrackById(argument) !== track || list.getTrackById('first') !== null)
+            return 'mutation';
+        el.id = '\ufffd';
+        if (list.getTrackById('\ud800') !== null || list.getTrackById('\ufffd') !== track)
+            return 'code units';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_track_id_and_cue_order_follow_wpt_edges() {
     let mut vm = new_storage_test_vm("https://text-track-order.test/");
 
