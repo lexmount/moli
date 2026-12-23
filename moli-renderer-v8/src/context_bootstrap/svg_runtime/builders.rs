@@ -1419,31 +1419,38 @@ pub(super) fn sync_svg_animated_value_list_from_owner_attribute<'s>(
     }
 }
 
+fn svg_value_list_owner_attribute<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::Object>, String)> {
+    let owner = v8::Local::<v8::Object>::try_from(get_private_value(
+        scope,
+        list,
+        SVG_VALUE_LIST_OWNER_ELEMENT_SLOT,
+    )?)
+    .ok()?;
+    let attribute = get_private_value(scope, list, SVG_VALUE_LIST_OWNER_ATTRIBUTE_SLOT)?
+        .to_string(scope)?
+        .to_rust_string_lossy(scope);
+    (!attribute.is_empty()).then_some((owner, attribute))
+}
+
 pub(super) fn sync_svg_value_list_from_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
     kind: SvgListKind,
 ) {
-    let Some(owner) = get_private_value(scope, list, SVG_VALUE_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let Some(attribute) = get_private_value(scope, list, SVG_VALUE_LIST_OWNER_ATTRIBUTE_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .filter(|value| !value.is_empty())
-    else {
+    let Some((owner, attribute)) = svg_value_list_owner_attribute(scope, list) else {
         return;
     };
     let raw = svg_owner_attribute_value(scope, owner, &attribute);
-    let raw_value = raw.clone().unwrap_or_default();
-    if svg_value_list_synced_attribute_value(scope, list).as_deref() == Some(raw_value.as_str()) {
+    let raw_value = raw.as_deref().unwrap_or_default();
+    if svg_value_list_synced_attribute_value(scope, list).as_deref() == Some(raw_value) {
         return;
     }
     let items = build_svg_value_list_items_from_attribute(scope, raw.as_deref(), kind);
     set_svg_value_list_items(scope, list, items, kind);
-    set_svg_value_list_synced_attribute_value(scope, list, &raw_value);
+    set_svg_value_list_synced_attribute_value(scope, list, raw_value);
 }
 
 pub(super) fn build_svg_value_list_items_from_attribute<'s>(
@@ -1489,16 +1496,7 @@ pub(super) fn reflect_svg_value_list_to_owner_attribute<'s>(
     list: v8::Local<'s, v8::Object>,
     kind: SvgListKind,
 ) {
-    let Some(owner) = get_private_value(scope, list, SVG_VALUE_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let Some(attribute) = get_private_value(scope, list, SVG_VALUE_LIST_OWNER_ATTRIBUTE_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .filter(|value| !value.is_empty())
-    else {
+    let Some((owner, attribute)) = svg_value_list_owner_attribute(scope, list) else {
         return;
     };
     let value = serialize_svg_value_list_items(scope, list, kind);
