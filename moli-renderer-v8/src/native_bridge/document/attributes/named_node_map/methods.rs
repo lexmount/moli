@@ -40,10 +40,11 @@ struct NamedNodeMapAttrArgs<'s> {
 
 pub(in crate::native_bridge::document) fn named_node_map_item_method_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'a>,
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set_null();
         return;
     };
@@ -59,10 +60,11 @@ pub(in crate::native_bridge::document) fn named_node_map_item_method_callback<'a
 
 pub(in crate::native_bridge::document) fn named_node_map_get_named_item_method_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set_null();
         return;
     };
@@ -78,10 +80,11 @@ pub(in crate::native_bridge::document) fn named_node_map_get_named_item_method_c
 
 pub(in crate::native_bridge::document) fn named_node_map_set_named_item_method_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'a>,
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set_null();
         return;
     };
@@ -107,10 +110,11 @@ pub(in crate::native_bridge::document) fn named_node_map_set_named_item_method_c
 
 pub(in crate::native_bridge::document) fn named_node_map_remove_named_item_method_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set_null();
         return;
     };
@@ -123,10 +127,11 @@ pub(in crate::native_bridge::document) fn named_node_map_remove_named_item_metho
 
 pub(in crate::native_bridge::document) fn named_node_map_get_named_item_ns_method_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set_null();
         return;
     };
@@ -149,10 +154,11 @@ pub(in crate::native_bridge::document) fn named_node_map_remove_named_item_ns_me
     's,
 >(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set_null();
         return;
     };
