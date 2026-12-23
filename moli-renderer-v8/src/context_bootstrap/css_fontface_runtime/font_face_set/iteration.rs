@@ -7,12 +7,13 @@ use crate::webidl_iterator::{
 
 pub(in crate::context_bootstrap) fn font_face_set_keys_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     apply_pending_stylesheet_source_css_projections(scope);
     let mut values = Vec::new();
-    if let Some(faces) = font_face_set_faces_array(scope, args.this()) {
+    if let Some(faces) = font_face_set_faces_array(scope, instance.target()) {
         for index in 0..faces.length() {
             let Some(face) = faces.get_index(scope, index) else {
                 continue;
@@ -30,22 +31,15 @@ pub(in crate::context_bootstrap) fn font_face_set_keys_callback<'s>(
     }
 }
 
-pub(in crate::context_bootstrap) fn font_face_set_values_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    font_face_set_keys_callback(scope, args, rv);
-}
-
 pub(in crate::context_bootstrap) fn font_face_set_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     apply_pending_stylesheet_source_css_projections(scope);
     let mut entries = Vec::new();
-    if let Some(faces) = font_face_set_faces_array(scope, args.this()) {
+    if let Some(faces) = font_face_set_faces_array(scope, instance.target()) {
         for index in 0..faces.length() {
             let Some(face) = faces.get_index(scope, index) else {
                 continue;
@@ -65,6 +59,7 @@ pub(in crate::context_bootstrap) fn font_face_set_entries_callback<'s>(
 
 pub(in crate::context_bootstrap) fn font_face_set_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -79,7 +74,7 @@ pub(in crate::context_bootstrap) fn font_face_set_for_each_callback<'s>(
     } else {
         v8::undefined(scope).into()
     };
-    if let Some(faces) = font_face_set_faces_array(scope, args.this()) {
+    if let Some(faces) = font_face_set_faces_array(scope, instance.target()) {
         for index in 0..faces.length() {
             let Some(face) = faces.get_index(scope, index) else {
                 continue;
@@ -90,7 +85,7 @@ pub(in crate::context_bootstrap) fn font_face_set_for_each_callback<'s>(
                 this_arg,
                 face,
                 face,
-                args.this(),
+                instance.target(),
             )
             .is_none()
             {

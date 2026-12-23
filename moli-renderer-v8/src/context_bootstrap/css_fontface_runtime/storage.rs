@@ -27,14 +27,14 @@ struct FontFaceSetObjectDeclaration {
 struct FontFaceSetPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = font_face_set_attribute_getter_callback,
+        resolved_getter = font_face_set_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     status: (),
     #[webapi(
         accessor_property,
-        getter = font_face_set_attribute_getter_callback,
+        resolved_getter = font_face_set_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         returns_promise,
         enumerable
@@ -42,7 +42,7 @@ struct FontFaceSetPrototypeAccessorsDeclaration {
     ready: (),
     #[webapi(
         accessor_property,
-        getter = font_face_set_attribute_getter_callback,
+        resolved_getter = font_face_set_attribute_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
@@ -72,6 +72,7 @@ pub(in crate::context_bootstrap) fn install_font_face_set_template_accessors<'s>
 
 fn font_face_set_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -90,22 +91,22 @@ fn font_face_set_attribute_getter_callback<'s>(
     ) {
         reconcile_document_font_face_set_ready(
             scope,
-            args.this(),
+            instance.target(),
             matches!(attribute, FontFaceSetAttribute::Ready),
         );
     }
     match attribute {
         FontFaceSetAttribute::Status => rv.set(
-            font_face_set_slot_value(scope, args.this(), FONT_FACE_SET_STATUS_SLOT)
+            font_face_set_slot_value(scope, instance.target(), FONT_FACE_SET_STATUS_SLOT)
                 .unwrap_or_else(|| v8::undefined(scope).into()),
         ),
         FontFaceSetAttribute::Ready => rv.set(
-            font_face_set_slot_value(scope, args.this(), FONT_FACE_SET_READY_SLOT)
+            font_face_set_slot_value(scope, instance.target(), FONT_FACE_SET_READY_SLOT)
                 .unwrap_or_else(|| v8::undefined(scope).into()),
         ),
         FontFaceSetAttribute::Size => {
             apply_pending_stylesheet_source_css_projections(scope);
-            let size = font_face_set_faces_array(scope, args.this())
+            let size = font_face_set_faces_array(scope, instance.target())
                 .map(|faces| faces.length() as i32)
                 .unwrap_or(0);
             rv.set(v8::Integer::new(scope, size).into());
