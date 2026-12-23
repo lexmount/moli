@@ -162,11 +162,11 @@ fn serialize_cssom_env_function_body<'i>(
     input: &mut Parser<'i>,
     css_text: &mut String,
 ) -> Option<()> {
-    let name = next_non_whitespace_component_token(input)?;
+    let name = input.next().ok()?;
     if !matches!(name, Token::Ident(_)) {
         return None;
     }
-    serialize_cssom_component_token(&name, css_text)?;
+    serialize_cssom_component_token(name, css_text)?;
 
     let mut pending_whitespace = false;
     while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
@@ -192,18 +192,6 @@ fn serialize_cssom_env_function_body<'i>(
     }
 
     Some(())
-}
-
-fn next_non_whitespace_component_token<'i>(input: &mut Parser<'i>) -> Option<Token<'i>> {
-    loop {
-        let token = input
-            .next_including_whitespace_and_comments()
-            .cloned()
-            .ok()?;
-        if !matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-            return Some(token);
-        }
-    }
 }
 
 fn css_env_index_token_is_valid(token: &Token<'_>) -> bool {
@@ -317,7 +305,7 @@ fn validate_css_var_functions_in_component_values(input: &mut Parser<'_>) -> Opt
 }
 
 fn validate_css_var_function_body(input: &mut Parser<'_>) -> Option<()> {
-    let name = next_non_whitespace_component_token(input)?;
+    let name = input.next().ok()?;
     let Token::Ident(name) = name else {
         return None;
     };
@@ -437,6 +425,30 @@ mod tests {
             assert!(
                 css_declaration_value_has_valid_env_functions(value),
                 "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn substitution_names_skip_leading_comments_but_require_an_identifier() {
+        assert_eq!(
+            normalize_cssom_component_value_serialization("env(/**/ viewport-segment-width 1 0)")
+                .as_deref(),
+            Some("env(viewport-segment-width 1 0)")
+        );
+        assert!(css_declaration_value_has_valid_var_functions(
+            r"var(/**/ --\78 , red)"
+        ));
+        for invalid in ["env(/**/ 2)", "env(/**/)", "env(width+1)"] {
+            assert!(
+                normalize_cssom_component_value_serialization(invalid).is_none(),
+                "{invalid}"
+            );
+        }
+        for invalid in ["var(/**/)", "var(/**/ 1)", "var(/**/ bad)"] {
+            assert!(
+                !css_declaration_value_has_valid_var_functions(invalid),
+                "{invalid}"
             );
         }
     }
