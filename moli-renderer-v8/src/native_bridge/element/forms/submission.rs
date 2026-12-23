@@ -1278,10 +1278,7 @@ fn selected_form_submission_encoding(
     form_handle: DomHandle,
 ) -> &'static encoding_rs::Encoding {
     form_submission_encoding(
-        runtime
-            .dom_host()
-            .get_attribute(form_handle, "accept-charset")
-            .as_deref(),
+        form_attribute_value(runtime, form_handle, "accept-charset"),
         runtime.document_character_set(),
     )
 }
@@ -1293,7 +1290,7 @@ fn resolve_form_submission_action(
 ) -> String {
     let document_url = || form_owner_document_url(runtime, form_handle);
     if let Some(submitter) = submitter
-        && let Some(value) = form_action_value(runtime, submitter, "formaction")
+        && let Some(value) = form_attribute_value(runtime, submitter, "formaction")
     {
         return resolve_form_action_value(runtime, submitter, value, document_url);
     }

@@ -2529,6 +2529,29 @@ fn detached_form_submission_uses_document_encoding_for_urlencoded_body() {
     );
 }
 #[test]
+fn form_submission_uses_the_current_unqualified_accept_charset() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-charset.test/form",
+        r#"<!doctype html><form action="/target"><input type="hidden" name="_charset_"><input name="word" value="café"></form>"#,
+    );
+    vm.eval(
+        r#"
+        const form = document.querySelector('form');
+        form.setAttributeNS('urn:other','accept-charset','utf-8');
+        form.setAttributeNS(null, 'accept-charset', 'utf-8');
+        form.setAttributeNS(null, 'accept-charset', 'iso-8859-1');
+        form.submit();
+    "#,
+    )
+    .unwrap();
+    let pending = vm.take_pending_location_navigation_with_seed().unwrap();
+    assert_eq!(
+        pending.url.as_str(),
+        "https://form-charset.test/target?_charset_=windows-1252&word=caf%E9"
+    );
+}
+
+#[test]
 fn form_submission_rewrites_charset_control_from_accept_charset() {
     let mut vm = new_storage_test_vm("https://form-charset-submit.test/page.html");
 

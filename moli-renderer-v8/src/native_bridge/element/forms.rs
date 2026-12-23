@@ -279,11 +279,11 @@ fn reflected_form_action(
     attribute: &str,
     default_url: impl FnOnce() -> String,
 ) -> String {
-    let value = form_action_value(runtime, handle, attribute).unwrap_or_default();
+    let value = form_attribute_value(runtime, handle, attribute).unwrap_or_default();
     resolve_form_action_value(runtime, handle, value, default_url)
 }
 
-fn form_action_value<'a>(
+fn form_attribute_value<'a>(
     runtime: &'a PageScriptHost,
     handle: DomHandle,
     attribute: &str,
