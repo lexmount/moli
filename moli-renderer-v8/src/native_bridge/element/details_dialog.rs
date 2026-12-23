@@ -259,12 +259,14 @@ enum DialogClosedBy {
 
 impl DialogClosedBy {
     fn for_dialog(runtime: &PageScriptHost, handle: DomHandle) -> Self {
-        let value = runtime.dom_host().get_attribute(handle, "closedby");
-        match value.as_deref() {
+        let Some(element) = runtime.dom_host().dom().element(handle) else {
+            return Self::None;
+        };
+        match element.attribute("closedby") {
             Some(value) if value.eq_ignore_ascii_case("any") => Self::Any,
             Some(value) if value.eq_ignore_ascii_case("closerequest") => Self::CloseRequest,
             Some(value) if value.eq_ignore_ascii_case("none") => Self::None,
-            _ if dialog_is_modal(runtime, handle) => Self::CloseRequest,
+            _ if element.dialog_modal() => Self::CloseRequest,
             _ => Self::None,
         }
     }
