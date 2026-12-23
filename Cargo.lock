@@ -10094,7 +10094,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.15.0"
-source = "git+https://github.com/lexmount/taffy?rev=a211088bdcc1558843a5f22f5138382eedff6e1b#a211088bdcc1558843a5f22f5138382eedff6e1b"
+source = "git+https://github.com/lexmount/taffy?rev=c6f6be84f57c55cf7f7559b7b1d6786b8c27ccad#c6f6be84f57c55cf7f7559b7b1d6786b8c27ccad"
 dependencies = [
  "serde",
  "slotmap",
