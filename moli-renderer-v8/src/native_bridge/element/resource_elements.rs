@@ -120,19 +120,7 @@ fn html_cross_origin_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    match unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "crossorigin")
-    {
-        Some(value) => {
-            let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
-                rv.set_null();
-                return;
-            };
-            rv.set(value.into());
-        }
-        None => rv.set_null(),
-    }
+    canonical_cross_origin_getter(scope, unsafe { &*runtime_ptr }, handle, rv);
 }
 
 fn set_html_cross_origin_for_receiver<'s>(

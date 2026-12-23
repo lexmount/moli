@@ -187,6 +187,30 @@ fn cue_ids_match_exact_utf16_units_in_live_cue_lists() {
 }
 
 #[test]
+fn media_and_resource_cross_origin_distinguish_missing_and_empty_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        for (const tag of ['video', 'audio', 'img', 'script', 'link']) {
+            const el = document.createElement(tag);
+            el.setAttributeNS('urn:other', 'crossorigin', 'anonymous');
+            if (el.crossOrigin !== null) return tag + ' missing';
+            for (const [raw, expected] of [['', 'anonymous'], ['USE-Credentials', 'use-credentials'],
+                                           ['use-credentials ', 'anonymous']]) {
+                el.setAttributeNS(null, 'crossorigin', raw);
+                if (el.crossOrigin !== expected) return tag + ' ' + raw;
+            }
+            el.crossOrigin = null;
+            if (el.crossOrigin !== null || el.getAttributeNS('urn:other', 'crossorigin') !== 'anonymous')
+                return tag + ' removed';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_cue_updates_use_the_receiver_across_frame_realms() {
     let mut vm = new_parsed_test_vm(
         "https://media-cue-realms.test/",
