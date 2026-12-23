@@ -10,13 +10,14 @@ struct IdbIndexCountArgs<'s> {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_index_count_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbIndexCountArgs<'s>>(scope, &args) else {
         return;
     };
-    let index = args.this();
+    let index = instance.target();
     let Some(transaction) = index_active_transaction(scope, index) else {
         return;
     };

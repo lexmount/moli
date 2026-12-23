@@ -10,13 +10,14 @@ struct IdbObjectStoreCountArgs<'s> {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_count_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbObjectStoreCountArgs<'s>>(scope, &args) else {
         return;
     };
-    let store = args.this();
+    let store = instance.target();
     let Some(transaction) = object_store_active_transaction(scope, store) else {
         return;
     };
