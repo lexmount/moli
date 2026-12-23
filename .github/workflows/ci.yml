@@ -123,7 +123,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake libclang-dev python3
+          sudo apt-get install --yes --no-install-recommends cmake libclang-dev libfontconfig-dev pkg-config python3
 
       - name: Install pinned Rust toolchain with Clippy
         run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --no-self-update
