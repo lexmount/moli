@@ -256,30 +256,21 @@ pub(crate) fn v8_dynamic_string_value<'s>(
         .unwrap_or_else(|| v8::String::empty(scope).into())
 }
 
-pub(crate) fn css_descriptor_rule_style_setter_callback<'s>(
+pub(crate) fn set_descriptor_rule_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-    interface: &str,
-    rule_type: u32,
+    rule: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    style_for: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        v8::Local<'s, v8::Object>,
+    ) -> v8::Local<'s, v8::Object>,
 ) {
-    if !ensure_css_rule_type_object(scope, args.this(), interface, "style", rule_type) {
-        return;
-    }
     let Some(css_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSStyleDeclaration", "cssText")
+        cssom_dom_string_property_value(scope, value, "CSSStyleDeclaration", "cssText")
     else {
         return;
     };
-    let style = if rule_type == CSS_RULE_MARGIN_RULE_TYPE {
-        css_margin_rule_style_object(scope, args.this())
-    } else if rule_type == CSS_RULE_FONT_FACE_RULE_TYPE {
-        css_font_face_rule_style_object(scope, args.this())
-    } else if rule_type == CSS_RULE_PAGE_RULE_TYPE {
-        css_page_rule_style_object(scope, args.this())
-    } else {
-        return;
-    };
+    let style = style_for(scope, rule);
     set_style_object_css_text(scope, style, &css_text);
 }
 

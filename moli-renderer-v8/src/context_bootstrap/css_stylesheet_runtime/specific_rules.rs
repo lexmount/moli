@@ -970,97 +970,73 @@ pub(crate) fn css_import_rule_supports_text_getter_callback<'s>(
 
 pub(crate) fn css_font_face_rule_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_type_object(
-        scope,
-        args.this(),
-        "CSSFontFaceRule",
-        "style",
-        CSS_RULE_FONT_FACE_RULE_TYPE,
-    ) {
-        return;
-    }
-    let style = css_font_face_rule_style_object(scope, args.this());
+    let style = css_font_face_rule_style_object(scope, instance.target());
     rv.set(style.into());
 }
 
 pub(crate) fn css_font_face_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    css_descriptor_rule_style_setter_callback(
+    set_descriptor_rule_style(
         scope,
-        args,
-        rv,
-        "CSSFontFaceRule",
-        CSS_RULE_FONT_FACE_RULE_TYPE,
+        instance.target(),
+        args.get(0),
+        css_font_face_rule_style_object,
     );
 }
 
 pub(crate) fn css_page_rule_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_type_object(
-        scope,
-        args.this(),
-        "CSSPageRule",
-        "style",
-        CSS_RULE_PAGE_RULE_TYPE,
-    ) {
-        return;
-    }
-    let style = css_page_rule_style_object(scope, args.this());
+    let style = css_page_rule_style_object(scope, instance.target());
     rv.set(style.into());
 }
 
 pub(crate) fn css_page_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    css_descriptor_rule_style_setter_callback(
+    set_descriptor_rule_style(
         scope,
-        args,
-        rv,
-        "CSSPageRule",
-        CSS_RULE_PAGE_RULE_TYPE,
+        instance.target(),
+        args.get(0),
+        css_page_rule_style_object,
     );
 }
 
 pub(crate) fn css_margin_rule_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_type_object(
-        scope,
-        args.this(),
-        "CSSMarginRule",
-        "style",
-        CSS_RULE_MARGIN_RULE_TYPE,
-    ) {
-        return;
-    }
-    let style = css_margin_rule_style_object(scope, args.this());
+    let style = css_margin_rule_style_object(scope, instance.target());
     rv.set(style.into());
 }
 
 pub(crate) fn css_margin_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    css_descriptor_rule_style_setter_callback(
+    set_descriptor_rule_style(
         scope,
-        args,
-        rv,
-        "CSSMarginRule",
-        CSS_RULE_MARGIN_RULE_TYPE,
+        instance.target(),
+        args.get(0),
+        css_margin_rule_style_object,
     );
 }
 
@@ -1116,13 +1092,11 @@ pub(crate) fn css_page_rule_style_object<'s>(
 
 pub(crate) fn css_margin_rule_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSMarginRule", "name") {
-        return;
-    }
-    let name = css_page_margin_rule_view_from_object(scope, args.this())
+    let name = css_page_margin_rule_view_from_object(scope, instance.target())
         .map(|view| view.name)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));

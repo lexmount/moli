@@ -358,8 +358,8 @@ pub struct CssImportRulePrototypeDeclaration {
 pub struct CssFontFaceRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_font_face_rule_style_getter_callback,
-        setter = css_font_face_rule_style_setter_callback
+        resolved_getter = css_font_face_rule_style_getter_callback,
+        resolved_setter = css_font_face_rule_style_setter_callback
     )]
     pub style: (),
 }
@@ -367,12 +367,12 @@ pub struct CssFontFaceRulePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSMarginRule, enumerable)]
 pub struct CssMarginRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_margin_rule_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_margin_rule_name_getter_callback)]
     pub name: (),
     #[webapi(
         accessor_property,
-        getter = css_margin_rule_style_getter_callback,
-        setter = css_margin_rule_style_setter_callback
+        resolved_getter = css_margin_rule_style_getter_callback,
+        resolved_setter = css_margin_rule_style_setter_callback
     )]
     pub style: (),
 }
@@ -424,14 +424,14 @@ pub struct CssPropertyRulePrototypeDeclaration {
 pub struct CssPageRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_page_rule_style_getter_callback,
-        setter = css_page_rule_style_setter_callback
+        resolved_getter = css_page_rule_style_getter_callback,
+        resolved_setter = css_page_rule_style_setter_callback
     )]
     pub style: (),
     #[webapi(
         accessor_property,
-        getter = css_page_rule_selector_text_getter_callback,
-        setter = css_page_rule_selector_text_setter_callback
+        resolved_getter = css_page_rule_selector_text_getter_callback,
+        resolved_setter = css_page_rule_selector_text_setter_callback
     )]
     pub selector_text: (),
 }

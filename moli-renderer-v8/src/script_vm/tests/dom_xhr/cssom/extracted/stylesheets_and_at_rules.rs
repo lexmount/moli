@@ -2568,6 +2568,38 @@ fn css_namespace_rule_serializes_css_text_with_quoted_url() {
     );
 }
 #[test]
+fn registered_descriptor_rules_forward_writes_to_the_matching_cached_style() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@page :first { @top-left { content: \"old\"; } } @font-face { font-family: Seed; src: local(Seed); }");
+        const [page, face] = sheet.cssRules;
+        const margin = page.cssRules[0];
+        globalThis.pageView = new Proxy(page, {});
+        globalThis.faceView = new Proxy(face, {});
+        globalThis.marginView = new Proxy(margin, {});
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["pageView", "faceView", "marginView"]);
+    let result = vm.eval(r###"(() => {
+        if (pageView.style !== page.style || marginView.style !== margin.style ||
+            faceView.style !== face.style || marginView.name !== margin.name) return 'identity';
+        pageView.style = 'margin-top: 4px';
+        marginView.style = 'content: "new"';
+        faceView.style = 'font-family: Edited; src: local(Edited)';
+        if (page.style.marginTop !== '4px' || !margin.style.content.includes('new') ||
+            !face.style.fontFamily.includes('Edited')) return 'setter';
+        try {
+            Object.getOwnPropertyDescriptor(CSSPageRule.prototype, 'style').set.call(marginView, 'color:red');
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_page_and_margin_style_mutation_preserves_live_stylesheet() {
     let mut vm = new_storage_test_vm("https://css-page-margin-style-live-mutation.test/");
 
