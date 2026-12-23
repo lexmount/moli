@@ -96,14 +96,26 @@ pub fn initialize_rate<'s>(
     set_private_value(scope, param, FIXED_AUTOMATION_RATE, fixed.into());
 }
 
+fn parameter_limits<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+) -> (f64, f64) {
+    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
+    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
+    (min, max)
+}
+
 pub(super) fn set_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     param: v8::Local<'s, v8::Object>,
     value: f32,
 ) {
-    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
-    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
-    set_web_audio_number_slot(scope, param, VALUE, f64::from(value).clamp(min, max));
+    let (min, max) = parameter_limits(scope, param);
+    write_value(scope, param, f64::from(value).clamp(min, max));
+}
+
+fn write_value<'s>(scope: &mut v8::PinScope<'s, '_>, param: v8::Local<'s, v8::Object>, value: f64) {
+    set_web_audio_number_slot(scope, param, VALUE, value);
     // A write between startRendering() and completion wins over the snapshot.
     if get_private_value(scope, param, PENDING_RENDER_VALUE).is_some() {
         set_private_value(
@@ -133,7 +145,8 @@ pub(super) fn publish_render_value<'s>(
     param: v8::Local<'s, v8::Object>,
 ) {
     if let Some(value) = web_audio_number_slot(scope, param, PENDING_RENDER_VALUE) {
-        set_value(scope, param, value as f32);
+        // The DSP applies the parameter limits before staging this sample.
+        write_value(scope, param, value);
     }
 }
 
@@ -201,8 +214,7 @@ pub(super) fn render_value<'s>(
     rate: f64,
 ) -> dsp::Param {
     let value = intrinsic_value(scope, param) as f32;
-    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
-    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
+    let (min, max) = parameter_limits(scope, param);
     let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
         .is_some_and(|value| value.strict_equals(v8str(scope, "k-rate").into()));
     let events = web_audio_array_slot(scope, param, SCHEDULE)

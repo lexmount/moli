@@ -616,6 +616,35 @@ globalThis.offlineGainResult = "pending";
 }
 
 #[test]
+fn offline_audio_param_publication_preserves_limits_and_newer_writes() {
+    let mut vm = new_storage_test_vm("https://audio-publication.test/");
+    vm.exec(
+        r#"
+        globalThis.published = [];
+        for (const [i, value] of [9000, -9000, 9000].entries()) {
+            const context = new OfflineAudioContext(1, 384, 8192);
+            const oscillator = context.createOscillator();
+            const p = oscillator.frequency;
+            p.value = -value;
+            const initial = p.value;
+            p.setValueAtTime(value, 128 / 8192);
+            oscillator.connect(context.destination);
+            oscillator.start();
+            const promise = context.startRendering();
+            if (i === 2) p.value = 123;
+            promise.then(() => { published[i] = [initial, p.value]; });
+        }
+    "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(published)").unwrap(),
+        "[[-4096,4096],[4096,-4096],[-4096,123]]"
+    );
+}
+
+#[test]
 fn offline_audio_params_sample_future_events_at_their_automation_rate() {
     let mut vm = new_storage_test_vm("https://offline-audio-automation.test/");
     vm.exec(
