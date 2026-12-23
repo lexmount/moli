@@ -25,25 +25,25 @@ struct TextDecoderObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextDecoder, enumerable)]
 struct TextDecoderPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = text_decoder_decode_callback)]
+    #[webapi(method, length = 0, resolved_callback = text_decoder_decode_callback)]
     decode: (),
     #[webapi(
         accessor_property,
-        getter = text_codec_string_attribute_getter_callback,
+        resolved_getter = text_codec_string_attribute_getter_callback,
         data = callback_data_index_value(scope, TEXT_DECODER_ENCODING_SLOT_INDEX),
         enumerable
     )]
     encoding: (),
     #[webapi(
         accessor_property,
-        getter = text_codec_bool_attribute_getter_callback,
+        resolved_getter = text_codec_bool_attribute_getter_callback,
         data = callback_data_index_value(scope, TEXT_DECODER_FATAL_SLOT_INDEX),
         enumerable
     )]
     fatal: (),
     #[webapi(
         accessor_property = "ignoreBOM",
-        getter = text_codec_bool_attribute_getter_callback,
+        resolved_getter = text_codec_bool_attribute_getter_callback,
         data = callback_data_index_value(scope, TEXT_DECODER_IGNORE_BOM_SLOT_INDEX),
         enumerable
     )]
@@ -105,6 +105,7 @@ pub fn install_text_codec_template_bindings<'s>(
 
 fn text_codec_string_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -112,7 +113,7 @@ fn text_codec_string_attribute_getter_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = get_private_value(scope, args.this(), slot)
+    let value = get_private_value(scope, instance.target(), slot)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
         .unwrap_or_default();
@@ -125,6 +126,7 @@ fn text_codec_string_attribute_getter_callback<'s>(
 
 fn text_codec_bool_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -133,7 +135,7 @@ fn text_codec_bool_attribute_getter_callback<'s>(
         return;
     };
     rv.set_bool(
-        get_private_value(scope, args.this(), slot)
+        get_private_value(scope, instance.target(), slot)
             .is_some_and(|value| value.is_boolean() && value.boolean_value(scope)),
     );
 }
@@ -183,6 +185,7 @@ pub fn text_decoder_constructor_callback<'s>(
 
 fn text_decoder_decode_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -191,7 +194,7 @@ fn text_decoder_decode_callback<'s>(
         return;
     };
 
-    let Some(decoder_id) = TextCodecStore::decoder_id_from_object(scope, args.this()) else {
+    let Some(decoder_id) = TextCodecStore::decoder_id_from_object(scope, instance.target()) else {
         rv.set(v8::String::empty(scope).into());
         return;
     };
