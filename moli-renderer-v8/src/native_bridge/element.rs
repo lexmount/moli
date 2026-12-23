@@ -1518,7 +1518,10 @@ pub(crate) fn install_element_template_bindings<'s>(
         "HTMLHRElement" => install!(HtmlHrElementLegacyPrototypeDeclaration),
         "HTMLFontElement" => install!(HtmlFontElementLegacyPrototypeDeclaration),
         "HTMLMarqueeElement" => install!(HtmlMarqueeElementLegacyPrototypeDeclaration),
-        "HTMLScriptElement" => install!(HtmlScriptElementPrototypeDeclaration),
+        "HTMLScriptElement" => {
+            HtmlScriptElementTemplateDeclaration::initialize_template(scope, template);
+            install!(HtmlScriptElementTemplateDeclaration);
+        }
         "SVGScriptElement" => install!(SvgScriptElementPrototypeDeclaration),
         "SVGImageElement" => install!(SvgImageElementPrototypeDeclaration),
         "SVGAElement" => install!(SvgAElementPrototypeDeclaration),

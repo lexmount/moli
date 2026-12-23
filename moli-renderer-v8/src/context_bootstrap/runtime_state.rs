@@ -42,7 +42,6 @@ use crate::{
     window_host,
 };
 use anyhow::{Result, anyhow};
-use moli_script::html_script_element_supports_type;
 use moli_webapi_declare::WebApiObject;
 
 pub(crate) const ORIGINAL_WEBASSEMBLY_INSTANCE_CONSTRUCTOR_SLOT: &str =
@@ -58,20 +57,6 @@ const WINDOW_ORIGIN_RUNTIME_SLOT: &str = "__moliWindowOriginRuntime";
 const WINDOW_STATUS_RUNTIME_SLOT: &str = "__moliWindowStatusRuntime";
 pub(in crate::context_bootstrap) const WINDOW_SECURE_CONTEXT_AVAILABLE_SLOT: &str =
     "__moliWindowSecureContextAvailable";
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "HTMLScriptElement.supports")]
-struct HtmlScriptElementSupportsArgs {
-    #[webidl(required, name = "type")]
-    script_type: String,
-}
-
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "HTMLScriptElement", enumerable)]
-struct HtmlScriptElementStaticMethodsDeclaration {
-    #[webapi(method, length = 1, callback = html_script_element_supports_callback)]
-    supports: (),
-}
 
 #[derive(Default, WebApiObject)]
 #[webapi(fragment, prototype = "Document", enumerable)]
@@ -1976,7 +1961,6 @@ fn install_window_runtime_state<'s>(
         global,
         secure_context_available,
     )?;
-    install_html_script_element_static_methods(scope, global)?;
     install_trusted_types_runtime_state(scope, global)?;
     install_window_crypto_runtime_state(scope, global, secure_context_available)?;
     install_css_runtime_state(scope, global)?;
@@ -2118,34 +2102,4 @@ fn webassembly_namespace_instance_callback<'s>(
     }
 
     throw_type_error(scope, "WebAssembly namespace object expected.");
-}
-
-fn install_html_script_element_static_methods(
-    scope: &mut v8::PinScope<'_, '_>,
-    _global: v8::Local<'_, v8::Object>,
-) -> Result<()> {
-    let Some(ctor) = global_constructor_object(scope, "HTMLScriptElement") else {
-        return Ok(());
-    };
-    HtmlScriptElementStaticMethodsDeclaration::default()
-        .initialize(scope, ctor)
-        .map_err(|err| anyhow!("failed to install HTMLScriptElement static methods: {err}"))?;
-    Ok(())
-}
-
-fn html_script_element_supports_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<HtmlScriptElementSupportsArgs>(scope, &args) else {
-        return;
-    };
-    rv.set(
-        v8::Boolean::new(
-            scope,
-            html_script_element_supports_type(&parsed.script_type),
-        )
-        .into(),
-    );
 }
