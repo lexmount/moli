@@ -15,12 +15,13 @@ use super::super::{
     PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
 };
 use super::focus::focus_dialog_autofocus_target;
+use super::global_attributes::{html_boolean_attribute_getter, html_boolean_attribute_setter};
 use super::popover::close_open_auto_popovers;
 use super::reflection::set_dom_string_attribute_property_on_object;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
-    construct_simple_event, dispatch_public_event, html_element_getter_receiver,
-    html_element_setter_receiver, property_dom_string_value, set_reflected_boolean_attribute,
+    construct_simple_event, dispatch_public_event, property_dom_string_value,
+    set_reflected_boolean_attribute,
 };
 
 pub(crate) fn queue_details_toggle_event_for_attribute_change(
@@ -311,18 +312,16 @@ pub(super) fn dialog_closed_by_setter_function<'s>(
 pub(super) fn details_open_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) =
-        html_element_getter_receiver(scope, args.this(), "HTMLDetailsElement", "open", "details")
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute(handle, "open"),
+    html_boolean_attribute_getter(
+        scope,
+        args.this(),
+        "HTMLDetailsElement",
+        "open",
+        "details",
+        "open",
+        rv,
     );
 }
 
@@ -331,18 +330,14 @@ pub(super) fn details_open_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) =
-        html_element_setter_receiver(scope, args.this(), "HTMLDetailsElement", "open", "details")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    set_reflected_boolean_attribute(
+    html_boolean_attribute_setter(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        args.get(0),
+        "HTMLDetailsElement",
         "open",
-        args.get(0).boolean_value(scope),
+        "details",
+        "open",
     );
     rv.set_undefined();
 }
