@@ -2980,6 +2980,27 @@ fn form_submission_and_reset_update_user_validity_selectors() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn required_radio_validity_follows_checked_peers_and_form_owners() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        document.body.innerHTML = '<form><input type=radio name=g><input type=radio name=g required></form>' +
+            '<form><input type=radio name=g checked></form>';
+        const [first, second, other] = document.querySelectorAll('input');
+        if (!first.validity.valueMissing || !second.validity.valueMissing || other.validity.valueMissing)
+            return 'owners';
+        first.checked = true;
+        if (first.validity.valueMissing || second.validity.valueMissing) return 'first checked';
+        first.name = 'different';
+        if (first.validity.valueMissing || !second.validity.valueMissing) return 'renamed';
+        second.required = false;
+        return second.validity.valueMissing ? 'removed' : 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn user_validity_marks_only_the_interacted_radio_until_submit() {
     let mut vm = new_parsed_test_vm(
         "https://user-validity.test/",
