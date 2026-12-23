@@ -58,24 +58,25 @@ case "$moli_system:$moli_machine" in
         ;;
 esac
 
+moli_archive_name="moli-$moli_target.tar.zst"
 moli_release_base_url=${moli_release_base_url%/}
 moli_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/moli-install.XXXXXX")
 trap moli_cleanup EXIT HUP INT TERM
 
-moli_archive="moli-$moli_target.tar"
+moli_archive_path="$moli_tmp_dir/$moli_archive_name"
 moli_package_dir="$moli_tmp_dir/package"
-mkdir "$moli_package_dir"
 
-# Older releases and mirrors may only carry the gzip archive.
-printf 'Downloading moli for %s...\n' "$moli_target"
-if [ "$moli_system" = Linux ] && command -v zstd >/dev/null 2>&1 &&
-    moli_download "$moli_release_base_url/$moli_archive.zst" "$moli_tmp_dir/$moli_archive.zst"; then
-    zstd -qd "$moli_tmp_dir/$moli_archive.zst" -o "$moli_tmp_dir/$moli_archive"
-    tar -xf "$moli_tmp_dir/$moli_archive" -C "$moli_package_dir" --strip-components=1
-else
-    moli_download "$moli_release_base_url/$moli_archive.gz" "$moli_tmp_dir/$moli_archive.gz"
-    tar -xzf "$moli_tmp_dir/$moli_archive.gz" -C "$moli_package_dir" --strip-components=1
+printf 'Downloading %s...\n' "$moli_archive_name"
+moli_download "$moli_release_base_url/$moli_archive_name" "$moli_archive_path"
+
+mkdir "$moli_package_dir"
+# Some versions of tar lack built-in Zstandard support.
+if command -v zstd >/dev/null 2>&1; then
+    zstd -qd --rm "$moli_archive_path" -o "$moli_tmp_dir/moli.tar"
+    moli_archive_path="$moli_tmp_dir/moli.tar"
 fi
+tar -xf "$moli_archive_path" -C "$moli_package_dir" --strip-components=1 ||
+    moli_fail "cannot extract $moli_archive_name. Check the download and install zstd if needed"
 if [ ! -f "$moli_package_dir/moli" ]; then
     moli_fail "downloaded archive does not contain moli"
 fi

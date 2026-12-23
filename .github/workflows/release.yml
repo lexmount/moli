@@ -146,21 +146,11 @@ jobs:
 
           package_dir=$(mktemp -d)
           trap 'rm -rf "$package_dir"' EXIT
-          tar -xzf "dist/moli-$target.tar.gz" -C "$package_dir" --strip-components=1
+          tar -xf "dist/moli-$target.tar.zst" -C "$package_dir" --strip-components=1
           output=$("${runner[@]}" "$package_dir/moli" fetch --lazy \
             --eval 'document.querySelector("p").textContent + ":" + document.querySelector("p").getBoundingClientRect().width' \
             'data:text/html,%3Cp%20style=%22width:24px%22%3E%3C/p%3E%3Cscript%3Edocument.querySelector(%22p%22).textContent=6*7%3C/script%3E')
           test "$output" = "42:24"
-
-      - name: Compress the verified Linux tar with Zstandard
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive="dist/moli-${{ matrix.target }}.tar"
-          gzip -dc "$archive.gz" > "$archive"
-          zstd -q --single-thread -19 "$archive" -o "$archive.zst"
-          zstd -dc "$archive.zst" | cmp - "$archive"
-          rm "$archive"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -203,6 +193,9 @@ jobs:
           toolchain=$(tr -d '[:space:]' < rust-toolchain)
           rustup toolchain install "$toolchain" --profile minimal --no-self-update
           rustc --version
+
+      - name: Ensure Zstandard is available
+        run: command -v zstd || brew install zstd
 
       - name: Build and package
         shell: bash
@@ -319,14 +312,11 @@ jobs:
           set -euo pipefail
 
           expected_archives=(
-            "moli-x86_64-unknown-linux-gnu.tar.gz"
-            "moli-aarch64-unknown-linux-gnu.tar.gz"
-            "moli-armv7-unknown-linux-gnueabihf.tar.gz"
             "moli-x86_64-unknown-linux-gnu.tar.zst"
             "moli-aarch64-unknown-linux-gnu.tar.zst"
             "moli-armv7-unknown-linux-gnueabihf.tar.zst"
-            "moli-x86_64-apple-darwin.tar.gz"
-            "moli-aarch64-apple-darwin.tar.gz"
+            "moli-x86_64-apple-darwin.tar.zst"
+            "moli-aarch64-apple-darwin.tar.zst"
             "moli-x86_64-pc-windows-msvc.zip"
             "moli-aarch64-pc-windows-msvc.zip"
           )

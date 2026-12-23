@@ -236,13 +236,13 @@ def write_archive(
                     archive.write(source, arcname=f"{package_name}/{relative}")
         return
 
-    with tarfile.open(
-        archive_path,
-        mode="w:gz",
-        format=tarfile.PAX_FORMAT,
-        compresslevel=9,
-    ) as archive:
+    tar_path = archive_path.with_suffix("")
+    with tarfile.open(tar_path, mode="w", format=tarfile.PAX_FORMAT) as archive:
         archive.add(package_dir, arcname=package_name, recursive=True)
+    run_checked([
+        "zstd", "-q", "--single-thread", "-19", "--rm", str(tar_path),
+        "-o", str(archive_path),
+    ])
 
 
 def verify_archive(archive_path: Path, expected_binary: str, target: str) -> None:
@@ -255,7 +255,9 @@ def verify_archive(archive_path: Path, expected_binary: str, target: str) -> Non
                 )
             members = set(archive.namelist())
     else:
-        with tarfile.open(archive_path, mode="r:gz") as archive:
+        tar_path = archive_path.with_suffix("")
+        run_checked(["zstd", "-qd", str(archive_path), "-o", str(tar_path)])
+        with tarfile.open(tar_path, mode="r:") as archive:
             members = set(archive.getnames())
 
     if expected_binary not in members:
@@ -268,7 +270,7 @@ def package_release(
     *, version: str, target: str, binary: Path, output_dir: Path, runner: Sequence[str]
 ) -> tuple[Path, int, int]:
     package_name = f"moli-v{version}-{target}"
-    extension = ".zip" if "-windows-" in target else ".tar.gz"
+    extension = ".zip" if "-windows-" in target else ".tar.zst"
     archive_path = output_dir / f"moli-{target}{extension}"
 
     output_dir.mkdir(parents=True, exist_ok=True)

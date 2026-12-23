@@ -1,14 +1,14 @@
 # Releasing Moli
 
-The release workflow publishes archives with stable names for seven targets.
+The release workflow publishes the following seven archives with stable names.
 
 | System | Rust target | Archive |
 | --- | --- | --- |
-| Linux x86_64 | `x86_64-unknown-linux-gnu` | `moli-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` | `moli-aarch64-unknown-linux-gnu.tar.gz` |
-| Linux ARMv7 hard-float | `armv7-unknown-linux-gnueabihf` | `moli-armv7-unknown-linux-gnueabihf.tar.gz` |
-| macOS Intel | `x86_64-apple-darwin` | `moli-x86_64-apple-darwin.tar.gz` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `moli-aarch64-apple-darwin.tar.gz` |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | `moli-x86_64-unknown-linux-gnu.tar.zst` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | `moli-aarch64-unknown-linux-gnu.tar.zst` |
+| Linux ARMv7 hard-float | `armv7-unknown-linux-gnueabihf` | `moli-armv7-unknown-linux-gnueabihf.tar.zst` |
+| macOS Intel | `x86_64-apple-darwin` | `moli-x86_64-apple-darwin.tar.zst` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `moli-aarch64-apple-darwin.tar.zst` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `moli-x86_64-pc-windows-msvc.zip` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `moli-aarch64-pc-windows-msvc.zip` |
 
@@ -21,11 +21,9 @@ Stable names are intentional: the latest non-prerelease asset is always
 available at
 `https://github.com/lexmount/moli/releases/latest/download/<asset-name>`.
 The installers use those URLs, select the archive for the current platform,
-and install the executable. For each Linux target the workflow also publishes
-the same tar as `moli-<target>.tar.zst` and verifies that the two archives
-decompress to identical bytes. On Linux the shell installer tries this smaller
-download when `zstd` is available. It uses gzip when the tool is missing or
-the Zstandard archive cannot be downloaded. Decompression errors stop installation.
+and install the executable. Linux and macOS use Zstandard-compressed tar
+archives. Packaging requires the `zstd` command. The shell installer needs
+tar with Zstandard support or the `zstd` command. Windows uses ZIP.
 
 The Linux ARMv7 archive targets GNU armhf systems with NEON. An x86_64 runner
 cross-builds it using Debian Bookworm armhf libraries. The workflow runs the
@@ -93,9 +91,9 @@ for tests that assert on panics.
 3. Enter the version (with or without a leading `v`).
 4. Choose whether the release should be a prerelease or a draft, then run it.
 
-The workflow validates the selected commit, builds all seven targets in
+The workflow validates the selected commit, builds all seven artifacts in
 parallel, verifies the expected archives, creates the corresponding `vX.Y.Z`
-tag, generates release notes, and uploads ten archives and two installers.
+tag, generates release notes, and uploads seven archives and two installers.
 A build failure, manifest version mismatch, or existing tag blocks publishing.
 A published, non-prerelease release is explicitly marked as the latest
 release so the stable installer URLs switch to it immediately.
