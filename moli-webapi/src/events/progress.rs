@@ -124,12 +124,13 @@ fn progress_event_slot_getter<'s>(
 
 pub fn progress_event_length_computable_function_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     progress_event_slot_getter(
         scope,
-        args.this(),
+        instance.target(),
         PROGRESS_EVENT_LENGTH_COMPUTABLE_SLOT,
         rv,
     );
@@ -137,18 +138,20 @@ pub fn progress_event_length_computable_function_getter<'s>(
 
 pub fn progress_event_loaded_function_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    progress_event_slot_getter(scope, args.this(), PROGRESS_EVENT_LOADED_SLOT, rv);
+    progress_event_slot_getter(scope, instance.target(), PROGRESS_EVENT_LOADED_SLOT, rv);
 }
 
 pub fn progress_event_total_function_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    progress_event_slot_getter(scope, args.this(), PROGRESS_EVENT_TOTAL_SLOT, rv);
+    progress_event_slot_getter(scope, instance.target(), PROGRESS_EVENT_TOTAL_SLOT, rv);
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -156,13 +159,13 @@ pub fn progress_event_total_function_getter<'s>(
 struct ProgressEventPrototypeDeclaration {
     #[webapi(
         accessor_property = "lengthComputable",
-        getter = progress_event_length_computable_function_getter,
+        resolved_getter = progress_event_length_computable_function_getter,
         enumerable
     )]
     _length_computable: (),
-    #[webapi(accessor_property, getter = progress_event_loaded_function_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = progress_event_loaded_function_getter, enumerable)]
     loaded: (),
-    #[webapi(accessor_property, getter = progress_event_total_function_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = progress_event_total_function_getter, enumerable)]
     total: (),
 }
 

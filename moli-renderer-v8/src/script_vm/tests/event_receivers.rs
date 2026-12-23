@@ -181,3 +181,24 @@ fn progress_and_version_change_constructors_keep_distinct_dom_string_types() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_progress_events_expose_the_original_byte_counts() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        const progress = new ProgressEvent('progress',{lengthComputable:true,loaded:123,total:4294967301});
+        const empty = new ProgressEvent('progress');
+        globalThis.progressView = new Proxy(progress, {});
+        globalThis.emptyView = new Proxy(empty, {});
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["progressView", "emptyView"]);
+    let result = vm.eval(r###"(() => {
+        if (!progressView.lengthComputable || progressView.loaded !== 123 || progressView.total !== 4294967301) return 'counters';
+        if (emptyView.lengthComputable || emptyView.loaded !== 0 || emptyView.total !== 0) return 'zero';
+        const loaded = Object.getOwnPropertyDescriptor(ProgressEvent.prototype,'loaded').get;
+        if (loaded.call(progressView) !== progress.loaded) return 'borrowed';
+        try { loaded.call(new Event('progress')); return 'wrong receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
