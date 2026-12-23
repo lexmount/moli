@@ -55,6 +55,33 @@ fn user_timing_implicit_timestamps_share_the_performance_now_clock() {
 }
 
 #[test]
+fn registered_performance_timelines_share_marks_measures_and_clears() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.api = performance;
+        void (globalThis.view = new Proxy(api, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        const start = view.mark('start', {startTime: 12});
+        const end = api.mark('end', {startTime: 18});
+        const elapsed = view.measure('span', 'start', 'end');
+        if (elapsed.duration !== 6 || api.getEntriesByName('start')[0] !== start) return 'marks';
+        if (view.getEntriesByName('span', 'measure')[0] !== elapsed) return 'measure';
+        if (!view.getEntries().includes(end) || !view.getEntriesByType('mark').includes(start)) return 'queries';
+        view.clearMarks('start');
+        if (api.getEntriesByName('start').length || view.getEntriesByName('end')[0] !== end) return 'clear';
+        view.clearMeasures('span');
+        if (api.getEntriesByName('span').length) return 'clear measure';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_measure_converts_arguments_and_members_in_webidl_order() {
     let mut vm = new_storage_page_task_executor_test_vm("https://measure-conversion.test/");
     let source = format!(

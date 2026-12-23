@@ -68,25 +68,25 @@ struct PerformancePrototypeMethodsDeclaration {
     #[webapi(method, name = "toJSON", length = 0, resolved_callback = performance_to_json_callback)]
     to_json: (),
 
-    #[webapi(method, length = 1, callback = performance_mark_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_mark_callback)]
     mark: (),
 
-    #[webapi(method, length = 0, callback = performance_clear_marks_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_clear_marks_callback)]
     clear_marks: (),
 
-    #[webapi(method, length = 1, callback = performance_measure_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_measure_callback)]
     measure: (),
 
-    #[webapi(method, length = 0, callback = performance_clear_measures_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_clear_measures_callback)]
     clear_measures: (),
 
-    #[webapi(method, length = 0, callback = performance_get_entries_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_get_entries_callback)]
     get_entries: (),
 
-    #[webapi(method, length = 1, callback = performance_get_entries_by_type_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_get_entries_by_type_callback)]
     get_entries_by_type: (),
 
-    #[webapi(method, length = 1, callback = performance_get_entries_by_name_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_get_entries_by_name_callback)]
     get_entries_by_name: (),
 }
 
