@@ -1537,12 +1537,13 @@ pub(crate) fn finish_context_bootstrap(
     )?;
     install_window_named_properties_object(scope)?;
     let global = scope.get_current_context().global(scope);
-    // Decide the touch surface before any handler accessor is installed.
+    // Filter shared handler templates before exposing the new realm.
     super::window_events::seed_realm_touch_events(
         scope,
         global,
         document_runtime.navigator_overrides().max_touch_points > 0,
     );
+    filter_touch_event_handlers(scope, global)?;
     install_window_runtime_state(scope, global, document_runtime, secure_context_url)?;
     // WPT harness helper only. Normal builds keep the feature disabled so pages
     // do not observe non-standard `webdriver` / `WebDriver` globals.
@@ -1837,7 +1838,6 @@ pub(crate) fn finish_context_bootstrap(
         }
         install_to_string_tag(scope, global, ctor_name, tag);
     }
-    install_window_global_accessors(scope, global);
 
     initialize_resize_observer_runtime_state(scope, global)?;
     super::exposed_interfaces::capture_eager_intrinsic_interfaces(

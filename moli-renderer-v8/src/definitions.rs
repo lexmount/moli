@@ -44,6 +44,40 @@ pub(crate) fn define_global_value(
     Ok(())
 }
 
+// Event handler templates capture just the property name. V8 supplies each
+// realm's getter and setter functions when they are needed.
+pub(crate) fn set_event_handler_accessor_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::ObjectTemplate>,
+    name: &'static str,
+    getter_callback: impl v8::MapFnTo<v8::FunctionCallback>,
+    setter_callback: impl v8::MapFnTo<v8::FunctionCallback>,
+) {
+    let key = v8str(scope, name);
+    let getter = v8::FunctionTemplate::builder(getter_callback)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .data(key.into())
+        .length(0)
+        .build(scope);
+    let setter = v8::FunctionTemplate::builder(setter_callback)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .data(key.into())
+        .length(1)
+        .build(scope);
+    if let Some(function_name) = v8_string(scope, &format!("get {name}")) {
+        getter.set_class_name(function_name);
+    }
+    if let Some(function_name) = v8_string(scope, &format!("set {name}")) {
+        setter.set_class_name(function_name);
+    }
+    template.set_accessor_property(
+        key.into(),
+        Some(getter),
+        Some(setter),
+        v8::PropertyAttribute::NONE,
+    );
+}
+
 pub(crate) fn define_function_accessor_property(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,

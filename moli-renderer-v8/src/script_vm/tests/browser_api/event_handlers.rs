@@ -287,6 +287,47 @@ fn added_window_and_dom_handler_properties_share_native_registration() {
 }
 
 #[test]
+fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
+    let mut vm = new_parsed_test_vm(
+        "https://window-handlers.test/",
+        "<body><iframe id=child></iframe></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.getElementById("child").contentWindow;
+  const descriptor = win => Object.getOwnPropertyDescriptor(win, "onclick");
+  const parentClick = descriptor(window);
+  const childClick = descriptor(child);
+  for (const win of [window, child]) {
+    const keys = Object.getOwnPropertyNames(win);
+    if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
+          keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
+    const {get, set, enumerable, configurable} = descriptor(win);
+    if (!enumerable || !configurable || get.name !== "get onclick" ||
+        set.name !== "set onclick" || get.length !== 0 || set.length !== 1 ||
+        "prototype" in get || "prototype" in set) return "descriptor";
+    if (get !== descriptor(win).get || set !== descriptor(win).set ||
+        Object.getPrototypeOf(get) !== win.Function.prototype ||
+        Object.getPrototypeOf(set) !== win.Function.prototype) return "realm";
+  }
+  if (parentClick.get === childClick.get || parentClick.set === childClick.set)
+    return "shared function";
+  const handler = () => {};
+  childClick.set.call(child, handler);
+  if (childClick.get.call(child) !== handler || window.onclick !== null) return "target";
+  try { parentClick.get.call({}); return "receiver"; }
+  catch (error) { if (!(error instanceof TypeError)) return "exception"; }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn device_window_handler_properties_follow_secure_context_exposure() {
     for url in [
         "https://native-device-handler.test/",

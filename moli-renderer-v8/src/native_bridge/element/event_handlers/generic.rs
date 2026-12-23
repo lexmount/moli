@@ -1,5 +1,6 @@
 use crate::web_api_interfaces;
 use crate::{
+    definitions::set_event_handler_accessor_template,
     document_runtime::{DomHandle, EventTargetHandle},
     host::HandlerValue,
     native_bridge::{OwnerDispatchScope, PageScriptHost, isolated_window_world_for_context},
@@ -226,45 +227,24 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
         if matches!(owner, GlobalEventHandlerOwner::Document) && *name == "onstorage" {
             continue;
         }
-        let data = v8str(scope, name).into();
-        let (getter, setter) = match owner {
-            GlobalEventHandlerOwner::Document => (
-                v8::FunctionTemplate::builder(document_event_handler_getter_function)
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .data(data)
-                    .length(0)
-                    .build(scope),
-                v8::FunctionTemplate::builder(document_event_handler_setter_function)
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .data(data)
-                    .length(1)
-                    .build(scope),
+        match owner {
+            GlobalEventHandlerOwner::Document => set_event_handler_accessor_template(
+                scope,
+                prototype,
+                name,
+                document_event_handler_getter_function,
+                document_event_handler_setter_function,
             ),
-            GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => (
-                v8::FunctionTemplate::builder(node_event_handler_getter_function)
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .data(data)
-                    .length(0)
-                    .build(scope),
-                v8::FunctionTemplate::builder(node_event_handler_setter_function)
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .data(data)
-                    .length(1)
-                    .build(scope),
-            ),
-        };
-        if let Some(function_name) = v8_string(scope, &format!("get {name}")) {
-            getter.set_class_name(function_name);
+            GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => {
+                set_event_handler_accessor_template(
+                    scope,
+                    prototype,
+                    name,
+                    node_event_handler_getter_function,
+                    node_event_handler_setter_function,
+                )
+            }
         }
-        if let Some(function_name) = v8_string(scope, &format!("set {name}")) {
-            setter.set_class_name(function_name);
-        }
-        prototype.set_accessor_property(
-            v8str(scope, name).into(),
-            Some(getter),
-            Some(setter),
-            v8::PropertyAttribute::NONE,
-        );
     }
 }
 
