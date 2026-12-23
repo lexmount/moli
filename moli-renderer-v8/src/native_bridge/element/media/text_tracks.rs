@@ -556,22 +556,20 @@ fn ensure_track_element_text_track<'s>(
     if let Some(cached) = cached_text_track(scope, wrapper) {
         return Some(cached);
     }
-    let kind = runtime
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("kind"))
+    let element = runtime.dom_host().dom().element(handle)?;
+    let kind = element
+        .attribute("kind")
         .map(canonical_track_kind)
         .unwrap_or("subtitles");
-    let label = element_attribute(runtime, handle, "label").unwrap_or_default();
-    let language = element_attribute(runtime, handle, "srclang").unwrap_or_default();
+    let label = element.attribute("label").unwrap_or_default();
+    let language = element.attribute("srclang").unwrap_or_default();
     let context = crate::native_bridge::node_relevant_context(scope, wrapper)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let track = make_text_track(
         scope,
         kind,
-        &label,
-        &language,
+        label,
+        language,
         "disabled",
         Some(handle),
         track_media_parent(runtime, handle),
