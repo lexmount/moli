@@ -5957,3 +5957,34 @@ fn canvas_pattern_matrix_arguments_observe_dictionary_order_and_alias_validation
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn registered_text_metrics_keep_their_measured_width_and_bounds() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = document.createElement('canvas').getContext('2d');
+        const wide = ctx.measureText('Hello World');
+        const empty = ctx.measureText('');
+        globalThis.metricsView = new Proxy(wide, {});
+        globalThis.emptyView = new Proxy(empty, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["metricsView", "emptyView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const width = wide.width;
+        if (!(width > emptyView.width) || metricsView.width !== width) return 'width';
+        for (const key of ['actualBoundingBoxAscent','actualBoundingBoxDescent']) {
+            if (metricsView[key] !== wide[key] || emptyView[key] !== empty[key]) return key;
+        }
+        ctx.font = '48px serif';
+        if (metricsView.width !== width) return 'snapshot';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

@@ -19,11 +19,11 @@ pub struct CanvasTextMetricsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextMetrics, enumerable)]
 struct TextMetricsPrototypeDeclaration {
-    #[webapi(accessor_property, getter = text_metrics_width_getter)]
+    #[webapi(accessor_property, resolved_getter = text_metrics_width_getter)]
     width: (),
-    #[webapi(accessor_property = "actualBoundingBoxAscent", getter = text_metrics_ascent_getter)]
+    #[webapi(accessor_property = "actualBoundingBoxAscent", resolved_getter = text_metrics_ascent_getter)]
     actual_bounding_box_ascent: (),
-    #[webapi(accessor_property = "actualBoundingBoxDescent", getter = text_metrics_descent_getter)]
+    #[webapi(accessor_property = "actualBoundingBoxDescent", resolved_getter = text_metrics_descent_getter)]
     actual_bounding_box_descent: (),
 }
 
@@ -39,20 +39,28 @@ pub fn install_text_metrics_template_bindings<'s>(
 
 fn text_metrics_width_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    text_metric(scope, args.this(), rv, "width", TEXT_METRICS_WIDTH_SLOT);
-}
-
-fn text_metrics_ascent_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     text_metric(
         scope,
-        args.this(),
+        instance.target(),
+        rv,
+        "width",
+        TEXT_METRICS_WIDTH_SLOT,
+    );
+}
+
+fn text_metrics_ascent_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    text_metric(
+        scope,
+        instance.target(),
         rv,
         "actualBoundingBoxAscent",
         TEXT_METRICS_ASCENT_SLOT,
@@ -61,12 +69,13 @@ fn text_metrics_ascent_getter<'s>(
 
 fn text_metrics_descent_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     text_metric(
         scope,
-        args.this(),
+        instance.target(),
         rv,
         "actualBoundingBoxDescent",
         TEXT_METRICS_DESCENT_SLOT,
