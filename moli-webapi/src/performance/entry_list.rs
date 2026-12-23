@@ -14,20 +14,20 @@ struct PerformanceObserverEntryListObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PerformanceObserverEntryList, enumerable)]
 struct PerformanceObserverEntryListTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, callback = performance_entry_list_get_entries_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_entry_list_get_entries_callback)]
     get_entries: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = performance_entry_list_get_entries_by_type_callback
+        resolved_callback = performance_entry_list_get_entries_by_type_callback
     )]
     get_entries_by_type: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = performance_entry_list_get_entries_by_name_callback
+        resolved_callback = performance_entry_list_get_entries_by_name_callback
     )]
     get_entries_by_name: (),
 }
@@ -49,20 +49,22 @@ struct PerformanceEntryListGetEntriesByNameArgs {
 
 pub fn performance_entry_list_get_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let entries = performance_entry_list_entries(scope, args.this())
+    let entries = performance_entry_list_entries(scope, instance.target())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     rv.set(filtered_entry_list_entries(scope, entries, None, None).into());
 }
 
 pub fn performance_entry_list_get_entries_by_type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let entries = performance_entry_list_entries(scope, args.this())
+    let entries = performance_entry_list_entries(scope, instance.target())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     let Some(parsed) = webidl::parse_args::<PerformanceEntryListGetEntriesByTypeArgs>(scope, &args)
     else {
@@ -73,10 +75,11 @@ pub fn performance_entry_list_get_entries_by_type_callback<'s>(
 
 pub fn performance_entry_list_get_entries_by_name_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let entries = performance_entry_list_entries(scope, args.this())
+    let entries = performance_entry_list_entries(scope, instance.target())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     let Some(parsed) = webidl::parse_args::<PerformanceEntryListGetEntriesByNameArgs>(scope, &args)
     else {
