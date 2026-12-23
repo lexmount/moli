@@ -10,9 +10,9 @@ const OVERSAMPLE: &str = "__moliWaveShaperOversample";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WaveShaperNode, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = curve_getter, setter = curve_setter)]
+    #[webapi(accessor_property, resolved_getter = curve_getter, resolved_setter = curve_setter)]
     curve: (),
-    #[webapi(accessor_property, getter = oversample_getter, setter = oversample_setter)]
+    #[webapi(accessor_property, resolved_getter = oversample_getter, resolved_setter = oversample_setter)]
     oversample: (),
 }
 
@@ -235,10 +235,11 @@ pub(super) fn render_shaper<'s>(
 
 fn curve_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let Some(curve) = curve_buffer(scope, args.this()) else {
+    let Some(curve) = curve_buffer(scope, instance.target()) else {
         rv.set_null();
         return;
     };
@@ -288,6 +289,7 @@ fn curve_value<'s>(
 
 fn curve_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -300,15 +302,16 @@ fn curve_setter<'s>(
         bytes.truncate(written);
         bytes
     });
-    set_curve(scope, args.this(), bytes);
+    set_curve(scope, instance.target(), bytes);
 }
 
 fn oversample_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), OVERSAMPLE) {
+    if let Some(value) = get_private_value(scope, instance.target(), OVERSAMPLE) {
         rv.set(value);
     }
 }
@@ -322,6 +325,7 @@ struct OversampleArgs {
 
 fn oversample_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -331,7 +335,7 @@ fn oversample_setter<'s>(
     if let Some(value) = OverSampleType::parse_token(&parsed.value) {
         set_private_value(
             scope,
-            args.this(),
+            instance.target(),
             OVERSAMPLE,
             v8str(scope, value.token()).into(),
         );
