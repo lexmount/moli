@@ -31,21 +31,21 @@ pub struct IntersectionObserverEntryDeclaration<'scope> {
     interface = web_api_interfaces::IntersectionObserverEntry,
     enumerable)]
 struct IntersectionObserverEntryPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     time: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
     root_bounds: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
     bounding_client_rect: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
     intersection_rect: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
     is_intersecting: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
     is_visible: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 6))]
     intersection_ratio: (),
-    #[webapi(accessor_property, getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_entry_attribute_getter_callback, data = callback_data_index_value(scope, 7))]
     target: (),
 }
 
@@ -107,6 +107,7 @@ fn initialize_intersection_observer_entry_from_init<'s>(
 
 fn intersection_observer_entry_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -119,8 +120,8 @@ fn intersection_observer_entry_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let value =
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into());
+    let value = get_private_value(scope, instance.target(), slot)
+        .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
