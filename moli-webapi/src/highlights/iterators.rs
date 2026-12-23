@@ -38,7 +38,7 @@ struct HighlightIteratorResultDeclaration<'s> {
     enumerable
 )]
 struct HighlightIteratorPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = highlight_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = highlight_iterator_next_callback)]
     next: (),
 }
 
@@ -51,7 +51,7 @@ struct HighlightIteratorPrototypeDeclaration {
     enumerable
 )]
 struct HighlightRegistryIteratorPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = highlight_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = highlight_iterator_next_callback)]
     next: (),
 }
 
@@ -140,10 +140,11 @@ fn highlight_iterator_prototype<'s>(
 
 fn highlight_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let iterator = args.this();
+    let iterator = instance.target();
     let Some(records) = get_private_object(scope, iterator, HIGHLIGHT_ITERATOR_RECORDS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
