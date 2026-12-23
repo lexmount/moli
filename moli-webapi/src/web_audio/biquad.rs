@@ -147,10 +147,11 @@ pub fn constructor<'s>(
 
 pub fn create_biquad_filter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let context = args.this();
+    let context = instance.target();
     let realm = context
         .get_creation_context(scope)
         .expect("Audio context should have a creation realm");

@@ -128,6 +128,33 @@ fn web_audio_listener_validates_receivers_and_all_arguments_before_mutation() {
 }
 
 #[test]
+fn registered_filter_factories_preserve_the_context_nyquist_limit() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(1, 128, 48000);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        const biquad = view.createBiquadFilter();
+        const iir = view.createIIRFilter([1], [1]);
+        if (biquad.context !== audio || iir.context !== audio) return 'owner';
+        for (const node of [biquad, iir]) {
+            const magnitude = new Float32Array(2);
+            node.getFrequencyResponse(new Float32Array([23000, 25000]), magnitude, new Float32Array(2));
+            if (!Number.isFinite(magnitude[0]) || !Number.isNaN(magnitude[1])) return 'rate';
+        }
+        biquad.connect(iir);
+        iir.connect(audio.destination);
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_audio_filters_use_target_coefficients_and_context() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(

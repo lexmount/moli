@@ -49,7 +49,7 @@ struct BaseAudioContextNodeFactoryDeclaration {
     create_wave_shaper: (),
     #[webapi(method, length = 0, callback = convolver::create)]
     create_convolver: (),
-    #[webapi(method = "createIIRFilter", length = 2, callback = iir::create)]
+    #[webapi(method = "createIIRFilter", length = 2, resolved_callback = iir::create)]
     create_iir_filter: (),
     #[webapi(method, length = 2, callback = periodic_wave::create)]
     create_periodic_wave: (),
@@ -66,7 +66,7 @@ struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(method, length = 0, resolved_callback = source::create_constant_source)]
     create_constant_source: (),
 
-    #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
+    #[webapi(method = "createBiquadFilter", length = 0, resolved_callback = biquad::create_biquad_filter)]
     create_biquad_filter: (),
 
     #[webapi(method = "createPanner", length = 0, callback = panner::create)]
