@@ -187,9 +187,9 @@ pub struct CssStyleSheetPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StyleSheetList, enumerable)]
 pub struct StyleSheetListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = style_sheet_list_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = style_sheet_list_length_getter_callback)]
     pub length: (),
-    #[webapi(method, length = 1, callback = style_sheet_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = style_sheet_list_item_callback)]
     pub item: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -201,9 +201,9 @@ pub struct StyleSheetListPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSRuleList, enumerable)]
 pub struct CssRuleListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_rule_list_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_rule_list_length_getter_callback)]
     pub length: (),
-    #[webapi(method, length = 1, callback = css_rule_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_rule_list_item_callback)]
     pub item: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
