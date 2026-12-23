@@ -140,3 +140,34 @@ retiredPortTransferProbe().then(value => globalThis.retiredPortResult = value,
         0
     );
 }
+
+#[test]
+fn registered_message_ports_share_handlers_without_touching_the_peer() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const channel = new MessageChannel();
+        const port = channel.port1;
+        globalThis.portView = new Proxy(port, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["portView"]);
+    let result = vm.eval(r###"(() => {
+        const onmessage = () => {}, onerror = () => {}, onclose = () => {};
+        portView.onmessage = onmessage;
+        port.onmessageerror = onerror;
+        portView.onclose = onclose;
+        if (port.onmessage !== onmessage || portView.onmessageerror !== onerror || port.onclose !== onclose) return 'install';
+        if (channel.port2.onmessage !== null || channel.port2.onmessageerror !== null) return 'peer';
+        portView.onmessageerror = null;
+        port.onmessage = null;
+        if (portView.onmessage !== null || port.onmessageerror !== null) return 'clear';
+        portView.start();
+        portView.close();
+        port.close();
+        channel.port2.close();
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
