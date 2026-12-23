@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,9 +16,38 @@ from moli_benchmark.wpt_cross.__main__ import main
 from moli_benchmark.wpt_cross.case_set import WptCase
 from moli_benchmark.wpt_cross.results import CaseResult, EngineRunResult, LAYOUT_VIEWPORT
 from moli_benchmark.wpt_cross.upstream import UpstreamCase, _result_from_report, upstream_cases
+from moli_benchmark.wpt_cross.wptrunner_worker import _configure_test_fonts
 
 
 class UpstreamRunnerTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("fc-list"), "requires Fontconfig")
+    def test_worker_adds_only_ahem_to_the_inherited_font_config(self):
+        fixture = Path(__file__).resolve().parents[2] / "moli-layout/tests/fixtures/moli-ahem.ttf"
+        with tempfile.TemporaryDirectory(prefix="wpt & fonts-") as directory, patch.dict(os.environ):
+            root = Path(directory)
+            inherited = root / "host.conf"
+            host_fonts = root / "host-fonts"
+            host_fonts.mkdir()
+            shutil.copyfile(fixture, host_fonts / "existing.ttf")
+            host_config = '<fontconfig><dir prefix="relative">host-fonts</dir></fontconfig>'
+            inherited.write_text(host_config, encoding="utf-8")
+            os.environ["FONTCONFIG_FILE"] = str(inherited)
+            _configure_test_fonts(root, root)
+            self.assertEqual(os.environ["FONTCONFIG_FILE"], str(inherited))
+
+            fonts = root / "fonts"
+            fonts.mkdir()
+            shutil.copyfile(fixture, fonts / "Ahem.ttf")
+            shutil.copyfile(fixture, fonts / "unused.ttf")
+            with tempfile.TemporaryDirectory(dir=root) as worker:
+                _configure_test_fonts(root, Path(worker))
+                paths = subprocess.check_output(["fc-list", "-f", "%{file}\n"], text=True).splitlines()
+                self.assertCountEqual(
+                    list(map(Path, paths)), [host_fonts / "existing.ttf", Path(worker) / "fonts/Ahem.ttf"],
+                )
+            self.assertFalse(Path(worker).exists())
+            self.assertEqual(inherited.read_text(encoding="utf-8"), host_config)
+
     def test_manifest_lookup_preserves_legacy_case_ids_and_authored_query(self):
         cases = [
             WptCase("dom/variant.any.js?flag=&moli-wpt-any=dedicatedworker"),
