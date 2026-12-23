@@ -254,6 +254,38 @@ fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
 }
 
 #[test]
+fn registered_level_processing_factories_keep_connections_in_one_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(1, 128, 44100);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const gain = view.createGain();
+        const compressor = view.createDynamicsCompressor();
+        const analyser = view.createAnalyser();
+        if ([gain, compressor, analyser].some(node => node.context !== audio)) return 'owner';
+        audio.createConstantSource().connect(gain);
+        gain.connect(compressor);
+        compressor.connect(analyser);
+        analyser.connect(audio.destination);
+        const foreign = new OfflineAudioContext(1, 128, 44100);
+        try { analyser.connect(foreign.destination); return 'foreign'; }
+        catch (e) { if (e.name !== 'InvalidAccessError') throw e; }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_analyser_data_methods_are_shared_on_the_prototype() {
     let mut vm = new_storage_test_vm("https://audio-analyser-methods.test/");
     let result = vm

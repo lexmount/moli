@@ -72,7 +72,7 @@ struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(method = "createPanner", length = 0, resolved_callback = panner::create)]
     create_panner: (),
 
-    #[webapi(method = "createGain", length = 0, callback = gain::create)]
+    #[webapi(method = "createGain", length = 0, resolved_callback = gain::create)]
     create_gain: (),
 
     #[webapi(
@@ -85,14 +85,14 @@ struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(
         method = "createDynamicsCompressor",
         length = 0,
-        callback = compressor::create
+        resolved_callback = compressor::create
     )]
     create_dynamics_compressor: (),
 
     #[webapi(
         method = "createAnalyser",
         length = 0,
-        callback = analyser::create
+        resolved_callback = analyser::create
     )]
     create_analyser: (),
 }
