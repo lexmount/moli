@@ -194,6 +194,40 @@ fn webidl_initializer_unions_convert_url_objects_as_records() {
 }
 
 #[test]
+fn registered_form_data_iterators_keep_live_file_entries() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.fields = new FormData();
+        fields.append('name', 'a');
+        globalThis.upload = new File(['data'], 'a.txt');
+        fields.append('name', upload);
+        globalThis.cursor = fields.entries();
+        globalThis.keys = fields.keys();
+        globalThis.entriesView = new Proxy(cursor, {});
+        void (globalThis.keysView = new Proxy(keys, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["entriesView", "keysView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const first = entriesView.next();
+        if (first.done || first.value.join(':') !== 'name:a') return 'first';
+        fields.append('tail', 'b');
+        if (cursor.next().value[1] !== upload) return 'file';
+        if (entriesView.next().value.join(':') !== 'tail:b' || !cursor.next().done) return 'tail';
+        if (keys.next().value !== 'name' || keysView.next().value !== 'name') return 'keys';
+        if (keysView.next().value !== 'tail' || !keys.next().done) return 'independent';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn url_search_params_form_data_initializers_convert_file_values_through_the_iterator() {
     let mut vm = new_storage_test_vm("https://form-data-initializer.test/");
     let result = vm.eval(r#"
