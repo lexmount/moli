@@ -1,22 +1,6 @@
 use super::*;
 use crate::context_bootstrap::media_queries::read_window_media_query_matches;
 use crate::native_bridge::{OwnerDispatchScope, PageScriptHost};
-use crate::web_api_interfaces;
-
-pub(crate) fn ensure_media_list_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::MediaList::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on 'MediaList': Illegal invocation."),
-    );
-    false
-}
 
 pub(crate) fn build_media_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -331,25 +315,21 @@ fn stylesheet_owner<'s>(
 
 pub(crate) fn media_list_media_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_media_list_object(scope, args.this(), "mediaText") {
-        return;
-    }
-    let list = args.this();
+    let list = instance.target();
     let media_text = media_list_text(scope, list);
     rv.set(v8_dynamic_string_value(scope, &media_text));
 }
 
 pub(crate) fn media_list_media_text_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_media_list_object(scope, args.this(), "mediaText") {
-        return;
-    }
     let media_text = if args.get(0).is_null_or_undefined() {
         String::new()
     } else {
@@ -360,46 +340,29 @@ pub(crate) fn media_list_media_text_setter_callback<'s>(
         };
         value
     };
-    set_media_list_from_text(scope, args.this(), &media_text, true);
+    set_media_list_from_text(scope, instance.target(), &media_text, true);
 }
 
 pub(crate) fn media_list_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_media_list_object(scope, args.this(), "length") {
-        return;
-    }
-    let length = media_list_length(scope, args.this());
+    let length = media_list_length(scope, instance.target());
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
-}
-
-pub(crate) fn media_list_to_string_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if !ensure_media_list_object(scope, args.this(), "toString") {
-        return;
-    }
-    let list = args.this();
-    let media_text = media_list_text(scope, list);
-    rv.set(v8_dynamic_string_value(scope, &media_text));
 }
 
 pub(crate) fn media_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_media_list_object(scope, args.this(), "item") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<MediaListItemArgs>(scope, &args) else {
         return;
     };
-    let list = args.this();
+    let list = instance.target();
     if let Some(value) = list.get_index(scope, parsed.index)
         && !value.is_undefined()
     {
@@ -411,16 +374,14 @@ pub(crate) fn media_list_item_callback<'s>(
 
 pub(crate) fn media_list_delete_medium_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_media_list_object(scope, args.this(), "deleteMedium") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<MediaListDeleteMediumArgs>(scope, &args) else {
         return;
     };
-    let list = args.this();
+    let list = instance.target();
     match delete_media_query_list_medium(&media_list_text(scope, list), &parsed.medium) {
         Ok(Some(media_text)) => set_media_list_from_text(scope, list, &media_text, true),
         Ok(None) => {}
@@ -430,16 +391,14 @@ pub(crate) fn media_list_delete_medium_callback<'s>(
 
 pub(crate) fn media_list_append_medium_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_media_list_object(scope, args.this(), "appendMedium") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<MediaListAppendMediumArgs>(scope, &args) else {
         return;
     };
-    let list = args.this();
+    let list = instance.target();
     let Some(media_text) =
         append_media_query_list_medium(&media_list_text(scope, list), &parsed.medium)
     else {

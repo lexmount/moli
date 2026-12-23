@@ -217,19 +217,19 @@ pub struct CssRuleListPrototypeDeclaration {
 pub struct MediaListPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = media_list_media_text_getter_callback,
-        setter = media_list_media_text_setter_callback
+        resolved_getter = media_list_media_text_getter_callback,
+        resolved_setter = media_list_media_text_setter_callback
     )]
     pub media_text: (),
-    #[webapi(accessor_property, getter = media_list_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = media_list_length_getter_callback)]
     pub length: (),
-    #[webapi(method, length = 1, callback = media_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_list_item_callback)]
     pub item: (),
-    #[webapi(method, length = 1, callback = media_list_delete_medium_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_list_delete_medium_callback)]
     pub delete_medium: (),
-    #[webapi(method, length = 1, callback = media_list_append_medium_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_list_append_medium_callback)]
     pub append_medium: (),
-    #[webapi(method = "toString", length = 0, callback = media_list_to_string_callback)]
+    #[webapi(method = "toString", length = 0, resolved_callback = media_list_media_text_getter_callback)]
     pub to_string: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
