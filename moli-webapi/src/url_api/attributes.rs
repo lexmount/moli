@@ -45,94 +45,94 @@ impl UrlAttribute {
 struct UrlPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     href: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     protocol: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     username: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     password: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 4),
         enumerable
     )]
     host: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 5),
         enumerable
     )]
     hostname: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 6),
         enumerable
     )]
     port: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 7),
         enumerable
     )]
     pathname: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 8),
         enumerable
     )]
     search: (),
     #[webapi(
         accessor_property,
-        getter = url_writable_attribute_getter_callback,
-        setter = url_writable_attribute_setter_callback,
+        resolved_getter = url_writable_attribute_getter_callback,
+        resolved_setter = url_writable_attribute_setter_callback,
         data = callback_data_index_value(scope, 9),
         enumerable
     )]
     hash: (),
     #[webapi(
         accessor_property,
-        getter = url_readonly_attribute_getter_callback,
+        resolved_getter = url_readonly_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     origin: (),
     #[webapi(
         accessor_property,
-        getter = url_readonly_attribute_getter_callback,
+        resolved_getter = url_readonly_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
@@ -148,6 +148,7 @@ pub(crate) fn initialize_url_prototype_accessors<'s>(
 
 fn url_readonly_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -160,12 +161,13 @@ fn url_readonly_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let this = args.this();
+    let this = instance.target();
     url_attribute_getter(scope, this, attribute, &mut rv);
 }
 
 fn url_writable_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -178,7 +180,7 @@ fn url_writable_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let this = args.this();
+    let this = instance.target();
     url_attribute_getter(scope, this, attribute, &mut rv);
 }
 
@@ -271,6 +273,7 @@ fn url_attribute_getter<'s>(
 
 fn url_writable_attribute_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -282,7 +285,7 @@ fn url_writable_attribute_setter_callback<'s>(
     ) else {
         return;
     };
-    let this = args.this();
+    let this = instance.target();
     // WebIDL conversion can run script that changes this URL. Read its current
     // record only after conversion, rather than overwriting those side effects.
     let Some(value) = url_attribute_usv_string(scope, args.get(0), attribute) else {

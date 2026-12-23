@@ -1,7 +1,6 @@
 use super::attributes::initialize_url_prototype_accessors;
 use super::callbacks::{
-    url_can_parse_callback, url_constructor_callback, url_parse_callback, url_to_json_callback,
-    url_to_string_callback,
+    url_can_parse_callback, url_constructor_callback, url_parse_callback, url_to_string_callback,
 };
 use crate::interfaces as web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, v8};
@@ -20,10 +19,10 @@ struct UrlTemplateDeclaration {
     #[webapi(static_method, length = 1, callback = url_can_parse_callback)]
     can_parse: (),
 
-    #[webapi(method, length = 0, callback = url_to_string_callback)]
+    #[webapi(method, length = 0, resolved_callback = url_to_string_callback)]
     to_string: (),
 
-    #[webapi(method = "toJSON", length = 0, callback = url_to_json_callback)]
+    #[webapi(method = "toJSON", length = 0, resolved_callback = url_to_string_callback)]
     to_json: (),
 }
 
