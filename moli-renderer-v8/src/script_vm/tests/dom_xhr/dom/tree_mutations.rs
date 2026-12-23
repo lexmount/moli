@@ -1611,3 +1611,33 @@ fn detached_document_selector_queries_share_order_and_preserve_snapshots() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn registered_node_iterator_follows_reference_removal_and_direction_changes() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const root = document.body.appendChild(document.createElement('div'));
+        root.innerHTML = '<a></a><b></b>';
+        const iterator = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+        globalThis.iteratorView = new Proxy(iterator, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["iteratorView"]);
+    let result = vm.eval(r###"(() => {
+        if (iteratorView.root !== root || iteratorView.filter !== null ||
+            iteratorView.whatToShow !== NodeFilter.SHOW_ELEMENT || !iteratorView.pointerBeforeReferenceNode)
+            return 'metadata';
+        if (iteratorView.nextNode() !== root || iterator.pointerBeforeReferenceNode) return 'advance';
+        if (iterator.nextNode() !== root.firstChild || iteratorView.referenceNode !== root.firstChild)
+            return 'reference';
+        root.firstChild.remove();
+        if (iteratorView.referenceNode !== root || iteratorView.nextNode() !== root.lastChild)
+            return 'removal';
+        if (iteratorView.previousNode() !== root.lastChild || !iterator.pointerBeforeReferenceNode)
+            return 'backward';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
