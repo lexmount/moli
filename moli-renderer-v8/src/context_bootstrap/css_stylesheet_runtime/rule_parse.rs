@@ -423,29 +423,25 @@ pub(crate) fn css_style_rule_current_selector<'s>(
 
 pub(crate) fn css_rule_css_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "cssText") {
-        return;
-    }
-    let css_text = css_rule_serialized_css_text(scope, args.this());
+    let css_text = css_rule_serialized_css_text(scope, instance.target());
     rv.set(v8_dynamic_string_value(scope, &css_text));
 }
 
 pub(crate) fn css_rule_css_text_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "cssText") {
-        return;
-    }
     let Some(css_text) = cssom_dom_string_property_value(scope, args.get(0), "CSSRule", "cssText")
     else {
         return;
     };
-    let this = args.this();
+    let this = instance.target();
     if let Some(binding) = css_rule_isolated_binding(scope, this) {
         let _ = replace_isolated_css_rule_text(scope, this, binding, &css_text);
     } else if css_rule_current_stylo_rule_type_from_object(scope, this)

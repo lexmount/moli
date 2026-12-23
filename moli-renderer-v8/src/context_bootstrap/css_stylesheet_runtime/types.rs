@@ -248,17 +248,17 @@ pub struct LinkStylePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSRule, enumerable)]
 pub struct CssRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_rule_type_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_rule_type_getter_callback)]
     r#type: (),
     #[webapi(
         accessor_property,
-        getter = css_rule_css_text_getter_callback,
-        setter = css_rule_css_text_setter_callback
+        resolved_getter = css_rule_css_text_getter_callback,
+        resolved_setter = css_rule_css_text_setter_callback
     )]
     pub css_text: (),
-    #[webapi(accessor_property, getter = css_rule_parent_rule_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_rule_parent_rule_getter_callback)]
     pub parent_rule: (),
-    #[webapi(accessor_property, getter = css_rule_parent_style_sheet_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_rule_parent_style_sheet_getter_callback)]
     pub parent_style_sheet: (),
 }
 
