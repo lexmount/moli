@@ -261,6 +261,33 @@ fn web_audio_analyser_data_methods_are_shared_on_the_prototype() {
 }
 
 #[test]
+fn registered_convolver_and_shaper_factories_preserve_the_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(1, 64, 44100);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        const convolver = view.createConvolver();
+        const shaper = view.createWaveShaper();
+        if (convolver.context !== audio || shaper.context !== audio) return 'graph';
+        const impulse = audio.createBuffer(1, 16, 44100);
+        convolver.buffer = impulse;
+        shaper.curve = new Float32Array([-1, 0, 1]);
+        if (convolver.buffer !== impulse || shaper.curve[2] !== 1) return 'data';
+        if (view.createConvolver().buffer !== null || view.createWaveShaper().curve !== null) return 'fresh';
+        convolver.connect(shaper);
+        shaper.connect(audio.destination);
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_wave_shaper_shares_curve_state_but_not_array_copies() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(
