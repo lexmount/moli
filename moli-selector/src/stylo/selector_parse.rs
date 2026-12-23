@@ -42,7 +42,7 @@ impl<'i> SelectorParserTrait<'i> for DomSelectorParser<'_> {
     type Error = StyleParseErrorKind;
 
     fn parse_pseudo_element(&self, name: CowRcStr<'i>) -> Result<PseudoElement, ParseError> {
-        if name.eq_ignore_ascii_case("cue") || name.eq_ignore_ascii_case("target-text") {
+        if name.eq_ignore_ascii_case("cue") {
             return Ok(PseudoElement::Selection);
         }
         self.0.parse_pseudo_element(name)

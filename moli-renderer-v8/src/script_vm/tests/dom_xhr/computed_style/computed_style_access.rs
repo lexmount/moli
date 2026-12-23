@@ -1614,6 +1614,46 @@ fn computed_style_map_keeps_returned_unit_values_as_snapshots() {
 }
 
 #[test]
+fn text_highlights_keep_distinct_live_styles_and_match_inactive_search_results() {
+    let mut vm = new_storage_test_vm("https://text-highlights.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = document.createElement('style');
+  sheet.textContent = `
+    #text::target-text { color: blue; }
+    #text::search-text { color: lime; background-color: black; }
+    #text::search-text:not(:current) { background-color: green; }
+    #text::search-text:current { background-color: red; }
+    #text::search-text:not(:current, :not(:current)) { color: red; }
+  `;
+  const target = document.createElement('div');
+  target.id = 'text';
+  target.textContent = 'Find me';
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  body.append(sheet, target);
+  const fragment = getComputedStyle(target, '::target-text');
+  const search = getComputedStyle(target, '::search-text');
+  const result = [fragment.color, search.color, search.backgroundColor];
+  sheet.sheet.cssRules[0].style.color = 'purple';
+  sheet.sheet.cssRules[2].style.backgroundColor = 'yellow';
+  result.push(fragment.color, search.color, search.backgroundColor);
+  return result.join('|');
+})()
+"#,
+        )
+        .expect("computed text highlights should update after rule changes");
+
+    assert_eq!(
+        result,
+        "rgb(0, 0, 255)|rgb(0, 255, 0)|rgb(0, 128, 0)|rgb(128, 0, 128)|rgb(0, 255, 0)|rgb(255, 255, 0)"
+    );
+}
+
+#[test]
 fn live_iframe_computed_style_keeps_pseudo_and_target_identity() {
     let mut vm = new_storage_test_vm("https://detached-iframe-computed-pseudo.test/");
 

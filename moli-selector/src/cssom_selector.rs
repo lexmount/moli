@@ -165,13 +165,21 @@ mod tests {
             get_computed_style_pseudo_element(r"::highlight(\2a)"),
             GetComputedStylePseudoElement::PseudoElement(PseudoElement::Highlight("*".into()))
         );
+        for (name, pseudo) in [
+            ("::target-text", PseudoElement::TargetText),
+            ("::search-text", PseudoElement::SearchText),
+        ] {
+            assert_eq!(
+                get_computed_style_pseudo_element(name),
+                GetComputedStylePseudoElement::PseudoElement(pseudo)
+            );
+        }
         for invalid in [
             ":highlight(name)",
             "::highlight(x y)",
             "::highlight(*)",
             "::view-transition-new(*)",
             "::before ",
-            "::target-text",
             "::cue",
             "::slider-thumb",
         ] {

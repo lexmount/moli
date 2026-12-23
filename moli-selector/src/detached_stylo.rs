@@ -471,6 +471,7 @@ where
             | NonTSPseudoClass::Optional
             | NonTSPseudoClass::ReadOnly
             | NonTSPseudoClass::ReadWrite
+            | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::PlaceholderShown
             | NonTSPseudoClass::ToolFormActive
             | NonTSPseudoClass::ToolSubmitActive

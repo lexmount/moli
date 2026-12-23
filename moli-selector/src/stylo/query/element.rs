@@ -608,6 +608,7 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::Active => self.host.element_matches_active(self.handle),
             NonTSPseudoClass::Fullscreen
             | NonTSPseudoClass::Open
+            | NonTSPseudoClass::SearchTextCurrent
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::MozMeterOptimum
             | NonTSPseudoClass::MozMeterSubOptimum
