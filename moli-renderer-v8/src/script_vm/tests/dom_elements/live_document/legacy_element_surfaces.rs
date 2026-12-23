@@ -446,6 +446,39 @@ fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
 }
 
 #[test]
+fn details_open_reflection_respects_group_exclusivity_and_presence() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const first = document.createElement('details');
+        const second = document.createElement('details');
+        first.name = second.name = 'group';
+        document.body.append(first, second);
+        first.setAttributeNS('urn:test', 'open', 'foreign');
+        if (first.open) return 'namespace';
+        first.open = 'false';
+        if (!first.open || first.getAttributeNS(null, 'open') !== '') return 'presence';
+        second.open = true;
+        if (first.open || !second.open) return 'exclusivity';
+        first.name = 'other';
+        first.open = true;
+        if (!first.open || !second.open) return 'independent';
+        first.name = 'group';
+        if (first.open || !second.open) return 'rename';
+        second.open = 0;
+        if (second.hasAttribute('open') || first.getAttributeNS('urn:test', 'open') !== 'foreign')
+            return 'removal';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_image_srcset_reflects_candidates_as_a_usv_string() {
     let mut vm = new_storage_html_test_vm("https://link-image-srcset.test/");
     let result = vm.eval(r##"
