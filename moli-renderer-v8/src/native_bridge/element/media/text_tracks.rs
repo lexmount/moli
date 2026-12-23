@@ -1311,15 +1311,17 @@ pub(in crate::native_bridge) fn apply_default_text_track_modes_for_media(
     }
 }
 
+fn is_default_media_track(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    track_has_media_parent(runtime, handle) && runtime.dom_host().has_attribute(handle, "default")
+}
+
 pub(crate) fn queue_default_text_track_mode_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    if !track_has_media_parent(runtime, handle)
-        || element_attribute(runtime, handle, "default").is_none()
-    {
+    if !is_default_media_track(runtime, handle) {
         return;
     }
     let _ = unsafe { &mut *runtime_ptr }.queue_text_track_default_mode_task(scope, handle);
@@ -1331,9 +1333,7 @@ pub(crate) fn apply_default_text_track_mode_for_track(
     handle: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if !track_has_media_parent(runtime, handle)
-        || element_attribute(runtime, handle, "default").is_none()
-    {
+    if !is_default_media_track(runtime, handle) {
         return false;
     }
     let Some(wrapper) = node_wrapper_from_handle(scope, handle) else {
@@ -1345,8 +1345,12 @@ pub(crate) fn apply_default_text_track_mode_for_track(
     if private_string(scope, track, TEXT_TRACK_MODE_SLOT).as_deref() != Some("disabled") {
         return false;
     }
-    let kind = element_attribute(runtime, handle, "kind");
-    let mode = match kind.as_deref().map(canonical_track_kind) {
+    let kind = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("kind"));
+    let mode = match kind.map(canonical_track_kind) {
         Some("chapters" | "metadata") => "hidden",
         _ => "showing",
     };
