@@ -2014,6 +2014,77 @@ async fn realtime_auto_height_retry_keeps_outside_paragraphs_and_moves_their_hit
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_project_transform_boundaries_without_positioned_dependents() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #tile {width:80px;height:40px;background:orange;transform-origin:top left}
+                    #tile::before {content:"";display:block;width:10px;height:2px;background:red}
+                    #tile.wide::before {height:12px}
+                </style><div id=tile><div id=label>text</div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            paint(&mut vm, &session);
+            let before = solves();
+            for (edit, expected) in [
+                ("transform:translateX(60px)", "60,80,true"),
+                ("transform:none", "0,80,false"),
+                ("scale:2", "0,160,true"),
+                ("scale:none", "0,80,false"),
+            ] {
+                let script = format!(r#"
+                    tile.style.cssText='{edit}';
+                    var rect = tile.getBoundingClientRect();
+                    [rect.left,rect.width,tile.contains(document.elementFromPoint(110,25))].join(',')
+                "#);
+                assert_eq!(vm.eval(&script).unwrap(), expected);
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            let resized = vm.eval(
+                "tile.style.cssText='width:90px;transform:translateX(2px)';tile.getBoundingClientRect().width"
+            ).unwrap();
+            assert_eq!(resized, "90");
+            assert!(solves() > before);
+            let moved = vm.eval(
+                "tile.className='wide';tile.style.transform='none';label.getBoundingClientRect().top"
+            ).unwrap();
+            assert_eq!(moved, "12");
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "pseudo height");
+        })
+        .await;
+}
+
+#[test]
+fn realtime_transform_boundaries_recheck_positioned_descendants() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body {margin:0}
+            #box {margin-left:50px}
+            i {left:20px;top:10px;width:10px;height:10px}
+        </style><div id=box><i id=a style="position:absolute"></i><div><i id=b style="position:fixed"></i></div></div>"#,
+    );
+    let read = "[a,b].map(n=>n.getBoundingClientRect().left).join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "20,20");
+    assert_eq!(
+        vm.eval(&format!("box.style.transform='translateX(5px)';{read}"))
+            .unwrap(),
+        "75,75"
+    );
+    assert_eq!(
+        vm.eval(&format!("box.style.transform='none';{read}"))
+            .unwrap(),
+        "20,20"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_gradient_mask_samples_repaint_without_hiding_width_damage() {
     tokio::task::LocalSet::new()
         .run_until(async {

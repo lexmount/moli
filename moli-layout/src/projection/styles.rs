@@ -429,7 +429,16 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     style.establishes_fixed_containing_block(root, css_box, eligible),
                 )
             };
-            if containing_role(&old.style) != containing_role(next) {
+            // Starting or ending a transform changes placement, but it
+            // only changes numeric constraints for positioned descendants.
+            if containing_role(&old.style) != containing_role(next)
+                && (!reproject
+                    || world.is_document_element(id)
+                    || world
+                        .boxes_in_subtree_order(&id)
+                        .skip(1)
+                        .any(|(_, child, _)| child.style.is_out_of_flow()))
+            {
                 bail!("containing_block");
             }
         }
