@@ -305,12 +305,14 @@ fn form_submission_skips_constraint_validation(
     form_handle: DomHandle,
     submitter_handle: Option<DomHandle>,
 ) -> bool {
-    runtime.dom_host().has_attribute(form_handle, "novalidate")
-        || submitter_handle.is_some_and(|submitter| {
-            runtime
-                .dom_host()
-                .has_attribute(submitter, "formnovalidate")
-        })
+    submission_attribute(
+        runtime,
+        form_handle,
+        submitter_handle,
+        "formnovalidate",
+        "novalidate",
+    )
+    .is_some()
 }
 
 pub(in crate::native_bridge) fn form_request_submit_callback<'s>(
