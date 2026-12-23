@@ -2043,6 +2043,33 @@ fn custom_command_consumes_button_activation_before_popover_fallback() {
 }
 
 #[test]
+fn autocomplete_prefixes_are_validated_before_joining_canonical_tokens() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        for (const tag of ['input', 'textarea', 'select']) {
+            const control = document.createElement(tag);
+            for (const [raw, normalized] of [
+                [' SECTION-Ship\tShipping\fWork \n EMAIL ', 'section-ship shipping work email'],
+                ['SECTION-a billing TEL', 'section-a billing tel'],
+                ['work shipping email', ''], ['home name', ''], ['section-a section-b tel', ''],
+                ['name\vemail', ''], ['work email extra', ''], [' mobile Tel ', 'mobile tel']
+            ]) {
+                control.setAttribute('autocomplete', raw);
+                if (control.autocomplete !== normalized) return tag + ':' + raw;
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn autocomplete_canonicalization_tracks_the_current_input_type() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
