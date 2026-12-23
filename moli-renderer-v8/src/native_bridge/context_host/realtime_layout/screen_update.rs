@@ -105,6 +105,17 @@ impl PageScriptHost {
         frame: Option<DomHandle>,
         context: ScreenLayoutContext,
     ) -> DocumentLayoutInputs {
+        let sample = self.document_animation_sample(document, context.animation_sample);
+        self.screen_document_inputs_at(document, frame, context, sample)
+    }
+
+    fn screen_document_inputs_at(
+        &self,
+        document: DomHandle,
+        frame: Option<DomHandle>,
+        context: ScreenLayoutContext,
+        animation_sample: Option<Instant>,
+    ) -> DocumentLayoutInputs {
         let scope = frame.map_or(OwnerDispatchScope::Top, OwnerDispatchScope::Child);
         let layout = self.document_layout_state.borrow();
         let slot = layout.document_layout(document, context.document);
@@ -124,26 +135,29 @@ impl PageScriptHost {
                 resources: slot.map_or(0, |slot| slot.resource_revision),
                 environment: context.environment,
                 animation_revision: slot.map_or(0, |slot| slot.animation_revision),
-                animation_sample: self
-                    .document_animation_sample(document, context.animation_sample),
+                animation_sample,
             },
         }
+    }
+
+    fn screen_capture_documents(
+        &self,
+        main: DomHandle,
+    ) -> impl Iterator<Item = (DomHandle, Option<DomHandle>)> + '_ {
+        std::iter::once((main, None)).chain(
+            self.child_browsing_context_handles_in_document_order()
+                .into_iter()
+                .filter_map(|frame| Some((self.screen_child_document(frame)?, Some(frame)))),
+        )
     }
 
     pub(super) fn screen_capture_inputs(
         &self,
         context: ScreenLayoutContext,
     ) -> Vec<DocumentLayoutInputs> {
-        let mut documents = vec![self.screen_document_inputs(context.document, None, context)];
-        documents.extend(
-            self.child_browsing_context_handles_in_document_order()
-                .into_iter()
-                .filter_map(|frame| {
-                    let document = self.screen_child_document(frame)?;
-                    Some(self.screen_document_inputs(document, Some(frame), context))
-                }),
-        );
-        documents
+        self.screen_capture_documents(context.document)
+            .map(|(document, frame)| self.screen_document_inputs(document, frame, context))
+            .collect()
     }
 
     fn screen_child_document(&self, frame: DomHandle) -> Option<DomHandle> {
@@ -158,12 +172,19 @@ impl PageScriptHost {
         context: ScreenLayoutContext,
         inputs: &[DocumentLayoutInputs],
     ) -> bool {
+        // Style resolution can start or cancel transitions during this pass.
+        // Keep the captured sample for each document and recheck its live revisions.
         matches!(self.screen_layout_context(state, context.animation_sample), Ok(current) if current == context)
             && inputs.iter().all(|input| {
                 input
                     .frame
                     .is_none_or(|frame| self.screen_child_document(frame) == Some(input.document))
-                    && self.screen_document_inputs(input.document, input.frame, context) == *input
+                    && self.screen_document_inputs_at(
+                        input.document,
+                        input.frame,
+                        context,
+                        input.revisions.animation_sample,
+                    ) == *input
             })
     }
 
@@ -653,7 +674,13 @@ impl PageScriptHost {
         let state = self.realtime_layout_state.as_ref().ok_or_else(|| {
             LayoutError::source_contract("screen layout", "layout policy changed during pass")
         })?;
-        if pass.viewport != context.viewport || self.screen_capture_inputs(context) != documents {
+        // A full capture also needs the same documents in the same order.
+        // publish_screen_update validates their individual inputs.
+        if pass.viewport != context.viewport
+            || !self
+                .screen_capture_documents(context.document)
+                .eq(documents.iter().map(|input| (input.document, input.frame)))
+        {
             return Err(screen_source_changed());
         }
         let main = documents[0];
