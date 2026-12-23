@@ -302,12 +302,13 @@ pub(crate) fn submit_event_submitter_value<'s>(
 
 pub(super) fn submit_event_submitter_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value =
-        submit_event_submitter_value(scope, args.this()).unwrap_or_else(|| v8::null(scope).into());
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let value = submit_event_submitter_value(scope, instance.target())
+        .unwrap_or_else(|| v8::null(scope).into());
+    let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     if let Some(value) = super::platform_object_worlds::in_realm(scope, value, context) {
