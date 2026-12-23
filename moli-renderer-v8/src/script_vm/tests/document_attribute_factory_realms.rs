@@ -98,3 +98,44 @@ fn detached_document_attribute_factories_allocate_in_the_document_realm() {
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn adopted_attributes_keep_the_realm_of_each_addition_until_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-adoption.test/",
+        "<!doctype html><body><iframe></iframe><iframe></iframe></body>",
+    );
+    let result = vm.eval(r#"(() => {
+        const [source, last] = Array.from(document.querySelectorAll('iframe'), f => f.contentWindow);
+        const el = source.document.createElement('div');
+        el.setAttribute('first', 'old');
+        el.setAttribute('again', 'old');
+        el.setAttributeNS('urn:one', 'p:key', 'first');
+        document.body.append(el);
+        el.setAttribute('first', 'changed');
+        el.removeAttribute('again');
+        el.setAttribute('again', 'new');
+        el.setAttributeNS('urn:two', 'p:key', 'second');
+        el.style.color = 'red';
+        last.document.adoptNode(el);
+        el.toggleAttribute('third');
+
+        // Delay all Attr reads until after both adoptions.
+        const failures = [];
+        function check(attr, realm, name) {
+            if (Object.getPrototypeOf(attr) !== realm.Attr.prototype ||
+                attr.ownerElement !== el || attr.ownerDocument !== last.document ||
+                attr !== el.attributes.getNamedItemNS(attr.namespaceURI, attr.localName)) {
+                failures.push(name);
+            }
+        }
+        check(el.attributes[0], source, 'first');
+        check(el.getAttributeNode('again'), window, 'again');
+        check(el.getAttributeNodeNS('urn:one', 'key'), source, 'first namespace');
+        check(el.attributes.getNamedItemNS('urn:two', 'key'), window, 'second namespace');
+        check(el.getAttributeNode('style'), window, 'style');
+        check(el.getAttributeNode('third'), last, 'third');
+        return failures.join(',');
+    })()"#).unwrap();
+    assert_eq!(result, "");
+}

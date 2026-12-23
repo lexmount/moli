@@ -62,6 +62,7 @@ impl PageScriptHost {
                 source,
                 owner,
                 &transfer,
+                unsafe { &*target_host.document_runtime }.dom_host().dom(),
             );
             target_host
                 .canvas_resources

@@ -3945,6 +3945,40 @@ fn adopted_unwrapped_nodes_keep_the_creation_realm_until_removed() {
 }
 
 #[test]
+fn adopted_attribute_alone_can_retain_a_retired_creation_realm() {
+    let mut vm = new_storage_html_test_vm("https://adopted-attribute.test/");
+    vm.eval(
+        r#"
+        (() => {
+            const frame = document.body.appendChild(document.createElement("iframe"));
+            const child = frame.contentWindow;
+            child.Attr.prototype.realmMarker = "child";
+            const el = document.createElement("section");
+            child.document.body.append(el);
+            el.setAttribute("data-child", "value");
+            document.body.append(el);
+            frame.remove();
+        })()
+    "#,
+    )
+    .unwrap();
+    collect_isolate_garbage_for_test(&vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+        (() => {
+            const el = document.querySelector("section");
+            const attr = el.getAttributeNode("data-child");
+            return attr.ownerDocument === document && attr.realmMarker;
+        })()
+    "#
+        )
+        .unwrap(),
+        "child"
+    );
+}
+
+#[test]
 fn retained_sibling_traces_adopted_shadow_and_template_contents() {
     let mut vm = new_storage_html_test_vm("https://adopted-detached-tree-realm.test/");
     vm.eval(

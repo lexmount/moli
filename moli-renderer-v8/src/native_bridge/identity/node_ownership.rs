@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use moli_dom::native::DomSubtreeTransfer;
+use moli_dom::native::{DomSubtreeTransfer, NativeDom};
 
 use super::{BridgeIdentityStore, PageScriptHost, ReflectorId};
 use crate::{document_runtime::DomHandle, util};
@@ -206,6 +206,7 @@ impl BridgeIdentityStore {
         source_host: *mut PageScriptHost,
         owner: v8::Local<'_, v8::Context>,
         transfer: &DomSubtreeTransfer,
+        destination: &NativeDom,
     ) {
         let handles = transfer.handles();
         // Capture existing canonical objects before retargeting. Their internal
@@ -281,6 +282,7 @@ impl BridgeIdentityStore {
                 old,
                 new,
                 transfer.source_document(old),
+                destination.element(new),
             );
             let ownership = source.node_ownership(scope, source_host, old);
             ownership.retarget(scope, owner, new);
