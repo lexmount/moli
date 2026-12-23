@@ -316,7 +316,8 @@ impl NativeDom {
     }
 }
 
-pub(crate) fn select_display_size(select: &Element) -> u32 {
+/// HTML display size, including the default for a missing or invalid size attribute.
+pub fn select_display_size(select: &Element) -> u32 {
     select
         .attribute("size")
         .and_then(parse_html_non_negative_integer)

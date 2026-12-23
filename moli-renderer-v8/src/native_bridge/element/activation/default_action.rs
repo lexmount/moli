@@ -9,7 +9,7 @@ pub(crate) use devtools::{
 use crate::context_bootstrap::selection_value_for_window;
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
-    native::{Element, Node},
+    native::{Element, Node, select_display_size},
 };
 use crate::util::{
     call_object_method, node_wrapper_from_handle, object_number_property,
@@ -684,7 +684,7 @@ fn click_handle_internal(
             coordinates.client_y,
             button,
             modifiers,
-            user_initiated,
+            source,
             &pending_child_navigations_before_default,
         );
         return input_dispatch_outcome_after_click(
@@ -745,7 +745,7 @@ fn click_handle_internal(
             coordinates.client_y,
             button,
             modifiers,
-            user_initiated,
+            source,
             &pending_child_navigations_before_default,
         );
         return input_dispatch_outcome_after_click(
@@ -793,7 +793,7 @@ fn click_handle_internal(
                         coordinates.client_y,
                         button,
                         modifiers,
-                        user_initiated,
+                        source,
                         &pending_child_navigations_before_click,
                     ),
                     ClickActivationDefaultAction::LabelControl(control) => {
@@ -1096,7 +1096,7 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
         y,
         button,
         modifiers,
-        false,
+        ClickEventSource::Script,
         &[],
     );
 }
@@ -1258,9 +1258,10 @@ fn perform_click_default_action(
     y: f64,
     button: i32,
     modifiers: u8,
-    user_initiated: bool,
+    source: ClickEventSource<'_>,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
+    let user_initiated = source.is_trusted();
     let runtime = unsafe { &*runtime_ptr };
     if element_is_anchor_with_href(runtime, handle) {
         return anchor_click_default_action(
@@ -1273,7 +1274,7 @@ fn perform_click_default_action(
             pending_child_navigations_before_default,
         );
     }
-    if perform_option_click_default_action(scope, runtime_ptr, handle, user_initiated) {
+    if perform_option_click_default_action(scope, runtime_ptr, handle, button, modifiers, source) {
         return None;
     }
     if perform_summary_click_default_action(scope, runtime_ptr, handle) {
@@ -1366,7 +1367,9 @@ fn perform_option_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    user_initiated: bool,
+    button: i32,
+    modifiers: u8,
+    source: ClickEventSource<'_>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(select_handle) = runtime.dom_host().option_nearest_ancestor_select(handle) else {
@@ -1376,17 +1379,39 @@ fn perform_option_click_default_action(
     {
         return true;
     }
-    let was_selected = runtime
-        .dom_host()
-        .select_selected_option_elements(select_handle)
-        .contains(&handle);
-    let is_multiple = runtime.dom_host().has_attribute(select_handle, "multiple");
+    let Some(select) = runtime.dom_host().dom().element(select_handle) else {
+        return false;
+    };
+    let is_multiple = select.has_attribute("multiple");
+    // A plain mouse click in a list box replaces the whole selection,
+    // even if the clicked option was already one of the selected options.
+    let replace_selection = is_multiple
+        && button == 0
+        && modifiers == 0
+        && matches!(
+            source,
+            ClickEventSource::Pointer {
+                pointer_type: "mouse",
+                ..
+            }
+        )
+        && select_display_size(select) != 1;
     let mut changed = false;
     {
         let runtime = unsafe { &mut *runtime_ptr };
-        if is_multiple {
+        if is_multiple && !replace_selection {
+            let was_selected = runtime
+                .dom_host()
+                .dom()
+                .element(handle)
+                .is_some_and(Element::selected);
             changed = runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected);
-        } else if !was_selected {
+        } else if is_multiple
+            || !runtime
+                .dom_host()
+                .select_selected_option_elements(select_handle)
+                .contains(&handle)
+        {
             let options = runtime.dom_host().select_option_elements(select_handle);
             changed = runtime.apply_select_option_states(
                 scope,
@@ -1395,7 +1420,7 @@ fn perform_option_click_default_action(
                 options.into_iter().map(|option| (option, option == handle)),
             );
         }
-        if user_initiated {
+        if source.is_trusted() {
             runtime.set_user_validity(select_handle, true);
         }
     }
