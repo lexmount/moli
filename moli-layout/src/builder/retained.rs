@@ -445,12 +445,12 @@ impl<N> BoxEdit<N> {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn select_relayout_scope<S, R>(
+pub(crate) fn select_relayout_scopes<S, R>(
     source: &S,
     styles: &mut R,
     world: &LayoutWorld<S::NodeId>,
     changes: &[LayoutSourceChange<S::NodeId>],
-) -> Option<BoxEdit<S::NodeId>>
+) -> Option<Vec<BoxEdit<S::NodeId>>>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
@@ -475,8 +475,10 @@ where
     } else if layouts.is_empty() {
         return None;
     }
-    let mut common = Vec::new();
-    let mut damage = Vec::new();
+    // Only changes sharing an outer boundary need a common replay root.
+    // Keep source order so that validation and shaping are deterministic.
+    let mut groups = Vec::<(Vec<LayoutBoxId>, Vec<S::NodeId>)>::new();
+    let mut by_outer = HashMap::<_, usize>::new();
     for change in changes {
         let node = change.node();
         let mut candidates = Vec::new();
@@ -498,10 +500,14 @@ where
             }
             ancestor = source.flat_parent(ancestor)?;
         }
+        let outer = candidates.last().copied();
         // The resolver can report style damage from an intermediate
         // computation even when the current style matches the publication.
         if matches!(change, LayoutSourceChange::ElementStyle(_))
-            && common.first().is_none_or(|root| !candidates.contains(root))
+            && by_outer
+                .get(&outer)
+                .and_then(|&index| groups[index].0.first())
+                .is_none_or(|root| !candidates.contains(root))
             && world.source_box(node).is_some_and(|id| {
                 styles.can_reuse_element_style(node, &world.boxes[id].style)
                     && !world
@@ -512,42 +518,67 @@ where
         {
             continue;
         }
-        if damage.is_empty() {
-            common = candidates;
-        } else {
-            common.retain(|root| candidates.contains(root));
-        }
-        damage.push(node);
-        if common.is_empty() && hosts.is_empty() {
+        if outer.is_none() && hosts.is_empty() {
             return None;
+        }
+        let index = *by_outer.entry(outer).or_insert(groups.len());
+        if let Some((common, damage)) = groups.get_mut(index) {
+            common.retain(|root| candidates.contains(root));
+            damage.push(node);
+        } else {
+            groups.push((candidates, vec![node]));
         }
     }
     if !hosts.is_empty()
         && let Some(edit) = positioned_edit(source, styles, world, tree, hosts, nodes)
     {
-        return Some(edit);
+        return Some(vec![edit]);
     }
-    // A content-sized inner box can grow. Prefer an existing fixed or
-    // positioned boundary that can absorb the change without a document retry.
-    common.sort_by_key(|&id| {
-        layouts
-            .get(id)
-            .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
-    });
-    let mut rejection = None;
-    for root in common {
-        match prepare_relayout_candidate(source, styles, world, tree, root, damage.iter().copied())
-        {
-            Ok(scope) => return Some(BoxEdit::Boundary(Box::new(scope))),
-            Err(reason) => {
-                rejection.get_or_insert(reason);
+    if groups.is_empty() {
+        return None;
+    }
+    let multiple = groups.len() > 1;
+    let mut covered = HashSet::new();
+    let mut edits = Vec::with_capacity(groups.len());
+    for (mut common, damage) in groups {
+        // Prefer a boundary that can absorb changes in content size.
+        common.sort_by_key(|&id| {
+            layouts
+                .get(id)
+                .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
+        });
+        let mut rejection = None;
+        let mut selected = None;
+        for root in common {
+            match prepare_relayout_candidate(
+                source,
+                styles,
+                world,
+                tree,
+                root,
+                damage.iter().copied(),
+            ) {
+                Ok(scope) => {
+                    selected = Some(scope);
+                    break;
+                }
+                Err(reason) => {
+                    rejection.get_or_insert(reason);
+                }
             }
         }
+        let Some(scope) = selected else {
+            rejection?.trace("selection", None);
+            return None;
+        };
+        // Flat paths can differ from the retained formatting tree after a
+        // move. Never replay two edits that share a box.
+        if multiple && scope.members.iter().any(|&id| !covered.insert(id)) {
+            return None;
+        }
+        edits.push(BoxEdit::Boundary(Box::new(scope)));
     }
-    if let Some(reason) = rejection {
-        reason.trace("selection", None);
-    }
-    None
+    Some(edits)
 }
 
 /// Match the retained stream before removing any old box. This also covers
@@ -827,9 +858,59 @@ impl<N> BoxScope<N> {
     }
 }
 
+/// A batch shares the accepted numeric graph. Topology changes still use
+/// the single-root path or ordinary construction with the source in hand.
+pub(crate) fn refresh_box_scopes<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &mut LayoutWorld<S::NodeId>,
+    edits: Vec<BoxEdit<S::NodeId>>,
+    mut prefix: Option<&mut usize>,
+) -> Result<Option<(Vec<BoxScope<S::NodeId>>, usize, usize)>, LayoutError>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let multiple = edits.len() > 1;
+    let mut scopes = Vec::with_capacity(edits.len());
+    let (mut retained, mut pruned) = (0, 0);
+    for edit in edits {
+        let boxes = world.len()
+            - world
+                .numeric_tree
+                .as_ref()
+                .map_or(0, NumericTree::static_placeholder_count);
+        let sources = world.source_mapping.len();
+        let Some((scope, count, skipped)) =
+            refresh_box_scope(source, styles, world, edit, prefix.as_deref_mut())?
+        else {
+            return Ok(None);
+        };
+        if multiple
+            && (!matches!(scope, BoxScope::Boundary(_))
+                || !world
+                    .numeric_tree
+                    .as_ref()
+                    .is_some_and(|tree| tree.covers(world.len())))
+        {
+            return Ok(None);
+        }
+        // Each refresh reports reuse for the entire world. Subtract the
+        // boxes and sources already visited by earlier, disjoint edits.
+        if scopes.is_empty() {
+            (retained, pruned) = (count, skipped);
+        } else {
+            retained = count.saturating_sub(boxes.saturating_sub(retained));
+            pruned = skipped.saturating_sub(sources.saturating_sub(pruned));
+        }
+        scopes.push(scope);
+    }
+    Ok(Some((scopes, retained, pruned)))
+}
+
 #[cold]
 #[inline(never)]
-pub(crate) fn refresh_box_scope<S, R>(
+fn refresh_box_scope<S, R>(
     source: &S,
     styles: &mut R,
     world: &mut LayoutWorld<S::NodeId>,
