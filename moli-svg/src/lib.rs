@@ -593,8 +593,26 @@ mod tests {
     }
 
     #[test]
-    fn poly_points_geometry_rejects_odd_coordinates() {
-        assert!(polyline_segments("0 0 10").is_empty());
+    fn poly_points_geometry_drops_only_the_unpaired_coordinate() {
+        for closed in [false, true] {
+            let shape = SvgGeometryElement::from_poly_points("10,10 70,10 40,50 20", closed);
+            let bbox = bounding_box_for_element(&shape).unwrap();
+            assert_close(bbox.x, 10.0);
+            assert_close(bbox.y, 10.0);
+            assert_close(bbox.width, 60.0);
+            assert_close(bbox.height, 40.0);
+            let segments = segments_for_element(shape);
+            assert_eq!(segments.len(), if closed { 3 } else { 2 });
+        }
+        let single = polyline_segments("0 0 10");
+        assert_eq!(single.len(), 1);
+        assert_close(single[0].length(), 0.0);
+        assert!(polyline_segments("10").is_empty());
+        assert!(polyline_segments("bogus 0 0 10 10").is_empty());
+    }
+
+    #[test]
+    fn poly_points_geometry_accepts_compact_numbers() {
         let compact = polyline_segments("0,0 10-5 20.5.5");
         assert_eq!(compact.len(), 2);
         let compact_end = point_at_length(&compact, 10_000.0);

@@ -1,4 +1,4 @@
-use crate::helpers::svg_number_list;
+use crate::length::parse_point_list;
 use crate::matrix::SvgMatrixComponents;
 use crate::path::{SvgPath, parse_path_data};
 use kurbo::{
@@ -104,17 +104,7 @@ impl SvgGeometryElement {
     }
 
     pub fn from_poly_points(raw: &str, closed: bool) -> Self {
-        let points = svg_number_list(raw)
-            .filter(|coordinates| coordinates.len().is_multiple_of(2))
-            .map(|coordinates| {
-                coordinates
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&[x, y]| (x, y))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let points = parse_point_list(raw).unwrap_or_default().into_boxed_slice();
         Self::Polyline { points, closed }
     }
 }
