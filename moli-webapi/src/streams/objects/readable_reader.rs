@@ -150,10 +150,11 @@ pub(in crate::streams) fn readable_stream_byob_reader_constructor_callback<'s>(
 
 pub(in crate::streams) fn readable_stream_reader_read_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = reader_stream_or_rejected_promise(scope, args.this(), &mut rv) else {
+    let Some(stream) = reader_stream_or_rejected_promise(scope, instance.target(), &mut rv) else {
         return;
     };
     if let Some(promise) = read_from_stream_as_promise(scope, stream) {
@@ -166,10 +167,11 @@ pub(in crate::streams) fn readable_stream_reader_read_callback<'s>(
 
 pub(in crate::streams) fn readable_stream_byob_reader_read_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = reader_stream_or_rejected_promise(scope, args.this(), &mut rv) else {
+    let Some(stream) = reader_stream_or_rejected_promise(scope, instance.target(), &mut rv) else {
         return;
     };
     if v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)).is_err() {
@@ -250,17 +252,11 @@ fn readable_stream_byob_read_minimum<'s>(
 
 pub(in crate::streams) fn readable_stream_reader_release_lock_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !readable_stream_reader_is_branded(scope, args.this()) {
-        throw_type_error(
-            scope,
-            "ReadableStream reader releaseLock called on incompatible receiver",
-        );
-        return;
-    }
-    release_readable_stream_reader(scope, args.this());
+    release_readable_stream_reader(scope, instance.target());
     rv.set_undefined();
 }
 
@@ -359,10 +355,11 @@ fn reader_lock_released_type_error<'s>(
 
 pub(in crate::streams) fn readable_stream_reader_cancel_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = reader_stream_or_rejected_promise(scope, args.this(), &mut rv) else {
+    let Some(stream) = reader_stream_or_rejected_promise(scope, instance.target(), &mut rv) else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<ReadableStreamReaderCancelArgs<'s>>(scope, &args)
@@ -382,9 +379,7 @@ fn reader_stream_or_rejected_promise<'s>(
     reader: v8::Local<'s, v8::Object>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if readable_stream_reader_is_branded(scope, reader)
-        && let Some(stream) = stream_slot_object(scope, reader, READABLE_STREAM_READER_STREAM_SLOT)
-    {
+    if let Some(stream) = stream_slot_object(scope, reader, READABLE_STREAM_READER_STREAM_SLOT) {
         return Some(stream);
     }
     let reason = reader_lock_released_type_error(scope);
@@ -398,30 +393,21 @@ fn reader_stream_or_rejected_promise<'s>(
 
 pub(in crate::streams) fn readable_stream_reader_closed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !readable_stream_reader_is_branded(scope, args.this()) {
-        let message = v8str(
-            scope,
-            "ReadableStream reader closed called on incompatible receiver",
-        );
-        let reason = v8::Exception::type_error(scope, message);
-        if let Some(promise) = rejected_promise_value(scope, reason) {
-            rv.set(promise);
-        }
-        return;
-    }
     if let Some(promise) = stream_slot_value(
         scope,
-        args.this(),
+        instance.target(),
         READABLE_STREAM_READER_CLOSED_PROMISE_SLOT,
     ) && !promise.is_null_or_undefined()
     {
         rv.set(promise);
         return;
     }
-    let Some(stream) = stream_slot_object(scope, args.this(), READABLE_STREAM_READER_STREAM_SLOT)
+    let Some(stream) =
+        stream_slot_object(scope, instance.target(), READABLE_STREAM_READER_STREAM_SLOT)
     else {
         rv.set_undefined();
         return;
@@ -432,14 +418,14 @@ pub(in crate::streams) fn readable_stream_reader_closed_getter<'s>(
     };
     set_stream_slot_value(
         scope,
-        args.this(),
+        instance.target(),
         READABLE_STREAM_READER_CLOSED_PROMISE_SLOT,
         promise,
     );
     if let Some(pending_entry) = pending_entry {
         set_stream_slot_value(
             scope,
-            args.this(),
+            instance.target(),
             READABLE_STREAM_READER_CLOSED_PROMISE_ENTRY_SLOT,
             pending_entry.into(),
         );
@@ -489,12 +475,4 @@ pub(in crate::streams) fn new_readable_stream_byob_reader_object<'s>(
         v8::Global::new(target_scope, reader)
     };
     Some(v8::Local::new(scope, &reader))
-}
-
-fn readable_stream_reader_is_branded<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    reader: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::ReadableStreamDefaultReader::is_instance(scope, reader)
-        || web_api_interfaces::ReadableStreamBYOBReader::is_instance(scope, reader)
 }
