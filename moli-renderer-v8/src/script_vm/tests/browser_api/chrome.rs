@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn window_chrome_supports_replacement_before_read_and_parent_first_child_access() {
+    let mut vm = new_storage_html_test_vm("https://lazy-chrome.test/");
+    assert_eq!(
+        vm.eval(r#"(() => {
+            if (!Object.keys(window).includes("chrome") || Reflect.deleteProperty(window, "chrome")) {
+                return false;
+            }
+            const replacement = {};
+            window.chrome = replacement;
+            const own = Object.getOwnPropertyDescriptor(window, "chrome");
+            if (chrome !== replacement || own.value !== replacement ||
+                !own.writable || !own.enumerable || own.configurable) return false;
+
+            const frame = document.createElement("iframe");
+            document.documentElement.appendChild(frame);
+            const child = frame.contentWindow;
+            const first = Object.getOwnPropertyDescriptor(child, "chrome").value;
+            return first === child.chrome && first !== replacement &&
+                Object.getPrototypeOf(first) === child.Object.prototype &&
+                Object.getPrototypeOf(first.app) === child.Object.prototype &&
+                Object.getPrototypeOf(first.csi) === child.Function.prototype &&
+                Object.getPrototypeOf(first.app.getDetails) === child.Function.prototype;
+        })()"#).unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn window_chrome_matches_the_ordinary_chromium_page_surface() {
     let mut vm = new_storage_test_vm("https://chrome-surface.test/");
 
