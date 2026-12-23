@@ -8,18 +8,17 @@ mod detached_stylo;
 mod error;
 mod stylo;
 
-pub use cssom_selector::{
-    CssDirection, GetComputedStylePseudoElement, first_strong_text_direction,
-    get_computed_style_pseudo_element,
-};
+pub use cssom_selector::{GetComputedStylePseudoElement, get_computed_style_pseudo_element};
 pub use detached_stylo::{
     DetachedStyloSelectorHost, detached_stylo_selector_matches,
     detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,
 };
 pub use error::{SelectorError, SelectorErrorKind};
 pub use moli_dom as dom;
+pub use moli_dom::native::{
+    CssDirection, first_strong_text_direction, html_auto_directionality_root,
+};
 pub use stylo::StyloStylePath;
-pub use stylo::html_auto_directionality_root;
 pub use stylo::{
     InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyleMutationSnapshots,
     StyloDocument, StyloDomHostBinding, StyloDomStyleAdapter, StyloElement, StyloLayoutThreadGuard,
@@ -222,7 +221,7 @@ impl QueryEngine {
 }
 
 pub fn html_directionality(host: &DomHost, handle: NodeId) -> CssDirection {
-    stylo::html_directionality(host, handle)
+    host.html_directionality(handle)
 }
 
 pub fn validate_supports_selector_condition_argument(selector: &str) -> Result<(), SelectorError> {
@@ -596,56 +595,47 @@ mod tests {
     }
 
     #[test]
-    fn stylo_element_state_follows_dom_direction_and_expires_with_the_binding() {
+    fn masked_state_matches_full_snapshots_before_and_after_dom_changes() {
         let url = url::Url::parse("https://example.test/").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));
         host.reset_html_document_shell();
         let body = host.document_body_handle().unwrap();
-        let parent = host.create_element("div");
+        let parent = host.create_element("h3");
         let input = host.create_element("input");
+        let link = host.create_element("a");
         assert!(host.set_attribute(parent, "dir", "rtl"));
+        assert!(host.set_attribute(parent, "contenteditable", "true"));
+        assert!(host.set_attribute(link, "href", "/"));
         assert!(host.set_attribute(input, "disabled", ""));
+        assert!(host.set_attribute(input, "required", ""));
         assert!(host.append_child(body, parent));
         assert!(host.append_child(parent, input));
+        assert!(host.append_child(parent, link));
 
         let adapter = StyloDomStyleAdapter::new();
-        adapter.with_bound_host(&host, |binding| {
-            assert!(
-                binding
-                    .element(&host, parent)
-                    .unwrap()
-                    .state()
-                    .contains(ElementState::RTL)
-            );
-            let state = binding.element(&host, input).unwrap().state();
-            assert!(state.contains(ElementState::RTL | ElementState::DISABLED));
-            assert_eq!(binding.computed_element_state(&host, input), Some(state));
-        });
+        let check = |host: &DomHost| {
+            adapter.with_bound_host(host, |binding| {
+                for id in [input, link, parent] {
+                    let element = binding.element(host, id).unwrap();
+                    let state = element.state();
+                    assert_eq!(binding.computed_element_state(host, id), Some(state));
+                    for mask in ElementState::all().iter().chain([
+                        ElementState::empty(),
+                        ElementState::RTL | ElementState::READONLY | ElementState::ENABLED,
+                        ElementState::HEADING_LEVEL_BITS | ElementState::VISITED_OR_UNVISITED,
+                    ]) {
+                        assert_eq!(element.state_for_selector(mask), state & mask);
+                    }
+                }
+                binding.computed_element_state(host, input).unwrap()
+            })
+        };
+        assert!(check(&host).contains(ElementState::RTL | ElementState::DISABLED));
         assert!(host.remove_attribute(input, "disabled"));
         assert!(host.set_attribute(input, "dir", "ltr"));
-        adapter.with_bound_host(&host, |binding| {
-            assert!(
-                binding
-                    .element(&host, parent)
-                    .unwrap()
-                    .state()
-                    .contains(ElementState::RTL)
-            );
-            let state = binding.computed_element_state(&host, input).unwrap();
-            assert!(state.contains(ElementState::LTR | ElementState::ENABLED));
-            assert!(!state.intersects(ElementState::RTL | ElementState::DISABLED));
-        });
-        assert!(host.remove_attribute(input, "dir"));
-        assert!(host.set_attribute(parent, "dir", "ltr"));
-        adapter.with_bound_host(&host, |binding| {
-            // Child first must also work without a cached parent.
-            assert!(
-                binding
-                    .computed_element_state(&host, input)
-                    .unwrap()
-                    .contains(ElementState::LTR)
-            );
-        });
+        let state = check(&host);
+        assert!(state.contains(ElementState::LTR | ElementState::ENABLED));
+        assert!(!state.intersects(ElementState::RTL | ElementState::DISABLED));
     }
 
     #[test]

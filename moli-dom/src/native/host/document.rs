@@ -51,6 +51,7 @@ impl DomHost {
     pub fn from_dom(dom: NativeDom) -> Self {
         let mut host = Self {
             dom,
+            inherited_html: RefCell::default(),
             dom_version: Cell::new(0),
             document_layout_versions: RefCell::new(HashMap::new()),
             tracked_layout_changes: RefCell::default(),

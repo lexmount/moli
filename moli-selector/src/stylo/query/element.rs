@@ -184,7 +184,11 @@ impl<'a> TElement for QueryElement<'a> {
     }
 
     fn state(&self) -> ElementState {
-        self.computed_state(None)
+        self.state_for_selector(ElementState::all())
+    }
+
+    fn state_for_selector(&self, mask: ElementState) -> ElementState {
+        self.computed_state(mask)
     }
 
     fn has_part_attr(&self) -> bool {

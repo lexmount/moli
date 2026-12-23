@@ -11,6 +11,7 @@ test-support = []
 cssparser = "0.38"
 hashbrown = { version = "0.17.1", default-features = false }
 html5ever = "0.40"
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 indexmap = "2.14.2"
 moli-file-api = { path = "../moli-file-api" }
 moli-css-parse = { path = "../moli-css-parse" }

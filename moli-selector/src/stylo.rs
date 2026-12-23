@@ -26,8 +26,6 @@ pub use invalidation::{
 };
 pub use layout_context::{StyloLayoutThreadGuard, layout_style_context};
 pub use presentation::attribute_affects_presentational_hints;
-pub use query::html_auto_directionality_root;
-pub(crate) use query::html_directionality;
 use query::{QueryDocument, QueryElement, QueryNode};
 #[cfg(test)]
 pub(crate) use selector_parse::validate_supports_selector_list;

@@ -18,8 +18,6 @@ mod element;
 // This logic is intentionally split from `element` because it changes with web
 // platform semantics, while the element adapter should stay mostly structural.
 mod pseudo;
-pub use pseudo::html_auto_directionality_root;
-pub(crate) use pseudo::html_directionality;
 
 use style::{
     context::QuirksMode,
