@@ -9057,14 +9057,18 @@ fn listbox_mouse_click_replaces_the_selection_before_notifying_listeners() {
     vm.eval(
         r#"
         const list = document.createElement('select');
-        list.innerHTML = '<option id=one selected>One</option><option id=two>Two</option>';
+        list.innerHTML = '<option id=one selected>One</option><option id=two>Two</option>' +
+            '<optgroup><legend><selectedcontent></selectedcontent></legend></optgroup>';
         document.body.append(list);
         list.multiple = true;
+        const content = list.querySelector('selectedcontent');
         const values = nodes => Array.from(nodes, option => option.text).join(',');
         const log = [];
         for (const type of ['input', 'change']) {
             list.addEventListener(type, () => {
-                log.push([type, values(list.selectedOptions), values(Array.from(list.options).filter(o => o.selected))]);
+                const selected = Array.from(list.options).filter(option => option.selected);
+                log.push([type, values(list.selectedOptions), values(selected),
+                          values(content.querySelectorAll(':checked'))]);
             });
         }
         "#,
@@ -9100,7 +9104,7 @@ fn listbox_mouse_click_replaces_the_selection_before_notifying_listeners() {
     click(&mut vm, "two", 0);
     assert_eq!(
         vm.eval("JSON.stringify(log)").unwrap(),
-        r#"[["input","Two","Two"],["change","Two","Two"]]"#
+        r#"[["input","Two","Two","Two"],["change","Two","Two","Two"]]"#
     );
 
     vm.eval("list.size = 4; log.length = 0").unwrap();
@@ -9109,14 +9113,14 @@ fn listbox_mouse_click_replaces_the_selection_before_notifying_listeners() {
     click(&mut vm, "two", 0);
     assert_eq!(
         vm.eval("JSON.stringify(log)").unwrap(),
-        r#"[["input","One,Two","One,Two"],["change","One,Two","One,Two"],["input","Two","Two"],["change","Two","Two"]]"#
+        r#"[["input","One,Two","One,Two","One,Two"],["change","One,Two","One,Two","One,Two"],["input","Two","Two","Two"],["change","Two","Two","Two"]]"#
     );
 
     vm.eval("list.size = 1; log.length = 0").unwrap();
     click(&mut vm, "two", 0);
     assert_eq!(
         vm.eval("JSON.stringify(log)").unwrap(),
-        r#"[["input","",""],["change","",""]]"#
+        r#"[["input","","",""],["change","","",""]]"#
     );
 }
 
