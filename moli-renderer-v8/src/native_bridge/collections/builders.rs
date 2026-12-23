@@ -4,6 +4,7 @@ use crate::util::throw_type_error;
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
+// Detached collections do not have the native snapshot fields.
 pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
@@ -255,17 +256,6 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         wrapper.set_internal_field(0, runtime_external.into()),
         "static collection wrapper must expose its runtime field"
     );
-    let kind_tag = match kind {
-        CollectionKind::NodeList => -2.0,
-        CollectionKind::HtmlCollection => -3.0,
-        CollectionKind::FormControlsCollection => -4.0,
-        CollectionKind::OptionsCollection => -5.0,
-        CollectionKind::RadioNodeList => -6.0,
-    };
-    assert!(
-        wrapper.set_internal_field(1, v8::Number::new(scope, kind_tag).into()),
-        "static collection wrapper must expose its kind field"
-    );
     set_collection_prototype(scope, wrapper, kind);
 
     let length = items.len();
@@ -298,12 +288,6 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         }
     }
 
-    set_private_value(
-        scope,
-        wrapper,
-        STATIC_COLLECTION_LENGTH_SLOT,
-        v8::Number::new(scope, length as f64).into(),
-    );
     wrapper
 }
 
@@ -324,10 +308,6 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
     assert!(
         wrapper.set_internal_field(0, runtime_external.into()),
         "handle-backed static NodeList must expose its runtime field"
-    );
-    assert!(
-        wrapper.set_internal_field(1, v8::Number::new(scope, -2.0).into()),
-        "handle-backed static NodeList must expose its kind field"
     );
     assert!(
         wrapper.set_internal_field(
@@ -354,12 +334,6 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
             v8::Number::new(scope, collection_id as f64).into(),
         ),
         "handle-backed static NodeList must expose its collection id field"
-    );
-    set_private_value(
-        scope,
-        wrapper,
-        STATIC_COLLECTION_LENGTH_SLOT,
-        v8::Number::new(scope, handles.len() as f64).into(),
     );
     wrapper
 }
