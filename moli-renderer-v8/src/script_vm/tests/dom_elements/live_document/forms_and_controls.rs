@@ -1587,6 +1587,36 @@ fn button_reflected_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn type_and_pattern_mismatch_read_the_current_input_value() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const control = document.createElement('input');
+        control.type = 'email';
+        control.multiple = true;
+        control.pattern = '.+@example[.]test';
+        control.value = 'a@example.test, b@other.test';
+        if (control.validity.typeMismatch || !control.validity.patternMismatch) return 'pattern';
+        control.value = 'a@example.test, b@example.test';
+        if (!control.validity.valid) return 'match';
+        control.multiple = false;
+        if (!control.validity.typeMismatch) return 'single';
+        control.type = 'url';
+        control.removeAttribute('pattern');
+        control.value = 'relative';
+        if (!control.validity.typeMismatch) return 'url';
+        control.value = '';
+        return control.validity.valid ? 'ok' : 'empty';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_controls_read_current_string_attributes_without_stale_defaults() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm
