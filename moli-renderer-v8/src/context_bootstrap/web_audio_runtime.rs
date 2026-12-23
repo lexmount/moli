@@ -410,7 +410,7 @@ fn audio_worklet_add_module_callback<'s>(
         let _ = resolver.reject(scope, error);
         return;
     };
-    if let Some(module_state) = map_get_object(scope, modules, &module_url) {
+    if let Some(module_state) = map_get_object(scope, modules, module_url.as_str()) {
         if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_SETTLED_SLOT) {
             if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_LOADED_SLOT)
             {
@@ -428,9 +428,11 @@ fn audio_worklet_add_module_callback<'s>(
         }
         return;
     }
-    let Some(worker) =
-        create_audio_worklet_module_worker(scope, &module_url, parsed.options.credentials.0.into())
-    else {
+    let Some(worker) = create_audio_worklet_module_worker(
+        scope,
+        module_url.as_str(),
+        parsed.options.credentials.0.into(),
+    ) else {
         let error = type_error_value(scope, "AudioWorklet module failed.")
             .unwrap_or_else(|| v8::undefined(scope).into());
         let _ = resolver.reject(scope, error);
@@ -442,7 +444,7 @@ fn audio_worklet_add_module_callback<'s>(
             .bind(scope)
             .expect("AudioWorklet module state declaration should bind");
     install_audio_worklet_worker_callbacks(scope, worker, module_state);
-    let _ = map_set_object(scope, modules, &module_url, module_state);
+    let _ = map_set_object(scope, modules, module_url.as_str(), module_state);
     if let Some(module_list) = web_audio_array_slot(scope, context, AUDIO_CONTEXT_MODULE_LIST_SLOT)
     {
         let key = v8_string(scope, &module_list.length().to_string()).expect("array index");
@@ -664,7 +666,7 @@ fn map_set_object<'s>(
 fn resolve_audio_worklet_module_url(
     scope: &mut v8::PinScope<'_, '_>,
     input: &str,
-) -> Option<String> {
+) -> Option<url::Url> {
     use crate::native_bridge::OwnerDispatchScope;
 
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
@@ -676,10 +678,7 @@ fn resolve_audio_worklet_module_url(
         OwnerDispatchScope::Child(handle) => host.child_browsing_context_document_handle(handle)?,
         OwnerDispatchScope::LightweightPopup(id) => host.lightweight_popup_document_handle(id)?,
     };
-    host.document_base_url_for_handle(document)
-        .join(input)
-        .ok()
-        .map(|url| url.to_string())
+    host.document_base_url_for_handle(document).join(input).ok()
 }
 
 fn create_audio_worklet_module_worker<'s>(
