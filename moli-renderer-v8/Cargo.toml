@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+audio = ["dep:moli-audio", "moli-webapi/audio"]
 webgl = ["dep:moli-webgl"]
 webgpu = ["dep:moli-webgpu", "moli-webgpu/webgpu"]
 default = ["devtools"]
@@ -26,6 +27,7 @@ wpt-extensions = []
 moli-video = { path = "../multi-media/moli-video", optional = true }
 
 [dependencies]
+moli-audio = { path = "../multi-media/moli-audio", optional = true, features = ["audio"] }
 moli-webgl = { path = "../moli-webgl", optional = true }
 moli-webgpu = { path = "../moli-webgpu", optional = true, default-features = false }
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }

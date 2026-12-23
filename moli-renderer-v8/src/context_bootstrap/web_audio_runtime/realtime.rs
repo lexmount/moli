@@ -1,0 +1,203 @@
+//! Window-owned Web Audio tasks. No V8 handle leaves the owner thread.
+
+use super::*;
+use crate::context_bootstrap::{OwnerPromiseResult, owner_promise::OwnerPromiseSink};
+use moli_audio::{decode, dsp::realtime::Completion};
+use moli_webapi::web_audio::{audio_context_sample_rate, buffer, graph::realtime};
+
+const SOURCE: &str = "__moliAudioEndSource";
+const SUCCESS: &str = "__moliAudioDecodeSuccess";
+const FAILURE: &str = "__moliAudioDecodeFailure";
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+pub(super) struct BaseMethods {
+    #[webapi(method = "decodeAudioData", length = 1, returns_promise, resolved_callback = decode_audio_data)]
+    decode_audio_data: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::AudioContext, enumerable)]
+pub(super) struct ContextMethods {
+    #[webapi(method, length = 0, returns_promise, resolved_callback = suspend)]
+    suspend: (),
+    #[webapi(method, length = 0, returns_promise, resolved_callback = resume)]
+    resume: (),
+}
+
+pub(super) fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
+    let audio = realtime::initialize(scope, context, register_end);
+    if let Some(host) = crate::util::context_host_ptr_from_global_bridge(scope)
+        && let Some(token) = crate::native_bridge::current_runtime_observable_context_token(scope)
+    {
+        // SAFETY: the bridge points at this Window's live PageScriptHost
+        // during the constructor. Retire its output on frame removal even if
+        // another Window keeps this AudioContext reachable.
+        unsafe { &mut *host }.window_audio.insert(token, audio);
+    }
+}
+
+fn suspend<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    change_state(scope, instance.target(), false, rv);
+}
+
+fn resume<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    change_state(scope, instance.target(), true, rv);
+}
+
+fn change_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    running: bool,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    rv.set(resolver.get_promise(scope).into());
+    if realtime::set_running(scope, context, running) {
+        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    } else {
+        let error =
+            new_dom_exception_value(scope, "The AudioContext is closed.", "InvalidStateError");
+        let _ = resolver.reject(scope, error);
+    }
+}
+
+fn decode_audio_data<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    rv.set(resolver.get_promise(scope).into());
+    let Ok(input) = v8::Local::<v8::ArrayBuffer>::try_from(args.get(0)) else {
+        if let Some(error) = type_error_value(scope, "decodeAudioData requires an ArrayBuffer.") {
+            let _ = resolver.reject(scope, error);
+        }
+        return;
+    };
+    for (index, key) in [(1, SUCCESS), (2, FAILURE)] {
+        let callback = args.get(index);
+        if callback.is_null_or_undefined() {
+            continue;
+        }
+        if !callback.is_function() {
+            if let Some(error) = type_error_value(scope, "Expected an audio decode callback.") {
+                let _ = resolver.reject(scope, error);
+            }
+            return;
+        }
+        set_private_value(scope, resolver.into(), key, callback);
+    }
+    let backing = input.get_backing_store();
+    if input.was_detached() || !input.is_detachable() || input.detach(None) != Some(true) {
+        let error = new_dom_exception_value(
+            scope,
+            "The audio data could not be detached.",
+            "DataCloneError",
+        );
+        let _ = resolver.reject(scope, error);
+        return;
+    }
+    if !backing.is_empty()
+        && backing.len() <= decode::MAX_ENCODED_BYTES
+        && let Ok(handle) = tokio::runtime::Handle::try_current()
+        && let Some(sink) = OwnerPromiseSink::register(scope, resolver)
+    {
+        let bytes = backing.iter().map(std::cell::Cell::get).collect();
+        let rate = audio_context_sample_rate(scope, instance.target());
+        handle.spawn(async move {
+            static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let _permit = DECODERS.acquire().await.expect("audio decoder semaphore");
+            let decoded = tokio::task::spawn_blocking(move || decode::decode(bytes, rate))
+                .await
+                .ok()
+                .flatten();
+            sink.send(OwnerPromiseResult::Audio(Reply::Decoded(decoded)));
+        });
+    } else {
+        Reply::Decoded(None).settle(scope, resolver);
+    }
+}
+
+// Observe natural ends without keeping the page busy for looping sources.
+// A closed graph drops the sender and releases the pending owner registration.
+fn register_end<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    event: realtime::SourceEvent,
+) -> Option<Completion> {
+    let handle = tokio::runtime::Handle::try_current().ok()?;
+    let resolver = v8::PromiseResolver::new(scope)?;
+    set_private_value(scope, resolver.into(), SOURCE, source.into());
+    let sink = OwnerPromiseSink::bind(scope, resolver, true)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.spawn(async move {
+        sink.send(OwnerPromiseResult::Audio(Reply::Source(
+            rx.await.ok().map(|()| event),
+        )));
+    });
+    Some(Box::new(move || {
+        let _ = tx.send(());
+    }))
+}
+
+#[derive(Debug)]
+pub(crate) enum Reply {
+    Decoded(Option<decode::Decoded>),
+    Source(Option<realtime::SourceEvent>),
+}
+
+impl Reply {
+    pub(crate) fn settle<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        resolver: v8::Local<'s, v8::PromiseResolver>,
+    ) {
+        let (key, value) = match self {
+            Self::Source(notification) => {
+                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                if let Some(notification) = notification
+                    && let Some(source) = web_audio_object_slot(scope, resolver.into(), SOURCE)
+                    && realtime::finish(scope, source, notification)
+                    && let Some(event) = crate::native_bridge::element::construct_simple_event(
+                        scope, "ended", false, false, false,
+                    )
+                {
+                    let _ = dispatch_simple_event_target_event(scope, source, "ended", event);
+                }
+                return;
+            }
+            Self::Decoded(Some(decoded)) => {
+                let value = buffer::decoded(scope, decoded).into();
+                let _ = resolver.resolve(scope, value);
+                (SUCCESS, value)
+            }
+            Self::Decoded(None) => {
+                let error =
+                    new_dom_exception_value(scope, "Could not decode audio data.", "EncodingError");
+                let _ = resolver.reject(scope, error);
+                (FAILURE, error)
+            }
+        };
+        if let Some(callback) = get_private_value(scope, resolver.into(), key)
+            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        {
+            let _ = callback.call(scope, v8::undefined(scope).into(), &[value]);
+        }
+    }
+}

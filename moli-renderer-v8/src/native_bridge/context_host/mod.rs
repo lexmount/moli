@@ -1119,6 +1119,11 @@ pub(crate) struct PageScriptHost {
     resource_timing_buffers: SharedResourceTimingBufferRegistry,
     pending_font_face_loads: HashMap<u64, font_face_loads::PendingFontFaceLoad>,
     next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId,
+    #[cfg(feature = "audio")]
+    pub(crate) window_audio: HashMap<
+        RuntimeObservableContextToken,
+        moli_webapi::web_audio::graph::realtime::WindowAudio,
+    >,
     pending_webcrypto_tasks: HashMap<
         crate::page_task_queue::RendererPageWebCryptoTaskId,
         webcrypto_tasks::PendingWebCryptoTask,

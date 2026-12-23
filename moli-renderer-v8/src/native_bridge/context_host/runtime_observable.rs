@@ -109,6 +109,10 @@ impl PageScriptHost {
         realm_token: RuntimeObservableContextToken,
     ) {
         self.retire_event_callbacks_matching(|identity| identity.realm_token() == realm_token);
+        #[cfg(feature = "audio")]
+        if let Some(audio) = self.window_audio.remove(&realm_token) {
+            audio.retire();
+        }
         let timers = self.cancel_timers_for_context_token(realm_token);
         let bindings = self.retire_runtime_binding_context_token(realm_token);
         let images = self.retire_image_decode_requests_for_context_token(realm_token);

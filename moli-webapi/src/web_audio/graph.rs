@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::HashMap;
 
+#[cfg(feature = "audio")]
+pub mod realtime;
+
 const CONTEXT: &str = "__moliAudioNodeContext";
 const ANALYSERS: &str = "__moliAudioContextActiveAnalysers";
 const DESTINATION: &str = "__moliAudioContextDestination";
@@ -250,6 +253,12 @@ pub fn connect<'s>(
     set_web_audio_number_slot(scope, record, EDGE_OUTPUT, f64::from(output));
     set_web_audio_number_slot(scope, record, EDGE_INPUT, f64::from(input));
     add_edge(scope, source, OUTPUTS, record);
+    // Realtime rendering follows outputs from the active sources. Keeping
+    // reverse edges here would root every finished one-shot at the destination.
+    #[cfg(feature = "audio")]
+    if realtime::routing_changed(scope, context) {
+        return Some(destination);
+    }
     add_edge(scope, destination, INPUTS, record);
     if get_private_value(scope, destination, analyser::FFT_SIZE).is_some() {
         // Track candidates for offline automatic pull: analysers with input
@@ -305,6 +314,8 @@ pub fn disconnect<'s>(
             remove_edge(scope, context, ANALYSERS, connection.destination);
         }
     }
+    #[cfg(feature = "audio")]
+    realtime::routing_changed(scope, context);
 }
 
 #[derive(Default)]
@@ -412,6 +423,8 @@ pub fn stop_source<'s>(
         return;
     }
     set_web_audio_number_slot(scope, node, STOP_TIME, when);
+    #[cfg(feature = "audio")]
+    realtime::stop(scope, node, when);
 }
 
 pub struct OfflineRender<'s> {

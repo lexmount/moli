@@ -206,6 +206,11 @@ pub fn current_time_getter<'s>(
     mut rv: v8::ReturnValue<'s>,
 ) {
     let context = instance.target();
+    #[cfg(feature = "audio")]
+    if let Some(time) = graph::realtime::current_time(scope, context) {
+        rv.set_double(time);
+        return;
+    }
     rv.set_double(web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT).unwrap_or(0.0));
 }
 
@@ -223,11 +228,23 @@ pub fn state<'s>(
 }
 
 pub fn close_realtime<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
+    #[cfg(feature = "audio")]
+    if let Some(time) = graph::realtime::close(scope, context) {
+        set_web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT, time);
+    }
+    set_realtime_state(scope, context, "closed");
+}
+
+pub(super) fn set_realtime_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    state: &'static str,
+) {
     set_private_value(
         scope,
         context,
         AUDIO_CONTEXT_STATE_SLOT,
-        v8str(scope, "closed").into(),
+        v8str(scope, state).into(),
     );
 }
 

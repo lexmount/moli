@@ -1,8 +1,7 @@
 //! Native scheduled-source bindings for the partial audio backend.
 //!
-//! Store source properties and scheduling state without sending newly exposed
-//! sources through the legacy oscillator fingerprint. PCM playback and timed
-//! `ended` dispatch still need a rendering backend.
+//! Buffer acquisition and source scheduling are shared across offline and
+//! realtime contexts.
 
 use super::*;
 use crate::event_target::simple_object_event_set_handler;
@@ -546,8 +545,12 @@ fn acquire_buffer<'s>(
     buffer: v8::Local<'s, v8::Object>,
 ) {
     let rate = buffer::sample_rate(scope, buffer);
-    let content = buffer::acquire(scope, buffer);
     set_web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE, rate);
+    #[cfg(feature = "audio")]
+    if graph::realtime::start(scope, node, buffer) {
+        return;
+    }
+    let content = buffer::acquire(scope, buffer);
     set_private_value(scope, node, ACQUIRED_BUFFER, content.into());
 }
 
@@ -587,6 +590,31 @@ pub(super) fn render_buffer_source<'s>(
     context_rate: f64,
     remaining_samples: &mut usize,
 ) -> Result<dsp::BufferSource, dsp::RenderError> {
+    let duration = web_audio_number_slot(scope, node, START_DURATION).unwrap_or(f64::INFINITY);
+    let samples = if duration > 0.0
+        && schedule.overlaps(frames)
+        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
+    {
+        buffer::render_channels(scope, channels, remaining_samples)?
+    } else {
+        Vec::new()
+    };
+    Ok(buffer_source(
+        scope,
+        node,
+        schedule,
+        context_rate,
+        samples.into(),
+    ))
+}
+
+pub(super) fn buffer_source<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    schedule: dsp::BufferSourceSchedule,
+    context_rate: f64,
+    samples: std::sync::Arc<[Vec<f32>]>,
+) -> dsp::BufferSource {
     let sample_rate =
         web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE).unwrap_or(context_rate);
     let offset = web_audio_number_slot(scope, node, START_OFFSET).unwrap_or(0.0);
@@ -599,17 +627,9 @@ pub(super) fn render_buffer_source<'s>(
                 web_audio_number_slot(scope, node, LOOP_END).unwrap_or(0.0),
             )
         });
-    let samples = if duration > 0.0
-        && schedule.overlaps(frames)
-        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
-    {
-        buffer::render_channels(scope, channels, remaining_samples)?
-    } else {
-        Vec::new()
-    };
     let parameters = buffer_source_parameters(scope, node)
         .map(|parameter| audio_param::render_value(scope, parameter, context_rate));
-    Ok(dsp::BufferSource::new(
+    dsp::BufferSource::new(
         samples,
         parameters,
         dsp::BufferSourceOptions {
@@ -620,7 +640,7 @@ pub(super) fn render_buffer_source<'s>(
             duration,
             loop_points,
         },
-    ))
+    )
 }
 
 pub(super) fn buffer_source_parameters<'s>(

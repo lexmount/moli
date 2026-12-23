@@ -181,6 +181,34 @@ fn new_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object>
         .expect("AudioBuffer should be installed")
 }
 
+/// A decoded buffer is immutable until JS requests a channel view. Let
+/// one-shot sources share the PCM, even for a long recording used as a sprite.
+#[cfg(feature = "audio")]
+pub fn decoded<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    decoded: moli_audio::decode::Decoded,
+) -> v8::Local<'s, v8::Object> {
+    let buffer = new_object(scope);
+    let channels = private_array(scope, decoded.channels.len() as i32);
+    set_private_value(scope, buffer, CHANNELS, channels.into());
+    set_web_audio_number_slot(scope, buffer, LENGTH, decoded.channels[0].len() as f64);
+    set_web_audio_number_slot(scope, buffer, SAMPLE_RATE, decoded.rate);
+    graph::realtime::cache_samples(scope, buffer, decoded.channels);
+    buffer
+}
+
+#[cfg(feature = "audio")]
+fn materialize<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::Object>) {
+    if let Some(pcm) = graph::realtime::samples(scope, buffer, true) {
+        let rate = sample_rate(scope, buffer);
+        let views: Vec<_> = pcm
+            .iter()
+            .map(|channel| sample_view(scope, channel.clone()))
+            .collect();
+        initialize(scope, buffer, pcm[0].len() as u32, rate, &views);
+    }
+}
+
 pub(super) fn rendered<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: usize,
@@ -278,6 +306,8 @@ fn get_channel_data<'s>(
     if !valid_channel(scope, instance.target(), parsed.channel) {
         return;
     }
+    #[cfg(feature = "audio")]
+    materialize(scope, instance.target());
     let views = web_audio_array_slot(scope, instance.target(), VIEWS)
         .expect("AudioBuffer should have channel views");
     let existing = views
@@ -329,6 +359,8 @@ pub fn acquire<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     buffer: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
+    #[cfg(feature = "audio")]
+    materialize(scope, buffer);
     let result = private_array(scope, 0);
     let Some(channels) = web_audio_array_slot(scope, buffer, CHANNELS) else {
         return result;
@@ -479,6 +511,8 @@ fn copy_channel<'s>(
     if count == 0 {
         return;
     }
+    #[cfg(feature = "audio")]
+    materialize(scope, buffer);
     let channels =
         web_audio_array_slot(scope, buffer, CHANNELS).expect("AudioBuffer should have storage");
     let channel = channels

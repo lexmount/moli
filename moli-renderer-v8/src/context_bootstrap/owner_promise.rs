@@ -7,6 +7,8 @@ use crate::util::context_host_ptr_from_global_bridge;
 pub(crate) enum OwnerPromiseResult {
     Crypto(Result<WebCryptoTaskResult, WebCryptoRejection>),
     ImageBitmap(Option<moli_image::RgbaImage>),
+    #[cfg(feature = "audio")]
+    Audio(super::web_audio_runtime::realtime::Reply),
     #[cfg(feature = "webgpu")]
     Gpu(Box<super::webgpu::Reply>),
 }
@@ -30,6 +32,8 @@ impl OwnerPromiseResult {
                 )
             }
             Self::ImageBitmap(image) => super::canvas::settle_blob_bitmap(scope, resolver, image),
+            #[cfg(feature = "audio")]
+            Self::Audio(result) => result.settle(scope, resolver),
             #[cfg(feature = "webgpu")]
             Self::Gpu(result) => result.settle(scope, resolver),
         }
