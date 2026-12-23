@@ -1,7 +1,5 @@
-use super::super::{BridgeIdentityStore, NativeBridgeBindings, PageScriptHost, abort, traversal};
+use super::super::{BridgeIdentityStore, NativeBridgeBindings, abort, traversal};
 use super::NativeDomBridge;
-use anyhow::Result;
-use std::ffi::c_void;
 
 impl NativeDomBridge {
     pub(crate) fn new(bindings: NativeBridgeBindings) -> Self {
@@ -12,16 +10,5 @@ impl NativeDomBridge {
             web_mcp: crate::context_bootstrap::web_mcp::ModelContextStore::default(),
             traversal: traversal::TraversalStore::default(),
         }
-    }
-
-    pub(crate) fn install_global<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        global: v8::Local<'s, v8::Object>,
-        host_ptr: *mut PageScriptHost,
-        rc_ptr: *mut c_void,
-    ) -> Result<()> {
-        self.bindings
-            .install_global(scope, global, host_ptr, rc_ptr)
     }
 }

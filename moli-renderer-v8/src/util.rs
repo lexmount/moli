@@ -477,13 +477,32 @@ pub(super) fn enqueue_host_microtask(
 }
 
 pub(crate) const NATIVE_BRIDGE_SLOT: &str = "__moliNativeBridge";
+pub(crate) const NATIVE_BRIDGE_HOST_SLOT: &str = "__moliNativeBridgeHost";
+pub(crate) const NATIVE_BRIDGE_RC_SLOT: &str = "__moliNativeBridgeRc";
 
 pub(super) fn global_bridge_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    get_private_value(scope, global, NATIVE_BRIDGE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    let context = scope.get_current_context();
+    if page_context_is_disconnected(context) {
+        return None;
+    }
+    let global = context.global(scope);
+    if let Some(bridge) = get_private_object(scope, global, NATIVE_BRIDGE_SLOT) {
+        return Some(bridge);
+    }
+
+    // Ordinary Window and document lookups only need the host. Instantiate
+    // the bridge's method table when the first internal helper is called.
+    let host = get_private_value(scope, global, NATIVE_BRIDGE_HOST_SLOT)?;
+    let rc = get_private_value(scope, global, NATIVE_BRIDGE_RC_SLOT)?;
+    let bridge =
+        crate::native_bridge::bindings::native_bridge_template(scope).new_instance(scope)?;
+    if !bridge.set_internal_field(0, host.into()) || !bridge.set_internal_field(1, rc.into()) {
+        return None;
+    }
+    set_private_value(scope, global, NATIVE_BRIDGE_SLOT, bridge.into());
+    Some(bridge)
 }
 
 pub(super) fn call_global_bridge_method<'s>(
@@ -515,11 +534,9 @@ pub(super) fn call_global_bridge_method<'s>(
 ///
 /// The returned pointer is valid for the duration of the V8 callback because the
 /// owning ScriptVm page state keeps a Rust-side `Rc`, and each live V8 context
-/// owns an additional bridge-ref token for the ref-count stored in the native
-/// bridge object. All document V8 callbacks run on the render
-/// owner thread, so there is no data race. Callers must not hold a Rust `&mut`
-/// reference across a V8 API call that could trigger re-entrant JavaScript
-/// execution.
+/// owns an additional bridge-ref token for its host. All document V8 callbacks
+/// run on the render owner thread. Callers must not hold a Rust `&mut` reference
+/// across a V8 API call that could trigger re-entrant JavaScript execution.
 pub(super) fn context_host_ptr_from_global_bridge(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<*mut PageScriptHost> {
@@ -724,9 +741,7 @@ pub(super) fn context_host_ptr_from_window_object(
     }
 
     let object = v8::Local::new(scope, object);
-    let bridge = get_private_value(scope, object, NATIVE_BRIDGE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    let value = bridge.get_internal_field(scope, 0)?;
+    let value = get_private_value(scope, object, NATIVE_BRIDGE_HOST_SLOT)?;
     let external = v8::Local::<v8::External>::try_from(value).ok()?;
     let ptr = external.value() as *mut PageScriptHost;
     if ptr.is_null() { None } else { Some(ptr) }

@@ -151,6 +151,52 @@ fn window_wrapper_template_is_deferred_until_the_first_popup() {
 }
 
 #[test]
+fn private_bridge_methods_materialize_once_per_realm_on_first_use() {
+    fn cached_bridge<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
+        let global = scope.get_current_context().global(scope);
+        crate::util::get_private_object(scope, global, crate::util::NATIVE_BRIDGE_SLOT)
+    }
+
+    let mut vm = new_parsed_test_vm(
+        "https://lazy-bridge.test/",
+        "<body><iframe></iframe></body>",
+    );
+    vm.eval(
+        r#"
+        Object.defineProperty(window, '__moliNativeBridge', {
+            get() { throw Error('public bridge lookup'); }
+        });
+        document.createElement('div');
+        window.onclick = () => {};
+        globalThis.childDocument = new window[0].Document();
+    "#,
+    )
+    .unwrap();
+    let child_bridge = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            assert!(cached_bridge(scope).is_none());
+            let global = scope.get_current_context().global(scope);
+            let key = v8::String::new(scope, "childDocument").unwrap();
+            let child =
+                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+            let context = child.get_creation_context(scope).unwrap();
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let bridge = cached_bridge(scope).expect("child should have its own bridge");
+            Ok(v8::Global::new(scope, bridge))
+        })
+        .unwrap();
+
+    vm.eval("new Document()").unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let bridge = cached_bridge(scope).expect("parent should now have a bridge");
+        assert_ne!(bridge, v8::Local::new(scope, &child_bridge));
+        assert_eq!(bridge, crate::util::global_bridge_object(scope).unwrap());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn first_public_read_builds_one_interface_template_once() {
     let mut vm = new_storage_test_vm("https://lazy-template-first-read.test/");
     let before = vm

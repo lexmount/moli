@@ -1,6 +1,19 @@
 use super::*;
+use crate::util::{NATIVE_BRIDGE_HOST_SLOT, NATIVE_BRIDGE_RC_SLOT};
 use anyhow::Result;
+use moli_webapi_declare::WebApiObject;
 use std::{cell::RefCell, ffi::c_void, ptr::NonNull, rc::Rc};
+
+// Window brand checks need the host before any DOM bridge method is used.
+// Keep both values private and let the existing realm token own the Rc.
+#[derive(WebApiObject)]
+#[webapi(plain)]
+struct NativeBridgeGlobalDeclaration<'scope> {
+    #[webapi(slot = NATIVE_BRIDGE_HOST_SLOT)]
+    host: v8::Local<'scope, v8::Value>,
+    #[webapi(slot = NATIVE_BRIDGE_RC_SLOT)]
+    rc: v8::Local<'scope, v8::Value>,
+}
 
 pub(crate) struct PageScriptHostBridgeRef {
     ptr: NonNull<RefCell<PageScriptHost>>,
@@ -70,8 +83,8 @@ impl PageScriptHost {
         self.bridge.install_isolated_world_wrapper_cache(context);
     }
 
-    /// Install this host into the V8 global bridge object and return the Rust
-    /// owner token for the V8-side Rc ref-count.
+    /// Register the realm's host and return its owner token. The private
+    /// bridge object can be created later, when the realm needs a method.
     pub(crate) fn install_into_bridge<'s>(
         host_rc: &Rc<RefCell<PageScriptHost>>,
         scope: &mut v8::PinScope<'s, '_>,
@@ -85,9 +98,9 @@ impl PageScriptHost {
         #[cfg(test)]
         let bridge_ref =
             PageScriptHostBridgeRef::new(Rc::into_raw(host_rc.clone()), bridge_ref_count);
-        // The actual PageScriptHost pointer for runtime_ptr_from_object compatibility.
-        let bridge = unsafe { &mut (*host_ptr).bridge };
-        bridge.install_global(scope, global, host_ptr, bridge_ref.as_external_ptr())?;
+        let host = v8::External::new(scope, host_ptr.cast());
+        let rc = v8::External::new(scope, bridge_ref.as_external_ptr());
+        NativeBridgeGlobalDeclaration::new(host.into(), rc.into()).initialize(scope, global)?;
         crate::util::install_context_host_pointer_slot(
             scope.get_current_context(),
             host_ptr,

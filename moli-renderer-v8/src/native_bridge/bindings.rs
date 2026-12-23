@@ -1,8 +1,7 @@
-use crate::{util::NATIVE_BRIDGE_SLOT, web_api_interfaces};
+use crate::web_api_interfaces;
 use std::{cell::OnceCell, collections::HashMap, ffi::c_void, rc::Rc};
 
-use anyhow::{Result, anyhow};
-use moli_webapi_declare::{WebApiObject, WebApiObjectTemplate};
+use moli_webapi_declare::WebApiObjectTemplate;
 
 use super::super::context_bootstrap::bridge_descriptor::{
     BridgeDescriptor, WrapperKind, node_bridge_descriptors,
@@ -15,15 +14,8 @@ mod native_template;
 mod node_template;
 
 use crate::context_bootstrap::NodeInterface;
-use native_template::build_native_bridge_template;
+pub(crate) use native_template::native_bridge_template;
 use node_template::install_node_wrapper_template;
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct NativeBridgeGlobalDeclaration<'scope> {
-    #[webapi(slot = NATIVE_BRIDGE_SLOT)]
-    bridge: v8::Local<'scope, v8::Object>,
-}
 
 /// Native Page ownership does not require V8 wrapper templates. The first
 /// Window bootstrap initializes these while its isolate is entered.
@@ -250,7 +242,6 @@ pub(crate) struct NativeBridgeTemplates {
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
-    bridge_template: v8::Global<v8::ObjectTemplate>,
     node_wrapper_templates: Rc<NodeWrapperTemplates>,
     collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
@@ -342,7 +333,6 @@ impl NativeBridgeTemplates {
         cross_origin_window_global_template: v8::Local<'_, v8::ObjectTemplate>,
     ) -> Self {
         let node_wrapper_templates = NodeWrapperTemplates::for_isolate(scope);
-        let bridge_template = build_native_bridge_template(scope);
         let collection_wrapper_template = collections::build_collection_wrapper_template(scope);
         let static_handle_node_list_wrapper_template =
             collections::build_static_handle_node_list_wrapper_template(scope);
@@ -363,7 +353,6 @@ impl NativeBridgeTemplates {
                 scope,
                 cross_origin_window_global_template,
             ),
-            bridge_template: v8::Global::new(scope, bridge_template),
             node_wrapper_templates,
             collection_wrapper_template: v8::Global::new(scope, collection_wrapper_template),
             static_handle_node_list_wrapper_template: v8::Global::new(
@@ -397,31 +386,6 @@ impl NativeBridgeTemplates {
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::ObjectTemplate> {
         v8::Local::new(scope, &self.window_global_template)
-    }
-
-    /// Install the native bridge global object with two internal fields:
-    /// - field 0: `*mut PageScriptHost` (for `runtime_ptr_from_object` compatibility)
-    /// - field 1: `*const RefCell<PageScriptHost>` from the per-context bridge-ref token
-    pub(super) fn install_global<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        global: v8::Local<'s, v8::Object>,
-        host_ptr: *mut PageScriptHost,
-        rc_ptr: *mut c_void,
-    ) -> Result<()> {
-        let template = self.bridge_template();
-        let bridge = template
-            .new_instance(scope)
-            .ok_or_else(|| anyhow!("failed to create native bridge object"))?;
-        let host_external = v8::External::new(scope, host_ptr as *mut c_void);
-        let _ = bridge.set_internal_field(0, host_external.into());
-        // Field 1 stores the Rc pointer owned by the context's bridge-ref token.
-        let rc_external = v8::External::new(scope, rc_ptr);
-        let _ = bridge.set_internal_field(1, rc_external.into());
-
-        NativeBridgeGlobalDeclaration::new(bridge)
-            .initialize(scope, global)
-            .map_err(|error| anyhow!("failed to install native bridge global: {error}"))
     }
 
     pub(super) fn instantiate_wrapper<'s, 'i>(
@@ -569,10 +533,6 @@ impl NativeBridgeTemplates {
 
     pub(super) fn tree_walker_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         open_object_template(&mut self.isolate_ptr, &self.tree_walker_wrapper_template)
-    }
-
-    fn bridge_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.bridge_template)
     }
 
     pub(super) fn node_wrapper_template<'s>(
