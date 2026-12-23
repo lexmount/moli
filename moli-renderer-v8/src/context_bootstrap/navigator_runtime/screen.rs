@@ -22,34 +22,34 @@ const SCREEN_ORIENTATION_SLOT: &str = "__moliScreenOrientation";
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Screen)]
 struct ScreenPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     avail_width: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
     avail_height: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 2), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 2), enumerable)]
     avail_left: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 3), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 3), enumerable)]
     avail_top: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 4), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 4), enumerable)]
     width: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 5), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 5), enumerable)]
     height: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 6), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 6), enumerable)]
     color_depth: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 7), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 7), enumerable)]
     pixel_depth: (),
-    #[webapi(accessor_property, getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 8), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 8), enumerable)]
     orientation: (),
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ScreenOrientation)]
 struct ScreenOrientationPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, name = "type", getter = screen_orientation_attribute_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
+    #[webapi(accessor_property, name = "type", resolved_getter = screen_orientation_attribute_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     orientation_type: (),
-    #[webapi(accessor_property, getter = screen_orientation_attribute_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_orientation_attribute_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
     angle: (),
-    #[webapi(accessor_property, getter = screen_orientation_onchange_getter_callback, setter = screen_orientation_onchange_setter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = screen_orientation_onchange_getter_callback, resolved_setter = screen_orientation_onchange_setter_callback, enumerable)]
     onchange: (),
 }
 
@@ -170,6 +170,7 @@ fn screen_owner_realm_is_current(
 
 fn screen_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -179,7 +180,7 @@ fn screen_attribute_getter_callback<'s>(
         return;
     };
     if slot == SCREEN_ORIENTATION_SLOT {
-        match ensure_screen_orientation(scope, args.this()) {
+        match ensure_screen_orientation(scope, instance.target()) {
             Ok(orientation) => rv.set(orientation.into()),
             Err(error) => throw_error(
                 scope,
@@ -196,7 +197,7 @@ fn screen_attribute_getter_callback<'s>(
             | SCREEN_AVAIL_HEIGHT_SLOT
             | SCREEN_AVAIL_LEFT_SLOT
             | SCREEN_AVAIL_TOP_SLOT
-    ) && !screen_owner_realm_is_current(scope, args.this())
+    ) && !screen_owner_realm_is_current(scope, instance.target())
     {
         rv.set(v8::Number::new(scope, 0.0).into());
         return;
@@ -217,7 +218,8 @@ fn screen_attribute_getter_callback<'s>(
         }
     }
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
@@ -285,6 +287,7 @@ pub(crate) fn dispatch_screen_orientation_change<'s>(
 
 fn screen_orientation_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -297,7 +300,7 @@ fn screen_orientation_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if screen_owner_realm_is_current(scope, args.this())
+    if screen_owner_realm_is_current(scope, instance.target())
         && let Some(host) = context_host_ptr_from_global_bridge(scope)
     {
         let orientation = unsafe { &*host }
@@ -312,7 +315,8 @@ fn screen_orientation_attribute_getter_callback<'s>(
         return;
     }
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
@@ -333,23 +337,25 @@ const SCREEN_ORIENTATION_ATTRIBUTE_SLOTS: &[&str] =
 
 fn screen_orientation_onchange_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), SCREEN_ORIENTATION_ONCHANGE_SLOT)
+        get_private_value(scope, instance.target(), SCREEN_ORIENTATION_ONCHANGE_SLOT)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
 fn screen_orientation_onchange_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     super::super::simple_object_event_set_handler(
         scope,
-        args.this(),
+        instance.target(),
         "change",
         SCREEN_ORIENTATION_ONCHANGE_SLOT,
         args.get(0),
