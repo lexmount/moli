@@ -53,3 +53,41 @@ async fn idb_sqlite_get_all_batches_preserve_web_index_records_keys_and_request_
     drop(page);
     manager.lock().shutdown_sqlite().unwrap();
 }
+
+#[tokio::test]
+async fn registered_index_records_reuse_both_key_caches_and_the_value() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('records',1,db => {
+            const store = db.createObjectStore('items');
+            store.createIndex('pair', ['group','sub']);
+            store.put({group:'a',sub:3}, ['key',17]);
+        });
+        const tx = db.transaction('items');
+        [globalThis.record] = await result(tx.objectStore('items').index('pair').getAllRecords());
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        globalThis.recordView = new Proxy(record, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut page, &["recordView"]);
+    let result = run(&mut page, &loader, r#"
+        if (recordView.key.join() !== 'a,3' || recordView.primaryKey.join() !== 'key,17') return 'keys';
+        if (recordView.key !== record.key || record.primaryKey !== recordView.primaryKey) return 'cache';
+        if (recordView.value !== record.value || recordView.value.sub !== 3) return 'value';
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}
