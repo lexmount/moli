@@ -28,22 +28,22 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 struct MediaQueryListPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = media_query_list_attribute_getter_callback,
+        resolved_getter = media_query_list_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     media: (),
     #[webapi(
         accessor_property,
-        getter = media_query_list_attribute_getter_callback,
+        resolved_getter = media_query_list_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     matches: (),
     #[webapi(
         accessor_property,
-        getter = media_query_list_onchange_getter_callback,
-        setter = media_query_list_onchange_setter_callback,
+        resolved_getter = media_query_list_onchange_getter_callback,
+        resolved_setter = media_query_list_onchange_setter_callback,
         enumerable
     )]
     onchange: (),
@@ -66,6 +66,7 @@ pub(in crate::context_bootstrap) fn install_media_query_list_template_bindings<'
 
 fn media_query_list_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -79,13 +80,13 @@ fn media_query_list_attribute_getter_callback<'s>(
         return;
     };
     if attribute == "matches" {
-        if let Some(matches) = read_media_query_matches(scope, args.this()) {
+        if let Some(matches) = read_media_query_matches(scope, instance.target()) {
             rv.set_bool(matches);
         }
         return;
     }
     rv.set(
-        media_query_list_slot_value(scope, args.this(), MEDIA_QUERY_LIST_MEDIA_SLOT)
+        media_query_list_slot_value(scope, instance.target(), MEDIA_QUERY_LIST_MEDIA_SLOT)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
@@ -350,11 +351,13 @@ const MEDIA_QUERY_LIST_ATTRIBUTES: &[&str] = &["media", "matches"];
 
 fn media_query_list_onchange_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = media_query_list_slot_value(scope, args.this(), MEDIA_QUERY_LIST_ONCHANGE_SLOT)
-        .unwrap_or_else(|| v8::null(scope).into());
+    let value =
+        media_query_list_slot_value(scope, instance.target(), MEDIA_QUERY_LIST_ONCHANGE_SLOT)
+            .unwrap_or_else(|| v8::null(scope).into());
     if value.is_null_or_undefined() {
         rv.set_null();
     } else {
@@ -364,10 +367,11 @@ fn media_query_list_onchange_getter_callback<'s>(
 
 fn media_query_list_onchange_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let target = args.this();
+    let target = instance.target();
     simple_object_event_set_handler(
         scope,
         target,
