@@ -176,12 +176,11 @@ pub(in crate::context_bootstrap::indexed_db) fn finish_transaction_abort_after_r
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_transaction_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(transaction) = idb_transaction_receiver(scope, &args) else {
-        return;
-    };
+    let transaction = instance.target();
     if indexed_db_transaction_status(scope, transaction)
         .is_some_and(|state| state.finished || state.aborted)
         || indexed_db_transaction_is_committing(scope, transaction)
@@ -201,12 +200,11 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_transaction_abort_callback<'
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_transaction_commit_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(transaction) = idb_transaction_receiver(scope, &args) else {
-        return;
-    };
+    let transaction = instance.target();
     if let Err(error) = request_indexed_db_transaction_commit(scope, transaction) {
         let error = request_error_object(scope, &error);
         scope.throw_exception(error);

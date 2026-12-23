@@ -45,3 +45,44 @@ async fn idb_sqlite_schema_validates_key_paths_synchronously_without_poisoning_u
         r#"{"errors":["SyntaxError","SyntaxError","SyntaxError","SyntaxError","SyntaxError","SyntaxError","SyntaxError","ConstraintError","SyntaxError","SyntaxError","ConstraintError","ConstraintError","InvalidAccessError","InvalidAccessError","InvalidStateError","InvalidStateError"],"value":{"id":1,"group":"ok"},"names":["records"]}"#
     );
 }
+
+#[tokio::test]
+async fn registered_transactions_keep_their_store_scope_after_completion() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('scope', 1, db => {
+            db.createObjectStore('first');
+            db.createObjectStore('second');
+        });
+        globalThis.tx = db.transaction('second','readwrite');
+        tx.objectStore('second').put('sample', 2);
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        globalThis.txView = new Proxy(tx, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut page, &["txView"]);
+    let result = run(&mut page, &loader, r#"
+        if (txView.db !== db || txView.mode !== 'readwrite' || txView.error !== null) return 'metadata';
+        const names = txView.objectStoreNames;
+        if (names.length !== 1 || names.item(0) !== 'second') return 'scope';
+        for (const fn of [() => txView.objectStore('second'), () => txView.abort(), () => txView.commit()]) {
+            try { fn(); return 'active'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        }
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}

@@ -29,19 +29,19 @@ struct IdbDatabasePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IDBTransaction, enumerable)]
 struct IdbTransactionPrototypeDeclaration {
-    #[webapi(accessor_property, getter = idb_transaction_db_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_transaction_db_getter)]
     db: (),
-    #[webapi(accessor_property, getter = idb_transaction_mode_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_transaction_mode_getter)]
     mode: (),
-    #[webapi(accessor_property, getter = idb_transaction_error_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_transaction_error_getter)]
     error: (),
-    #[webapi(accessor_property, getter = idb_transaction_object_store_names_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_transaction_object_store_names_getter)]
     object_store_names: (),
-    #[webapi(method, length = 1, callback = idb_transaction_object_store_callback)]
+    #[webapi(method, length = 1, resolved_callback = idb_transaction_object_store_callback)]
     object_store: (),
-    #[webapi(method, length = 0, callback = idb_transaction_abort_callback)]
+    #[webapi(method, length = 0, resolved_callback = idb_transaction_abort_callback)]
     abort: (),
-    #[webapi(method, length = 0, callback = idb_transaction_commit_callback)]
+    #[webapi(method, length = 0, resolved_callback = idb_transaction_commit_callback)]
     commit: (),
 }
 
