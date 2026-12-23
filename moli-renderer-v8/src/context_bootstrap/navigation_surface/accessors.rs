@@ -6,7 +6,8 @@ use super::super::navigation_entry::{
     history_scroll_restoration_value, history_state_value, set_history_scroll_restoration,
 };
 use super::*;
-use moli_webapi_declare::WebApiObject;
+use crate::web_api_interfaces;
+use moli_webapi_declare::WebApiFunctionTemplate;
 use std::str::FromStr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::IntoStaticStr)]
@@ -26,9 +27,9 @@ impl ScrollRestoration {
     }
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "History")]
-struct HistoryPrototypeAccessorsDeclaration {
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::History)]
+pub(super) struct HistoryPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = history_length_getter_function, enumerable)]
     length: (),
 
@@ -44,9 +45,9 @@ struct HistoryPrototypeAccessorsDeclaration {
     scroll_restoration: (),
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Navigation")]
-struct NavigationPrototypeAccessorsDeclaration {
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Navigation)]
+pub(super) struct NavigationPrototypeAccessorsDeclaration {
     #[webapi(accessor_property = "canGoBack", getter = navigation_can_go_back_getter_function, enumerable)]
     can_go_back: (),
 
@@ -69,24 +70,6 @@ struct NavigationPrototypeAccessorsDeclaration {
 
     #[webapi(accessor_property, getter = navigation_transition_getter_function, enumerable)]
     transition: (),
-}
-
-pub(super) fn install_history_prototype_accessors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    prototype: v8::Local<'s, v8::Object>,
-) {
-    HistoryPrototypeAccessorsDeclaration::default()
-        .initialize(scope, prototype)
-        .expect("History prototype accessors declaration should initialize");
-}
-
-pub(super) fn install_navigation_prototype_accessors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    prototype: v8::Local<'s, v8::Object>,
-) {
-    NavigationPrototypeAccessorsDeclaration::default()
-        .initialize(scope, prototype)
-        .expect("Navigation prototype accessors declaration should initialize");
 }
 
 fn navigation_can_go_back_getter_function<'s>(

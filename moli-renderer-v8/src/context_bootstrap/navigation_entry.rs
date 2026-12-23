@@ -3,14 +3,11 @@ pub(super) use super::history_runtime::state::{
     cache_current_history_state, history_entries, history_index, history_scroll_restoration_value,
     history_state_value, set_history_entries, set_history_index, set_history_scroll_restoration,
 };
-use super::location_history_storage::NAVIGATION_CURRENT_ENTRY_SLOT;
 use super::location_runtime::urls_refer_to_same_document;
-use super::navigation_activation::set_navigation_current_entry;
 use super::navigation_entry_state::navigation_entry_state_snapshot;
 use super::navigation_projection::visible_navigation_index_for_entry;
 use super::navigation_window::{
-    navigation_document_is_active, runtime_window_owner, window_history_for_holder,
-    window_location_for_holder, window_navigation_for_holder,
+    navigation_document_is_active, runtime_window_owner, window_location_for_holder,
 };
 use super::*;
 use crate::util::get_private_value;
@@ -67,17 +64,6 @@ fn finite_window_number_slot<'s>(
     get_private_value(scope, object, slot)
         .and_then(|value| value.number_value(scope))
         .filter(|value| value.is_finite())
-}
-
-pub(super) fn sync_navigation_current_entry_from_history_entry<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    entry: v8::Local<'s, v8::Object>,
-) {
-    let Some(navigation) = window_navigation_for_holder(scope, owner) else {
-        return;
-    };
-    set_navigation_current_entry(scope, navigation, entry);
 }
 
 pub(super) fn save_current_navigation_entry_scroll_position<'s>(
@@ -411,8 +397,7 @@ pub(super) fn navigation_entry_index_value<'s>(
         return -1;
     }
     let owner = runtime_window_owner(scope, entry);
-    if let Some(history) = window_history_for_holder(scope, owner)
-        && let Some(entries) = history_entries(scope, history)
+    if let Some(entries) = native::window_entries(scope, owner)
         && let Some(entry) = native::entry(scope, entry)
     {
         let current_entry = navigation_current_entry(scope, owner);
@@ -430,8 +415,8 @@ pub(super) fn navigation_current_entry_index<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<u32> {
-    navigation_current_entry(scope, owner)
-        .and_then(|entry| navigation_entry_initial_index(scope, entry))
+    let history = native::window_history(scope, owner)?;
+    Some(history.borrow().current_entry()?.borrow().index)
 }
 
 pub(super) fn navigation_current_entry<'s>(
@@ -439,7 +424,7 @@ pub(super) fn navigation_current_entry<'s>(
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let owner = super::history_runtime::state::history_window_owner(scope, owner);
-    let navigation = window_navigation_for_holder(scope, owner)?;
-    get_private_value(scope, navigation, NAVIGATION_CURRENT_ENTRY_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    let history = native::window_history(scope, owner)?;
+    let entry = history.borrow().current_entry()?.clone();
+    Some(wrappers::for_window(scope, owner, entry))
 }

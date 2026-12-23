@@ -1,6 +1,6 @@
+use super::super::history_runtime::native;
 use super::super::history_runtime::state::{push_history_entry, replace_history_entry};
 use super::*;
-use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 
 pub(crate) fn apply_local_window_location_navigation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -15,8 +15,6 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
         return;
     };
     let previous_entry = navigation_current_entry(scope, owner);
-    let entries = history_entries(scope, history).unwrap_or_default();
-    let current_index = history_index(scope, history);
     let current_navigation_index = navigation_current_entry_index(scope, owner).unwrap_or(0);
 
     match kind {
@@ -48,7 +46,6 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
                 );
             }
             cache_current_history_state(scope, history, state);
-            set_navigation_current_entry(scope, navigation, next_entry);
             dispatch_navigation_currententrychange(scope, navigation, previous_entry, Some("push"));
         }
         LocationNavigationKind::Replace => {
@@ -70,7 +67,6 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
             set_navigation_entry_document_id(scope, entry, document_id.as_str());
             replace_history_entry(scope, history, entry);
             cache_current_history_state(scope, history, state);
-            set_navigation_current_entry(scope, navigation, entry);
             if super::super::navigation_window::child_browsing_context_handle_for_runtime_owner(
                 scope, owner,
             )
@@ -91,30 +87,19 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
             );
         }
         LocationNavigationKind::Reload => {
-            if let Some(record) = entries.get(current_index as usize) {
-                let entry = entry_wrappers::for_window(scope, owner, record.clone());
-                let current_entry = previous_entry.unwrap_or(entry);
-                if previous_entry.is_none() {
-                    sync_navigation_current_entry_from_history_entry(scope, owner, entry);
-                }
-                let history_entry_snapshots = serialize_history_entries(scope, history);
-                let current_entry_snapshot = serialize_navigation_entry_object(
-                    scope,
-                    current_entry,
-                    &history_entry_snapshots,
-                );
-                let reload_activation = NavigationActivationSeed {
-                    entry: current_entry_snapshot.clone(),
-                    from: Some(current_entry_snapshot),
-                    navigation_type: Some("reload".to_owned()),
-                };
-                install_navigation_activation_runtime_state(
-                    scope,
-                    navigation,
-                    history,
-                    Some(&reload_activation),
-                );
+            if let Some(record) = native::history(scope, history) {
+                let mut history = record.borrow_mut();
+                let activation =
+                    history
+                        .current_entry()
+                        .map(|entry| moli_history::NavigationActivation {
+                            entry: entry.clone(),
+                            from: Some(entry.clone()),
+                            navigation_type: Some("reload".to_owned()),
+                        });
+                history.set_activation(activation);
             }
+            clear_navigation_activation_cache(scope, navigation);
         }
     }
     sync_child_pending_navigation_entry_seed_from_owner(

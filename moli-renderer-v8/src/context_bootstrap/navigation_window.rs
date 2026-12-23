@@ -1,4 +1,5 @@
 use super::location_history_storage::WINDOW_CHILD_CONTEXT_HANDLE_SLOT;
+use super::window_lazy_surface::{WindowLazySurface, ensure_window_lazy_surface_object};
 use super::*;
 use crate::util::{get_private_value, set_private_value};
 
@@ -73,24 +74,26 @@ pub(super) fn window_history_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    window_runtime_slot_value(scope, window, WINDOW_HISTORY_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    window_runtime_object(scope, window, WindowLazySurface::History)
 }
 
 pub(super) fn window_navigation_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    window_runtime_slot_value(scope, window, WINDOW_NAVIGATION_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    window_runtime_object(scope, window, WindowLazySurface::Navigation)
 }
 
-fn window_runtime_slot_value<'s>(
+fn window_runtime_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    get_private_value(scope, window, slot).filter(|value| !value.is_undefined())
+    surface: WindowLazySurface,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(value) = crate::util::get_private_object(scope, window, surface.slot()) {
+        return Some(value);
+    }
+    super::history_runtime::native::window_history(scope, window)?;
+    ensure_window_lazy_surface_object(scope, window, surface).ok()
 }
 
 pub(in crate::context_bootstrap) fn child_browsing_context_handle_for_runtime_owner<'s>(

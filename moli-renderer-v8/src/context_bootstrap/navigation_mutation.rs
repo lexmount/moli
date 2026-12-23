@@ -1,21 +1,17 @@
 use super::location_navigation::LocationNavigationKind;
 use super::location_runtime::sync_location_object;
-use super::navigation_activation::{
-    install_navigation_activation_runtime_state, set_navigation_current_entry,
-};
+use super::navigation_activation::clear_navigation_activation_cache;
 use super::navigation_entry::{
     cache_current_history_state, copy_navigation_entry_document_id, create_navigation_entry,
-    history_entries, history_index, navigation_current_entry, navigation_current_entry_index,
-    navigation_entry_key_value, navigation_entry_url_value, new_navigation_entry_id,
-    new_navigation_entry_key, set_navigation_entry_document_id,
-    sync_navigation_current_entry_from_history_entry,
+    navigation_current_entry, navigation_current_entry_index, navigation_entry_key_value,
+    navigation_entry_url_value, new_navigation_entry_id, new_navigation_entry_key,
+    set_navigation_entry_document_id,
 };
 use super::navigation_entry_state::{copy_entry_serialized_states, set_navigation_entry_state};
 use super::navigation_events::{
     dispatch_navigation_currententrychange, dispatch_navigation_entry_dispose,
 };
 use super::navigation_serialize::{
-    serialize_history_entries, serialize_navigation_entry_object,
     sync_child_navigation_entry_seed_from_owner,
     sync_child_pending_navigation_entry_seed_from_owner,
 };
@@ -24,7 +20,6 @@ use super::navigation_window::{
     window_navigation_for_holder,
 };
 use super::*;
-use crate::native_bridge::NavigationActivationSeed;
 
 mod document_front;
 mod local;

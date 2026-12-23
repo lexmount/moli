@@ -52,6 +52,9 @@ pub(in crate::context_bootstrap) fn install_history_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     HistoryTemplateMethodsDeclaration::initialize_prototype_template(scope, prototype);
+    super::accessors::HistoryPrototypeAccessorsDeclaration::initialize_prototype_template(
+        scope, prototype,
+    );
 }
 
 pub(in crate::context_bootstrap) fn install_navigation_bindings<'s>(
@@ -60,4 +63,7 @@ pub(in crate::context_bootstrap) fn install_navigation_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     NavigationTemplateMethodsDeclaration::initialize_prototype_template(scope, prototype);
+    super::accessors::NavigationPrototypeAccessorsDeclaration::initialize_prototype_template(
+        scope, prototype,
+    );
 }

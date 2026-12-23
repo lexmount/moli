@@ -46,11 +46,7 @@ pub(in crate::context_bootstrap) fn navigation_entries_callback<'s>(
         rv.set(v8::Array::new(scope, 0).into());
         return;
     }
-    let Some(history) = window_history_for_holder(scope, owner) else {
-        rv.set(v8::Array::new(scope, 0).into());
-        return;
-    };
-    let Some(entries) = history_entries(scope, history) else {
+    let Some(entries) = super::super::history_runtime::native::window_entries(scope, owner) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };

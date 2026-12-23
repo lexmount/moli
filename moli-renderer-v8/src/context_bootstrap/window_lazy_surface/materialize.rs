@@ -7,6 +7,12 @@ pub(super) fn build_window_lazy_surface<'s>(
     surface: WindowLazySurface,
 ) -> Result<v8::Local<'s, v8::Value>> {
     let value: v8::Local<'s, v8::Value> = match surface {
+        WindowLazySurface::History => {
+            super::super::navigation_surface::build_history_runtime_state(scope, window)?.into()
+        }
+        WindowLazySurface::Navigation => {
+            super::super::navigation_surface::build_navigation_runtime_state(scope, window)?.into()
+        }
         WindowLazySurface::Navigator => {
             super::super::navigator_runtime::build_window_navigator_for_receiver(scope, window)?
                 .into()

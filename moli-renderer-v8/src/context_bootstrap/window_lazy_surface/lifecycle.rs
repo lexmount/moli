@@ -13,6 +13,16 @@ pub(in crate::context_bootstrap) fn ensure_window_lazy_surface_value<'s>(
     let Some(relevant_context) = receiver.get_creation_context(scope) else {
         return Ok(None);
     };
+    // A lightweight popup shares its opener's context, but owns its
+    // history, event target, and caches. Keep the actual Window receiver.
+    if matches!(
+        surface,
+        WindowLazySurface::History | WindowLazySurface::Navigation
+    ) && crate::native_bridge::lightweight_popup_id_from_window(scope, receiver).is_some()
+    {
+        let scope = &mut v8::ContextScope::new(scope, relevant_context);
+        return ensure_in_current_realm(scope, receiver, surface).map(Some);
+    }
     if relevant_context == scope.get_current_context() {
         let target_window = relevant_context.global(scope);
         return ensure_in_current_realm(scope, target_window, surface).map(Some);
@@ -124,6 +134,10 @@ fn cache_value<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     set_private_value(scope, window, surface.slot(), value);
+    if !window.strict_equals(scope.get_current_context().global(scope).into()) {
+        // Popup accessors are installed on the shell without bound callback data.
+        return;
+    }
     super::super::runtime_state::update_window_surface_detached_fallback(
         scope,
         window,

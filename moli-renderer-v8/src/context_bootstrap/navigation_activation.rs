@@ -1,12 +1,10 @@
 use super::history_runtime::native;
-use super::location_history_storage::{
-    NAVIGATION_ACTIVATION_SLOT, NAVIGATION_CURRENT_ENTRY_SLOT, NAVIGATION_TRANSITION_SLOT,
-};
+use super::location_history_storage::{NAVIGATION_ACTIVATION_SLOT, NAVIGATION_TRANSITION_SLOT};
 use super::navigation_entry::navigation_entry_public_token;
 use super::navigation_lifecycle::enqueue_navigation_lifecycle_microtask;
 use super::navigation_result::suppress_unhandled_rejection;
 use super::navigation_seed::history_entry_from_snapshot;
-use super::navigation_window::{runtime_window_owner, window_history_for_holder};
+use super::navigation_window::runtime_window_owner;
 use super::*;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::{NavigationActivationSeed, NavigationHistorySerializedEntry};
@@ -81,15 +79,10 @@ pub(super) fn set_history_activation(
     history.set_activation(activation);
 }
 
-pub(super) fn install_navigation_activation_runtime_state<'s>(
+pub(super) fn clear_navigation_activation_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
-    history: v8::Local<'s, v8::Object>,
-    activation: Option<&NavigationActivationSeed>,
 ) {
-    if let Some(record) = native::history(scope, history) {
-        set_history_activation(&mut record.borrow_mut(), activation);
-    }
     set_private_value(
         scope,
         navigation,
@@ -257,8 +250,7 @@ pub(super) fn navigation_activation_value<'s>(
     navigation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let owner = runtime_window_owner(scope, navigation);
-    let history = window_history_for_holder(scope, owner)?;
-    let record = native::history(scope, history)?;
+    let record = native::window_history(scope, owner)?;
     let revision = record.borrow().activation_revision();
     if let Some(cached) = get_private_value(scope, navigation, NAVIGATION_ACTIVATION_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
@@ -331,19 +323,6 @@ fn set_navigation_transition_value<'s>(
 ) {
     let navigation = super::shared_event_targets::shared_target_owner(scope, navigation);
     set_private_value(scope, navigation, NAVIGATION_TRANSITION_SLOT, value);
-}
-
-pub(super) fn set_navigation_current_entry(
-    scope: &mut v8::PinScope<'_, '_>,
-    navigation: v8::Local<'_, v8::Object>,
-    entry: v8::Local<'_, v8::Object>,
-) {
-    set_private_value(
-        scope,
-        navigation,
-        NAVIGATION_CURRENT_ENTRY_SLOT,
-        entry.into(),
-    );
 }
 
 #[cfg(test)]

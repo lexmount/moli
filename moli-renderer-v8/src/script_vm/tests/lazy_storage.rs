@@ -30,13 +30,6 @@ fn navigator_storage_diagnostics(vm: &mut ScriptVm) -> (bool, bool) {
 
 #[test]
 fn blank_window_only_materializes_bootstrap_required_interface_objects() {
-    const BOOTSTRAP_REQUIRED_INTERFACES: &[(&str, usize)] = &[
-        ("History", 1),
-        ("Navigation", 1),
-        ("NavigationHistoryEntry", 1),
-        ("EventTarget", 1),
-    ];
-
     let mut vm = new_storage_test_vm("https://lazy-blank-window.test/");
     let (materialized, ready_templates) = vm
         .with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
@@ -47,21 +40,146 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         })
         .expect("lazy interface diagnostics");
 
-    assert_eq!(
-        materialized, BOOTSTRAP_REQUIRED_INTERFACES,
-        "blank Window bootstrap materialization boundary changed"
-    );
-    let mut expected_ready_templates = materialized
-        .iter()
-        .map(|(name, _)| *name)
-        .chain(["Window"])
-        .collect::<Vec<_>>();
-    expected_ready_templates.sort_unstable();
+    // Window directly inherits the EventTarget constructor. Its instance
+    // prototype chain reaches EventTarget.prototype through WindowProperties.
+    assert_eq!(materialized, [("EventTarget", 1)]);
     let mut ready_templates = ready_templates;
     ready_templates.sort_unstable();
+    assert_eq!(ready_templates, ["EventTarget", "Window"]);
     assert_eq!(
-        ready_templates, expected_ready_templates,
-        "blank Window must retain only Window and templates required by materialized wrappers"
+        vm.eval(
+            "Object.getPrototypeOf(Window) === EventTarget && \
+             Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)) === EventTarget.prototype"
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn lazy_history_navigation_and_entries_have_independent_first_uses() {
+    let mut vm = new_storage_test_vm("https://lazy-history.test/");
+    assert_eq!(
+        vm.eval("typeof Object.getOwnPropertyDescriptor(History.prototype, 'state').get")
+            .unwrap(),
+        "function"
+    );
+    assert_eq!(
+        vm.eval("history === window.history && history.state === null")
+            .unwrap(),
+        "true"
+    );
+    for name in [
+        "Navigation",
+        "NavigationHistoryEntry",
+        "NavigationActivation",
+    ] {
+        assert_eq!(
+            constructor_materialization_count(&mut vm, name),
+            0,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        vm.eval("navigation === window.navigation && navigation.transition === null")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "NavigationHistoryEntry"),
+        0
+    );
+    assert_eq!(
+        vm.eval("navigation.currentEntry === navigation.entries()[0]")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "NavigationActivation"),
+        0
+    );
+
+    let mut vm = new_storage_test_vm("https://lazy-entry.test/");
+    assert_eq!(
+        vm.eval("navigation.activation.entry === navigation.currentEntry && navigation.entries()[0] === navigation.currentEntry && navigation.currentEntry.index === 0")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(constructor_materialization_count(&mut vm, "History"), 0);
+}
+
+#[test]
+fn restored_history_stays_native_until_read_and_refreshes_existing_caches() {
+    let url = "https://lazy-restore.test/";
+    let mut vm = new_storage_test_vm(url);
+    let mut seed = moli_page_types::initial_navigation_history_seed(false, url);
+    seed.entries[0].history_state = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let state = v8::Object::new(scope);
+            Ok(crate::structured_clone::serialize_history_state(
+                scope,
+                state.into(),
+            ))
+        })
+        .unwrap();
+    assert!(seed.entries[0].history_state.is_some());
+    vm.install_navigation_bootstrap_entry(Some(seed));
+    for name in [
+        "History",
+        "Navigation",
+        "NavigationHistoryEntry",
+        "NavigationActivation",
+    ] {
+        assert_eq!(
+            constructor_materialization_count(&mut vm, name),
+            0,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        vm.eval(
+            r#"
+            globalThis.firstHistory = history;
+            globalThis.firstNavigation = navigation;
+            globalThis.firstActivation = navigation.activation;
+            firstActivation.entry === navigation.currentEntry &&
+                history.state !== null && history.state === history.state
+        "#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.install_navigation_bootstrap_entry(Some(moli_page_types::initial_navigation_history_seed(
+        false, url,
+    )));
+    assert_eq!(
+        vm.eval(
+            r#"
+            history === firstHistory && history.state === null &&
+                navigation === firstNavigation && navigation.activation !== firstActivation &&
+                navigation.activation.entry === navigation.currentEntry &&
+                navigation.currentEntry !== firstActivation.entry
+        "#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn history_mutation_before_navigation_access_commits_the_current_entry() {
+    let mut vm = new_storage_test_vm("https://lazy-push.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        history.pushState({value: 42}, '', '#one');
+        const current = navigation.currentEntry;
+        return current === navigation.entries().at(-1) && current.url.endsWith('#one') &&
+            history.state.value === 42 && navigation.activation.entry !== current;
+    })()"#
+        )
+        .unwrap(),
+        "true"
     );
 }
 
