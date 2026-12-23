@@ -4,66 +4,27 @@ use crate::util::v8_string;
 use super::super::super::{
     node::node_runtime_and_handle_from_object_or_detached, set_wrapped_handle_or_null_for_receiver,
 };
+use super::super::global_attributes::canonical_attribute_getter_from_object;
 use super::super::{
     property_string_value, set_reflected_attribute, set_reflected_boolean_attribute,
 };
 
-fn template_shadow_root_mode_value(value: &str) -> Option<&'static str> {
+fn template_shadow_root_mode_value(value: &str) -> &'static str {
     if value.eq_ignore_ascii_case("open") {
-        Some("open")
+        "open"
     } else if value.eq_ignore_ascii_case("closed") {
-        Some("closed")
+        "closed"
     } else {
-        None
+        ""
     }
 }
 
-fn template_shadow_root_mode_for_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .get_attribute(handle, "shadowrootmode")
-        .as_deref()
-        .and_then(template_shadow_root_mode_value)
-        .unwrap_or("");
-    let Some(value) = v8_string(scope, value) else {
-        rv.set_undefined();
-        return;
-    };
-    rv.set(value.into());
-}
-
-fn template_shadow_root_slot_assignment_for_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .get_attribute(handle, "shadowrootslotassignment")
-        .filter(|value| value.eq_ignore_ascii_case("manual"))
-        .map(|_| "manual")
-        .unwrap_or("named");
-    let Some(value) = v8_string(scope, value) else {
-        rv.set_undefined();
-        return;
-    };
-    rv.set(value.into());
+fn template_shadow_root_slot_assignment_value(value: &str) -> &'static str {
+    if value.eq_ignore_ascii_case("manual") {
+        "manual"
+    } else {
+        "named"
+    }
 }
 
 fn template_shadow_root_string_for_object<'s>(
@@ -181,7 +142,13 @@ pub(in crate::native_bridge) fn template_shadow_root_mode_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    template_shadow_root_mode_for_object(scope, args.this(), rv);
+    canonical_attribute_getter_from_object(
+        scope,
+        args.this(),
+        "shadowrootmode",
+        template_shadow_root_mode_value,
+        rv,
+    );
 }
 
 pub(in crate::native_bridge) fn template_shadow_root_mode_setter_function<'s>(
@@ -291,7 +258,13 @@ pub(in crate::native_bridge) fn template_shadow_root_slot_assignment_getter_func
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    template_shadow_root_slot_assignment_for_object(scope, args.this(), rv);
+    canonical_attribute_getter_from_object(
+        scope,
+        args.this(),
+        "shadowrootslotassignment",
+        template_shadow_root_slot_assignment_value,
+        rv,
+    );
 }
 
 pub(in crate::native_bridge) fn template_shadow_root_slot_assignment_setter_function<'s>(
