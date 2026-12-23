@@ -406,15 +406,15 @@ pub struct CssFontFeatureValuesRulePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSPropertyRule, enumerable)]
 pub struct CssPropertyRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_property_rule_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_property_rule_name_getter_callback)]
     pub name: (),
-    #[webapi(accessor_property, getter = css_property_rule_syntax_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_property_rule_syntax_getter_callback)]
     pub syntax: (),
-    #[webapi(accessor_property, getter = css_property_rule_inherits_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_property_rule_inherits_getter_callback)]
     pub inherits: (),
     #[webapi(
         accessor_property = "initialValue",
-        getter = css_property_rule_initial_value_getter_callback
+        resolved_getter = css_property_rule_initial_value_getter_callback
     )]
     pub initial_value: (),
 }

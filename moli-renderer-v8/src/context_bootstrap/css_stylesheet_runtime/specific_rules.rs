@@ -568,10 +568,11 @@ pub(crate) fn css_font_feature_values_rule_map_getter<'s>(
 
 pub(crate) fn css_property_rule_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_property_rule_view_from_object(scope, args.this())
+    let name = css_property_rule_view_from_object(scope, instance.target())
         .map(|view| view.name)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
@@ -579,10 +580,11 @@ pub(crate) fn css_property_rule_name_getter_callback<'s>(
 
 pub(crate) fn css_property_rule_syntax_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let syntax = css_property_rule_view_from_object(scope, args.this())
+    let syntax = css_property_rule_view_from_object(scope, instance.target())
         .map(|view| view.syntax)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &syntax));
@@ -590,21 +592,23 @@ pub(crate) fn css_property_rule_syntax_getter_callback<'s>(
 
 pub(crate) fn css_property_rule_inherits_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let inherits =
-        css_property_rule_view_from_object(scope, args.this()).is_some_and(|view| view.inherits);
+    let inherits = css_property_rule_view_from_object(scope, instance.target())
+        .is_some_and(|view| view.inherits);
     rv.set_bool(inherits);
 }
 
 pub(crate) fn css_property_rule_initial_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let initial =
-        css_property_rule_view_from_object(scope, args.this()).and_then(|view| view.initial_value);
+    let initial = css_property_rule_view_from_object(scope, instance.target())
+        .and_then(|view| view.initial_value);
     if let Some(initial) = initial {
         rv.set(v8_dynamic_string_value(scope, &initial));
     } else {
