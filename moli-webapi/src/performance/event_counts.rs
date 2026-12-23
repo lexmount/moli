@@ -158,8 +158,7 @@ fn event_counts_for_each_callback<'s>(
     } else {
         v8::undefined(scope).into()
     };
-    for event_type in EVENT_COUNTS_TRACKED_TYPES {
-        let index = event_counts_tracked_index(event_type).unwrap_or(0);
+    for (index, &event_type) in EVENT_COUNTS_TRACKED_TYPES.iter().enumerate() {
         let value = event_counts_value_at(scope, args.this(), index);
         let key = v8str(scope, event_type);
         if invoke_webidl_collection_for_each_callback(

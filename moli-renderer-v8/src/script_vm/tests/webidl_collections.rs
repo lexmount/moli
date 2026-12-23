@@ -498,3 +498,31 @@ async fn explicit_collection_for_each_uses_callback_relevant_realm() {
         r#"{"callbacks":{"styleMap":true,"fonts":true,"eventCounts":true,"highlight":true,"registry":true},"seen":{"styleMap":"child:parent-this:3:true","fonts":"child:parent-this:3:true","eventCounts":"child:parent-this:3:true","highlight":"child:parent-this:3:true","registry":"child:parent-this:3:true"}}"#
     );
 }
+
+#[test]
+fn event_counts_for_each_agrees_with_entries_and_stops_at_the_throwing_key() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const counts = performance.eventCounts;
+        const expected = Array.from(counts.entries());
+        const seen = [];
+        counts.forEach((value, key, owner) => {
+            if (owner !== counts || counts.get(key) !== value) throw Error(key);
+            seen.push([key, value]);
+        });
+        if (seen.length !== counts.size || JSON.stringify(seen) !== JSON.stringify(expected))
+            return 'order';
+        const marker = {};
+        let visited = 0;
+        try { counts.forEach(() => { if (++visited === 2) throw marker; }); }
+        catch (e) { if (e !== marker) throw e; }
+        return visited === 2 ? 'ok' : 'termination';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
