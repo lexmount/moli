@@ -17,7 +17,7 @@ impl ScriptVm {
         ready: bool,
     ) -> Result<bool> {
         self.with_default_context_scope(|scope, host_ptr| {
-            Ok(unsafe { &mut *host_ptr }.complete_image_decode_pixels(scope, id, ready))
+            Ok(unsafe { &mut *host_ptr }.complete_image_decode(scope, id, ready))
         })
     }
 

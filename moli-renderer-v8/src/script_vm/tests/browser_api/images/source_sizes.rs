@@ -86,6 +86,7 @@ async fn responsive_image_sizes_preserve_decoding_and_canonical_zero_requests() 
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "responsive image sizes").await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(
             vm.eval("[loads, errors, image.complete, decodes.join(':')].join('|')")
                 .unwrap(),
