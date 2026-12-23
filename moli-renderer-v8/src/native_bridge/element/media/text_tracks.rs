@@ -598,13 +598,19 @@ pub(in crate::native_bridge) fn media_text_tracks_getter_function<'s>(
     rv.set(list.into());
 }
 
+fn cached_media_text_track_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    media: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
 fn media_text_track_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     media: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
+    if let Some(list) = cached_media_text_track_list(scope, media) {
         return Some(list);
     }
     let context = crate::native_bridge::node_relevant_context(scope, media)?;
@@ -662,9 +668,7 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     if manual.create_data_property(scope, index.into(), track.into()) != Some(true) {
         return;
     }
-    if let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
+    if let Some(list) = cached_media_text_track_list(scope, media) {
         update_media_text_track_list(scope, media, list);
     }
     rv.set(track.into());

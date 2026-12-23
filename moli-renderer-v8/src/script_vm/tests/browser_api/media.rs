@@ -3104,6 +3104,32 @@ fn vtt_cue_accessors_follow_webidl_and_resort_track_cues() {
     );
 }
 #[test]
+fn manual_tracks_refresh_the_retained_list_without_another_getter_call() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const video = document.createElement("video");
+        const audio = document.createElement("audio");
+        const first = video.addTextTrack("subtitles", "first", "en");
+        const list = video.textTracks;
+        const other = audio.textTracks;
+        if (list.length !== 1 || list[0] !== first) return "initial list";
+        const second = video.addTextTrack("captions", "second", "de");
+        if (list.length !== 2 || list[0] !== first || list[1] !== second) return "held list";
+        if (other.length !== 0 || other === list) return "owner";
+        if (video.textTracks !== list || list.length !== 2) return "identity";
+        return "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_track_cache_keeps_list_identity_when_a_source_is_replaced() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm
