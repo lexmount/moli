@@ -1871,6 +1871,37 @@ fn url_search_params_methods_parse_webidl_arguments() {
 }
 
 #[test]
+fn registered_form_data_events_return_the_same_mutable_payload() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.payload = new FormData();
+        globalThis.file = new File(['abc'], 'item.txt');
+        payload.append('entry', file);
+        globalThis.record = new FormDataEvent('formdata', {formData: payload});
+        void (globalThis.view = new Proxy(record, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const get = Object.getOwnPropertyDescriptor(FormDataEvent.prototype, 'formData').get;
+        if (view.formData !== payload || view.formData.get('entry') !== file) return 'identity';
+        view.formData.set('a', 'first');
+        if (payload.get('a') !== 'first') return 'write';
+        payload.append('a', 'second');
+        Object.defineProperty(record, 'formData', {value: null});
+        if (get.call(view).getAll('a').join(',') !== 'first,second') return 'live payload';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_data_and_url_search_params_template_methods_have_webidl_descriptors() {
     let mut vm = new_storage_test_vm("https://template-method-descriptors.test/");
 
