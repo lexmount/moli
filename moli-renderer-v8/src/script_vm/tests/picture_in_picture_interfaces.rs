@@ -132,3 +132,23 @@ fn picture_in_picture_native_event_proxies_read_the_original_private_payload() {
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn registered_picture_in_picture_windows_share_resize_handler_removal() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://pip-resize.test/");
+    install_closed_window(&mut vm);
+    let result = vm.eval(r#"(() => {
+        const resize = Object.getOwnPropertyDescriptor(PictureInPictureWindow.prototype, 'onresize');
+        let count = 0;
+        function listener(event) { if (event.target === nativeWindow) count++; }
+        resize.set.call(nativeProxy, listener);
+        if (resize.get.call(nativeWindow) !== listener) return 'identity';
+        nativeWindow.dispatchEvent(new Event('resize'));
+        resize.set.call(nativeWindow, null);
+        nativeWindow.dispatchEvent(new Event('resize'));
+        if (count !== 1 || nativeProxy.onresize !== null) return 'removal';
+        if (nativeProxy.width !== 0 || nativeProxy.height !== 0) return 'size';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
