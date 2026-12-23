@@ -37,6 +37,41 @@ fn audio_param_nodes_use_native_interfaces_options_and_receiver_checks() {
 }
 
 #[test]
+fn registered_single_parameter_nodes_return_the_original_audio_param() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const gainNode = ctx.createGain();
+        const delayNode = ctx.createDelay();
+        const pannerNode = ctx.createStereoPanner();
+        globalThis.gainView = new Proxy(gainNode, {});
+        globalThis.delayView = new Proxy(delayNode, {});
+        globalThis.panView = new Proxy(pannerNode, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["gainView", "delayView", "panView"]);
+    let result = vm.eval(r###"(() => {
+        for (const [view, node, key] of [
+            [gainView, gainNode, 'gain'], [delayView, delayNode, 'delayTime'], [panView, pannerNode, 'pan']
+        ]) {
+            if (!(view[key] instanceof AudioParam) || view[key] !== node[key]) return key;
+            view[key].value = 0.25;
+            if (node[key].value !== 0.25) return 'write';
+        }
+        try {
+            Object.getOwnPropertyDescriptor(DelayNode.prototype, 'delayTime').get.call(panView);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn stereo_gain_holds_a_partial_ramp_until_the_next_scheduled_value() {
     let mut vm = new_storage_page_task_executor_test_vm("https://stereo-gain-hold.test/");
     vm.eval(

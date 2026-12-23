@@ -8,14 +8,14 @@ const PARAM: &str = "__moliAudioNodePrimaryParam";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DelayNode, enumerable)]
 struct DelayPrototypeDeclaration {
-    #[webapi(accessor_property, getter = param_getter)]
+    #[webapi(accessor_property, resolved_getter = param_getter)]
     delay_time: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StereoPannerNode, enumerable)]
 struct StereoPannerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = param_getter)]
+    #[webapi(accessor_property, resolved_getter = param_getter)]
     pan: (),
 }
 
@@ -62,10 +62,11 @@ pub fn install<'s>(
 
 fn param_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(param) = get_private_value(scope, args.this(), PARAM) {
+    if let Some(param) = get_private_value(scope, instance.target(), PARAM) {
         rv.set(param);
     }
 }
