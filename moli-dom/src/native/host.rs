@@ -21,6 +21,8 @@ mod focus;
 mod frame_candidate_tests;
 mod html_serialization;
 mod image_map;
+mod inheritance;
+pub use inheritance::{CssDirection, first_strong_text_direction, html_auto_directionality_root};
 mod layout_tracking;
 mod mutation;
 mod parser;

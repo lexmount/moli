@@ -963,9 +963,7 @@ pub(in crate::native_bridge) fn node_is_content_editable_getter_function<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    rv.set_bool(
-        node_is_element(runtime, handle) && runtime.dom_host().dom().is_content_editable(handle),
-    );
+    rv.set_bool(node_is_element(runtime, handle) && runtime.dom_host().is_content_editable(handle));
 }
 
 fn canonical_input_mode_value(raw: &str) -> &'static str {

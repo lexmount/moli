@@ -1,6 +1,6 @@
 use std::rc::Rc;
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt,
     hash::{Hash, Hasher},
@@ -38,7 +38,6 @@ use style::{
 };
 
 use crate::{
-    CssDirection,
     dom::{
         NodeId,
         native::{DomHost, Element, Node},
@@ -205,9 +204,6 @@ pub struct StyleShadowRoot<'a>(NonNull<StyleNodeData>, PhantomData<&'a ()>);
 
 #[derive(Debug)]
 struct StyleNodeData {
-    // Lives only for one immutable host binding. No invalidation is needed
-    // when script changes attributes, focus or the tree between bindings.
-    element_state: OnceCell<ElementState>,
     state: *const StyleDomState,
     handle: NodeId,
     document: NodeId,
@@ -1592,7 +1588,6 @@ impl StyleDomState {
             let mut node_data = self.node_data.borrow_mut();
             let entry = node_data.entry(handle).or_insert_with(|| {
                 Box::new(StyleNodeData {
-                    element_state: OnceCell::new(),
                     state: self as *const StyleDomState,
                     handle,
                     document,
@@ -2243,20 +2238,11 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn state(&self) -> ElementState {
-        *self.data().element_state.get_or_init(|| {
-            // Reuse a direction only from the actual DOM parent. A traversal
-            // parent may be a slot, which need not supply HTML directionality.
-            let inherited = self.node().parent_node().and_then(|parent| {
-                let nodes = self.style_state().node_data.borrow();
-                let state = nodes.get(&parent)?.element_state.get()?;
-                Some(if state.contains(ElementState::RTL) {
-                    CssDirection::Rtl
-                } else {
-                    CssDirection::Ltr
-                })
-            });
-            self.as_query().computed_state(inherited)
-        })
+        self.state_for_selector(ElementState::all())
+    }
+
+    fn state_for_selector(&self, mask: ElementState) -> ElementState {
+        self.as_query().computed_state(mask)
     }
 
     fn has_part_attr(&self) -> bool {

@@ -27,14 +27,15 @@ pub use element::{
 };
 use host::StylesheetCandidateRegistries;
 pub use host::{
-    ConnectedShadowRootSnapshot, DomAdoptionTarget, DomAssociatedTreeEdgeKind,
+    ConnectedShadowRootSnapshot, CssDirection, DomAdoptionTarget, DomAssociatedTreeEdgeKind,
     DomAttributeMutation, DomAttributeMutationOutcome, DomChildListMutation, DomFocusStateChange,
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind,
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
     DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTreeMutationEffects,
     LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
-    StylesheetCandidateTreeScopeSnapshots,
+    StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
+    html_auto_directionality_root,
 };
 pub use host::{
     HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
@@ -60,6 +61,9 @@ const NATIVE_DOM_NODE_CHUNK_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone)]
 struct NativeNodeStorage {
+    // Includes raw mutable node access, which may change inherited HTML inputs
+    // without going through a host mutation notification (e.g. form values).
+    write_revision: u64,
     chunks: Arc<Vec<Option<Arc<Vec<Node>>>>>,
     len: usize,
     retired: usize,
@@ -68,6 +72,7 @@ struct NativeNodeStorage {
 impl NativeNodeStorage {
     fn from_node(node: Node) -> Self {
         Self {
+            write_revision: 0,
             chunks: Arc::new(vec![Some(Arc::new(vec![node]))]),
             len: 1,
             retired: 0,
@@ -91,6 +96,7 @@ impl NativeNodeStorage {
     }
 
     fn get_mut(&mut self, index: usize) -> Option<&mut Node> {
+        self.write_revision = self.write_revision.wrapping_add(1);
         let chunks = Arc::make_mut(&mut self.chunks);
         let chunk = chunks
             .get_mut(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?

@@ -86,6 +86,18 @@ impl Element {
     }
 }
 
+impl Node {
+    pub(super) fn specified_editability(&self, include_design_mode: bool) -> Option<bool> {
+        if let Some(document) = self.as_document() {
+            return Some(include_design_mode && document.design_mode_enabled());
+        }
+        match self.as_element()?.content_editable_state() {
+            ContentEditableState::Inherit => None,
+            state => Some(state.is_editable()),
+        }
+    }
+}
+
 impl NativeDom {
     pub fn main_summary_child(&self, details: NativeNodeId) -> Option<NativeNodeId> {
         if !self.is_html_element_named(details, "details") {
@@ -112,17 +124,8 @@ impl NativeDom {
         let mut current = Some(node_id);
         while let Some(id) = current {
             let node = self.node(id)?;
-            if let Some(document) = node.as_document() {
-                return (include_design_mode && document.design_mode_enabled()).then_some(id);
-            }
-            if let Some(element) = node.as_element() {
-                match element.content_editable_state() {
-                    ContentEditableState::True | ContentEditableState::PlaintextOnly => {
-                        return Some(id);
-                    }
-                    ContentEditableState::False => return None,
-                    ContentEditableState::Inherit => {}
-                }
+            if let Some(editable) = node.specified_editability(include_design_mode) {
+                return editable.then_some(id);
             }
             current = node.parent_node_id();
         }

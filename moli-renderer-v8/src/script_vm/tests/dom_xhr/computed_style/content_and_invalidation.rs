@@ -2230,6 +2230,45 @@ fn computed_style_supports_revert_rule_keyword() {
 }
 
 #[test]
+fn relative_state_dependencies_survive_insert_focus_change_and_removal() {
+    let mut vm = new_parsed_test_vm("https://relative-states.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.body.innerHTML = `<style>
+    section { opacity:1 }
+    section:has(input:checked) { opacity:0.6 }
+    section:has(input:focus) { opacity:0.4 }
+    section:has(:heading(2)) { opacity:0.2 }
+  </style><section></section>`;
+  const group = document.querySelector("section");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = true;
+  const read = () => getComputedStyle(group).opacity;
+  const seen = [read()];
+  group.appendChild(input);
+  seen.push(read());
+  input.focus();
+  seen.push(read());
+  input.blur();
+  seen.push(read());
+  input.checked = false;
+  seen.push(read());
+  const title = group.appendChild(document.createElement("h2"));
+  seen.push(read());
+  title.remove();
+  seen.push(read());
+  return seen.join(",");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1,0.6,0.4,0.6,1,0.2,1");
+}
+
+#[test]
 fn focus_without_focus_selectors_preserves_computed_style_cache() {
     let mut vm = new_storage_test_vm("https://focus-style-cache-no-selector.test/");
     let document = vm.document_handle_for_test();

@@ -155,6 +155,7 @@ pub(super) struct ShadowSlotNameIndex {
 #[derive(Debug, Clone)]
 pub struct DomHost {
     pub(super) dom: NativeDom,
+    pub(super) inherited_html: RefCell<super::inheritance::InheritedHtml>,
     pub(super) dom_version: Cell<u64>,
     pub(super) document_layout_versions: RefCell<HashMap<DomHandle, u64>>,
     pub(super) tracked_layout_changes: RefCell<Option<Box<TrackedLayoutChanges>>>,

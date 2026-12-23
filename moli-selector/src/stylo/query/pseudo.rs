@@ -1,4 +1,4 @@
-use crate::{CssDirection, first_strong_text_direction};
+use crate::CssDirection;
 use dom::{ElementState, HEADING_LEVEL_OFFSET};
 
 use crate::{
@@ -8,119 +8,135 @@ use crate::{
             InputType, form_control_type_supports_intrinsic_validation, input_range_overflow,
             input_range_underflow, parse_input_numeric_value, parse_non_negative_integer_prefix,
         },
-        native::{DomHost, Element, Node},
+        native::{Element, Node},
     },
     stylo::query::QueryElement,
 };
 
 impl<'a> QueryElement<'a> {
-    pub(in crate::stylo) fn computed_state(self, inherited: Option<CssDirection>) -> ElementState {
+    /// Full snapshots and masked selector reads use the same predicates. Check
+    /// the mask before doing any form validation or inherited HTML lookups.
+    pub(in crate::stylo) fn computed_state(self, mask: ElementState) -> ElementState {
+        use ElementState as S;
         let element = self.element();
-        let mut state = ElementState::empty();
+        let mut state = S::empty();
 
-        if self.matches_defined_pseudo() {
-            state |= ElementState::DEFINED;
+        if mask.intersects(S::DEFINED) && self.matches_defined_pseudo() {
+            state |= S::DEFINED;
         }
-        if element.hyperlink_href().is_some()
-            || (element.is_html_element("link") && element.has_attribute("href"))
+        if mask.intersects(S::UNVISITED)
+            && (element.hyperlink_href().is_some()
+                || (element.is_html_element("link") && element.has_attribute("href")))
         {
-            state |= ElementState::UNVISITED;
+            state |= S::UNVISITED;
         }
-        if self.matches_checked_pseudo() {
-            state |= ElementState::CHECKED;
+        if mask.intersects(S::CHECKED) && self.matches_checked_pseudo() {
+            state |= S::CHECKED;
         }
-        if self.matches_indeterminate_pseudo() {
-            state |= ElementState::INDETERMINATE;
+        if mask.intersects(S::INDETERMINATE) && self.matches_indeterminate_pseudo() {
+            state |= S::INDETERMINATE;
         }
-        if self.matches_disabled_pseudo() {
-            state |= ElementState::DISABLED;
-        } else if self.is_disableable_element() {
-            state |= ElementState::ENABLED;
+        if mask.intersects(S::DISABLED | S::ENABLED) {
+            if self.matches_disabled_pseudo() {
+                state |= S::DISABLED;
+            } else if self.is_disableable_element() {
+                state |= S::ENABLED;
+            }
         }
-        if self.matches_required_pseudo() {
-            state |= ElementState::REQUIRED;
-        } else if self.matches_optional_pseudo() {
-            state |= ElementState::OPTIONAL_;
+        if mask.intersects(S::REQUIRED | S::OPTIONAL_) {
+            if self.matches_required_pseudo() {
+                state |= S::REQUIRED;
+            } else if self.matches_optional_pseudo() {
+                state |= S::OPTIONAL_;
+            }
         }
-        if self.matches_read_only_pseudo() {
-            state |= ElementState::READONLY;
-        } else if self.matches_read_write_pseudo() {
-            state |= ElementState::READWRITE;
-        }
-        if self.matches_placeholder_shown_pseudo() {
-            state |= ElementState::PLACEHOLDER_SHOWN;
-        }
-        if element.autofilled() {
-            state |= ElementState::AUTOFILL;
-        }
-        if element.web_mcp_form_active() {
-            state |= ElementState::TOOL_FORM_ACTIVE;
-        }
-        if element.web_mcp_submit_active() {
-            state |= ElementState::TOOL_SUBMIT_ACTIVE;
-        }
-        if self.matches_validity_pseudo() {
-            let invalid = self.is_invalid();
-            state |= if invalid {
-                ElementState::INVALID
+        if mask.intersects(S::READONLY | S::READWRITE) {
+            state |= if self.matches_read_write_pseudo() {
+                S::READWRITE
             } else {
-                ElementState::VALID
+                S::READONLY
             };
-            if self.matches_user_validity_pseudo() {
+        }
+        if mask.intersects(S::PLACEHOLDER_SHOWN) && self.matches_placeholder_shown_pseudo() {
+            state |= S::PLACEHOLDER_SHOWN;
+        }
+        if mask.intersects(S::AUTOFILL) && element.autofilled() {
+            state |= S::AUTOFILL;
+        }
+        if mask.intersects(S::TOOL_FORM_ACTIVE) && element.web_mcp_form_active() {
+            state |= S::TOOL_FORM_ACTIVE;
+        }
+        if mask.intersects(S::TOOL_SUBMIT_ACTIVE) && element.web_mcp_submit_active() {
+            state |= S::TOOL_SUBMIT_ACTIVE;
+        }
+        if mask.intersects(S::INVALID | S::VALID | S::USER_INVALID | S::USER_VALID)
+            && self.matches_validity_pseudo()
+        {
+            let invalid = self.is_invalid();
+            state |= if invalid { S::INVALID } else { S::VALID };
+            if mask.intersects(S::USER_INVALID | S::USER_VALID)
+                && self.matches_user_validity_pseudo()
+            {
                 state |= if invalid {
-                    ElementState::USER_INVALID
+                    S::USER_INVALID
                 } else {
-                    ElementState::USER_VALID
+                    S::USER_VALID
                 };
             }
         }
-        if self.matches_in_range_pseudo() {
-            state |= ElementState::INRANGE;
-        } else if self.matches_out_of_range_pseudo() {
-            state |= ElementState::OUTOFRANGE;
+        if mask.intersects(S::INRANGE | S::OUTOFRANGE) {
+            if self.matches_in_range_pseudo() {
+                state |= S::INRANGE;
+            } else if self.matches_out_of_range_pseudo() {
+                state |= S::OUTOFRANGE;
+            }
         }
-        if self.matches_default_pseudo() {
-            state |= ElementState::DEFAULT;
+        if mask.intersects(S::DEFAULT) && self.matches_default_pseudo() {
+            state |= S::DEFAULT;
         }
-        if self.host.element_matches_focus(self.handle) {
-            state |= ElementState::FOCUS | ElementState::FOCUSRING;
+        if mask.intersects(S::FOCUS | S::FOCUSRING) && self.host.element_matches_focus(self.handle)
+        {
+            state |= S::FOCUS | S::FOCUSRING;
         }
-        if self.host.element_matches_focus_within(self.handle) {
-            state |= ElementState::FOCUS_WITHIN;
+        if mask.intersects(S::FOCUS_WITHIN) && self.host.element_matches_focus_within(self.handle) {
+            state |= S::FOCUS_WITHIN;
         }
-        if self.host.element_matches_hover(self.handle) {
-            state |= ElementState::HOVER;
+        if mask.intersects(S::HOVER) && self.host.element_matches_hover(self.handle) {
+            state |= S::HOVER;
         }
-        if self.matches_target_pseudo() {
-            state |= ElementState::URLTARGET;
+        if mask.intersects(S::URLTARGET) && self.matches_target_pseudo() {
+            state |= S::URLTARGET;
         }
-        if self.matches_modal_pseudo() {
-            state |= ElementState::MODAL;
+        if mask.intersects(S::MODAL) && self.matches_modal_pseudo() {
+            state |= S::MODAL;
         }
-        if element.popover_open() && self.host.is_connected(self.handle) {
-            state |= ElementState::POPOVER_OPEN;
+        if mask.intersects(S::POPOVER_OPEN)
+            && element.popover_open()
+            && self.host.is_connected(self.handle)
+        {
+            state |= S::POPOVER_OPEN;
         }
-        state |= self.heading_state();
-        if element.is_html_media() {
+        if mask.intersects(S::HEADING_LEVEL_BITS) {
+            state |= self.heading_state();
+        }
+        if mask.intersects(S::PAUSED | S::MUTED | S::SEEKING) && element.is_html_media() {
             if element.media_paused() {
-                state |= ElementState::PAUSED;
+                state |= S::PAUSED;
             }
             if element.media_muted() {
-                state |= ElementState::MUTED;
+                state |= S::MUTED;
             }
             if element.media_seeking() {
-                state |= ElementState::SEEKING;
+                state |= S::SEEKING;
             }
         }
-        let direction = match inherited {
-            Some(parent) => self.directionality_hint().unwrap_or(parent),
-            None => self.resolved_direction(),
-        };
-        match direction {
-            CssDirection::Ltr => state |= ElementState::LTR,
-            CssDirection::Rtl => state |= ElementState::RTL,
+        if mask.intersects(S::LTR | S::RTL) {
+            state |= match self.resolved_direction() {
+                CssDirection::Ltr => S::LTR,
+                CssDirection::Rtl => S::RTL,
+            };
         }
-        state
+        state & mask
     }
 
     pub(super) fn matches_modal_pseudo(self) -> bool {
@@ -144,11 +160,11 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(in crate::stylo) fn resolved_direction(self) -> CssDirection {
-        html_directionality(self.host, self.handle)
+        self.host.html_directionality(self.handle)
     }
 
     pub(in crate::stylo) fn directionality_hint(self) -> Option<CssDirection> {
-        directionality_hint(self.host, self.handle, self.element())
+        self.host.directionality_hint(self.handle)
     }
 
     pub(super) fn matches_target_pseudo(self) -> bool {
@@ -326,7 +342,7 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn is_editable(self) -> bool {
-        self.host.dom().is_content_editable(self.handle)
+        self.host.is_content_editable(self.handle)
     }
 
     pub(super) fn matches_placeholder_shown_pseudo(self) -> bool {
@@ -534,136 +550,6 @@ impl<'a> QueryElement<'a> {
         }
         None
     }
-}
-
-pub(crate) fn html_directionality(host: &DomHost, handle: NodeId) -> CssDirection {
-    let mut current = Some(handle);
-    while let Some(handle) = current {
-        if let Some(element) = host.node(handle).and_then(Node::as_element)
-            && let Some(direction) = directionality_hint(host, handle, element)
-        {
-            return direction;
-        }
-        current = host
-            .node(handle)
-            .and_then(Node::parent_node)
-            .or_else(|| host.shadow_root_host(handle));
-    }
-    CssDirection::Ltr
-}
-
-#[derive(PartialEq, Eq)]
-enum SpecifiedDirectionality {
-    Fixed(CssDirection),
-    Auto,
-    Inherited,
-}
-
-fn specified_directionality(element: &Element) -> SpecifiedDirectionality {
-    match element.attribute("dir") {
-        Some(dir) if dir.eq_ignore_ascii_case("ltr") => {
-            SpecifiedDirectionality::Fixed(CssDirection::Ltr)
-        }
-        Some(dir) if dir.eq_ignore_ascii_case("rtl") => {
-            SpecifiedDirectionality::Fixed(CssDirection::Rtl)
-        }
-        Some(dir) if dir.eq_ignore_ascii_case("auto") => SpecifiedDirectionality::Auto,
-        _ if element.is_html_element("bdi") => SpecifiedDirectionality::Auto,
-        _ => SpecifiedDirectionality::Inherited,
-    }
-}
-
-fn directionality_hint(host: &DomHost, handle: NodeId, element: &Element) -> Option<CssDirection> {
-    match specified_directionality(element) {
-        SpecifiedDirectionality::Fixed(direction) => Some(direction),
-        SpecifiedDirectionality::Auto => {
-            Some(auto_direction_for_element(host, handle).unwrap_or(CssDirection::Ltr))
-        }
-        SpecifiedDirectionality::Inherited
-            if element.is_html_input() && element.input_type() == InputType::Tel =>
-        {
-            Some(CssDirection::Ltr)
-        }
-        SpecifiedDirectionality::Inherited => None,
-    }
-}
-
-/// Finds the closest auto-direction element whose text scan can include
-/// content inside `start`, including `start` itself.
-pub fn html_auto_directionality_root(host: &DomHost, start: NodeId) -> Option<NodeId> {
-    let mut current = Some(start);
-    while let Some(handle) = current {
-        let node = host.node(handle)?;
-        if let Some(element) = node.as_element() {
-            let directionality = specified_directionality(element);
-            if directionality == SpecifiedDirectionality::Auto {
-                return Some(handle);
-            }
-            if descendant_is_directionally_isolated_for_auto(element, directionality) {
-                return None;
-            }
-        }
-        current = node.parent_node();
-    }
-    None
-}
-
-fn auto_direction_for_element(host: &DomHost, root: NodeId) -> Option<CssDirection> {
-    if let Some(element) = host.node(root).and_then(Node::as_element) {
-        if element.is_html_textarea() {
-            let value = if element.input_value_dirty() {
-                element.input_value()
-            } else {
-                host.direct_text_content(root).unwrap_or_default()
-            };
-            return first_strong_text_direction(&value);
-        }
-        if element.is_html_input() {
-            return input_auto_direction(element);
-        }
-    }
-
-    let mut stack = host.child_handles(root).collect::<Vec<_>>();
-    stack.reverse();
-    while let Some(handle) = stack.pop() {
-        let Some(node) = host.node(handle) else {
-            continue;
-        };
-        if let Some(text) = node.as_text() {
-            if let Some(direction) = first_strong_text_direction(text.data()) {
-                return Some(direction);
-            }
-            continue;
-        }
-        let Some(element) = node.as_element() else {
-            continue;
-        };
-        if descendant_is_directionally_isolated_for_auto(element, specified_directionality(element))
-        {
-            continue;
-        }
-        let mut children = host.child_handles(handle).collect::<Vec<_>>();
-        children.reverse();
-        stack.extend(children);
-    }
-    None
-}
-
-fn descendant_is_directionally_isolated_for_auto(
-    element: &Element,
-    directionality: SpecifiedDirectionality,
-) -> bool {
-    directionality != SpecifiedDirectionality::Inherited
-        || (matches!(element.local_name(), "script" | "style" | "textarea")
-            && element.namespace() == "http://www.w3.org/1999/xhtml")
-}
-
-fn input_auto_direction(element: &Element) -> Option<CssDirection> {
-    element
-        .input_type()
-        .uses_value_for_auto_direction()
-        .then(|| first_strong_text_direction(&element.input_value()))
-        .flatten()
 }
 
 fn default_submit_button_element(element: &Element) -> bool {
