@@ -118,6 +118,9 @@ async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes
             #move::before {content:'item '}
             #move:hover {transform:translateX(10px)}
             #move:hover::before {text-shadow:3px 4px 1px red}
+            #mixed {transform:translateX(1px)}
+            #mixed::before {content:'inline '}
+            #mixed:hover {transform:translateX(12px)}
             td:hover, button:hover, input:hover {background-color:lime; color:red}
             #round:hover {border-radius:8px; box-shadow:1px 3px 2px orange; background:linear-gradient(red,blue)}
             #round {background:black; height:40px}
@@ -129,6 +132,7 @@ async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes
         </style>
         <div id=decor>outer <span>inner</span></div><div id=ink>ink</div>
         <div id=label>label</div><div id=move>move</div>
+        <div id=mixed>text<div>block</div>tail</div>
         <button id=action>Button</button><input id=field value=Text>
         <table><tr><td id=cell>table</td></tr></table><div id=round></div>
         <div id=geometry>geometry</div><div id=generated>generated</div><div id=sized>size</div>"#,
@@ -141,6 +145,7 @@ async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes
                 ("ink", false),
                 ("label", false),
                 ("move", false),
+                ("mixed", false),
                 ("action", false),
                 ("field", false),
                 ("cell", false),
