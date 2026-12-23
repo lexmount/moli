@@ -111,6 +111,7 @@ struct DocumentArenaState {
     meta_referrer_policy: MetaReferrerPolicy,
     // Sticky for this Document; aborting a parser disables document.open/write.
     active_parser_was_aborted: bool,
+    destroyed: bool,
     css_styling_enabled: bool,
     preferred_stylesheet_set_name: Option<Box<str>>,
     paragraph_separator: ParagraphSeparator,
@@ -321,6 +322,14 @@ impl Document {
 
     pub fn ready_state(&self) -> DocumentReadyState {
         self.metadata.ready_state
+    }
+
+    pub fn is_destroyed(&self) -> bool {
+        self.arena_state.destroyed
+    }
+
+    pub fn mark_destroyed(&mut self) {
+        self.arena_state.destroyed = true;
     }
 
     pub fn active_parser_was_aborted(&self) -> bool {

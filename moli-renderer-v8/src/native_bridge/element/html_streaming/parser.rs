@@ -16,6 +16,9 @@ pub(super) struct FragmentStreamOwner {
     pub(super) host: *mut PageScriptHost,
     pub(super) target: DomHandle,
     pub(super) document: DomHandle,
+    // Template contents can have a different owner. Adoption must not
+    // change the document that owns this parser's lifetime.
+    pub(super) context_document: DomHandle,
     reference: Option<DomHandle>,
     pub(super) script_target: Option<WindowDocumentTaskTarget>,
 }
@@ -25,12 +28,14 @@ impl FragmentStreamOwner {
         runtime: &PageScriptHost,
         host: *mut PageScriptHost,
         target: DomHandle,
+        context_document: DomHandle,
         reference: Option<DomHandle>,
     ) -> Option<Self> {
         Some(Self {
             host,
             target,
             document: runtime.inner_html_document_handle(target)?,
+            context_document,
             reference,
             script_target: runtime
                 .owner_dispatch_scope_for_node(target)
@@ -131,6 +136,32 @@ impl FragmentStream {
         })
     }
 
+    pub(super) fn document_destroyed(&self, scope: &mut v8::PinScope<'_, '_>) {
+        {
+            let mut progress = self.progress.borrow_mut();
+            if progress.is_closed() || progress.is_aborted() {
+                return;
+            }
+            progress.scripts = FragmentScriptJobs::default();
+            progress.scripts_retired = true;
+        }
+        let Some(realm) = self
+            .writable
+            .to_local(scope)
+            .and_then(|writable| writable.get_creation_context(scope))
+        else {
+            self.abort_parser(scope, None);
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        let error = new_dom_exception_value(
+            scope,
+            "The HTML stream's document has been destroyed.",
+            "InvalidStateError",
+        );
+        self.error_stream(scope, error);
+    }
+
     pub(super) fn invalid_reference<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -140,11 +171,29 @@ impl FragmentStream {
             "The reference child is no longer a child of the HTML stream's target.",
             "HierarchyRequestError",
         );
+        self.error_stream(scope, error);
+        error
+    }
+
+    pub(super) fn write_error<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        if !self.progress.borrow().is_aborted() {
+            return None;
+        }
+        let writable = self.writable.to_local(scope)?;
+        crate::util::get_private_object(scope, writable, super::STREAM_WRITE_ERROR).map(Into::into)
+    }
+
+    fn error_stream<'s>(&self, scope: &mut v8::PinScope<'s, '_>, error: v8::Local<'s, v8::Value>) {
         if let Some(writable) = self.writable.to_local(scope) {
+            // Trace the error through the stream so an exception referring
+            // back to its writer cannot keep the parser alive.
+            crate::util::set_private_value(scope, writable, super::STREAM_WRITE_ERROR, error);
             error_writable_stream_with_value(scope, writable, error);
         }
         self.abort_parser(scope, Some(error));
-        error
     }
 
     pub(super) fn abort_parser<'s>(

@@ -89,7 +89,7 @@ impl PageScriptHost {
             dispatch_pageswap_for_runtime_owner(scope, window, page_swap);
         }
         if !self.lightweight_popup_document_owner_is_current(owner) {
-            self.retire_web_audio_in_current_realm(scope);
+            self.retire_document_in_current_realm(scope, Some(handle));
             return true;
         }
         dispatch_pagehide_for_runtime_owner(scope, window);
@@ -111,7 +111,7 @@ impl PageScriptHost {
                 false,
             );
         }
-        self.retire_web_audio_in_current_realm(scope);
+        self.retire_document_in_current_realm(scope, Some(handle));
         true
     }
 }

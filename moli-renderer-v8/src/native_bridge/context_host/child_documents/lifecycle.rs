@@ -1358,8 +1358,9 @@ impl PageScriptHost {
             action.owner().local_window_id,
         );
 
-        let _document_unload = unsafe { &mut *host_ptr }
-            .child_browsing_context_document_handle(handle)
+        let outgoing_document =
+            unsafe { &*host_ptr }.child_browsing_context_document_handle(handle);
+        let _document_unload = outgoing_document
             .map(|document| unsafe { &mut *host_ptr }.enter_document_unload(document));
         if let Some(page_swap) = page_swap {
             dispatch_pageswap_for_runtime_owner(scope, window, page_swap);
@@ -1368,7 +1369,7 @@ impl PageScriptHost {
             .frame_owner_store
             .child_document_task_owner_is_current(handle, action.owner())
         {
-            unsafe { &mut *host_ptr }.retire_web_audio_in_current_realm(scope);
+            unsafe { &mut *host_ptr }.retire_document_in_current_realm(scope, outgoing_document);
             return;
         }
         dispatch_pagehide_for_runtime_owner(scope, window);
@@ -1394,7 +1395,7 @@ impl PageScriptHost {
         unsafe { &*host_ptr }.record_document_unload_timing(
             crate::native_bridge::WindowDocumentOwner::Frame(action.owner()),
         );
-        unsafe { &mut *host_ptr }.retire_web_audio_in_current_realm(scope);
+        unsafe { &mut *host_ptr }.retire_document_in_current_realm(scope, outgoing_document);
         let _ = unsafe { &mut *host_ptr }
             .frame_owner_store
             .finish_current_child_document_unload(action);
