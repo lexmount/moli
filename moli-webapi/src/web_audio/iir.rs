@@ -204,6 +204,7 @@ struct CreateArgs {
 
 pub fn create<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
@@ -222,8 +223,8 @@ pub fn create<'s>(
     if !valid_coefficients(scope, &feedforward, &feedback) {
         return;
     }
-    let realm = args
-        .this()
+    let realm = instance
+        .target()
         .get_creation_context(scope)
         .expect("Audio context should have a creation realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
@@ -233,7 +234,7 @@ pub fn create<'s>(
     if initialize(
         scope,
         node,
-        args.this(),
+        instance.target(),
         node::AudioNodeOptions::default(),
         &feedforward,
         &feedback,
