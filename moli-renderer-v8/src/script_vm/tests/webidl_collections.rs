@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn registered_setlike_iterators_observe_live_state_mutations() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        class StateHost extends HTMLElement {
+            constructor() {
+                super();
+                this.states = this.attachInternals().states;
+            }
+        }
+        customElements.define('state-host', StateHost);
+        globalThis.states = new StateHost().states;
+        states.add('--a');
+        states.add('--b');
+        globalThis.steps = states.entries();
+        void (globalThis.stepView = new Proxy(steps, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["stepView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const first = stepView.next().value;
+        if (first[0] !== '--a' || first[1] !== '--a') return 'first';
+        states.delete('--b');
+        states.add('--c');
+        if (steps.next().value[0] !== '--c') return 'mutation';
+        if (!stepView.next().done || !steps.next().done) return 'completion';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn generated_maplike_and_setlike_for_each_use_typed_callback_semantics() {
     let mut vm = new_storage_test_vm("https://generated-collection-callback.test/");
 

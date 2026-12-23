@@ -245,7 +245,7 @@ struct ViewTransitionTypeSetIteratorPrototypeDeclaration {
     #[webapi(
         method,
         length = 0,
-        callback = native_collection_webidl_iterator_next_callback
+        resolved_callback = native_collection_webidl_iterator_next_callback
     )]
     next: (),
 }
@@ -262,7 +262,7 @@ struct CustomStateSetIteratorPrototypeDeclaration {
     #[webapi(
         method,
         length = 0,
-        callback = native_collection_webidl_iterator_next_callback
+        resolved_callback = native_collection_webidl_iterator_next_callback
     )]
     next: (),
 }
@@ -276,7 +276,7 @@ struct CustomStateSetIteratorPrototypeDeclaration {
     enumerable
 )]
 struct WgslLanguageFeaturesIterator {
-    #[webapi(method, length = 0, callback = native_collection_webidl_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = native_collection_webidl_iterator_next_callback)]
     next: (),
 }
 
@@ -289,7 +289,7 @@ struct WgslLanguageFeaturesIterator {
     enumerable
 )]
 struct GpuSupportedFeaturesIterator {
-    #[webapi(method, length = 0, callback = native_collection_webidl_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = native_collection_webidl_iterator_next_callback)]
     next: (),
 }
 
@@ -635,10 +635,12 @@ fn snapshot_webidl_iterator_next_callback<'s>(
 
 fn native_collection_webidl_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(iterator) = get_private_object(scope, args.this(), NATIVE_COLLECTION_ITERATOR_SLOT)
+    let Some(iterator) =
+        get_private_object(scope, instance.target(), NATIVE_COLLECTION_ITERATOR_SLOT)
     else {
         throw_type_error(
             scope,
@@ -646,9 +648,12 @@ fn native_collection_webidl_iterator_next_callback<'s>(
         );
         return;
     };
-    let Some(next) = get_private_value(scope, args.this(), NATIVE_COLLECTION_ITERATOR_NEXT_SLOT)
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    else {
+    let Some(next) = get_private_value(
+        scope,
+        instance.target(),
+        NATIVE_COLLECTION_ITERATOR_NEXT_SLOT,
+    )
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok()) else {
         throw_type_error(scope, "WebIDL collection iterator state is unavailable.");
         return;
     };
