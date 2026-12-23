@@ -2120,6 +2120,35 @@ fn realtime_reprojection_preserves_independent_frame_placement() {
 }
 
 #[test]
+fn realtime_frame_can_reverse_a_width_transition_in_one_sample() {
+    let mut vm = realtime_vm("<!doctype html><iframe id=frame></iframe>");
+    let _sample = vm
+        ._context_host
+        .borrow()
+        .common
+        .animation_clock
+        .enter_script_time(std::time::Instant::now());
+    vm.eval(
+        r#"const child = frame.contentDocument;
+        child.body.innerHTML = `
+            <style>div { width:20px; transition:width 1s linear } .open { width:80px }</style>
+            <div>test</div>`;
+        const box = child.querySelector('div');
+        const width = () => box.getBoundingClientRect().width;"#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("width()").unwrap(), "20");
+    for capture in [false, true] {
+        assert_eq!(vm.eval("box.classList.add('open'); width()").unwrap(), "20");
+        vm.eval("box.classList.remove('open')").unwrap();
+        if capture {
+            vm.publish_layout().unwrap();
+        }
+        assert_eq!(vm.eval("width()").unwrap(), "20");
+    }
+}
+
+#[test]
 fn realtime_layout_child_reads_refresh_parent_viewport_without_replacing_root() {
     let mut vm = realtime_vm(
         "<!doctype html><iframe id=frame style='width:200px;height:100px;border:0'></iframe>",
