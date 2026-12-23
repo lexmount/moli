@@ -1282,7 +1282,7 @@ pub(crate) fn select_all_in_document(
             && !text_control_value_dom_string(runtime, target).is_empty()
     } else {
         runtime
-            .document_editing_selection(document)
+            .document_selection_range(document)
             .is_none_or(|range| range.start == range.end)
             && runtime.dom_host().child_handles(target).next().is_some()
     };
@@ -1355,7 +1355,7 @@ fn select_all_target(runtime: &PageScriptHost, document_handle: DomHandle) -> Op
         .or_else(|| {
             // A selection wholly inside an author shadow tree has its own
             // Select All scope, even when the document is in designMode.
-            let selection = runtime.document_editing_selection(document_handle)?;
+            let selection = runtime.document_selection_range(document_handle)?;
             let start = selection.start.container;
             let root = dom.containing_shadow_root(start)?;
             dom.author_shadow_root_host(root)?;

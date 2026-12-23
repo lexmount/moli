@@ -1,3 +1,4 @@
+use super::block_selection::is_block_content_container;
 use super::line_break::table;
 use super::{
     boundary_order, collapse_editing_selection, fragment_insertion_point, lift_editing_boundary,
@@ -118,15 +119,8 @@ fn lift_rule_boundary(
     point: Boundary,
     after: bool,
 ) -> Option<Boundary> {
-    let limit = std::iter::successors(Some(point.container), |&node| dom.parent_node(node)).find(
-        |&node| {
-            node == host
-                || dom.node(node).is_some_and(|node| {
-                    node.namespace() == Some(XHTML_NS)
-                        && matches!(node.local_name(), Some("td" | "th" | "caption"))
-                })
-        },
-    )?;
+    let limit = std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
+        .find(|&node| node == host || dom.node(node).is_some_and(is_block_content_container))?;
     Some(lift_editing_boundary(dom, limit, point, after))
 }
 

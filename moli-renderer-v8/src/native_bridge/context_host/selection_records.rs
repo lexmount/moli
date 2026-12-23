@@ -2,6 +2,7 @@ use super::range_records::RangeRecordRegistry;
 use super::*;
 use crate::context_bootstrap::EditingInlineStyleOverrides;
 use crate::dom::native::{DomHost, NodeType};
+use crate::native_bridge::element::{StyleObservation, selection_text_style};
 use crate::range_boundary::{RangeBoundaryPoint, point_order_in_dom};
 
 mod text_control;
@@ -808,6 +809,58 @@ impl PageScriptHost {
     }
 
     pub(crate) fn document_editing_selection(
+        &self,
+        document: DomHandle,
+    ) -> Option<DocumentSelectionSnapshot> {
+        let selection = self.document_selection_range(document)?;
+        let dom = self.dom_host();
+        let DocumentSelectionSnapshot { mut start, mut end } = selection;
+        if start == end
+            || !(dom.is_html_element_named(start.container, "html")
+                || dom.is_html_element_named(end.container, "html"))
+        {
+            return Some(selection);
+        }
+        let Some(body) = dom.document_body_handle_for_document(document) else {
+            return Some(selection);
+        };
+        let root = dom.parent_node(body)?;
+        if (start.container != root && end.container != root)
+            || dom.dom().contenteditable_editing_host(root) != Some(root)
+        {
+            return Some(selection);
+        }
+        // Selecting the editable document element includes the head and the
+        // body nodes. Edit the contents of the body, keeping a partial text
+        // boundary inside it and leaving the associated DOM Range untouched.
+        let index = dom.child_index(root, body)? as u32;
+        let before = start.container == root && start.offset <= index;
+        let after = end.container == root && end.offset > index;
+        if (!before && !dom.dom().contains(body, start.container))
+            || (!after && !dom.dom().contains(body, end.container))
+        {
+            return Some(selection);
+        }
+        if dom.is_inert_in_document(body) {
+            return None;
+        }
+        selection_text_style(&mut StyleObservation::new(self), body)?;
+        if before {
+            start = SelectionBoundarySnapshot {
+                container: body,
+                offset: 0,
+            };
+        }
+        if after {
+            end = SelectionBoundarySnapshot {
+                container: body,
+                offset: dom.child_handles(body).count() as u32,
+            };
+        }
+        Some(DocumentSelectionSnapshot { start, end })
+    }
+
+    pub(crate) fn document_selection_range(
         &self,
         document: DomHandle,
     ) -> Option<DocumentSelectionSnapshot> {
