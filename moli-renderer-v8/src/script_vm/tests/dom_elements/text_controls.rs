@@ -1970,6 +1970,36 @@ fn input_color_value_parses_css_colors_across_value_sources() {
 }
 
 #[test]
+fn text_control_ranges_clamp_both_offsets_to_the_converted_value() {
+    let mut vm = new_storage_html_test_vm("https://selection.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const tag of ["input", "textarea"]) {
+            const field = document.createElement(tag);
+            field.value = "abc";
+            field.setSelectionRange(2, { valueOf() {
+                field.value = "x😀y";
+                return 99;
+            } }, "backward");
+            if (field.selectionStart !== 2 || field.selectionEnd !== 4) return tag + " units";
+            if (field.selectionDirection !== "backward") return tag + " direction";
+            field.setSelectionRange(99, 1);
+            if (field.selectionStart !== 1 || field.selectionEnd !== 1) return tag + " reversed";
+            field.setSelectionRange(99, 100);
+            if (field.selectionStart !== 4 || field.selectionEnd !== 4) return tag + " past end";
+        }
+        return "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_control_selection_accessors_parse_webidl_values() {
     let mut vm = new_storage_test_vm("https://forms-selection-accessor-webidl.test/");
 

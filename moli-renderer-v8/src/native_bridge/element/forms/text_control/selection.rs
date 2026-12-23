@@ -105,13 +105,8 @@ pub(crate) fn text_control_set_selection_range_with_direction_internal(
     direction: &str,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
-    let start = clamp_text_control_offset(runtime, handle, start);
     let end = clamp_text_control_offset(runtime, handle, end);
-    let (start, end) = if start <= end {
-        (start, end)
-    } else {
-        (end, end)
-    };
+    let start = start.min(end);
     #[cfg(feature = "devtools")]
     runtime.note_text_control_range_set(handle);
     let changed = runtime.set_selection_range_with_direction(handle, start, end, direction);
