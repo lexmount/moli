@@ -16,7 +16,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FontFace, enumerable)]
 struct FontFaceTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, callback = font_face_load_callback, returns_promise)]
+    #[webapi(method, length = 0, resolved_callback = font_face_load_callback, returns_promise)]
     load: (),
 }
 

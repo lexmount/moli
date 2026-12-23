@@ -41,3 +41,27 @@ fn font_face_descriptors_parse_css_and_convert_dictionaries_in_main_and_child_re
     assert_eq!(result["borrowedValues"], serde_json::json!(["20%", "30%"]));
     assert_eq!(result["borrowedError"], true, "{result}");
 }
+
+#[test]
+fn registered_font_face_descriptor_changes_reach_the_original_face() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const face = new FontFace('OriginalFace', 'local("Example")');
+        const loaded = face.loaded;
+        globalThis.faceView = new Proxy(face, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["faceView"]);
+    let result = vm.eval(r###"(() => {
+        if (faceView.status !== 'unloaded' || faceView.loaded !== loaded || faceView.family !== face.family) return 'initial';
+        faceView.weight = '600';
+        face.family = 'ReplacementFace';
+        if (face.weight !== '600' || faceView.family !== face.family) return 'edit';
+        try { faceView.weight = 'bad-value'; return 'accepted'; } catch (e) { if (e.name !== 'SyntaxError') throw e; }
+        if (faceView.weight !== '600' || faceView.loaded !== loaded) return 'rollback';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
