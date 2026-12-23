@@ -321,6 +321,7 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         &mut self,
         samples: impl IntoIterator<Item = (DomHandle, Option<ServoArc<ComputedValues>>)>,
         published: impl Fn(DomHandle) -> Option<&'a ComputedValues>,
+        local_damage: &mut std::collections::HashMap<DomHandle, ServoRestyleDamage>,
     ) -> Option<IndexMap<DomHandle, StyleInvalidationScope>> {
         use StyleInvalidationScope::{Element, Subtree};
         let state = &self.context.world.document_state;
@@ -364,11 +365,23 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 || self.restyles_children(node, diff.child_restyle_hint(old, new, false))
             {
                 *scope = Subtree;
+            } else {
+                local_damage.insert(node, diff.damage);
             }
         }
         for (&node, scope) in &mut targets {
             if state.screen_uses_lazy_pseudo(node) {
                 *scope = Subtree;
+            } else if *scope == Element
+                && let std::collections::hash_map::Entry::Vacant(entry) = local_damage.entry(node)
+                && let Some(damage) = self
+                    .engine
+                    .dom_adapter
+                    .element_restyle_damage(document, node)
+            {
+                // Sampled damage already compares the actual presented values.
+                // For ordinary edits, reuse the cascade's accumulated damage.
+                entry.insert(damage);
             }
         }
         Some(targets)

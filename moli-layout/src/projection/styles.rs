@@ -153,6 +153,70 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         .ok()
     }
 
+    /// Partition a batch of style edits while the retained world is owned
+    /// by layout. Commit paint and placement inputs to that world only. The
+    /// next projection must cover both these edits and the numeric roots.
+    pub fn stage_independent_styles(
+        &mut self,
+        changes: &mut Vec<crate::LayoutSourceChange<N>>,
+        local_damage: &std::collections::HashMap<N, Damage>,
+        resolver: &mut dyn LayoutStyleResolver<N>,
+        compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
+    ) -> Result<(), crate::LayoutError> {
+        if changes.len() < 2 || !self.can_reuse_layout() {
+            return Ok(());
+        }
+        let mut numeric = Vec::new();
+        let mut projected = Vec::new();
+        for &change in changes.iter() {
+            if let crate::LayoutSourceChange::ElementStyle(node) = change
+                && let Some(&damage) = local_damage.get(&node)
+                && Damage::RECALCULATE_OVERFLOW.contains(damage)
+                && let Some(id) = self.world.source_box(node)
+                && self.world.boxes[id].element_semantics().is_some_and(|e| {
+                    e.namespace == LayoutNamespace::Html
+                        && e.category == LayoutElementCategory::Generic
+                        && e.replaced.is_none()
+                })
+                && let Some(styles) = resolver.element_styles(node)?
+            {
+                let mut update = ScreenStyleUpdate::new(node, styles);
+                update.sampled_damage = Some(damage);
+                projected.push(update);
+            } else {
+                numeric.push(change);
+            }
+        }
+        if numeric.is_empty() || projected.is_empty() {
+            return Ok(());
+        }
+        let staged = self.update_published_styles(
+            projected,
+            Some(resolver),
+            None,
+            compare,
+            |work, owners, _| {
+                if let Some(results) = &mut work.world.layout_results {
+                    for &id in owners {
+                        results.invalidate(id);
+                    }
+                }
+                // Render-only updates keep the existing fragment index.
+                // A geometry change outside the numeric root needs a new one.
+                if !owners.is_empty()
+                    && let Some(output) = &mut work.output
+                {
+                    output.paint_metadata.index = None;
+                }
+                Ok(())
+            },
+        );
+        if staged.is_ok() {
+            *changes = numeric;
+        }
+        Ok(())
+    }
+
     /// Compare sampled values to the last publication. Return true when the
     /// update also changed coordinates, clips or paint order.
     pub fn refresh_styles(

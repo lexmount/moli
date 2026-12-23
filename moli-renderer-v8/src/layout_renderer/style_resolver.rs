@@ -141,6 +141,7 @@ impl<'a, 'world, 'dom> NativeLayoutStyleResolver<'a, 'world, 'dom> {
         &mut self,
         work: &moli_layout::RetainedLayoutWorld<DomHandle>,
         samples: std::collections::HashSet<DomHandle>,
+        local_damage: &mut std::collections::HashMap<DomHandle, ServoRestyleDamage>,
     ) -> Option<indexmap::IndexMap<DomHandle, crate::style_engine::StyleInvalidationScope>> {
         // Sample outside the Stylo binding. Resolving keyframes can re-enter it.
         let samples = samples
@@ -154,7 +155,11 @@ impl<'a, 'world, 'dom> NativeLayoutStyleResolver<'a, 'world, 'dom> {
             })
             .collect::<Vec<_>>();
         let resolve = |pass: &mut StyleResolutionPass<'_, '_>| {
-            pass.screen_layout_style_targets(samples, |node| work.published_style(node))
+            pass.screen_layout_style_targets(
+                samples,
+                |node| work.published_style(node),
+                local_damage,
+            )
         };
         match &mut self.reads {
             LayoutStyleReads::Retained(pass) => resolve(pass),

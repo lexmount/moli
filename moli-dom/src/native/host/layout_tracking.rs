@@ -20,6 +20,7 @@ pub enum LayoutUpdateScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LayoutTargetChange {
     Scroll,
+    ElementStyle,
     Node,
     Subtree,
 }
@@ -27,7 +28,7 @@ pub enum LayoutTargetChange {
 impl LayoutTargetChange {
     fn update_scope(self) -> LayoutUpdateScope {
         match self {
-            Self::Scroll | Self::Node => LayoutUpdateScope::Node,
+            Self::Scroll | Self::ElementStyle | Self::Node => LayoutUpdateScope::Node,
             Self::Subtree => LayoutUpdateScope::Subtree,
         }
     }
@@ -36,7 +37,7 @@ impl LayoutTargetChange {
 #[derive(Clone, Copy)]
 pub(super) enum LayoutInputChange {
     Native(LayoutTargetChange),
-    Style(LayoutTargetChange),
+    Style,
     ProjectedScroll,
 }
 
@@ -246,7 +247,7 @@ impl DomHost {
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
         // Style resolution adds dependent descendants before layout consumes the paths.
-        self.note_tracked_target(target, LayoutInputChange::Style(LayoutTargetChange::Node));
+        self.note_tracked_target(target, LayoutInputChange::Style);
     }
 
     pub fn note_tracked_resource_target(&self, target: DomHandle) {
@@ -284,7 +285,7 @@ impl DomHost {
                     tracked.has_native_changes = true;
                     change
                 }
-                LayoutInputChange::Style(change) => change,
+                LayoutInputChange::Style => LayoutTargetChange::ElementStyle,
                 LayoutInputChange::ProjectedScroll => LayoutTargetChange::Scroll,
             };
             let strongest = tracked.targets.entry(target).or_insert(target_change);
@@ -317,7 +318,16 @@ mod tests {
             LayoutUpdateScope::Node
         );
         assert!(host.tracked_layout_changes_allow_projection(document));
+        assert_eq!(
+            host.tracked_layout_targets(document).unwrap(),
+            [(root, LayoutTargetChange::ElementStyle)]
+        );
         host.note_tracked_resource_target(root);
+        host.note_tracked_inline_style_target(root);
+        assert_eq!(
+            host.tracked_layout_targets(document).unwrap(),
+            [(root, LayoutTargetChange::Node)]
+        );
         assert!(!host.tracked_layout_changes_allow_projection(document));
         host.track_layout_changes(Some(document));
         host.note_embedded_layout_scroll_change(root);

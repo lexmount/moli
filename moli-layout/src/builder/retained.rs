@@ -727,10 +727,18 @@ where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
 {
-    let target = changes.iter().find_map(|change| match change {
-        LayoutSourceChange::Node(node) | LayoutSourceChange::Subtree(node) => Some(*node),
-        _ => None,
-    })?;
+    let target = changes
+        .iter()
+        .find_map(|change| match change {
+            LayoutSourceChange::Node(node) | LayoutSourceChange::Subtree(node) => Some(*node),
+            _ => None,
+        })
+        .or_else(|| {
+            changes.iter().find_map(|change| match change {
+                LayoutSourceChange::ElementStyle(node) => Some(*node),
+                _ => None,
+            })
+        })?;
     // A child-list edit (including textContent) reports the paragraph
     // itself. Character data changes report its text node.
     let owner = if world.source_box(target).is_some_and(|id| {
