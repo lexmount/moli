@@ -1467,6 +1467,36 @@ fn range_select_node_rejects_parentless_nodes_and_doctype_contents() {
 }
 
 #[test]
+fn registered_ranges_compare_points_nodes_and_live_endpoints() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.parentNode = document.createElement('div');
+        parentNode.innerHTML = '<b>first</b><i>second</i>';
+        globalThis.a = parentNode.firstChild;
+        globalThis.b = parentNode.lastChild;
+        globalThis.firstRange = document.createRange();
+        firstRange.selectNode(a);
+        globalThis.other = document.createRange();
+        other.selectNode(b);
+        void (globalThis.view = new Proxy(firstRange, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        if (view.comparePoint(parentNode, 1) !== 0 || view.comparePoint(parentNode, 2) !== 1) return 'point';
+        if (!view.isPointInRange(a.firstChild, 2) || view.isPointInRange(b, 0)) return 'inside';
+        if (!view.intersectsNode(a) || view.intersectsNode(b)) return 'intersects';
+        if (view.compareBoundaryPoints(Range.START_TO_START, other) !== -1) return 'before';
+        firstRange.setEndAfter(b);
+        if (!view.intersectsNode(b) || view.compareBoundaryPoints(Range.END_TO_END, other) !== 0) return 'moved';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn range_intersects_node_uses_exclusive_adjacent_boundaries() {
     let mut vm = new_storage_test_vm("https://range-intersects-node.test/");
 

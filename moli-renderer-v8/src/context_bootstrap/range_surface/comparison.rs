@@ -37,13 +37,14 @@ struct RangeIntersectsNodeArgs<'s> {
 
 pub(super) fn range_compare_point_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<RangeComparePointArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(position) = classify_range_point(scope, args.this(), parsed.node, parsed.offset)
+    let Some(position) = classify_range_point(scope, instance.target(), parsed.node, parsed.offset)
     else {
         return;
     };
@@ -65,13 +66,14 @@ pub(super) fn range_compare_point_callback<'s>(
 
 pub(super) fn range_is_point_in_range_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<RangeIsPointInRangeArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(position) = classify_range_point(scope, args.this(), parsed.node, parsed.offset)
+    let Some(position) = classify_range_point(scope, instance.target(), parsed.node, parsed.offset)
     else {
         return;
     };
@@ -134,24 +136,25 @@ fn classify_range_point<'s>(
 
 pub(super) fn range_intersects_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let range = instance.target();
     let Some(parsed) = webidl::parse_args::<RangeIntersectsNodeArgs<'s>>(scope, &args) else {
         return;
     };
     let node = parsed.node;
-    if let Some(intersects) = range_intersects_node_native(scope, args.this(), node) {
+    if let Some(intersects) = range_intersects_node_native(scope, range, node) {
         rv.set(v8::Boolean::new(scope, intersects).into());
         return;
     }
-    let Some(start) = range_boundary_container_object(scope, args.this(), RangeBoundarySide::Start)
+    let Some(start) = range_boundary_container_object(scope, range, RangeBoundarySide::Start)
     else {
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
-    let Some(end) = range_boundary_container_object(scope, args.this(), RangeBoundarySide::End)
-    else {
+    let Some(end) = range_boundary_container_object(scope, range, RangeBoundarySide::End) else {
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
@@ -176,10 +179,10 @@ pub(super) fn range_intersects_node_callback<'s>(
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
-    let start_cmp = range_compare_point_internal(scope, args.this(), parent, index);
-    let end_cmp = range_compare_point_internal(scope, args.this(), parent, index + 1);
-    let start_offset = range_boundary_offset(scope, args.this(), RangeBoundarySide::Start) as u32;
-    let end_offset = range_boundary_offset(scope, args.this(), RangeBoundarySide::End) as u32;
+    let start_cmp = range_compare_point_internal(scope, range, parent, index);
+    let end_cmp = range_compare_point_internal(scope, range, parent, index + 1);
+    let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
+    let end_offset = range_boundary_offset(scope, range, RangeBoundarySide::End) as u32;
     let node_starts_before_range_end =
         point_order(scope, parent, index, end, end_offset) == Some(std::cmp::Ordering::Less);
     let node_ends_after_range_start = point_order(scope, parent, index + 1, start, start_offset)
@@ -198,9 +201,11 @@ pub(super) fn range_intersects_node_callback<'s>(
 
 pub(super) fn range_compare_boundary_points_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let range = instance.target();
     let Some(parsed) = webidl::parse_args::<RangeCompareBoundaryPointsArgs<'s>>(scope, &args)
     else {
         return;
@@ -223,7 +228,7 @@ pub(super) fn range_compare_boundary_points_callback<'s>(
         _ => unreachable!(),
     };
     let Some(this_start_point) =
-        native_boundary_point_from_range_boundary(scope, args.this(), RangeBoundarySide::Start)
+        native_boundary_point_from_range_boundary(scope, range, RangeBoundarySide::Start)
     else {
         rv.set(v8::Integer::new(scope, 0).into());
         return;
@@ -242,7 +247,7 @@ pub(super) fn range_compare_boundary_points_callback<'s>(
         );
         return;
     }
-    let Some(this_point) = native_boundary_point_from_range_boundary(scope, args.this(), this_side)
+    let Some(this_point) = native_boundary_point_from_range_boundary(scope, range, this_side)
     else {
         rv.set(v8::Integer::new(scope, 0).into());
         return;

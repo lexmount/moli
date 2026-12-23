@@ -59,13 +59,13 @@ struct RangePrototypeDeclaration {
     clone_range: (),
     #[webapi(method, length = 0, callback = range_to_string_callback)]
     to_string: (),
-    #[webapi(method, length = 2, callback = range_compare_point_callback)]
+    #[webapi(method, length = 2, resolved_callback = range_compare_point_callback)]
     compare_point: (),
-    #[webapi(method, length = 2, callback = range_is_point_in_range_callback)]
+    #[webapi(method, length = 2, resolved_callback = range_is_point_in_range_callback)]
     is_point_in_range: (),
-    #[webapi(method, length = 1, callback = range_intersects_node_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_intersects_node_callback)]
     intersects_node: (),
-    #[webapi(method, length = 2, callback = range_compare_boundary_points_callback)]
+    #[webapi(method, length = 2, resolved_callback = range_compare_boundary_points_callback)]
     compare_boundary_points: (),
     #[webapi(method, length = 1, callback = range_insert_node_callback)]
     insert_node: (),
