@@ -9522,6 +9522,48 @@ fn exec_command_strikethrough_keeps_unselected_semantic_runs() {
 }
 
 #[test]
+fn exec_command_underline_preserves_the_prefix_when_clearing_a_suffix() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-underline.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  box.focus();
+  for (const css of [true, false]) {
+    document.execCommand("styleWithCSS", false, css);
+    for (const backward of [true, false]) {
+      for (const edge of ["text", "parent", "next"]) {
+        box.innerHTML = "<i><u>abcd</u>ef</i>";
+        const original = box.innerHTML;
+        const parent = box.firstChild, underline = parent.firstChild, text = underline.firstChild;
+        const start = [text, 2];
+        const end = edge === "text" ? [text, 4] : edge === "parent" ? [parent, 1] : [parent.lastChild, 0];
+        if (backward) selection.setBaseAndExtent(...end, ...start);
+        else selection.setBaseAndExtent(...start, ...end);
+        const range = selection.getRangeAt(0);
+        const expected = "<i><u>ab</u>cdef</i>";
+        if (!document.execCommand("underline") || box.innerHTML !== expected ||
+            parent.firstChild !== underline || underline.firstChild !== text ||
+            selection.getRangeAt(0) !== range || selection.toString() !== "cd" ||
+            selection.direction !== (backward ? "backward" : "forward") ||
+            document.queryCommandState("underline") || !document.queryCommandState("italic"))
+          return [css, backward, edge, box.innerHTML, selection.toString()].join("|");
+        if (!document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== expected || selection.toString() !== "cd")
+          return [css, backward, edge, "history", box.innerHTML].join("|");
+      }
+    }
+  }
+  return "ok";
+})()
+"#).expect("removing a suffix should retain the original underline element");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_strikethrough_keeps_both_tags_across_runs() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-strike-runs.test/",

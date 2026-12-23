@@ -2295,20 +2295,38 @@ impl InlineStyleEdit<'_, '_, '_> {
         self.split_endpoints()?;
         for (node, declared) in sources {
             let source = self.dom().node(node)?.as_element()?;
-            // When the selection crosses a strike boundary, keep the untouched
-            // end of that run in its original tag. Within a single <strike>,
-            // redistribute the line using the current styling mode as usual.
-            let preserve_struck_runs = style == EditingInlineStyle::StrikeThrough
-                && source.attributes().is_empty()
-                && (source.is_html_element("s")
-                    || (source.is_html_element("strike")
-                        && self
-                            .bounds()?
-                            .iter()
-                            .any(|point| !self.dom().dom().contains(node, point.container))))
-                && is_inline_node(self.runtime(), node);
-            let node = if preserve_struck_runs {
-                self.isolate_struck_content(node)?
+            let preserve_tag = source.attributes().is_empty()
+                && style.is_semantic(self.dom().node(node)?)
+                && is_inline_node(self.runtime(), node)
+                && match style {
+                    EditingInlineStyle::Underline => {
+                        // Only the tail is removed. Keep the existing <u> on the
+                        // prefix, including when the range ends at offset zero
+                        // of the following text instead of inside the wrapper.
+                        let [start, end] = self.bounds()?;
+                        let dom = self.dom();
+                        dom.dom().contains(node, start.container)
+                            && outward_boundary(dom, self.host, end, true)
+                                == lift_editing_boundary(
+                                    dom,
+                                    self.host,
+                                    node_edges(dom, node)?.1,
+                                    true,
+                                )
+                    }
+                    // A single <strike> redistributes its line using the current
+                    // styling mode. A crossed boundary preserves each source.
+                    EditingInlineStyle::StrikeThrough => {
+                        source.is_html_element("s")
+                            || self
+                                .bounds()?
+                                .iter()
+                                .any(|point| !self.dom().dom().contains(node, point.container))
+                    }
+                    _ => false,
+                };
+            let node = if preserve_tag {
+                self.isolate_decorated_content(node)?
             } else {
                 node
             };
@@ -2348,7 +2366,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                 .as_ref()
                 .and_then(|declared| declared.retained_declaration(line))
                 .or_else(|| {
-                    (preserve_struck_runs && self.css && !outside.is_empty())
+                    (preserve_tag && self.css && !outside.is_empty())
                         .then(|| format!("{TEXT_DECORATION_LINE}: {};", line.to_css_string()))
                 });
             for child in outside {
@@ -2366,7 +2384,7 @@ impl InlineStyleEdit<'_, '_, '_> {
     // Keep the source tag around each untouched run. If a boundary falls
     // inside another inline element, leave that element intact and handle
     // its unselected descendants when redistributing the decoration.
-    fn isolate_struck_content(&mut self, node: DomHandle) -> Option<DomHandle> {
+    fn isolate_decorated_content(&mut self, node: DomHandle) -> Option<DomHandle> {
         let [start, end] = selection_overlap(self.dom(), node, self.bounds()?)??;
         for (boundary, after) in [(end, true), (start, false)] {
             let Some(point) = boundary else { continue };
