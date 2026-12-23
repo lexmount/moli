@@ -46,31 +46,31 @@ struct NodeIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TreeWalker, enumerable)]
 struct TreeWalkerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = tree_walker_root_getter)]
+    #[webapi(accessor_property, resolved_getter = tree_walker_root_getter)]
     root: (),
-    #[webapi(accessor_property, getter = tree_walker_what_to_show_getter)]
+    #[webapi(accessor_property, resolved_getter = tree_walker_what_to_show_getter)]
     what_to_show: (),
-    #[webapi(accessor_property, getter = tree_walker_filter_getter)]
+    #[webapi(accessor_property, resolved_getter = tree_walker_filter_getter)]
     filter: (),
     #[webapi(
         accessor_property,
-        getter = tree_walker_current_node_getter,
-        setter = tree_walker_current_node_setter
+        resolved_getter = tree_walker_current_node_getter,
+        resolved_setter = tree_walker_current_node_setter
     )]
     current_node: (),
-    #[webapi(method, length = 0, callback = tree_walker_parent_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_parent_node_callback)]
     parent_node: (),
-    #[webapi(method, length = 0, callback = tree_walker_first_child_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_first_child_callback)]
     first_child: (),
-    #[webapi(method, length = 0, callback = tree_walker_last_child_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_last_child_callback)]
     last_child: (),
-    #[webapi(method, length = 0, callback = tree_walker_next_sibling_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_next_sibling_callback)]
     next_sibling: (),
-    #[webapi(method, length = 0, callback = tree_walker_previous_sibling_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_previous_sibling_callback)]
     previous_sibling: (),
-    #[webapi(method, length = 0, callback = tree_walker_next_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_next_node_callback)]
     next_node: (),
-    #[webapi(method, length = 0, callback = tree_walker_previous_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = tree_walker_previous_node_callback)]
     previous_node: (),
 }
 
