@@ -37,6 +37,53 @@ fn image_rendering_keywords_survive_typed_om_and_inheritance() {
 }
 
 #[test]
+fn logical_border_pairs_follow_the_computed_writing_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://logical-borders.test/",
+        "<!doctype html><style>div { writing-mode: vertical-rl; direction: rtl }</style><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const box = document.querySelector('div');
+                const map = box.attributeStyleMap;
+                const computed = box.computedStyleMap();
+                const rule = document.styleSheets[0].cssRules[0].styleMap;
+                for (const [axis, end] of [['block', 'left'], ['inline', 'top']]) {
+                    const width = 'border-' + axis + '-width';
+                    const style = 'border-' + axis + '-style';
+                    rule.set(style, new CSSKeywordValue('solid'));
+                    if (computed.get(style).value !== 'solid') return style;
+                    map.set(width, new CSSKeywordValue('thin'));
+                    if (map.get(width).value !== 'thin' || computed.get(width).unit !== 'px' ||
+                        computed.get(width).value !== 1) return 'keyword ' + width;
+                    map.set(width, CSS.px(2));
+                    try {
+                        map.set(width, CSS.percent(5));
+                        return 'accepted percentage ' + width;
+                    } catch (error) {
+                        if (!(error instanceof TypeError)) throw error;
+                    }
+                    if (computed.get(width).value !== 2) return 'invalid write ' + width;
+                    map.set('border-' + end + '-width', CSS.px(4));
+                    const sides = computed.getAll(width);
+                    if (sides.length !== 1 || sides[0].constructor !== CSSStyleValue ||
+                        String(sides[0]) !== '2px 4px') return 'mapped sides ' + width + ' ' + sides;
+                    const pair = CSSStyleValue.parse(style, 'solid dotted');
+                    map.set(style, pair);
+                    if (map.get(style).constructor !== CSSStyleValue ||
+                        String(computed.get(style)) !== 'solid dotted') return 'style pair ' + style;
+                }
+                return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn overflow_clip_margin_style_maps_preserve_box_length_and_pair() {
     let mut vm = new_parsed_test_vm(
         "https://overflow-clip-margin.test/",

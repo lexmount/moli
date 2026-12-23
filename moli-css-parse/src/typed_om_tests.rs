@@ -134,6 +134,48 @@ fn logical_shorthands_reify_matching_lengths_and_percentages() {
 }
 
 #[test]
+fn logical_border_and_scroll_pairs_reify_only_matching_sides() {
+    for axis in ["block", "inline"] {
+        for property in [
+            format!("border-{axis}-width"),
+            format!("scroll-margin-{axis}"),
+        ] {
+            let scalar = parse(&property, "3px 3px").unwrap();
+            assert!(matches!(
+                native_values(scalar).as_slice(),
+                [TypedValue::Numeric(NumericValue::Unit(unit))] if unit.unit_str() == "px"
+            ));
+            let pair = parse(&property, "3px 5px").unwrap();
+            assert_eq!(pair.css_text, "3px 5px");
+            assert!(pair.values.is_none());
+        }
+        for (kind, keyword, other) in [
+            ("width", "thin", "thick"),
+            ("style", "solid", "dotted"),
+            ("color", "currentcolor", "red"),
+        ] {
+            let property = format!("border-{axis}-{kind}");
+            let scalar = parse(&property, keyword).unwrap();
+            assert!(matches!(
+                native_values(scalar).as_slice(),
+                [TypedValue::Keyword(value)] if value.0 == keyword
+            ));
+            let text = format!("{keyword} {other}");
+            let pair = parse(&property, &text).unwrap();
+            assert_eq!(pair.css_text, text);
+            assert!(pair.values.is_none());
+        }
+    }
+    for (property, text) in [
+        ("border-block", "1px solid"),
+        ("border-inline-start", "1px solid"),
+        ("overflow", "visible hidden"),
+    ] {
+        assert!(parse(property, text).unwrap().values.is_none());
+    }
+}
+
+#[test]
 fn initial_baseline_shift_interpolates_from_zero() {
     use style::properties::{ComputedValues, style_structs::Font};
     use style::values::animated::{Animate, Context, Procedure, ToAnimatedValue};
