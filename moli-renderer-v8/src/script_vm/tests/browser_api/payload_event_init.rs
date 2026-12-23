@@ -7,3 +7,28 @@ fn payload_events_derive_required_and_optional_native_payloads_before_state() {
     vm.eval("0").unwrap();
     assert_eq!(vm.eval("String(payloadFixtureResult)").unwrap(), "true");
 }
+
+#[test]
+fn rejection_event_retains_foreign_promises_without_reading_then() {
+    let mut vm = new_parsed_test_vm(
+        "https://reject.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r###"
+    (() => {
+
+        const child = document.querySelector('iframe').contentWindow;
+        const promise = child.Promise.resolve(12);
+        let reads = 0;
+        Object.defineProperty(promise, 'then', { get() { ++reads; throw new Error('unexpected then'); } });
+        const event = new PromiseRejectionEvent('unhandledrejection', { promise });
+        if (event.promise !== promise || reads !== 0) return 'identity';
+        for (const init of [{}, {promise: undefined}]) {
+            try { new PromiseRejectionEvent('x', init); return 'accepted'; }
+            catch (e) { if (!(e instanceof TypeError)) return e.name; }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
