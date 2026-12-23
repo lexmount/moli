@@ -332,6 +332,21 @@ fn normalized_form_enctype(value: &str) -> &'static str {
         .unwrap_or("application/x-www-form-urlencoded")
 }
 
+fn submitter_keyword(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    name: &str,
+    normalize: fn(&str) -> &'static str,
+) -> &'static str {
+    runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(name))
+        .map(normalize)
+        .unwrap_or("")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
