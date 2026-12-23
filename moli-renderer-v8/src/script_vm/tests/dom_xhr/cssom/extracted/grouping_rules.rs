@@ -396,6 +396,43 @@ fn css_media_rule_exposes_mutable_media_list() {
     );
 }
 #[test]
+fn registered_condition_rules_share_media_lists_and_condition_sources() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@media screen {} @supports (display: block) {} @container article (width > 1px) {}");
+        const [media, supports, container] = sheet.cssRules;
+        globalThis.wrappedMedia = new Proxy(media, {});
+        globalThis.wrappedSupports = new Proxy(supports, {});
+        globalThis.wrappedContainer = new Proxy(container, {});
+    "###).unwrap();
+    register_test_web_api_proxies(
+        &mut vm,
+        &["wrappedMedia", "wrappedSupports", "wrappedContainer"],
+    );
+    let result = vm.eval(r###"(() => {
+        const list = media.media;
+        if (wrappedMedia.media !== list || wrappedMedia.conditionText !== media.conditionText)
+            return 'media';
+        wrappedMedia.media = 'print';
+        if (list.mediaText !== 'print' || wrappedMedia.matches !== media.matches) return 'mutation';
+        if (!wrappedSupports.matches || wrappedSupports.conditionText !== supports.conditionText)
+            return 'supports';
+        if (wrappedContainer.containerName !== 'article' ||
+            wrappedContainer.containerQuery !== container.containerQuery ||
+            wrappedContainer.conditions.length !== container.conditions.length) return 'container';
+        try {
+            Object.getOwnPropertyDescriptor(CSSMediaRule.prototype, 'media').get.call(wrappedContainer);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_conditional_rule_idl_surface_matches_wpt_shape() {
     let mut vm = new_storage_test_vm("https://css-conditional-idl.test/");
 

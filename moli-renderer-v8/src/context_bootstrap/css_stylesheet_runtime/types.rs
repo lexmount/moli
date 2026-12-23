@@ -276,7 +276,7 @@ pub struct CssGroupingRulePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSConditionRule, enumerable)]
 pub struct CssConditionRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_condition_rule_condition_text_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_condition_rule_condition_text_getter_callback)]
     pub condition_text: (),
 }
 
@@ -285,29 +285,29 @@ pub struct CssConditionRulePrototypeDeclaration {
 pub struct CssMediaRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_media_rule_media_getter_callback,
-        setter = css_media_rule_media_setter_callback
+        resolved_getter = css_media_rule_media_getter_callback,
+        resolved_setter = css_media_rule_media_setter_callback
     )]
     pub media: (),
-    #[webapi(accessor_property, getter = css_media_rule_matches_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_media_rule_matches_getter_callback)]
     pub matches: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSSupportsRule, enumerable)]
 pub struct CssSupportsRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_supports_rule_matches_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_supports_rule_matches_getter_callback)]
     pub matches: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSContainerRule, enumerable)]
 pub struct CssContainerRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_container_rule_conditions_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_container_rule_conditions_getter_callback)]
     pub conditions: (),
-    #[webapi(accessor_property, getter = css_container_rule_container_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_container_rule_container_name_getter_callback)]
     pub container_name: (),
-    #[webapi(accessor_property, getter = css_container_rule_container_query_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_container_rule_container_query_getter_callback)]
     pub container_query: (),
 }
 

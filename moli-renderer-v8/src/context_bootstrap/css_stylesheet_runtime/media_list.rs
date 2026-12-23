@@ -195,29 +195,28 @@ pub(crate) fn sync_import_rule_media_list_slot_from_current_rule<'s>(
 
 pub(crate) fn css_media_rule_media_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSMediaRule", "media") {
-        return;
-    }
-    if let Some(list) = get_private_value(scope, args.this(), CSS_MEDIA_RULE_MEDIA_LIST_SLOT) {
+    if let Some(list) = get_private_value(scope, instance.target(), CSS_MEDIA_RULE_MEDIA_LIST_SLOT)
+    {
         rv.set(list);
         return;
     }
-    let media_text = css_condition_rule_read_from_object(scope, args.this())
+    let media_text = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Media)
         .map(|view| view.condition_text)
         .unwrap_or_default();
     let list = build_media_list_object(
         scope,
-        args.this(),
+        instance.target(),
         &media_text,
         CSS_MEDIA_LIST_OWNER_MEDIA_RULE,
     );
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         CSS_MEDIA_RULE_MEDIA_LIST_SLOT,
         list.into(),
     );
@@ -226,34 +225,30 @@ pub(crate) fn css_media_rule_media_getter_callback<'s>(
 
 pub(crate) fn css_media_rule_media_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSMediaRule", "media") {
-        return;
-    }
     let Some(media_text) =
         cssom_dom_string_property_value(scope, args.get(0), "CSSMediaRule", "media")
     else {
         return;
     };
-    sync_media_rule_media_text(scope, args.this(), &media_text);
+    sync_media_rule_media_text(scope, instance.target(), &media_text);
 }
 
 pub(crate) fn css_media_rule_matches_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSMediaRule", "matches") {
-        return;
-    }
-    let media_text = css_condition_rule_read_from_object(scope, args.this())
+    let media_text = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Media)
         .map(|view| view.condition_text)
         .unwrap_or_default();
     let matches = if let Some((host, owner)) =
-        get_private_object(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
+        get_private_object(scope, instance.target(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .and_then(|sheet| stylesheet_owner(scope, sheet))
     {
         read_window_media_query_matches(scope, unsafe { &*host }, Some(owner), &media_text)
