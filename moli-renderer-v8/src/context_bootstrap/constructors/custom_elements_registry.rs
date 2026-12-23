@@ -8,13 +8,13 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CustomElementRegistry, enumerable)]
 struct CustomElementRegistryPrototypeMethodsDeclaration {
-    #[webapi(method, enumerable, length = 2, callback = custom_elements_define_callback)]
+    #[webapi(method, enumerable, length = 2, resolved_callback = custom_elements_define_callback)]
     define: (),
 
-    #[webapi(method, enumerable, length = 1, callback = custom_elements_get_callback)]
+    #[webapi(method, enumerable, length = 1, resolved_callback = custom_elements_get_callback)]
     get: (),
 
-    #[webapi(method, enumerable, length = 1, callback = custom_elements_get_name_callback)]
+    #[webapi(method, enumerable, length = 1, resolved_callback = custom_elements_get_name_callback)]
     get_name: (),
 
     #[webapi(
@@ -22,7 +22,7 @@ struct CustomElementRegistryPrototypeMethodsDeclaration {
         enumerable,
         length = 1,
         returns_promise,
-        callback = custom_elements_when_defined_callback
+        resolved_callback = custom_elements_when_defined_callback
     )]
     when_defined: (),
 
@@ -30,11 +30,11 @@ struct CustomElementRegistryPrototypeMethodsDeclaration {
         method,
         enumerable,
         length = 1,
-        callback = custom_elements_initialize_callback
+        resolved_callback = custom_elements_initialize_callback
     )]
     initialize: (),
 
-    #[webapi(method, enumerable, length = 1, callback = custom_elements_upgrade_callback)]
+    #[webapi(method, enumerable, length = 1, resolved_callback = custom_elements_upgrade_callback)]
     upgrade: (),
 }
 
@@ -138,13 +138,14 @@ pub(in crate::context_bootstrap) fn custom_elements_registry_constructor_callbac
 
 pub(in crate::context_bootstrap) fn custom_elements_define_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<CustomElementsDefineArgs>(scope, &args) else {
         return;
     };
-    let Some(host_ptr) = custom_elements::registry_owner_host(scope, args.this()) else {
+    let Some(host_ptr) = custom_elements::registry_owner_host(scope, instance.target()) else {
         throw_type_error(
             scope,
             "Missing native bridge host for customElements.define",
@@ -153,7 +154,7 @@ pub(in crate::context_bootstrap) fn custom_elements_define_callback<'s>(
     };
     let extends_local_name = parsed.options.extends;
     let is_autonomous_definition = extends_local_name.is_none();
-    let registry_key = custom_elements::registry_store_key(scope, args.this());
+    let registry_key = custom_elements::registry_store_key(scope, instance.target());
     let disables_shadow = match custom_elements::define_custom_element_for_registry(
         scope,
         host_ptr,
@@ -224,6 +225,7 @@ pub(in crate::context_bootstrap) fn custom_elements_define_callback<'s>(
 
 pub(in crate::context_bootstrap) fn custom_elements_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -231,11 +233,11 @@ pub(in crate::context_bootstrap) fn custom_elements_get_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(host_ptr) = custom_elements::registry_owner_host(scope, args.this()) else {
+    let Some(host_ptr) = custom_elements::registry_owner_host(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
-    let registry_key = custom_elements::registry_store_key(scope, args.this());
+    let registry_key = custom_elements::registry_store_key(scope, instance.target());
     match unsafe { &*host_ptr }
         .custom_elements_for_registry_key(registry_key)
         .and_then(|store| store.get(scope, &parsed.name))
@@ -247,17 +249,18 @@ pub(in crate::context_bootstrap) fn custom_elements_get_callback<'s>(
 
 pub(in crate::context_bootstrap) fn custom_elements_get_name_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<CustomElementsGetNameArgs>(scope, &args) else {
         return;
     };
-    let Some(host_ptr) = custom_elements::registry_owner_host(scope, args.this()) else {
+    let Some(host_ptr) = custom_elements::registry_owner_host(scope, instance.target()) else {
         rv.set(v8::null(scope).into());
         return;
     };
-    let registry_key = custom_elements::registry_store_key(scope, args.this());
+    let registry_key = custom_elements::registry_store_key(scope, instance.target());
     match unsafe { &*host_ptr }
         .custom_elements_for_registry_key(registry_key)
         .and_then(|store| store.get_name(scope, parsed.constructor))
@@ -269,6 +272,7 @@ pub(in crate::context_bootstrap) fn custom_elements_get_name_callback<'s>(
 
 pub(in crate::context_bootstrap) fn custom_elements_upgrade_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -284,7 +288,7 @@ pub(in crate::context_bootstrap) fn custom_elements_upgrade_callback<'s>(
         host_ptr,
         parsed.root,
     ) {
-        let registry_key = custom_elements::registry_store_key(scope, args.this());
+        let registry_key = custom_elements::registry_store_key(scope, instance.target());
         custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
             let _ = custom_elements::upgrade_subtree_if_defined_for_registry(
                 scope,
@@ -296,7 +300,7 @@ pub(in crate::context_bootstrap) fn custom_elements_upgrade_callback<'s>(
         return;
     }
     if let Ok((host_ptr, root_handle)) = node_runtime_and_handle_from_object(scope, parsed.root) {
-        let registry_key = custom_elements::registry_store_key(scope, args.this());
+        let registry_key = custom_elements::registry_store_key(scope, instance.target());
         custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
             let _ = custom_elements::upgrade_subtree_if_defined_for_registry(
                 scope,
@@ -312,6 +316,7 @@ pub(in crate::context_bootstrap) fn custom_elements_upgrade_callback<'s>(
 
 pub(in crate::context_bootstrap) fn custom_elements_initialize_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -327,7 +332,7 @@ pub(in crate::context_bootstrap) fn custom_elements_initialize_callback<'s>(
         );
         return;
     };
-    let registry_key = custom_elements::registry_store_key(scope, args.this());
+    let registry_key = custom_elements::registry_store_key(scope, instance.target());
     let registry_association =
         custom_elements::CustomElementRegistryAssociation::Registry(registry_key);
     if matches!(
@@ -395,6 +400,7 @@ fn invalid_custom_element_name_promise<'s>(
 
 pub(in crate::context_bootstrap) fn custom_elements_when_defined_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -410,11 +416,11 @@ pub(in crate::context_bootstrap) fn custom_elements_when_defined_callback<'s>(
         }
         return;
     }
-    let Some(host_ptr) = custom_elements::registry_owner_host(scope, args.this()) else {
+    let Some(host_ptr) = custom_elements::registry_owner_host(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
-    let registry_key = custom_elements::registry_store_key(scope, args.this());
+    let registry_key = custom_elements::registry_store_key(scope, instance.target());
     match unsafe { &mut *host_ptr }
         .custom_elements_mut_for_registry_key(registry_key)
         .when_defined(scope, &name)
