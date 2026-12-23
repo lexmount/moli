@@ -47,6 +47,32 @@ JSON.stringify((() => {
 }
 
 #[test]
+fn registered_intersection_entries_keep_native_targets_and_rectangles() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        const bounds = new DOMRect(2, 4, 16, 8);
+        const init = {target: document.body, time: 17, isIntersecting: true, intersectionRatio: 0.5,
+            rootBounds: null, boundingClientRect: bounds, intersectionRect: new DOMRect(2, 4, 8, 8)};
+        globalThis.record = new IntersectionObserverEntry(init);
+        init.target = document.documentElement;
+        init.time = 42;
+        void (globalThis.view = new Proxy(record, {}));
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        if (view.target !== document.body || view.time !== 17 || !view.isIntersecting) return 'fields';
+        if (view.intersectionRatio !== 0.5 || view.rootBounds !== null) return 'ratio';
+        if (view.intersectionRect !== record.intersectionRect || view.intersectionRect.width !== 8) return 'rect';
+        const rect = view.boundingClientRect;
+        Object.defineProperty(record, 'boundingClientRect', { value: null });
+        const get = Object.getOwnPropertyDescriptor(IntersectionObserverEntry.prototype, 'boundingClientRect').get;
+        if (get.call(view) !== rect || rect.height !== 8) return 'shadow';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webidl_receiver_checks_preserve_native_values_and_cross_realm_receivers() {
     let mut vm = new_storage_test_vm("https://receiver-check.test/");
     let result = vm.eval(r#"
