@@ -1196,6 +1196,40 @@ fn detached_form_elements_collection_tracks_controls_and_owner_form() {
     );
 }
 #[test]
+fn explicit_form_references_share_tree_order_for_builtin_and_custom_controls() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        class Field extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.state = this.attachInternals(); }
+        }
+        customElements.define('x-owner-field', Field);
+        document.body.innerHTML = '<div id=t></div><form id=t></form><form id=outer></form>';
+        const [target, parent] = document.querySelectorAll('form');
+        const field = document.createElement('x-owner-field');
+        const input = document.createElement('input');
+        parent.append(input, field);
+        const both = expected => input.form === expected && field.state.form === expected;
+        if (!both(parent)) return 'ancestor';
+        for (const control of [field, input]) control.setAttribute('form', 't');
+        if (!both(null)) return 'shadowed';
+        document.querySelector('div').remove();
+        if (!both(target)) return 'explicit';
+        for (const control of [field, input]) control.setAttribute('form', '');
+        if (!both(null)) return 'empty';
+        for (const control of [field, input]) control.removeAttribute('form');
+        return both(parent) ? 'ok' : 'restored';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn shadow_form_control_form_attribute_tracks_shadow_tree_connection() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-form-attribute.test/",
