@@ -198,6 +198,41 @@ async fn generated_maplike_and_setlike_for_each_use_callback_relevant_realm() {
 }
 
 #[test]
+fn registered_highlight_iterators_preserve_range_and_registry_entries() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.a = document.createRange();
+        globalThis.b = document.createRange();
+        globalThis.c = document.createRange();
+        globalThis.mark = new Highlight(a, b, c);
+        CSS.highlights.set('one', mark);
+        CSS.highlights.set('two', new Highlight(b));
+        globalThis.ranges = mark.values();
+        globalThis.items = CSS.highlights.entries();
+        globalThis.rangeView = new Proxy(ranges, {});
+        void (globalThis.itemView = new Proxy(items, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["rangeView", "itemView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (rangeView.next().value !== a) return 'first';
+        mark.delete(b);
+        if (ranges.next().value !== c || !rangeView.next().done) return 'deletion';
+        const [key, value] = itemView.next().value;
+        if (key !== 'one' || value !== mark) return 'entry';
+        if (items.next().value[0] !== 'two' || !itemView.next().done) return 'registry';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn explicit_collection_for_each_uses_typed_call_semantics() {
     let mut vm = new_storage_test_vm("https://explicit-collection-callback.test/");
 
