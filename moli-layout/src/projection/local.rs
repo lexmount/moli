@@ -135,6 +135,15 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 work.push(parent.index());
             }
         }
+        // An unchanged frame may keep its published placement. The set now
+        // includes all descendants of moved ancestors. For a touched frame
+        // or viewport translation, validate the full candidate projection.
+        if previous
+            .embedded_frames()
+            .any(|frame| scroll_changed || ids.contains(&frame.parent_box().index()))
+        {
+            return None;
+        }
         // Split inline geometry lists both continuations and promoted blocks
         // in construction order. Reuse it only for wholly untouched groups.
         let splits = &previous.split_inline_boxes;
@@ -397,7 +406,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let prior = tree.scroll_projection.as_ref()?.publication.as_ref()?;
         if !Arc::ptr_eq(prior, &index.publication)
             || tree.published_svg_layouts.is_some()
-            || tree.embedded_frames().next().is_some()
             || self.viewport != tree.viewport
             || self.world.len() != tree.boxes.len()
         {

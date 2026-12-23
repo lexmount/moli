@@ -916,9 +916,7 @@ impl PageScriptHost {
                 bail!("missing_paint");
             }
             let old = member.revisions.context("missing_revisions")?;
-            let can_project = document == self.document_handle()
-                && self.child_browsing_contexts.is_empty()
-                && layout.has_reusable_layout();
+            let can_project = document == self.document_handle() && layout.has_reusable_layout();
             (old, can_project)
         };
         let clock_changed = old.animation_sample != input.revisions.animation_sample;

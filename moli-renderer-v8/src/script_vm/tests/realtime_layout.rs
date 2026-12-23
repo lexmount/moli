@@ -2084,6 +2084,41 @@ fn realtime_rootless_queries_clear_old_geometry_and_rebuild_after_restore() {
 }
 
 #[test]
+fn realtime_reprojection_preserves_independent_frame_placement() {
+    let mut vm = realtime_vm(
+        "<!doctype html><style>body{margin:0}iframe{display:block;width:200px;height:60px;border:0}</style>
+         <div id=tile style='height:20px;width:50px;background:orange'></div>
+         <div id=outer><iframe id=frame></iframe></div>",
+    );
+    vm.eval(
+        "let child=frame.contentDocument;child.open();
+        child.write('<!doctype html><body style=margin:0><div id=probe style=height:10px></div>');
+        child.close();window.probe=child.getElementById('probe')",
+    )
+    .unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    let read = "[document.elementFromPoint(80,10)===tile,frame.getBoundingClientRect().left,probe.offsetWidth].join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "false,0,200");
+    let before = solves();
+    for edit in [
+        "tile.style.background='red'",
+        "tile.style.transform='translateX(60px)'",
+        "tile.style.transform='translateX(70px)'",
+    ] {
+        vm.eval(edit).unwrap();
+        let hit = edit.contains("transform");
+        assert_eq!(vm.eval(read).unwrap(), format!("{hit},0,200"));
+        assert_eq!(solves(), before);
+    }
+    vm.eval("outer.style.transform='translateX(15px)'").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "true,15,200");
+    assert!(solves() > before);
+    vm.eval("frame.style.width='140px'").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "true,15,140");
+}
+
+#[test]
 fn realtime_layout_child_reads_refresh_parent_viewport_without_replacing_root() {
     let mut vm = realtime_vm(
         "<!doctype html><iframe id=frame style='width:200px;height:100px;border:0'></iframe>",
