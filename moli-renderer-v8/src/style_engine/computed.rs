@@ -970,7 +970,13 @@ fn record_screen_restyle<E: TElement>(
                         .traversal_children()
                         .any(|child| child.as_element().is_some()))
             {
-                return None;
+                // Inheritance can prevent projection, but the retained
+                // builder still knows the dirty subtree. SVG descendants
+                // have a separate damage policy inside the SVG viewport.
+                return (!element.is_svg_element()
+                    && old_primary.is_some()
+                    && new_primary.is_some())
+                .then_some(ServoRestyleDamage::RELAYOUT);
             }
 
             // Stylo already combined the property changes of the primary
