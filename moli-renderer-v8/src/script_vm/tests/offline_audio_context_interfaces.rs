@@ -54,6 +54,40 @@ globalThis.offlineRetirementResult = 'pending';
 }
 
 #[test]
+fn registered_offline_rendering_uses_the_original_graph_and_clock() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(1, 270, 8192);
+        const source = audio.createBufferSource();
+        const data = audio.createBuffer(1, 270, 8192);
+        data.getChannelData(0).fill(0.25);
+        source.buffer = data;
+        source.connect(audio.destination);
+        source.start();
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (view.length !== 270) return 'length';
+        globalThis.done = 'pending';
+        view.startRendering().then(buffer => {
+            done = [buffer.length, buffer.sampleRate, buffer.getChannelData(0)[269],
+                audio.currentTime === 384 / 8192, audio.state].join(':');
+        }, error => { done = String(error); });
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("done").unwrap(), "270:8192:0.25:true:closed");
+}
+
+#[test]
 fn base_audio_context_getters_report_the_whole_last_render_quantum() {
     let mut vm = new_storage_test_vm("https://audio-context-clock.test/");
     vm.exec(

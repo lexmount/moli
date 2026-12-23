@@ -182,7 +182,7 @@ struct OfflineAudioContextPrototypeDeclaration {
         method = "startRendering",
         returns_promise,
         length = 0,
-        callback = offline_audio_context_start_rendering_callback
+        resolved_callback = offline_audio_context_start_rendering_callback
     )]
     start_rendering: (),
 }
@@ -925,10 +925,11 @@ fn set_audio_worklet_module_bool_slot<'s>(
 
 fn offline_audio_context_start_rendering_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let context = args.this();
+    let context = instance.target();
     if !offline_context::owner_document_is_active(scope, context) {
         throw_dom_exception(
             scope,
