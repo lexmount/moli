@@ -1,6 +1,16 @@
 use super::*;
 
 impl ScriptVm {
+    pub(crate) fn has_customized_template_definition(
+        &self,
+        template: DomHandle,
+        parent: DomHandle,
+    ) -> bool {
+        self._context_host
+            .borrow()
+            .has_customized_template_definition(template, parent, None)
+    }
+
     #[cfg(feature = "molio")]
     pub(crate) fn navigate_top_level_from_browser(
         &mut self,

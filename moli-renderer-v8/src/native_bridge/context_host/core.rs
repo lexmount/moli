@@ -2567,6 +2567,49 @@ impl PageScriptHost {
             .unwrap_or_else(|| self.inferred_custom_element_registry_association(handle))
     }
 
+    // A template has been created but is not yet attached. Detached fragment
+    // parsing defers upgrades, so a constructor need not have run at this point.
+    pub(crate) fn has_customized_template_definition(
+        &self,
+        template: DomHandle,
+        parent: DomHandle,
+        fragment_registry: Option<CustomElementRegistryAssociation>,
+    ) -> bool {
+        let dom = self.dom_host();
+        let Some(element) = dom.node(template).and_then(|node| node.as_element()) else {
+            return false;
+        };
+        let Some(name) = element
+            .custom_element_is_name()
+            .map(|name| name.as_str())
+            .unwrap_or_else(|| element.attribute("is"))
+        else {
+            return false;
+        };
+        if dom.node_keeps_custom_element_registry_null(template) {
+            return false;
+        }
+        let association = if self.custom_element_registry_association(template).is_some()
+            || dom.owner_document_handle(template) != dom.owner_document_handle(parent)
+        {
+            self.effective_custom_element_registry_association(template)
+        } else if let Some(registry) = fragment_registry {
+            // The context's registry is assigned to the fragment's roots only
+            // after parsing. Respect any nearer registry boundary in the tree.
+            self.custom_element_registry_association(parent)
+                .or_else(|| self.inherited_custom_element_registry_association(parent))
+                .unwrap_or(registry)
+        } else {
+            self.effective_custom_element_registry_association(parent)
+        };
+        let CustomElementRegistryAssociation::Registry(key) = association else {
+            return false;
+        };
+        self.custom_elements_for_registry_key(key)
+            .and_then(|store| store.definition_extends_local_name(name))
+            .is_some_and(|local| local.as_ref() == "template")
+    }
+
     pub(crate) fn shadow_root_registry_attribute_policy(
         &self,
     ) -> impl Fn(DomHandle, DomHandle, &crate::dom::native::ShadowRootInit) -> bool + '_ {

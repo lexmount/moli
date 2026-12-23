@@ -296,6 +296,15 @@ impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
 }
 
 impl ParserDomReadConsumer for ContextDocumentParserOwner<'_, '_, '_> {
+    fn has_customized_template_definition(
+        &mut self,
+        template: DomHandle,
+        parent: DomHandle,
+    ) -> bool {
+        self.host
+            .has_customized_template_definition(template, parent, None)
+    }
+
     fn plan_html_content_patch(
         &mut self,
         scope: DomHandle,

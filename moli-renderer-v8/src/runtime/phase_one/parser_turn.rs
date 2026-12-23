@@ -116,6 +116,14 @@ impl ParserMutationEffectConsumer for PhaseOneParserOwner<'_> {
 }
 
 impl ParserDomReadConsumer for PhaseOneParserOwner<'_> {
+    fn has_customized_template_definition(
+        &mut self,
+        template: NativeNodeId,
+        parent: NativeNodeId,
+    ) -> bool {
+        self.vm.has_customized_template_definition(template, parent)
+    }
+
     fn plan_html_content_patch(
         &mut self,
         scope: NativeNodeId,

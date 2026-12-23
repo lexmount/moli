@@ -48,8 +48,13 @@ struct DocumentWriteParserMutationOwner<'a, 'scope, 'pin> {
 enum DocumentWriteParserMutationTarget {
     LiveDocument,
     LiveFragment,
-    WindowlessDocument { owner_document: DomHandle },
-    DetachedFragment { run_scripts: bool },
+    WindowlessDocument {
+        owner_document: DomHandle,
+    },
+    DetachedFragment {
+        run_scripts: bool,
+        registry: custom_elements::CustomElementRegistryAssociation,
+    },
 }
 
 impl DocumentWriteParserMutationOwner<'_, '_, '_> {
@@ -113,6 +118,19 @@ impl ParserMutationEffectConsumer for DocumentWriteParserMutationOwner<'_, '_, '
 }
 
 impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn has_customized_template_definition(
+        &mut self,
+        template: DomHandle,
+        parent: DomHandle,
+    ) -> bool {
+        let registry = match self.target {
+            DocumentWriteParserMutationTarget::DetachedFragment { registry, .. } => Some(registry),
+            _ => None,
+        };
+        // SAFETY: the parser owner keeps its page host alive throughout this read.
+        unsafe { &*self.host_ptr }.has_customized_template_definition(template, parent, registry)
+    }
+
     fn plan_html_content_patch(
         &mut self,
         scope: DomHandle,
@@ -321,7 +339,10 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
             .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
         if matches!(
             self.target,
-            DocumentWriteParserMutationTarget::DetachedFragment { run_scripts: true }
+            DocumentWriteParserMutationTarget::DetachedFragment {
+                run_scripts: true,
+                ..
+            }
         ) {
             let dom = self.runtime.dom_host_mut_for_active_parser_step();
             if let Some(script) = dom
@@ -798,7 +819,10 @@ impl DocumentRuntime {
                 runtime,
                 scope,
                 host_ptr,
-                target: DocumentWriteParserMutationTarget::DetachedFragment { run_scripts },
+                target: DocumentWriteParserMutationTarget::DetachedFragment {
+                    run_scripts,
+                    registry: registry_association,
+                },
             };
             parser.parse_fragment_into_live_dom(
                 mutation_owner.runtime.document_url().clone(),
@@ -1158,6 +1182,8 @@ impl DocumentRuntime {
         let scripting_enabled = host.node_document_scripting_enabled(parsing_context);
         let run_scripts = run_scripts && host.document_scripting_enabled(document_handle);
         let parser = HtmlParser::with_scripting_enabled(scripting_enabled);
+        let registry =
+            self.fragment_context_custom_element_registry_association(host_ptr, target.context);
         let final_url = host.document_url_for_handle(document_handle);
         let fragment = self.create_document_fragment_for_document(document_handle);
         Some(self.with_dom_host_parse_step(|runtime| {
@@ -1165,7 +1191,10 @@ impl DocumentRuntime {
                 runtime,
                 scope,
                 host_ptr,
-                target: DocumentWriteParserMutationTarget::DetachedFragment { run_scripts: false },
+                target: DocumentWriteParserMutationTarget::DetachedFragment {
+                    run_scripts: false,
+                    registry,
+                },
             };
             parser.start_fragment_stream(
                 final_url,
