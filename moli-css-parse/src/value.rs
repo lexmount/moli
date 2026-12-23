@@ -243,35 +243,17 @@ fn css_var_functions_are_valid(value: &str) -> bool {
     let input = value;
     let mut input = Parser::new(input);
     validate_css_var_functions_in_component_values(&mut input).is_some()
-        || left_open_css_var_function_is_valid(value)
-}
-
-fn left_open_css_var_function_is_valid(value: &str) -> bool {
-    let Some(value) = recover_left_open_css_var_function(value) else {
-        return false;
-    };
-    let value = trim_css_whitespace_and_comments(value);
-    let Some(body) = strip_ascii_case_prefix(value, "var(") else {
-        return false;
-    };
-    let input = body;
-    let mut input = Parser::new(input);
-    validate_css_var_function_body(&mut input).is_some()
+        || recover_left_open_css_var_function(value).is_some()
 }
 
 fn recover_left_open_css_var_function(value: &str) -> Option<&str> {
     let value = trim_css_whitespace_and_comments(value);
     let recovered = value.strip_suffix(';').map(str::trim_end).unwrap_or(value);
-    let body = strip_ascii_case_prefix(value, "var(")?;
-    if body.contains(')') || recovered.is_empty() {
-        return None;
-    }
     let body = strip_ascii_case_prefix(recovered, "var(")?;
     if body.contains(')') {
         return None;
     }
-    let input = body;
-    let mut input = Parser::new(input);
+    let mut input = Parser::new(body);
     validate_css_var_function_body(&mut input)
         .is_some()
         .then_some(recovered)
@@ -497,6 +479,29 @@ mod tests {
             serialize_component_values_single_line("body {\n color: red;\n }"),
             Some(String::from("body {color: red;}"))
         );
+    }
+
+    #[test]
+    fn open_var_recovery_requires_a_valid_body_before_trimming_the_semicolon() {
+        for (input, expected) in [
+            ("VAR(--x;", Some("VAR(--x")),
+            (" /*lead*/var(--x /**/ ; ", Some("var(--x /**/")),
+            ("var(--x, 20px;", Some("var(--x, 20px")),
+            ("var(--x);", None),
+            ("var(--x 20px;", None),
+            ("var(not-custom;", None),
+            ("var(;", None),
+        ] {
+            assert_eq!(
+                super::recover_left_open_css_var_function(input),
+                expected,
+                "{input}"
+            );
+        }
+        assert!(css_declaration_value_has_valid_var_functions("var(--x;"));
+        assert!(!css_declaration_value_has_valid_var_functions(
+            "var(--x 20px;"
+        ));
     }
 
     #[test]
