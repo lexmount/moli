@@ -600,6 +600,35 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
 }
 
 #[test]
+fn svg_length_lists_keep_independent_attribute_owners_after_resync() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        text.setAttribute('x', '1 2');
+        text.setAttribute('y', '3 4');
+        const x = text.x.baseVal;
+        const y = text.y.baseVal;
+        text.setAttribute('y', '5 6');
+        if (y.getItem(1).value !== 6) return 'sync';
+        x.getItem(0).value = 7;
+        if (text.getAttribute('y') !== '5 6') return 'crossed write';
+        const copy = text.cloneNode(false);
+        if (copy.x.baseVal.getItem(0).value !== 7) return 'writeback';
+        text.removeAttribute('x');
+        if (x.numberOfItems !== 0 || y.numberOfItems !== 2) return 'remove';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_value_list_insertions_copy_attached_items_and_preserve_units() {
     let mut vm = new_storage_html_test_vm(
         "https://svg-value-list-insertions-copy-attached-items-and-preserve-units.test/",
