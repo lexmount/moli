@@ -1055,7 +1055,7 @@ where
         Some(scope) => scope.measure(world, prepared.request.viewport)?,
         None => RelayoutScope::finish_removal(world, prepared.request.viewport),
     };
-    let (overflow, graph_rebuilt) = match attempt {
+    let (numeric_metrics, overflow_projection) = match attempt {
         ScopeAttempt::Applied {
             overflow,
             graph_rebuilt,
@@ -1064,53 +1064,57 @@ where
             if let Some(output) = &mut output {
                 output.affected = affected;
             }
-            (overflow, graph_rebuilt)
+            (
+                NumericLayoutMetrics {
+                    pass_count: 1,
+                    first_pass_elapsed: phase.elapsed(),
+                    reused_tree: !graph_rebuilt,
+                    reused_overflow_projection: true,
+                    relayout_root: Some(root),
+                    ..NumericLayoutMetrics::default()
+                },
+                Some(overflow),
+            )
         }
-        ScopeAttempt::RetryDocument(mode) => {
+        ScopeAttempt::RetryDocument(DocumentLayoutMode::Retained { invalidated }) => {
+            // Preparation already updated all inputs inside the closed edit.
+            // Reflow from the viewport, invalidating the changed paths and
+            // tracking any siblings moved by the new outer contribution.
+            if let Some(inline) = &mut world.inline_numeric_reuse {
+                for &id in &invalidated {
+                    inline.discard_owner(id);
+                }
+            }
+            compute_screen_layout(
+                world,
+                prepared.request.viewport,
+                true,
+                &invalidated,
+                output.as_deref_mut(),
+            )?
+        }
+        ScopeAttempt::RetryDocument(DocumentLayoutMode::Fresh) => {
             let trial_elapsed = phase.elapsed();
-            prepare_document_retry(world, &mode);
-            let mut measured = measure_document_layout(prepared, services, mode, None)?;
+            world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
+            let mut measured =
+                measure_document_layout(prepared, services, DocumentLayoutMode::Fresh, None)?;
             measured.inline_preparation_elapsed += inline_preparation_elapsed;
             measured.numeric_layout_elapsed += trial_elapsed;
             return Ok(measured);
         }
     };
-    let elapsed = phase.elapsed();
     Ok(MeasuredLayoutPass {
         prepared,
         inline_preparation_elapsed,
         reused_inline_contexts,
-        numeric_layout_elapsed: elapsed,
-        numeric_metrics: NumericLayoutMetrics {
-            pass_count: 1,
-            first_pass_elapsed: elapsed,
-            reused_tree: !graph_rebuilt,
-            reused_overflow_projection: true,
-            relayout_root: Some(root),
-            ..NumericLayoutMetrics::default()
-        },
-        projection: ProjectionPlan::Scoped(output),
-        overflow_projection: Some(overflow),
+        numeric_layout_elapsed: phase.elapsed(),
+        projection: ProjectionPlan::Scoped(
+            output.filter(|_| numeric_metrics.reused_overflow_projection),
+        ),
+        numeric_metrics,
+        overflow_projection,
         print_breaks: None,
     })
-}
-
-fn prepare_document_retry<N: Copy + std::fmt::Debug + Eq + Hash>(
-    world: &mut LayoutWorld<N>,
-    mode: &DocumentLayoutMode,
-) {
-    match mode {
-        DocumentLayoutMode::Fresh => {
-            world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
-        }
-        DocumentLayoutMode::Retained { invalidated } => {
-            if let Some(inline) = &mut world.inline_numeric_reuse {
-                for &id in invalidated {
-                    inline.discard_owner(id);
-                }
-            }
-        }
-    }
 }
 
 fn measure_document_layout<N>(
