@@ -5,7 +5,7 @@ use super::{
     SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES, SECURE_WINDOW_EVENT_HANDLER_PROPERTIES,
     TOUCH_EVENT_HANDLER_PROPERTIES, WINDOW_EVENT_HANDLER_PROPERTIES,
 };
-use crate::definitions::define_function_accessor_property;
+use crate::definitions::{define_function_accessor_property, set_event_handler_accessor_template};
 use crate::util::{get_private_value, set_private_value, v8str};
 
 pub(crate) fn install_simple_window_event_handlers<'s>(
@@ -39,27 +39,18 @@ pub(crate) fn clear_simple_window_event_handler_values<'s>(
     }
 }
 
-pub(in crate::context_bootstrap) fn install_window_global_accessors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
+pub(in crate::context_bootstrap) fn install_window_event_handler_templates<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    global: v8::Local<'s, v8::ObjectTemplate>,
 ) {
-    let touch = realm_touch_events_enabled(scope);
     for name in WINDOW_EVENT_HANDLER_PROPERTIES {
-        if !touch && TOUCH_EVENT_HANDLER_PROPERTIES.contains(name) {
-            continue;
-        }
-        let data = v8str(scope, name).into();
-        define_function_accessor_property(
+        set_event_handler_accessor_template(
             scope,
             global,
             name,
             window_event_handler_getter_function,
-            Some(data),
             window_event_handler_setter_function,
-            Some(data),
-            v8::PropertyAttribute::NONE,
-        )
-        .expect("Window event handler accessor should initialize");
+        );
     }
 }
 

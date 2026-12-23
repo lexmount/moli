@@ -3,6 +3,7 @@ use super::super::{
         ExposedInterfaceTemplateRegistry, TemplateBuildProfile, install_window_exposed_interfaces,
     },
     specs::constructor_specs,
+    window_events::install_window_event_handler_templates,
     window_template::install_window_own_template_bindings,
 };
 use anyhow::{Result, anyhow};
@@ -62,6 +63,9 @@ impl ContextBootstrapAssets {
         let global_template = v8::ObjectTemplate::new_from_template(scope, window_template);
         crate::native_bridge::install_child_window_proxy_access_check_handlers(global_template);
         install_window_own_template_bindings(scope, global_template);
+        // Only full same-origin globals use these callbacks. Lightweight
+        // Window wrappers manage their own event handlers.
+        install_window_event_handler_templates(scope, global_template);
 
         install_window_exposed_interfaces(scope, global_template, &registry);
         if timing_enabled {
