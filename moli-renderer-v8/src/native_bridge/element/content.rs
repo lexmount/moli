@@ -379,6 +379,16 @@ fn computed_inner_text_transform(
     }
 }
 
+// Select wrappers contribute only options and groups. Inside an option,
+// descend normally so that child styles and line breaks are preserved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InnerTextContext {
+    Normal,
+    Select,
+    OptGroup,
+    Option,
+}
+
 #[derive(Clone, Copy)]
 struct PendingInnerTextNode {
     handle: DomHandle,
@@ -387,6 +397,7 @@ struct PendingInnerTextNode {
     white_space: InnerTextWhiteSpace,
     visible: bool,
     text_participates: bool,
+    context: InnerTextContext,
     parent_groups_table_cells: bool,
     prepared_style: Option<ElementRenderedStyle>,
 }
@@ -399,106 +410,6 @@ enum PendingInnerTextTask {
     EndTableRow,
     EndTable(u8),
     EndInlineAtomic,
-}
-
-#[derive(Clone, Copy)]
-enum SelectInnerTextTask {
-    Visit {
-        handle: DomHandle,
-        inside_optgroup: bool,
-    },
-    EndOptGroup,
-}
-
-fn append_option_inner_text(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    writer: &mut InnerTextWriter,
-) {
-    let Some(text) = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .filter(|element| element.is_html_option())
-        .map(|element| element.option_text(runtime.dom_host().dom(), handle))
-    else {
-        return;
-    };
-    writer.push_required_line_breaks(1);
-    writer.push_text(&text, InnerTextWhiteSpace::Collapse);
-    writer.push_required_line_breaks(1);
-}
-
-fn append_select_descendants(
-    runtime: &PageScriptHost,
-    root: DomHandle,
-    inside_optgroup: bool,
-    writer: &mut InnerTextWriter,
-) {
-    let mut pending = Vec::new();
-    pending.extend(
-        runtime
-            .dom_host()
-            .child_handles_reversed(root)
-            .map(|handle| SelectInnerTextTask::Visit {
-                handle,
-                inside_optgroup,
-            }),
-    );
-
-    while let Some(task) = pending.pop() {
-        let (handle, inside_optgroup) = match task {
-            SelectInnerTextTask::EndOptGroup => {
-                writer.push_required_line_breaks(1);
-                continue;
-            }
-            SelectInnerTextTask::Visit {
-                handle,
-                inside_optgroup,
-            } => (handle, inside_optgroup),
-        };
-        let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-            continue;
-        };
-        if element.is_html_option() {
-            append_option_inner_text(runtime, handle, writer);
-            continue;
-        }
-        if element.is_html_element("optgroup") {
-            if inside_optgroup {
-                continue;
-            }
-            writer.push_required_line_breaks(1);
-            pending.push(SelectInnerTextTask::EndOptGroup);
-            pending.extend(
-                runtime
-                    .dom_host()
-                    .child_handles_reversed(handle)
-                    .map(|handle| SelectInnerTextTask::Visit {
-                        handle,
-                        inside_optgroup: true,
-                    }),
-            );
-            continue;
-        }
-        pending.extend(
-            runtime
-                .dom_host()
-                .child_handles_reversed(handle)
-                .map(|handle| SelectInnerTextTask::Visit {
-                    handle,
-                    inside_optgroup,
-                }),
-        );
-    }
-}
-
-fn append_select_inner_text(
-    runtime: &PageScriptHost,
-    select: DomHandle,
-    writer: &mut InnerTextWriter,
-) {
-    append_select_descendants(runtime, select, false, writer);
 }
 
 fn element_has_intrinsic_atomic_inline_box(element: &Element) -> bool {
@@ -547,6 +458,7 @@ fn append_inner_text(
         white_space: InnerTextWhiteSpace::Collapse,
         visible: true,
         text_participates: true,
+        context: InnerTextContext::Normal,
         parent_groups_table_cells: false,
         prepared_style: root_style,
     })];
@@ -580,8 +492,14 @@ fn append_inner_text(
         };
 
         if let Some(text) = node.as_text() {
-            let has_rendered_text = rendered_text_sources.contains(&task.handle)
-                || text.data().chars().all(char::is_whitespace);
+            let has_rendered_text = match task.context {
+                InnerTextContext::Normal => {
+                    rendered_text_sources.contains(&task.handle)
+                        || text.data().chars().all(char::is_whitespace)
+                }
+                InnerTextContext::Select | InnerTextContext::OptGroup => false,
+                InnerTextContext::Option => true,
+            };
             if task.visible && task.text_participates && has_rendered_text {
                 task.transform
                     .append_to(text.data(), task.white_space, writer);
@@ -592,7 +510,7 @@ fn append_inner_text(
         let Some(element) = node.as_element() else {
             continue;
         };
-        let style = task
+        let mut style = task
             .prepared_style
             .unwrap_or_else(|| ElementRenderedStyle::read_in_scope(style_scope, task.handle));
         if style.display == ComputedDisplayKind::None || style.hides_contents {
@@ -610,6 +528,31 @@ fn append_inner_text(
         {
             continue;
         }
+        let context =
+            if element.is_html_option() {
+                style.display = ComputedDisplayKind::Block;
+                InnerTextContext::Option
+            } else if task.context == InnerTextContext::Select
+                && element.is_html_element("optgroup")
+            {
+                style.display = ComputedDisplayKind::Block;
+                InnerTextContext::OptGroup
+            } else if matches!(
+                task.context,
+                InnerTextContext::Select | InnerTextContext::OptGroup
+            ) {
+                // Look through intermediate elements without emitting their text
+                // or block boundaries. Nested optgroups don't form a second group.
+                pending.extend(runtime.dom_host().child_handles_reversed(task.handle).map(
+                    |handle| PendingInnerTextTask::Node(PendingInnerTextNode { handle, ..task }),
+                ));
+                continue;
+            } else if element.is_html_select() {
+                style.display = ComputedDisplayKind::Inline;
+                InnerTextContext::Select
+            } else {
+                task.context
+            };
         let visible = style.visibility_visible;
         if !task.include_root_text && element.is_html_element("br") {
             if visible {
@@ -628,21 +571,6 @@ fn append_inner_text(
                 ComputedDisplayKind::InlineAtomic | ComputedDisplayKind::InlineTable
             ) || (style.display == ComputedDisplayKind::Inline
                 && element_has_intrinsic_atomic_inline_box(element)));
-        if visible && element.is_html_select() {
-            if inline_atomic {
-                writer.begin_inline_atomic();
-            }
-            append_select_inner_text(runtime, task.handle, writer);
-            if inline_atomic {
-                writer.end_inline_atomic();
-            }
-            continue;
-        }
-        if visible && element.is_html_option() {
-            append_option_inner_text(runtime, task.handle, writer);
-            continue;
-        }
-
         if inline_atomic {
             writer.begin_inline_atomic();
             pending.push(PendingInnerTextTask::EndInlineAtomic);
@@ -725,6 +653,7 @@ fn append_inner_text(
                             white_space,
                             visible,
                             text_participates,
+                            context,
                             parent_groups_table_cells,
                             prepared_style: None,
                         })
