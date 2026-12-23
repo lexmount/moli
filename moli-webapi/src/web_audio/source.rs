@@ -310,25 +310,37 @@ fn initialize_constant_source<'s>(
 
 pub fn create_buffer_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
+    let context = instance.target();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let node = BufferSourceObjectDeclaration::default()
         .bind(scope)
         .expect("BufferSource declaration should bind");
-    initialize_buffer_source(scope, node, args.this(), BufferSourceOptions::default());
+    initialize_buffer_source(scope, node, context, BufferSourceOptions::default());
     rv.set(node.into());
 }
 
 pub fn create_constant_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
+    let context = instance.target();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let node = ConstantSourceObjectDeclaration::default()
         .bind(scope)
         .expect("ConstantSource declaration should bind");
-    initialize_constant_source(scope, node, args.this(), 1.0);
+    initialize_constant_source(scope, node, context, 1.0);
     rv.set(node.into());
 }
 
