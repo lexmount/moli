@@ -13,11 +13,11 @@ const ON_RESIZE: &str = "__moliPictureInPictureWindowOnresize";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PictureInPictureWindow, enumerable)]
 struct PictureInPictureWindowPrototype {
-    #[webapi(accessor_property, getter = dimension_getter, data = v8str(scope, WIDTH))]
+    #[webapi(accessor_property, resolved_getter = dimension_getter, data = v8str(scope, WIDTH))]
     width: (),
-    #[webapi(accessor_property, getter = dimension_getter, data = v8str(scope, HEIGHT))]
+    #[webapi(accessor_property, resolved_getter = dimension_getter, data = v8str(scope, HEIGHT))]
     height: (),
-    #[webapi(accessor_property, getter = resize_handler_getter, setter = resize_handler_setter)]
+    #[webapi(accessor_property, resolved_getter = resize_handler_getter, resolved_setter = resize_handler_setter)]
     onresize: (),
 }
 
@@ -34,20 +34,13 @@ pub fn install<'s>(
     }
 }
 
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, receiver)
-        .expect("PictureInPictureWindow receiver was validated")
-}
-
 fn dimension_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let window = target(scope, args.this());
+    let window = instance.target();
     let slot = args.data().to_rust_string_lossy(scope);
     // Closed windows have zero dimensions. No presentation backend currently
     // produces an opened PictureInPictureWindow.
@@ -59,18 +52,20 @@ fn dimension_getter<'s>(
 
 fn resize_handler_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let window = target(scope, args.this());
+    let window = instance.target();
     rv.set(get_private_value(scope, window, ON_RESIZE).unwrap_or_else(|| v8::null(scope).into()));
 }
 
 fn resize_handler_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let window = target(scope, args.this());
+    let window = instance.target();
     event_target::simple_object_event_set_handler(scope, window, "resize", ON_RESIZE, args.get(0));
 }
