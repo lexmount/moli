@@ -1,6 +1,47 @@
 use super::*;
 
 #[tokio::test]
+async fn registered_index_cursors_retain_the_request_and_both_keys() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('position',1,db => {
+            const store = db.createObjectStore('rows');
+            store.createIndex('group','g');
+            store.put({g:'first'}, 41);
+        });
+        const tx = db.transaction('rows');
+        globalThis.idx = tx.objectStore('rows').index('group');
+        globalThis.req = idx.openCursor(null,'prev');
+        globalThis.cursor = await result(req);
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        globalThis.cursorView = new Proxy(cursor, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut page, &["cursorView"]);
+    let result = run(&mut page, &loader, r#"
+        if (cursorView.source !== idx || cursorView.request !== req || cursorView.direction !== 'prev') return 'origin';
+        if (cursorView.key !== 'first' || cursorView.primaryKey !== 41 || cursorView.value !== cursor.value) return 'position';
+        try { cursorView.continue(); return 'continued'; }
+        catch (e) { if (e.name !== 'TransactionInactiveError') throw e; }
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}
+
+#[tokio::test]
 async fn idb_sqlite_get_all_batches_preserve_web_index_records_keys_and_request_order() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
