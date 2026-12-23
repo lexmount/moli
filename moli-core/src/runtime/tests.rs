@@ -4631,6 +4631,37 @@ async fn page_runtime_evaluation_can_return_json_compatible_objects_by_value() -
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn by_value_evaluation_preserves_the_result_across_load_handler_navigations() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.url("/static")).await?;
+    let result = page
+        .evaluate_runtime_expression_by_value_async(
+            r#"Promise.resolve().then(() => {
+                location.assign('/location-nav/load-chain?remaining=2');
+                return {source: document.querySelector('main').textContent};
+            })"#,
+        )
+        .await?;
+
+    assert_eq!(
+        result["value"],
+        serde_json::json!({"source": "fixture static"})
+    );
+    assert_eq!(
+        page.final_url().as_str(),
+        server.url("/location-nav/target?from=load-chain")
+    );
+    assert!(
+        page.serialize_html_async()
+            .await?
+            .contains("location-target=load-chain")
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn async_page_command_snapshot_follow_can_adopt_pending_location_navigation() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

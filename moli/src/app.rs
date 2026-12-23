@@ -267,31 +267,37 @@ async fn run_cli_with_transport<W: Write>(
                     return Err(error);
                 }
 
+                // --fail skips interactions on a failed initial response. An
+                // interaction can replace the document, so check the final
+                // status and URL after it completes, before writing any output.
+                let eval_value = if let Some(expression) = eval_expression.as_deref()
+                    && (!args.fail || page.status() < 400)
+                {
+                    eval_output::evaluate(
+                        &mut page,
+                        expression,
+                        config.browser.layout_policy(),
+                        args.dump.is_some(),
+                    )
+                    .await
+                    .map_err(|error| {
+                        with_http_status_context(error, &args, page.status(), page.final_url().as_str())
+                    })?
+                } else {
+                    None
+                };
                 let page_status = page.status();
                 let final_url = page.final_url().clone();
                 let http_failure = http_status_failure(&args, page_status, final_url.as_str());
                 let with_output_context =
                     |error| with_http_status_context(error, &args, page_status, final_url.as_str());
                 if !args.fail || http_failure.is_none() {
-                    let rendered = async {
-                        if let Some(expression) = eval_expression.as_deref() {
-                            // Lazy needs an explicit sample before the script.
-                            // Realtime refreshes at each geometry demand itself.
-                            if config.browser.layout_policy() == moli_core::LayoutPolicy::Lazy {
-                                page.publish_layout_async()
-                                    .await
-                                    .context("failed to publish layout before evaluating JavaScript")?;
-                            }
-                            if args.dump.is_none() {
-                                return eval_output::evaluate(&mut page, expression).await;
-                            }
-                            eval_output::execute(&mut page, expression)
-                                .await?;
-                        }
-                        fetch_dump::render_page_output_async(&mut page, &config.fetch).await
-                    }
-                    .await
-                    .map_err(with_output_context)?;
+                    let rendered = match eval_value {
+                        Some(value) => value,
+                        None => fetch_dump::render_page_output_async(&mut page, &config.fetch)
+                            .await
+                            .map_err(with_output_context)?,
+                    };
                     stdout
                         .write_all(&rendered)
                         .context("failed to write fetch output")

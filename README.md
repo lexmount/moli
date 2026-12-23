@@ -150,19 +150,21 @@ moli fetch --layout --dump screenshot_full https://example.com > full-page.png
 moli fetch --layout --dump pdf https://example.com > page.pdf
 ```
 
-To export a page after an explicit interaction, combine `--eval` (or
-`--eval-file`) with `--dump`. The expression runs after page readiness;
-promises are awaited, and any pending navigation is followed before export.
-Its return value is discarded without serialization. An exception fails the
-command without emitting a dump.
+Use `--eval` or `--eval-file` to run a script once after the page is ready.
+Moli awaits the returned promise and follows any pending navigation before
+writing output. **Form submissions, including POST requests, can reach the
+server even when you omit `--dump`.**
+
+Without `--dump`, Moli prints the expression's value captured on the original
+page. Add `--dump` to skip serializing that value and export the resulting
+page, including the destination of a link click or form submission.
 
 ```bash
 moli fetch --eval 'document.querySelector("button.show-details").click()' \
   --dump markdown https://example.com
 ```
 
-Only the supplied expression performs interactions. Without `--dump`,
-`--eval` retains its expression-value output behavior.
+An exception or a rejected promise fails the command without emitting output.
 
 Run `fetch --help` for the complete option list, including output formats,
 page-load/response waits, profiles, proxy settings, resource policies, and
