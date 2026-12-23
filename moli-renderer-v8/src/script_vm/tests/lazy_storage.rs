@@ -40,9 +40,6 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         ("Node", 1),
         ("Document", 1),
         ("HTMLDocument", 1),
-        ("Element", 1),
-        ("HTMLElement", 1),
-        ("HTMLScriptElement", 1),
     ];
 
     let mut vm = new_storage_test_vm("https://lazy-blank-window.test/");
@@ -194,6 +191,44 @@ fn first_internal_wrapper_builds_template_without_public_constructor_lookup() {
         .expect("internal wrapper template diagnostics");
     assert_eq!(build_count, 1);
     assert_eq!(materialization_count, 1);
+}
+
+#[test]
+fn script_supports_is_installed_on_the_first_intrinsic_constructor() {
+    let mut vm = new_storage_test_vm("https://lazy-script-supports.test/");
+    vm.eval(
+        r#"
+        delete globalThis.HTMLScriptElement;
+        Object.defineProperty(globalThis, "HTMLScriptElement", {
+            get() { throw Error("public constructor lookup"); }
+        });
+        document.createElement('div');
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        constructor_materialization_count(&mut vm, "HTMLScriptElement"),
+        0
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            vm.eval(
+                r#"(() => {
+                const script = document.createElement('script');
+                const ctor = Object.getPrototypeOf(script).constructor;
+                const supports = ctor.supports;
+                return supports('module') && !supports('invalid') &&
+                    Object.hasOwn(ctor, 'supports') && !('supports' in script);
+            })()"#
+            )
+            .unwrap(),
+            "true"
+        );
+        assert_eq!(
+            constructor_materialization_count(&mut vm, "HTMLScriptElement"),
+            1
+        );
+    }
 }
 
 #[test]

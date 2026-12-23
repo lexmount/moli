@@ -1432,9 +1432,35 @@ pub(super) fn frame_owner_content_window_getter_function<'s>(
     }
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLScriptElement.supports")]
+struct HtmlScriptElementSupportsArgs {
+    #[webidl(required, name = "type")]
+    script_type: String,
+}
+
+fn html_script_element_supports_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<HtmlScriptElementSupportsArgs>(scope, &args) else {
+        return;
+    };
+    rv.set(
+        v8::Boolean::new(
+            scope,
+            moli_script::html_script_element_supports_type(&parsed.script_type),
+        )
+        .into(),
+    );
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLScriptElement, enumerable)]
-pub(super) struct HtmlScriptElementPrototypeDeclaration {
+pub(super) struct HtmlScriptElementTemplateDeclaration {
+    #[webapi(static_method, length = 1, callback = html_script_element_supports_callback)]
+    supports: (),
     #[webapi(
         accessor_property = "innerText",
         getter = script_inner_text_getter_function,
