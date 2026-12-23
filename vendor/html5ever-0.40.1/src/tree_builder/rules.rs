@@ -16,7 +16,8 @@ use crate::tokenizer::TagKind::{EndTag, StartTag};
 use crate::tree_builder::tag_sets::*;
 use crate::tree_builder::types::*;
 use crate::tree_builder::{
-    html_elem, ElemName, NodeOrText::AppendNode, StrTendril, Tag, TreeBuilder, TreeSink,
+    html_elem, ElemName, NodeOrText::AppendNode, StrTendril, Tag, TemplateMode, TreeBuilder,
+    TreeSink,
 };
 use crate::QualName;
 use markup5ever::interface::tree_builder::create_element_with_flags;
@@ -263,13 +264,8 @@ where
                             .borrow_mut()
                             .push(FormatEntry::Marker);
                         self.frameset_ok.set(false);
-                        self.mode.set(InsertionMode::InTemplate);
-                        self.template_modes
-                            .borrow_mut()
-                            .push(InsertionMode::InTemplate);
-
                         self.filter_template_attributes(&mut tag);
-                        if (self.should_attach_declarative_shadow(&tag)) {
+                        let namespace = if self.should_attach_declarative_shadow(&tag) {
                             // Attach shadow path
 
                             // Step 1. Let declarative shadow host element be adjusted current node.
@@ -292,12 +288,16 @@ where
                                 self.pop();
                                 self.insert_element_for(tag);
                             }
+                            ns!(html)
                         } else if self.sanitization.is_some() && Self::template_has_shadow_root_mode(&tag) {
                             self.insert_element_for(tag);
+                            ns!(html)
                         } else {
-                            self.insert_template_with_optional_patch(tag);
-                        }
-
+                            self.insert_template_with_optional_patch(tag)
+                        };
+                        let template = TemplateMode::new(namespace);
+                        self.mode.set(template.mode);
+                        self.template_modes.borrow_mut().push(template);
                         ProcessResult::Done
                     },
 
@@ -1391,33 +1391,19 @@ where
                 ) => self.step(InsertionMode::InHead, token),
 
                 Token::Tag(tag!(<caption> | <colgroup> | <tbody> | <tfoot> | <thead>)) => {
-                    self.template_modes.borrow_mut().pop();
-                    self.template_modes
-                        .borrow_mut()
-                        .push(InsertionMode::InTable);
-                    ProcessResult::Reprocess(InsertionMode::InTable, token)
+                    self.reprocess_in_template(InsertionMode::InTable, token)
                 },
 
                 Token::Tag(tag!(<col>)) => {
-                    self.template_modes.borrow_mut().pop();
-                    self.template_modes
-                        .borrow_mut()
-                        .push(InsertionMode::InColumnGroup);
-                    ProcessResult::Reprocess(InsertionMode::InColumnGroup, token)
+                    self.reprocess_in_template(InsertionMode::InColumnGroup, token)
                 },
 
                 Token::Tag(tag!(<tr>)) => {
-                    self.template_modes.borrow_mut().pop();
-                    self.template_modes
-                        .borrow_mut()
-                        .push(InsertionMode::InTableBody);
-                    ProcessResult::Reprocess(InsertionMode::InTableBody, token)
+                    self.reprocess_in_template(InsertionMode::InTableBody, token)
                 },
 
                 Token::Tag(tag!(<td> | <th>)) => {
-                    self.template_modes.borrow_mut().pop();
-                    self.template_modes.borrow_mut().push(InsertionMode::InRow);
-                    ProcessResult::Reprocess(InsertionMode::InRow, token)
+                    self.reprocess_in_template(InsertionMode::InRow, token)
                 },
 
                 Token::Eof => {
@@ -1435,9 +1421,7 @@ where
                 },
 
                 Token::Tag(tag @ tag!(<>)) => {
-                    self.template_modes.borrow_mut().pop();
-                    self.template_modes.borrow_mut().push(InsertionMode::InBody);
-                    ProcessResult::Reprocess(InsertionMode::InBody, Token::Tag(tag))
+                    self.reprocess_in_template(InsertionMode::InBody, Token::Tag(tag))
                 },
 
                 token => self.unexpected(&token),
@@ -1638,34 +1622,39 @@ where
 
             // FIXME(#118): </script> in SVG
             Token::Tag(tag @ tag!(</>)) => {
-                let mut first = true;
-                let mut stack_idx = self.open_elems.borrow().len() - 1;
+                let current = self.open_elems.borrow().len() - 1;
+                let mut stack_idx = current;
                 loop {
+                    let (html, template, matches) = {
+                        let open_elems = self.open_elems.borrow();
+                        let name = self.sink.elem_name(&open_elems[stack_idx]);
+                        (
+                            *name.ns() == ns!(html),
+                            name.expanded() == expanded_name!(html "template"),
+                            name.local_name().eq_ignore_ascii_case(&tag.name),
+                        )
+                    };
+                    if stack_idx == current && !matches {
+                        self.unexpected(&tag);
+                    }
+                    if template {
+                        return if tag.name == local_name!("template") {
+                            self.step(InsertionMode::InHead, Token::Tag(tag))
+                        } else {
+                            ProcessResult::Done
+                        };
+                    }
+                    if stack_idx != current && html {
+                        return self.step(self.mode.get(), Token::Tag(tag));
+                    }
                     if stack_idx == 0 {
                         return ProcessResult::Done;
                     }
-
-                    let html;
-                    let eq;
-                    {
-                        let open_elems = self.open_elems.borrow();
-                        let node_name = self.sink.elem_name(&open_elems[stack_idx]);
-                        html = *node_name.ns() == ns!(html);
-                        eq = node_name.local_name().eq_ignore_ascii_case(&tag.name);
-                    }
-                    if !first && html {
-                        let mode = self.mode.get();
-                        return self.step(mode, Token::Tag(tag));
-                    }
-
-                    if eq {
+                    if matches {
+                        // The parser session reconciles foreign end tags after
+                        // this step, including the SVG script handoff.
                         self.open_elems.borrow_mut().truncate(stack_idx);
                         return ProcessResult::Done;
-                    }
-
-                    if first {
-                        self.unexpected(&tag);
-                        first = false;
                     }
                     stack_idx -= 1;
                 }

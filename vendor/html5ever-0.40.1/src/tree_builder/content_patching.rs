@@ -1,8 +1,41 @@
-use super::{InsertionPoint, TreeBuilder, TreeSink};
+use super::tag_sets::{mathml_text_integration_point, svg_html_integration_point};
+use super::{InsertionMode, InsertionPoint, TreeBuilder, TreeSink};
 use crate::tokenizer::Tag;
-use crate::QualName;
+use crate::{ExpandedName, Namespace, QualName};
 use markup5ever::interface::tree_builder::{create_element_with_flags, AppendNode};
 use markup5ever::{expanded_name, local_name, ns};
+
+/// Resolve the parser context for a patch before committing any DOM changes.
+/// https://html.spec.whatwg.org/multipage/scripting.html#prepare-content-patching
+pub fn content_patch_namespace(target: ExpandedName<'_>) -> Option<Namespace> {
+    if mathml_text_integration_point(target) || target == expanded_name!(mathml "annotation-xml") {
+        return None;
+    }
+    if svg_html_integration_point(target) {
+        return Some(ns!(html));
+    }
+    Some(match *target.ns {
+        ns!(svg) | ns!(mathml) => target.ns.clone(),
+        _ => ns!(html),
+    })
+}
+
+/// The content namespace stays fixed when a template switches insertion modes.
+pub(super) struct TemplateMode {
+    pub(super) mode: InsertionMode,
+    pub(super) namespace: Namespace,
+}
+
+impl TemplateMode {
+    pub(super) fn new(namespace: Namespace) -> Self {
+        let mode = if namespace == ns!(html) {
+            InsertionMode::InTemplate
+        } else {
+            InsertionMode::InBody
+        };
+        Self { mode, namespace }
+    }
+}
 
 /// Optional DOM operations for the HTML parser's <template for> handling.
 /// The sink owns patch state for each template until the template is popped.
@@ -12,14 +45,15 @@ pub struct ContentPatching<Handle, Sink> {
     /// Whether a DOM node found through parent lookup is an HTML template.
     pub is_html_template: fn(&Sink, node: &Handle) -> bool,
     /// Find the first matching range and prepare the template's insertion
-    /// target. The return value controls whether the template itself is inserted.
+    /// target. Return its content namespace, or None to insert an ordinary template.
     pub prepare: fn(
         &Sink,
         template: &Handle,
         scope: &Handle,
         scope_is_open: bool,
         marker_name: &str,
-    ) -> bool,
+        fragment_context: Option<&Handle>,
+    ) -> Option<Namespace>,
     /// The active patch's destination and current reference child, if any.
     pub insertion_location: fn(&Sink, template: &Handle) -> Option<(Handle, Option<Handle>)>,
     /// Remove the active patch's markers when its template is closed.
@@ -55,17 +89,17 @@ impl<Handle: Clone, Sink: TreeSink<Handle = Handle>> TreeBuilder<Handle, Sink> {
         }
     }
 
-    pub(super) fn insert_template_with_optional_patch(&self, tag: Tag) {
+    pub(super) fn insert_template_with_optional_patch(&self, tag: Tag) -> Namespace {
         let Some(hooks) = &self.content_patching else {
             self.insert_element_for(tag);
-            return;
+            return ns!(html);
         };
         let Some(name) = tag.attrs.iter().find_map(|attribute| {
             (attribute.name.expanded() == expanded_name!("", "for") && !attribute.value.is_empty())
                 .then(|| attribute.value.clone())
         }) else {
             self.insert_element_for(tag);
-            return;
+            return ns!(html);
         };
 
         let location = self.appropriate_place_for_insertion(None);
@@ -94,7 +128,7 @@ impl<Handle: Clone, Sink: TreeSink<Handle = Handle>> TreeBuilder<Handle, Sink> {
             .is_some_and(|child| !self.sibling_still_under_parent(child, &scope))
         {
             self.push(&template);
-            return;
+            return ns!(html);
         }
         let scope_is_open = self
             .open_elems
@@ -102,9 +136,19 @@ impl<Handle: Clone, Sink: TreeSink<Handle = Handle>> TreeBuilder<Handle, Sink> {
             .iter()
             .any(|open| self.sink.same_node(open, &scope));
         self.push(&template);
-        if !(hooks.prepare)(&self.sink, &template, &scope, scope_is_open, &name) {
-            self.insert_at(location, AppendNode(template));
+        let context = self.context_elem.borrow().clone();
+        if let Some(namespace) = (hooks.prepare)(
+            &self.sink,
+            &template,
+            &scope,
+            scope_is_open,
+            &name,
+            context.as_ref(),
+        ) {
+            return namespace;
         }
+        self.insert_at(location, AppendNode(template));
+        ns!(html)
     }
 
     pub(super) fn finish_content_patch(&self) {

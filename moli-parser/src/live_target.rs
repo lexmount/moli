@@ -3,7 +3,7 @@ use std::{collections::HashMap, ptr::NonNull, rc::Rc};
 use crate::{HtmlSanitizer, ParserCustomElementRegistryAssociation};
 
 use html5ever::{
-    Attribute, QualName,
+    Attribute, Namespace, QualName,
     tree_builder::{ElementFlags, InsertionPoint, NodeOrText, QuirksMode, SanitizerAction},
 };
 use url::Url;
@@ -4290,7 +4290,8 @@ impl ParserStreamHtmlTreeSinkTarget {
         scope: NativeNodeId,
         scope_is_open: bool,
         name: &str,
-    ) -> Option<(Vec<NativeNodeId>, Option<ContentPatchGuards>)> {
+        fragment_context: Option<&QualName>,
+    ) -> Option<(Vec<NativeNodeId>, Option<ContentPatchGuards>, Namespace)> {
         if self.sanitizer_action(template) != SanitizerAction::Keep {
             return None;
         }
@@ -4317,6 +4318,13 @@ impl ParserStreamHtmlTreeSinkTarget {
         } else {
             self.dom_host().plan_html_content_patch(scope, name)
         }?;
+        let namespace = match (plan.target_namespace, fragment_context) {
+            (Some(namespace), _) => namespace,
+            (None, Some(context)) => {
+                html5ever::tree_builder::content_patch_namespace(context.expanded())?
+            }
+            (None, None) => html5ever::ns!(html),
+        };
         self.active_content_patches.push((
             template,
             ActiveContentPatch {
@@ -4341,7 +4349,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         } else {
             None
         };
-        Some((plan.nodes_to_remove, guard))
+        Some((plan.nodes_to_remove, guard, namespace))
     }
 
     fn active_content_patch(&self, template: NativeNodeId) -> Option<ActiveContentPatch> {
@@ -4842,6 +4850,43 @@ fn parser_stream_marks_only_eof_unclosed_form_controls_as_submission_blocking() 
             "{tag_name} EOF state for {html:?}"
         );
     }
+}
+
+#[test]
+fn annotation_xml_fragment_keeps_html_templates_and_their_markers() {
+    let url = Url::parse("https://fragment.test/").unwrap();
+    let mut host = DomHost::from_dom(NativeDom::new_html(url.clone()));
+    let document = host.document_handle();
+    let id = host
+        .create_element_ns(Some("http://www.w3.org/1998/Math/MathML"), "annotation-xml")
+        .unwrap();
+    host.set_attribute(id, "encoding", "APPLICATION/XHTML+XML");
+    let context =
+        HtmlFragmentContext::from_element(id, host.node(id).unwrap().as_element().unwrap());
+    let fragment = host.create_document_fragment();
+    let mut effects = DomMutationEffects::default();
+    let mut collector = TestMutationEffectCollector {
+        host: &mut host,
+        effects: &mut effects,
+        panic_on_mutation: false,
+        finish_texts: None,
+    };
+    crate::HtmlParser::with_scripting_enabled(true).parse_fragment_into_live_dom(
+        url,
+        fragment,
+        document,
+        context,
+        r#"<?marker name="slot"><template for="slot"><span>kept</span></template>"#,
+        &mut collector,
+        false,
+    );
+    let template = host.last_child(fragment).unwrap();
+    assert!(host.is_html_element_named(template, "template"));
+    assert_eq!(
+        host.inner_html(template).as_deref(),
+        Some("<span>kept</span>")
+    );
+    assert_eq!(host.child_handles(fragment).count(), 2);
 }
 
 #[test]

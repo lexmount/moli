@@ -53,6 +53,7 @@ pub struct HtmlParser {
 pub struct HtmlFragmentContext {
     element: Option<NativeNodeId>,
     name: QualName,
+    parser_flags: ParserElementFlags,
     sanitizer: Option<Box<crate::HtmlSanitizer>>,
     pub(super) runs_scripts: bool,
 }
@@ -66,9 +67,23 @@ impl HtmlFragmentContext {
                 Namespace::from(namespace),
                 LocalName::from(local_name),
             ),
+            parser_flags: ParserElementFlags::default(),
             sanitizer: None,
             runs_scripts: false,
         }
+    }
+
+    /// Snapshot the integration point just as the tree builder would for a start tag.
+    pub fn from_element(id: NativeNodeId, element: &moli_dom::native::Element) -> Self {
+        let mut context = Self::new(Some(id), element.namespace(), element.local_name());
+        if context.name.ns == html5ever::ns!(mathml) && element.local_name() == "annotation-xml" {
+            context.parser_flags.mathml_annotation_xml_integration_point =
+                element.attribute("encoding").is_some_and(|encoding| {
+                    encoding.eq_ignore_ascii_case("text/html")
+                        || encoding.eq_ignore_ascii_case("application/xhtml+xml")
+                });
+        }
+        context
     }
 
     /// Apply a validated configuration when parsing this inert fragment.
@@ -86,7 +101,7 @@ impl HtmlFragmentContext {
     pub(super) fn into_parse_handle(self) -> ParseHandle {
         let name = self.name;
         match self.element {
-            Some(element) => ParseHandle::new(element, Some(name)),
+            Some(element) => ParseHandle::new_element(element, name, self.parser_flags),
             None => ParseHandle::new_synthetic_fragment_context(name),
         }
     }
@@ -2290,20 +2305,17 @@ impl DocumentSink {
         scope: &ParseHandle,
         scope_is_open: bool,
         name: &str,
-    ) -> bool {
-        let Some(template) = template.dom_node_id() else {
-            return false;
-        };
+        fragment_context: Option<&ParseHandle>,
+    ) -> Option<Namespace> {
+        let template = template.dom_node_id()?;
         self.flush_pending_text();
-        let nodes = self.target.borrow_mut().prepare_content_patch(
+        let (nodes, _guard, namespace) = self.target.borrow_mut().prepare_content_patch(
             template,
             scope.insertion_parent_id(),
             scope_is_open,
             name,
-        );
-        let Some((nodes, _guard)) = nodes else {
-            return false;
-        };
+            fragment_context.and_then(|context| context.element_name.as_ref()),
+        )?;
         for node in nodes {
             self.mutate_target(|target| target.remove_from_parent(node));
             // A removed iframe can dispatch pagehide and move later siblings.
@@ -2312,7 +2324,7 @@ impl DocumentSink {
                 break;
             }
         }
-        true
+        Some(namespace)
     }
 
     fn finish_content_patch(&self, template: &ParseHandle) {
@@ -3070,6 +3082,50 @@ mod tests {
         assert!(
             markup.ends_with("<!--?xml-stylesheet href=\"style.css\"?--><!--?1invalid-->"),
             "{markup}"
+        );
+    }
+
+    #[test]
+    fn content_patches_use_the_target_namespace_until_the_template_closes() {
+        let document = parse_test_document(concat!(
+            "<!doctype html><div><svg><g><?start name=\"s\">old<?end></g></svg>",
+            "<template for=s><![CDATA[a<b]]><clippath><div>text</div><rect/></template>",
+            "<math><?marker name=\"m\"></math>",
+            "<template for=m><mrow><mi>x</mi></mrow></template><i>tail</i></div>"
+        ));
+        let group = first_element_by_ns(&document, SVG_NS, "g");
+        let clip = first_element_by_ns(&document, SVG_NS, "clipPath");
+        let rect = first_element_by_ns(&document, SVG_NS, "rect");
+        assert_eq!(document.text_content(group).as_deref(), Some("a<btext"));
+        assert_eq!(document.node(rect).unwrap().parent_node_id(), Some(clip));
+        let math = first_element_by_ns(&document, MATHML_NS, "math");
+        let row = first_element_by_ns(&document, MATHML_NS, "mrow");
+        assert_eq!(document.node(row).unwrap().parent_node_id(), Some(math));
+        let outer = first_element_by_ns(&document, HTML_NS, "div");
+        let tail = first_element_by_ns(&document, HTML_NS, "i");
+        assert_eq!(document.node(tail).unwrap().parent_node_id(), Some(outer));
+    }
+
+    #[test]
+    fn content_patches_respect_foreign_integration_points_before_removing_nodes() {
+        let document = parse_test_document(concat!(
+            "<!doctype html><svg><foreignObject><?marker name=\"s\"></foreignObject></svg>",
+            "<template for=s><strong>html</strong></template>",
+            "<math><mi><?start name=\"m\">keep<?end></mi></math>",
+            "<template for=m><b>fallback</b></template>"
+        ));
+        let svg_host = first_element_by_ns(&document, SVG_NS, "foreignObject");
+        let strong = first_element_by_ns(&document, HTML_NS, "strong");
+        assert_eq!(
+            document.node(strong).unwrap().parent_node_id(),
+            Some(svg_host)
+        );
+        let mi = first_element_by_ns(&document, MATHML_NS, "mi");
+        assert_eq!(document.text_content(mi).as_deref(), Some("keep"));
+        let template = first_element_by_ns(&document, HTML_NS, "template");
+        assert_eq!(
+            document.inner_html(template).as_deref(),
+            Some("<b>fallback</b>")
         );
     }
 

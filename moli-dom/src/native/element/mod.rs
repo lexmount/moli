@@ -225,6 +225,13 @@ impl Element {
         self.rare_data.control_state_mut()
     }
 
+    pub(super) fn expanded_name(&self) -> html5ever::ExpandedName<'_> {
+        html5ever::ExpandedName {
+            ns: &self.namespace,
+            local: &self.local_name,
+        }
+    }
+
     pub fn local_name(&self) -> &str {
         self.local_name.as_ref()
     }
