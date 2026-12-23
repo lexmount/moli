@@ -105,7 +105,7 @@ fn serialize_component_values<'i>(
     mode: ComponentValueSerialization,
 ) -> Option<TokenSerializationType> {
     let mut pending_whitespace = false;
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
+    while let Ok(token) = input.next_including_whitespace_and_comments() {
         if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
             pending_whitespace = true;
             continue;
@@ -122,9 +122,7 @@ fn serialize_component_values<'i>(
         pending_whitespace = false;
         previous_token = token_type;
         match mode {
-            ComponentValueSerialization::Cssom => {
-                serialize_cssom_component_token(&token, css_text)?
-            }
+            ComponentValueSerialization::Cssom => serialize_cssom_component_token(token, css_text)?,
             ComponentValueSerialization::PreserveTokens => token.to_css(css_text).ok()?,
         }
         let closing_token = match token {
@@ -135,7 +133,7 @@ fn serialize_component_values<'i>(
         };
         if let Some(closing_token) = closing_token {
             if mode == ComponentValueSerialization::Cssom
-                && let Token::Function(name) = &token
+                && let Token::Function(name) = token
                 && name.eq_ignore_ascii_case("env")
             {
                 let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
@@ -169,7 +167,7 @@ fn serialize_cssom_env_function_body<'i>(
     serialize_cssom_component_token(name, css_text)?;
 
     let mut pending_whitespace = false;
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
+    while let Ok(token) = input.next_including_whitespace_and_comments() {
         match token {
             Token::WhiteSpace(_) | Token::Comment(_) => {
                 pending_whitespace = true;
@@ -177,14 +175,14 @@ fn serialize_cssom_env_function_body<'i>(
             Token::Comma => {
                 return serialize_cssom_env_fallback(input, css_text);
             }
-            token if css_env_index_token_is_valid(&token) => {
+            token if css_env_index_token_is_valid(token) => {
                 if !pending_whitespace {
                     return None;
                 }
                 if !css_text.ends_with([' ', '(']) {
                     css_text.push(' ');
                 }
-                serialize_cssom_component_token(&token, css_text)?;
+                serialize_cssom_component_token(token, css_text)?;
                 pending_whitespace = false;
             }
             _ => return None,
@@ -431,6 +429,27 @@ mod tests {
             assert!(
                 !css_declaration_value_has_valid_var_functions(invalid),
                 "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn component_serialization_handles_nested_escaped_names_and_indexed_env_tokens() {
+        assert_eq!(
+            normalize_cssom_component_value_serialization(
+                r"f([env(viewport-segment-width 1/**/0, g(\61 ))])"
+            )
+            .as_deref(),
+            Some("f([env(viewport-segment-width 1 0, g(a))])")
+        );
+        for input in [
+            "f([env(width 1.5, red)])",
+            "f({env(width -2)})",
+            "f(env(width+2))",
+        ] {
+            assert!(
+                normalize_cssom_component_value_serialization(input).is_none(),
+                "{input}"
             );
         }
     }
