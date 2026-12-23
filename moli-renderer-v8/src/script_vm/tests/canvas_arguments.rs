@@ -274,6 +274,37 @@ fn clear_rect_generated_bindings_validate_native_receivers_before_all_conversion
 }
 
 #[test]
+fn registered_canvas_exports_follow_the_original_bitmap() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.source = document.createElement('canvas');
+        source.width = 2;
+        source.height = 2;
+        source.getContext('2d').fillRect(0, 0, 1, 1);
+        void (globalThis.view = new Proxy(source, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const url = source.toDataURL();
+        if (!url.startsWith('data:image/png') || view.toDataURL() !== url) return 'bitmap';
+        const sentinel = {};
+        try { view.toBlob(() => {}, {toString() { throw sentinel; }}); return 'coercion'; }
+        catch (e) { if (e !== sentinel) throw e; }
+        source.width = 0;
+        if (view.toDataURL() !== 'data:,') return 'resize';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_validates_width_after_converting_every_argument() {
     let mut vm = new_storage_html_test_vm("https://canvas-text-width.test/");
     let result = vm

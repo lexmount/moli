@@ -359,11 +359,12 @@ pub(crate) fn display_canvas_placeholder(
 
 pub(crate) fn canvas_to_data_url_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Ok((_runtime_ptr, _handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+        node_runtime_and_handle_from_object_or_detached(scope, instance.target())
     else {
         rv.set(v8::undefined(scope).into());
         return;
@@ -374,7 +375,8 @@ pub(crate) fn canvas_to_data_url_callback<'s>(
     let quality = v8::Local::<v8::Number>::try_from(args.get(1))
         .ok()
         .map(|quality| quality.value());
-    let Some(data_url) = canvas_like_to_data_url(scope, args.this(), &parsed.mime_type, quality)
+    let Some(data_url) =
+        canvas_like_to_data_url(scope, instance.target(), &parsed.mime_type, quality)
     else {
         rv.set(v8::undefined(scope).into());
         return;
@@ -388,10 +390,11 @@ pub(crate) fn canvas_to_data_url_callback<'s>(
 
 pub(crate) fn canvas_to_blob_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let canvas = args.this();
+    let canvas = instance.target();
     let Ok((host_ptr, _)) = node_runtime_and_handle_from_object_or_detached(scope, canvas) else {
         return;
     };
