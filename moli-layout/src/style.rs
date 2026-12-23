@@ -1634,9 +1634,9 @@ impl ResolvedLayoutStyle {
         self.numeric.retain_table_geometry(&previous.numeric);
     }
 
-    /// Some paint damage can still change data baked into our published
-    /// geometry or resource references. Preserve those projection inputs.
-    pub(crate) fn can_repaint_with(&self, next: &Self) -> bool {
+    /// A projected style must preserve numeric inputs and references
+    /// collected by the box builder. Hit eligibility is published separately.
+    pub(crate) fn can_project_style_with(&self, next: &Self) -> bool {
         let (Some(old), Some(new)) = (self.stylo_computed_values(), next.stylo_computed_values())
         else {
             return false;
@@ -1652,7 +1652,6 @@ impl ResolvedLayoutStyle {
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && self.visible == next.visible
-            && self.pointer_events == next.pointer_events
             && self.scrollbar_width == next.scrollbar_width
             && self.scrollbar_colors == next.scrollbar_colors
             && self.scroll_chaining_axes() == next.scroll_chaining_axes()

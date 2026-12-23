@@ -14,6 +14,13 @@ use style::{
 
 type SvgStyleChanges<N> = Vec<crate::LayoutSourceChange<N>>;
 
+// These changes have a consumer in the paired snapshot. Keep them staged
+// until the complete batch (including any placement edits) has succeeded.
+struct ScreenChanges<N> {
+    svg: Vec<(LayoutBoxId, SvgStyleChanges<N>)>,
+    pointer_events: Vec<(LayoutBoxId, bool)>,
+}
+
 /// One element update for the current synchronous refresh. Animation
 /// sampling computes the primary damage while resolving inheritance.
 pub struct ScreenStyleUpdate<N> {
@@ -218,7 +225,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     }
 
     /// Compare sampled values to the last publication. Return true when the
-    /// update also changed coordinates, clips or paint order.
+    /// update also changed coordinates, clips, hit testing or paint order.
     pub fn refresh_styles(
         &mut self,
         tree: &mut FrozenLayoutTree<N>,
@@ -227,11 +234,17 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         scroll_offset: impl Fn(N) -> LayoutPoint,
     ) -> anyhow::Result<bool> {
-        let mut svg = Vec::new();
+        // A paint-only change needs no geometry. Only stage edits to
+        // published box slots when the corresponding snapshot is present.
+        let paired = tree.boxes.len() == self.world.len();
+        let mut screen = ScreenChanges {
+            svg: Vec::new(),
+            pointer_events: Vec::new(),
+        };
         let projected = self.update_published_styles(
             styles,
             resolver,
-            Some(&mut svg),
+            paired.then_some(&mut screen),
             compare,
             |work, owners, same_order| {
                 if owners.is_empty() {
@@ -247,17 +260,23 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 Ok(true)
             },
         )?;
+        let hit_changed = !screen.pointer_events.is_empty();
+        for (id, enabled) in screen.pointer_events {
+            tree.boxes[self.world.output_id(id).index()]
+                .geometry
+                .pointer_events = enabled;
+        }
         // A successful batch keeps the measured CSS viewports. Paint, DOM
         // geometry and hit testing must all observe the same new SVG scene.
         let invalidated =
-            tree.invalidate_svg_layouts(svg.iter().map(|(id, _)| self.world.output_id(*id)));
-        for (id, changes) in svg {
+            tree.invalidate_svg_layouts(screen.svg.iter().map(|(id, _)| self.world.output_id(*id)));
+        for (id, changes) in screen.svg {
             self.world
                 .inline_svg_layouts
                 .get_mut()
                 .invalidate_nodes(id, changes.into());
         }
-        Ok(projected || invalidated)
+        Ok(projected || hit_changed || invalidated)
     }
 
     fn rebuild_projection(
@@ -331,7 +350,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: impl IntoIterator<Item = ScreenStyleUpdate<N>>,
         mut resolver: Option<&mut dyn LayoutStyleResolver<N>>,
-        mut svg: Option<&mut Vec<(LayoutBoxId, SvgStyleChanges<N>)>>,
+        mut screen: Option<&mut ScreenChanges<N>>,
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         project: impl FnOnce(&mut Self, &[LayoutBoxId], bool) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
@@ -388,8 +407,10 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 if changes.is_empty() {
                     changes.push(crate::LayoutSourceChange::ElementStyle(source));
                 }
-                svg.as_mut()
+                screen
+                    .as_mut()
                     .context("missing_svg_publication")?
+                    .svg
                     .push((id, changes));
             } else if element.namespace != LayoutNamespace::Html {
                 bail!("non_principal_box");
@@ -492,9 +513,21 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 world.boxes[id].style.order(),
             )
         };
+        let mut stage_hit = |id: LayoutBoxId, style: &ResolvedLayoutStyle| -> anyhow::Result<()> {
+            let enabled = style.accepts_pointer_events();
+            if enabled != world.boxes[id].style.accepts_pointer_events() {
+                screen
+                    .as_mut()
+                    .context("missing_hit_publication")?
+                    .pointer_events
+                    .push((id, enabled));
+            }
+            Ok(())
+        };
         for (&id, next) in &replacements {
             let old = &world.boxes[id];
-            ensure!(old.style.can_repaint_with(next), "box_inputs");
+            ensure!(old.style.can_project_style_with(next), "box_inputs");
+            stage_hit(id, next)?;
             // The winning border colors live in the collapsed table grid.
             if old.collapsed_table_border_part
                 && (old.style.border_colors() != next.border_colors()
@@ -532,7 +565,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 && let Some(parent) = layout_box.structural_parent
                 && let Some(style) = replacements.get(&parent)
             {
-                text_styles.push((id, ResolvedLayoutStyle::text_leaf_from(style)));
+                let next = ResolvedLayoutStyle::text_leaf_from(style);
+                stage_hit(id, &next)?;
+                text_styles.push((id, next));
             }
             if layout_box.source.is_none()
                 && layout_box.kind != LayoutBoxKind::Text
