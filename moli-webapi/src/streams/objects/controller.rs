@@ -104,9 +104,9 @@ struct TransformStreamDefaultControllerPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WritableStreamDefaultController, enumerable)]
 struct WritableStreamControllerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = writable_stream_controller_signal_getter)]
+    #[webapi(accessor_property, resolved_getter = writable_stream_controller_signal_getter)]
     signal: (),
-    #[webapi(method, length = 0, callback = writable_stream_controller_error_callback)]
+    #[webapi(method, length = 0, resolved_callback = writable_stream_controller_error_callback)]
     error: (),
 }
 
@@ -295,10 +295,12 @@ fn transform_stream_controller_terminate_callback<'s>(
 
 fn writable_stream_controller_error_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "WritableStreamDefaultController called on incompatible receiver",
@@ -311,10 +313,11 @@ fn writable_stream_controller_error_callback<'s>(
 
 fn writable_stream_controller_signal_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    match stream_slot_object(scope, args.this(), STREAM_CONTROLLER_SIGNAL_SLOT) {
+    match stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_SIGNAL_SLOT) {
         Some(signal) => rv.set(signal.into()),
         None => throw_type_error(
             scope,

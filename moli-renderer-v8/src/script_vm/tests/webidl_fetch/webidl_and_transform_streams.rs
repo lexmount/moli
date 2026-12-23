@@ -1923,3 +1923,29 @@ fn decoder_stream_preserves_a_pending_legacy_byte_across_empty_offset_views() {
     .unwrap();
     assert_eq!(vm.eval("decodeResult").unwrap(), "ok");
 }
+
+#[test]
+fn registered_writable_controller_exposes_the_original_signal_and_errors_the_writer() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        let controller;
+        const sink = new WritableStream({start(c){controller = c}});
+        const writer = sink.getWriter();
+        writer.closed.catch(() => {});
+        writer.ready.catch(() => {});
+        globalThis.controllerView = new Proxy(controller, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["controllerView"]);
+    let result = vm.eval(r###"(() => {
+        if (controllerView.signal !== controller.signal || controllerView.signal.aborted) return 'signal';
+        if (writer.desiredSize !== 1) return 'initial';
+        controllerView.error(new Error('stop'));
+        writer.ready.catch(() => {});
+        if (writer.desiredSize !== null || controller.signal.aborted) return 'error';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
