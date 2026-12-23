@@ -128,16 +128,17 @@ pub struct FetchArgs {
     #[arg(long, conflicts_with = "fail")]
     pub fail_with_body: bool,
 
-    /// Evaluate one expression after page readiness. Promises are awaited.
-    /// With --dump, discard its value and dump the resulting page state.
-    /// Otherwise write strings as text and other serializable values as JSON.
+    /// Evaluate once after page readiness, await the result and follow pending
+    /// navigation (including form submissions) with or without --dump.
+    /// Print the original value as text or JSON, or use --dump to export
+    /// the resulting page.
     #[arg(long, value_name = "EXPRESSION", conflicts_with = "eval_file")]
     pub eval: Option<String>,
 
     /// Read the JavaScript expression from a UTF-8 file, or from stdin when PATH
     /// is `-`. This avoids command-line argument length limits for large or
-    /// multiline scripts. Promises are awaited. With --dump, export the
-    /// resulting page state instead of the expression value.
+    /// multiline scripts. Like --eval, await the result and follow pending
+    /// navigation. Use --dump to export the resulting page.
     #[arg(long, value_name = "PATH", conflicts_with = "eval")]
     pub eval_file: Option<PathBuf>,
 

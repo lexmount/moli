@@ -256,6 +256,91 @@ fn eval_can_dump_html_without_a_serializable_return_value() -> Result<()> {
 }
 
 #[test]
+fn eval_submits_forms_once_and_keeps_the_original_value_without_dump() -> Result<()> {
+    use axum::{
+        Router,
+        http::{Method, Uri},
+        response::Html,
+        routing::{any, get},
+    };
+
+    let runtime = super::fixture_runtime()?;
+    let (sent, requests) = std::sync::mpsc::channel();
+    let form = r#"<!doctype html><form action="/submit" method="post">
+        <input name="name" value="cli-test"><button>Go</button></form>"#;
+    let app = Router::new()
+        .route("/form", get(move || async move { Html(form) }))
+        .route(
+            "/submit",
+            any(move |method: Method, uri: Uri, body: String| {
+                sent.send((method, uri.to_string(), body)).unwrap();
+                async { Html("<!doctype html><p>Submission received</p>") }
+            }),
+        );
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let url = format!("http://{}/form", listener.local_addr()?);
+    let server = runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let click = "document.querySelector('button').click(); ({source: location.pathname})";
+    let submit = "document.querySelector('form').submit(); ({source: location.pathname})";
+    for (script, args) in [
+        (click, &[][..]),
+        (submit, &[]),
+        (click, &["--dump", "html"]),
+    ] {
+        let output = run_eval(&url, script, args)?;
+        assert!(output.status.success(), "{}", clean_output(&output.stderr));
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [(
+                Method::POST,
+                "/submit".to_owned(),
+                "name=cli-test".to_owned()
+            )]
+        );
+        if args.is_empty() {
+            assert_eq!(output.stdout, b"{\"source\":\"/form\"}\n");
+        } else {
+            assert!(clean_output(&output.stdout).contains("Submission received"));
+        }
+    }
+
+    let output = run_eval_stdin(
+        &url,
+        br#"(async () => {
+            await Promise.resolve();
+            const form = document.querySelector('form');
+            form.method = 'get';
+            form.requestSubmit();
+            return location.pathname;
+        })()"#,
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    assert_eq!(output.stdout, b"/form\n");
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        [(
+            Method::GET,
+            "/submit?name=cli-test".to_owned(),
+            String::new()
+        )]
+    );
+
+    let output = run_eval(
+        &url,
+        "document.addEventListener('submit', e => e.preventDefault());
+         document.querySelector('button').click();
+         'cancelled'",
+        &[],
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    assert_eq!(output.stdout, b"cancelled\n");
+    assert!(requests.try_recv().is_err());
+    server.abort();
+    Ok(())
+}
+
+#[test]
 fn eval_dumps_destination_after_interaction_navigation() -> Result<()> {
     let runtime = super::fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;

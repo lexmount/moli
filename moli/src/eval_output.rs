@@ -1,21 +1,36 @@
 use anyhow::{Context, Result, bail};
-use moli_core::page::Page;
+use moli_core::{LayoutPolicy, page::Page};
 use serde_json::Value;
 
-pub async fn evaluate(page: &mut Page, expression: &str) -> Result<Vec<u8>> {
-    let result = page
-        .evaluate_runtime_expression_by_value_async(expression)
-        .await
-        .context("failed to evaluate JavaScript expression")?;
-    render_result(&result)
-}
-
-pub async fn execute(page: &mut Page, expression: &str) -> Result<()> {
-    let result = page
-        .evaluate_runtime_expression_with_await_async(expression, true)
-        .await
-        .context("failed to evaluate JavaScript expression")?;
-    reject_exception(&result)
+/// Both modes await the expression and follow pending navigation. A page dump
+/// leaves output to the exporter and skips by-value serialization entirely.
+pub async fn evaluate(
+    page: &mut Page,
+    expression: &str,
+    layout: LayoutPolicy,
+    dump_page: bool,
+) -> Result<Option<Vec<u8>>> {
+    // Lazy needs an explicit sample before the script. Realtime refreshes
+    // geometry on demand.
+    if layout == LayoutPolicy::Lazy {
+        page.publish_layout_async()
+            .await
+            .context("failed to publish layout before evaluating JavaScript")?;
+    }
+    if dump_page {
+        let result = page
+            .evaluate_runtime_expression_with_await_async(expression, true)
+            .await
+            .context("failed to evaluate JavaScript expression")?;
+        reject_exception(&result)?;
+        Ok(None)
+    } else {
+        let result = page
+            .evaluate_runtime_expression_by_value_async(expression)
+            .await
+            .context("failed to evaluate JavaScript expression")?;
+        render_result(&result).map(Some)
+    }
 }
 
 fn reject_exception(result: &Value) -> Result<()> {

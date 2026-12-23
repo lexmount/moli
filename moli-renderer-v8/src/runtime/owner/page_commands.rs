@@ -9,8 +9,13 @@ impl RendererOwnerHandle {
         command: RendererPageCommand,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
+        let navigation_policy = live_page_command_navigation_policy(&command);
         match command {
             RendererPageCommand::EvaluateExpression {
+                expression,
+                await_promise: true,
+            }
+            | RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation {
                 expression,
                 await_promise: true,
             } => self.begin_live_page_runtime_expression_await(
@@ -19,7 +24,7 @@ impl RendererOwnerHandle {
                     execution_context_id: None,
                     expression,
                     result_mode: RuntimeEvaluateResultMode::RemoteObject,
-                    navigation_policy: RuntimeEvaluationNavigationPolicy::DoNotFollow,
+                    navigation_policy,
                 },
                 capture_policy,
             ),
@@ -30,38 +35,16 @@ impl RendererOwnerHandle {
                         execution_context_id: None,
                         expression,
                         result_mode: RuntimeEvaluateResultMode::ByValue,
-                        navigation_policy: RuntimeEvaluationNavigationPolicy::DoNotFollow,
+                        navigation_policy,
                     },
                     capture_policy,
                 ),
-            RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation {
-                expression,
-                await_promise: true,
-            } => self.begin_live_page_runtime_expression_await(
-                token,
-                RuntimeExpressionAwaitSpec {
-                    execution_context_id: None,
-                    expression,
-                    result_mode: RuntimeEvaluateResultMode::RemoteObject,
-                    navigation_policy: RuntimeEvaluationNavigationPolicy::Follow,
-                },
-                capture_policy,
-            ),
             RendererPageCommand::EvaluateExpressionInExecutionContext {
                 execution_context_id,
                 expression,
                 await_promise: true,
-            } => self.begin_live_page_runtime_expression_await(
-                token,
-                RuntimeExpressionAwaitSpec {
-                    execution_context_id: Some(execution_context_id),
-                    expression,
-                    result_mode: RuntimeEvaluateResultMode::RemoteObject,
-                    navigation_policy: RuntimeEvaluationNavigationPolicy::DoNotFollow,
-                },
-                capture_policy,
-            ),
-            RendererPageCommand::EvaluateExpressionInExecutionContextAndFollowPendingNavigation {
+            }
+            | RendererPageCommand::EvaluateExpressionInExecutionContextAndFollowPendingNavigation {
                 execution_context_id,
                 expression,
                 await_promise: true,
@@ -71,7 +54,7 @@ impl RendererOwnerHandle {
                     execution_context_id: Some(execution_context_id),
                     expression,
                     result_mode: RuntimeEvaluateResultMode::RemoteObject,
-                    navigation_policy: RuntimeEvaluationNavigationPolicy::Follow,
+                    navigation_policy,
                 },
                 capture_policy,
             ),
@@ -167,7 +150,12 @@ impl RendererOwnerHandle {
             }
             command => {
                 return self
-                    .run_live_page_command_turn_inline(token, command, capture_policy)
+                    .run_live_page_command_turn_inline(
+                        token,
+                        command,
+                        navigation_policy,
+                        capture_policy,
+                    )
                     .await;
             }
         }
@@ -205,6 +193,7 @@ impl RendererOwnerHandle {
         &self,
         token: RendererPageToken,
         command: RendererPageCommand,
+        navigation_policy: PageCommandNavigationPolicy,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
         let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
@@ -254,8 +243,7 @@ impl RendererOwnerHandle {
                 Instant::now()
             })
         });
-        let should_follow_pending_navigation =
-            live_page_command_should_follow_pending_navigation(&command);
+        let should_follow_pending_navigation = navigation_policy.follows_pending_navigation();
         let scope_before_dispatch = entry.page_vm().pending_runtime_command_output_scope_id();
         let (mut entry, reply_result) = dispatch_async_command_on_entry_via_local_task(
             self.state.local_executor.clone(),
@@ -859,7 +847,7 @@ impl RendererOwnerHandle {
         pending_call: Option<PendingRuntimeEvaluateCall>,
         deadline: Instant,
         result_mode: RuntimeEvaluateResultMode,
-        navigation_policy: RuntimeEvaluationNavigationPolicy,
+        navigation_policy: PageCommandNavigationPolicy,
         capture_policy: super::RendererPageStateCapturePolicy,
     ) -> RenderRuntimeDispatchOutcome {
         let entry = match take_entry_for_command_on_bound_owner_local_store(token) {

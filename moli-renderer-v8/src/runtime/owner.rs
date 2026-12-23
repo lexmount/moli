@@ -751,12 +751,12 @@ const LIVE_PAGE_COMMAND_WAIT_TURN_SLICE: std::time::Duration =
 const LIVE_PAGE_RUNTIME_EXPRESSION_AWAIT_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuntimeEvaluationNavigationPolicy {
+enum PageCommandNavigationPolicy {
     DoNotFollow,
     Follow,
 }
 
-impl RuntimeEvaluationNavigationPolicy {
+impl PageCommandNavigationPolicy {
     const fn follows_pending_navigation(self) -> bool {
         matches!(self, Self::Follow)
     }
@@ -766,7 +766,7 @@ struct RuntimeExpressionAwaitSpec {
     execution_context_id: Option<i64>,
     expression: String,
     result_mode: RuntimeEvaluateResultMode,
-    navigation_policy: RuntimeEvaluationNavigationPolicy,
+    navigation_policy: PageCommandNavigationPolicy,
 }
 
 struct RendererPostResponseOwnerWork {
@@ -892,7 +892,7 @@ enum RenderRuntimeTurn {
         pending_call: Option<PendingRuntimeEvaluateCall>,
         deadline: Instant,
         result_mode: RuntimeEvaluateResultMode,
-        navigation_policy: RuntimeEvaluationNavigationPolicy,
+        navigation_policy: PageCommandNavigationPolicy,
         capture_policy: super::RendererPageStateCapturePolicy,
     },
     WaitLivePageSubresourceResponse {
@@ -1150,24 +1150,23 @@ impl RenderRuntimeTurn {
     }
 }
 
-fn live_page_command_should_follow_pending_navigation(command: &RendererPageCommand) -> bool {
-    // CDP Runtime.evaluate must not use the owner command tail as a generic
-    // lifecycle pump. High-level Page API evaluation has an explicit follow
-    // variant because callers expect a location.assign side effect to replace
-    // the live page state. Input dispatch commands are CDP protocol
-    // commands, not page-load commands: they may enqueue a pending location
-    // navigation, but the browser/protocol navigation pipeline owns starting,
-    // loading, and committing that navigation.
+fn live_page_command_navigation_policy(
+    command: &RendererPageCommand,
+) -> PageCommandNavigationPolicy {
+    // High-level Page evaluations adopt the destination document even when
+    // they return a value serialized in the source document. CDP Runtime.evaluate
+    // and input dispatch leave navigation to the browser's protocol pipeline.
     match command {
-        RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation { .. }
+        RendererPageCommand::EvaluateExpressionByValue { .. }
+        | RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation { .. }
         | RendererPageCommand::EvaluateExpressionInExecutionContextAndFollowPendingNavigation {
             ..
-        } => true,
+        } => PageCommandNavigationPolicy::Follow,
         #[cfg(feature = "molio")]
         RendererPageCommand::NavigateViewport(..)
         | RendererPageCommand::OpenViewportResource { .. }
-        | RendererPageCommand::TraverseViewportHistory(..) => true,
-        _ => false,
+        | RendererPageCommand::TraverseViewportHistory(..) => PageCommandNavigationPolicy::Follow,
+        _ => PageCommandNavigationPolicy::DoNotFollow,
     }
 }
 
