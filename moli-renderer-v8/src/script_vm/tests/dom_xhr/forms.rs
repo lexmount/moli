@@ -6891,6 +6891,34 @@ fn checked_radio_reconciles_peers_when_its_form_attribute_changes() {
 }
 
 #[test]
+fn form_text_setters_convert_once_before_changing_content() {
+    let mut vm = new_storage_html_test_vm("https://form-text.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        for (const [tag, key] of [["option", "text"], ["output", "value"], ["output", "defaultValue"]]) {
+            const element = document.createElement(tag);
+            let calls = 0;
+            const value = "\ud800x\udfff";
+            element[key] = { toString() { calls++; return value; } };
+            if (calls !== 1 || element.textContent !== value) return key + " conversion";
+            const marker = {};
+            try {
+                element[key] = { toString() { throw marker; } };
+                return key + " swallowed error";
+            } catch (error) {
+                if (error !== marker || element.textContent !== value) return key + " mutation";
+            }
+            element[key] = null;
+            if (element.textContent !== "null") return key + " null";
+        }
+        return "ok";
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn output_values_and_form_reset_preserve_utf16_and_mutation_records() {
     let mut vm = new_storage_html_test_vm("https://output-dom-string.test/");
     assert_eq!(

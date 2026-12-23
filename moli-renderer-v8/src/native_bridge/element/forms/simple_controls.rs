@@ -531,7 +531,9 @@ pub(in crate::native_bridge) fn output_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = output_string_argument(scope, args.get(0), "value") else {
+    let Some(value) =
+        form_dom_string_property_utf16_value(scope, args.get(0), "HTMLOutputElement", "value")
+    else {
         return;
     };
     let default_value = output_default_value(unsafe { &*runtime_ptr }, handle);
@@ -571,7 +573,12 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = output_string_argument(scope, args.get(0), "defaultValue") else {
+    let Some(value) = form_dom_string_property_utf16_value(
+        scope,
+        args.get(0),
+        "HTMLOutputElement",
+        "defaultValue",
+    ) else {
         return;
     };
     let value_mode = unsafe { &*runtime_ptr }
@@ -588,24 +595,6 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
         let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     }
     rv.set_undefined();
-}
-
-fn output_string_argument<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    member: &'static str,
-) -> Option<DomStringValue> {
-    match webidl::convert::<webidl::DomString16>(
-        scope,
-        value,
-        webidl::Context::member("HTMLOutputElement", member),
-    ) {
-        Ok(value) => Some(DomStringValue::from_utf16(&value.0)),
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            None
-        }
-    }
 }
 
 use super::owner::node_contains;
