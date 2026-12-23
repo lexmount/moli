@@ -61,14 +61,14 @@ struct TextTrackCueListTemplateDeclaration {
     )]
     iterator: (),
 
-    #[webapi(accessor_property, getter = text_track_cue_list_length_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_list_length_getter)]
     length: (),
 
     #[webapi(
         method,
         length = 1,
         enumerable,
-        callback = text_track_cue_list_get_cue_by_id_callback
+        resolved_callback = text_track_cue_list_get_cue_by_id_callback
     )]
     get_cue_by_id: (),
 }
@@ -82,27 +82,27 @@ struct TextTrackListTemplateDeclaration {
     )]
     iterator: (),
 
-    #[webapi(accessor_property, getter = text_track_list_length_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_list_length_getter)]
     length: (),
 
     #[webapi(
         accessor_property,
-        getter = text_track_list_onchange_getter,
-        setter = text_track_list_onchange_setter
+        resolved_getter = text_track_list_onchange_getter,
+        resolved_setter = text_track_list_onchange_setter
     )]
     onchange: (),
 
     #[webapi(
         accessor_property,
-        getter = text_track_list_onaddtrack_getter,
-        setter = text_track_list_onaddtrack_setter
+        resolved_getter = text_track_list_onaddtrack_getter,
+        resolved_setter = text_track_list_onaddtrack_setter
     )]
     onaddtrack: (),
 
     #[webapi(
         accessor_property,
-        getter = text_track_list_onremovetrack_getter,
-        setter = text_track_list_onremovetrack_setter
+        resolved_getter = text_track_list_onremovetrack_getter,
+        resolved_setter = text_track_list_onremovetrack_setter
     )]
     onremovetrack: (),
 
@@ -110,7 +110,7 @@ struct TextTrackListTemplateDeclaration {
         method,
         length = 1,
         enumerable,
-        callback = text_track_list_get_track_by_id_callback
+        resolved_callback = text_track_list_get_track_by_id_callback
     )]
     get_track_by_id: (),
 }
@@ -146,42 +146,42 @@ struct TextTrackObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextTrack, enumerable)]
 struct TextTrackTemplateDeclaration {
-    #[webapi(accessor_property, getter = text_track_kind_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_kind_getter)]
     kind: (),
 
-    #[webapi(accessor_property, getter = text_track_id_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_id_getter)]
     id: (),
 
-    #[webapi(accessor_property, getter = text_track_label_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_label_getter)]
     label: (),
 
-    #[webapi(accessor_property, getter = text_track_language_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_language_getter)]
     language: (),
 
     #[webapi(
         accessor_property,
-        getter = text_track_mode_getter,
-        setter = text_track_mode_setter
+        resolved_getter = text_track_mode_getter,
+        resolved_setter = text_track_mode_setter
     )]
     mode: (),
 
-    #[webapi(accessor_property, getter = text_track_cues_getter)]
+    #[webapi(accessor_property, resolved_getter = text_track_cues_getter)]
     cues: (),
 
-    #[webapi(accessor_property = "activeCues", getter = text_track_active_cues_getter)]
+    #[webapi(accessor_property = "activeCues", resolved_getter = text_track_active_cues_getter)]
     active_cues: (),
 
     #[webapi(
         accessor_property,
-        getter = text_track_oncuechange_getter,
-        setter = text_track_oncuechange_setter
+        resolved_getter = text_track_oncuechange_getter,
+        resolved_setter = text_track_oncuechange_setter
     )]
     oncuechange: (),
 
-    #[webapi(method, length = 1, enumerable, callback = text_track_add_cue_callback)]
+    #[webapi(method, length = 1, enumerable, resolved_callback = text_track_add_cue_callback)]
     add_cue: (),
 
-    #[webapi(method, length = 1, enumerable, callback = text_track_remove_cue_callback)]
+    #[webapi(method, length = 1, enumerable, resolved_callback = text_track_remove_cue_callback)]
     remove_cue: (),
 }
 
@@ -203,42 +203,6 @@ pub(crate) fn install_text_track_template_bindings<'s>(
         }
         _ => {}
     }
-}
-
-fn text_track_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = args.this();
-    if web_api_interfaces::TextTrack::is_instance(scope, receiver) {
-        return Some(receiver);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
-}
-
-fn text_track_list_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = args.this();
-    if web_api_interfaces::TextTrackList::is_instance(scope, receiver) {
-        return Some(receiver);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
-}
-
-fn text_track_cue_list_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = args.this();
-    if web_api_interfaces::TextTrackCueList::is_instance(scope, receiver) {
-        return Some(receiver);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
 }
 
 fn valid_text_track_kind(value: &str) -> bool {
@@ -344,26 +308,11 @@ fn indexed_items<'s>(
 
 fn text_track_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_list_receiver(scope, &args) else {
-        return;
-    };
-    let length = get_private_value(scope, receiver, TEXT_TRACK_LIST_ITEMS_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-        .map_or(0, |items| items.length());
-    rv.set_uint32(length);
-}
-
-fn text_track_cue_list_length_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(receiver) = text_track_cue_list_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let length = get_private_value(scope, receiver, TEXT_TRACK_LIST_ITEMS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .map_or(0, |items| items.length());
@@ -372,20 +321,22 @@ fn text_track_cue_list_length_getter<'s>(
 
 fn text_track_list_onchange_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    text_track_event_handler_getter(scope, args.this(), rv, TEXT_TRACK_LIST_ONCHANGE_SLOT);
+    text_track_event_handler_getter(scope, instance.target(), rv, TEXT_TRACK_LIST_ONCHANGE_SLOT);
 }
 
 fn text_track_list_onchange_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     text_track_event_handler_setter(
         scope,
-        args.this(),
+        instance.target(),
         args.get(0),
         "change",
         TEXT_TRACK_LIST_ONCHANGE_SLOT,
@@ -394,23 +345,21 @@ fn text_track_list_onchange_setter<'s>(
 
 fn text_track_list_onaddtrack_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_list_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     text_track_event_handler_getter(scope, receiver, rv, TEXT_TRACK_LIST_ONADDTRACK_SLOT);
 }
 
 fn text_track_list_onaddtrack_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_list_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     text_track_event_handler_setter(
         scope,
         receiver,
@@ -422,23 +371,21 @@ fn text_track_list_onaddtrack_setter<'s>(
 
 fn text_track_list_onremovetrack_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_list_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     text_track_event_handler_getter(scope, receiver, rv, TEXT_TRACK_LIST_ONREMOVETRACK_SLOT);
 }
 
 fn text_track_list_onremovetrack_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_list_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     text_track_event_handler_setter(
         scope,
         receiver,
@@ -755,12 +702,11 @@ fn update_media_text_track_list<'s>(
 
 fn text_track_kind_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let kind = text_track_metadata(scope, receiver, "kind", Some(TEXT_TRACK_KIND_SLOT));
     let value = kind
         .as_deref()
@@ -775,12 +721,11 @@ fn text_track_kind_getter<'s>(
 
 fn text_track_id_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let value = text_track_metadata(scope, receiver, "id", None).unwrap_or_default();
     rv.set(
         v8_string(scope, &value)
@@ -791,12 +736,11 @@ fn text_track_id_getter<'s>(
 
 fn text_track_label_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let value = text_track_metadata(scope, receiver, "label", Some(TEXT_TRACK_LABEL_SLOT))
         .unwrap_or_default();
     rv.set(
@@ -808,12 +752,11 @@ fn text_track_label_getter<'s>(
 
 fn text_track_language_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let value = text_track_metadata(scope, receiver, "srclang", Some(TEXT_TRACK_LANGUAGE_SLOT))
         .unwrap_or_default();
     rv.set(
@@ -825,12 +768,11 @@ fn text_track_language_getter<'s>(
 
 fn text_track_mode_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let value = private_string(scope, receiver, TEXT_TRACK_MODE_SLOT)
         .unwrap_or_else(|| "disabled".to_owned());
     rv.set(
@@ -842,12 +784,11 @@ fn text_track_mode_getter<'s>(
 
 fn text_track_mode_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     let Some(value) = args
         .get(0)
         .to_string(scope)
@@ -889,12 +830,11 @@ fn set_text_track_mode<'s>(
 
 fn text_track_cues_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     if private_string(scope, receiver, TEXT_TRACK_MODE_SLOT).as_deref() == Some("disabled") {
         rv.set_null();
         return;
@@ -907,12 +847,11 @@ fn text_track_cues_getter<'s>(
 
 fn text_track_active_cues_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     if private_string(scope, receiver, TEXT_TRACK_MODE_SLOT).as_deref() == Some("disabled") {
         rv.set_null();
         return;
@@ -925,23 +864,21 @@ fn text_track_active_cues_getter<'s>(
 
 fn text_track_oncuechange_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     text_track_event_handler_getter(scope, receiver, rv, TEXT_TRACK_ONCUECHANGE_SLOT);
 }
 
 fn text_track_oncuechange_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = instance.target();
     text_track_event_handler_setter(
         scope,
         receiver,
@@ -972,12 +909,11 @@ fn text_track_event_handler_setter<'s>(
 
 fn text_track_add_cue_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(track) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let track = instance.target();
     let Ok(cue) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
         throw_type_error(
             scope,
@@ -998,12 +934,11 @@ fn text_track_add_cue_callback<'s>(
 
 fn text_track_remove_cue_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(track) = text_track_receiver(scope, &args) else {
-        return;
-    };
+    let track = instance.target();
     let Ok(cue) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
         throw_dom_exception(scope, "NotFoundError", 8, "The cue was not found.");
         return;
@@ -1237,12 +1172,11 @@ struct GetCueByIdArgs {
 
 fn text_track_cue_list_get_cue_by_id_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(list) = text_track_cue_list_receiver(scope, &args) else {
-        return;
-    };
+    let list = instance.target();
     let Some(GetCueByIdArgs { id }) = crate::webidl::parse_args::<GetCueByIdArgs>(scope, &args)
     else {
         return;
@@ -1272,12 +1206,11 @@ struct GetTrackByIdArgs {
 
 fn text_track_list_get_track_by_id_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(list) = text_track_list_receiver(scope, &args) else {
-        return;
-    };
+    let list = instance.target();
     let Some(GetTrackByIdArgs { id }) = crate::webidl::parse_args::<GetTrackByIdArgs>(scope, &args)
     else {
         return;

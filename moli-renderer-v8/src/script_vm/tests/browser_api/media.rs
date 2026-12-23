@@ -1651,6 +1651,71 @@ async fn slotted_media_state_invalidates_shadow_stylesheet_source() {
 }
 
 #[test]
+fn native_proxy_track_and_cue_lists_share_their_live_targets() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://lists.test/");
+    vm.eval(
+        r#"
+        const video = document.createElement('video');
+        const el = document.createElement('track');
+        el.id = 'sub';
+        el.label = 'Titles';
+        video.append(el);
+        globalThis.tracks = video.textTracks;
+        globalThis.targetTrack = el.track;
+        targetTrack.mode = 'hidden';
+        globalThis.cueList = targetTrack.cues;
+    "#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for name in ["tracks", "targetTrack", "cueList"] {
+            let key = crate::util::v8str(scope, name);
+            let target =
+                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+            let handler = crate::util::new_null_prototype_object(scope);
+            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            assert_eq!(
+                global.create_data_property(scope, key.into(), proxy.into()),
+                Some(true)
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        if (tracks.length !== 1 || tracks.getTrackById('sub') !== el.track) return 'track list';
+        if (targetTrack.label !== 'Titles' || targetTrack.cues !== el.track.cues) return 'metadata';
+        const fn = () => {};
+        tracks.onaddtrack = fn;
+        targetTrack.oncuechange = fn;
+        if (video.textTracks.onaddtrack !== fn || el.track.oncuechange !== fn) return 'handlers';
+        const cue = new VTTCue(0, 1, 'sample');
+        cue.id = 'test';
+        targetTrack.addCue(cue);
+        if (cueList.length !== 1 || cueList.getCueById('test') !== cue || cue.track !== el.track)
+            return 'membership';
+        targetTrack.removeCue(cue);
+        if (cueList.length || cue.track !== null) return 'removal';
+        try {
+            Object.getOwnPropertyDescriptor(TextTrackList.prototype, 'length').get.call(cueList);
+            return 'wrong list';
+        } catch (e) {
+            if (!(e instanceof TypeError)) return 'wrong error';
+        }
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn manual_text_tracks_ignore_inherited_array_setters() {
     let mut vm =
         new_storage_html_test_vm("https://manual-text-tracks-ignore-inherited-array-setters.test/");
