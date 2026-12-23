@@ -429,10 +429,11 @@ pub(crate) fn nested_style_rule_block_text_if_has_rules(
 
 pub(crate) fn css_font_feature_values_rule_font_family_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let font_family = css_font_feature_values_rule_view_from_object(scope, args.this())
+    let font_family = css_font_feature_values_rule_view_from_object(scope, instance.target())
         .map(|view| view.font_family)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &font_family));
@@ -440,6 +441,7 @@ pub(crate) fn css_font_feature_values_rule_font_family_getter_callback<'s>(
 
 pub(crate) fn css_font_feature_values_rule_font_family_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -453,23 +455,27 @@ pub(crate) fn css_font_feature_values_rule_font_family_setter_callback<'s>(
     };
     let (_, native_families) =
         normalize_cssom_font_feature_values_families(&font_family).into_parts();
-    if apply_css_font_feature_values_rule_font_family_mutation(scope, args.this(), native_families)
-    {
+    if apply_css_font_feature_values_rule_font_family_mutation(
+        scope,
+        instance.target(),
+        native_families,
+    ) {
         rv.set_undefined();
         return;
     }
-    sync_css_font_feature_values_rule_slots_from_current_rule(scope, args.this());
+    sync_css_font_feature_values_rule_slots_from_current_rule(scope, instance.target());
     rv.set_undefined();
 }
 
 pub(crate) fn css_font_feature_values_rule_annotation_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     css_font_feature_values_rule_map_getter(
         scope,
-        args,
+        instance.target(),
         rv,
         CSS_FONT_FEATURE_VALUES_RULE_ANNOTATION_SLOT,
     );
@@ -477,12 +483,13 @@ pub(crate) fn css_font_feature_values_rule_annotation_getter_callback<'s>(
 
 pub(crate) fn css_font_feature_values_rule_ornaments_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     css_font_feature_values_rule_map_getter(
         scope,
-        args,
+        instance.target(),
         rv,
         CSS_FONT_FEATURE_VALUES_RULE_ORNAMENTS_SLOT,
     );
@@ -490,12 +497,13 @@ pub(crate) fn css_font_feature_values_rule_ornaments_getter_callback<'s>(
 
 pub(crate) fn css_font_feature_values_rule_stylistic_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     css_font_feature_values_rule_map_getter(
         scope,
-        args,
+        instance.target(),
         rv,
         CSS_FONT_FEATURE_VALUES_RULE_STYLISTIC_SLOT,
     );
@@ -503,12 +511,13 @@ pub(crate) fn css_font_feature_values_rule_stylistic_getter_callback<'s>(
 
 pub(crate) fn css_font_feature_values_rule_styleset_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     css_font_feature_values_rule_map_getter(
         scope,
-        args,
+        instance.target(),
         rv,
         CSS_FONT_FEATURE_VALUES_RULE_STYLESET_SLOT,
     );
@@ -516,12 +525,13 @@ pub(crate) fn css_font_feature_values_rule_styleset_getter_callback<'s>(
 
 pub(crate) fn css_font_feature_values_rule_character_variant_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     css_font_feature_values_rule_map_getter(
         scope,
-        args,
+        instance.target(),
         rv,
         CSS_FONT_FEATURE_VALUES_RULE_CHARACTER_VARIANT_SLOT,
     );
@@ -529,12 +539,13 @@ pub(crate) fn css_font_feature_values_rule_character_variant_getter_callback<'s>
 
 pub(crate) fn css_font_feature_values_rule_swash_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     css_font_feature_values_rule_map_getter(
         scope,
-        args,
+        instance.target(),
         rv,
         CSS_FONT_FEATURE_VALUES_RULE_SWASH_SLOT,
     );
@@ -542,17 +553,17 @@ pub(crate) fn css_font_feature_values_rule_swash_getter_callback<'s>(
 
 pub(crate) fn css_font_feature_values_rule_map_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    rule: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
     slot: &'static str,
 ) {
-    if let Some(map) = get_private_value(scope, args.this(), slot) {
+    if let Some(map) = get_private_value(scope, rule, slot) {
         rv.set(map);
         return;
     }
-    if let Some(view) = css_font_feature_values_rule_view_from_object(scope, args.this()) {
-        sync_css_font_feature_values_rule_slots_from_stylo_view(scope, args.this(), &view);
-        if let Some(map) = get_private_value(scope, args.this(), slot) {
+    if let Some(view) = css_font_feature_values_rule_view_from_object(scope, rule) {
+        sync_css_font_feature_values_rule_slots_from_stylo_view(scope, rule, &view);
+        if let Some(map) = get_private_value(scope, rule, slot) {
             rv.set(map);
             return;
         }
@@ -561,8 +572,8 @@ pub(crate) fn css_font_feature_values_rule_map_getter<'s>(
         rv.set_undefined();
         return;
     };
-    set_font_feature_values_map_metadata(scope, map, args.this(), slot);
-    set_private_value(scope, args.this(), slot, map.into());
+    set_font_feature_values_map_metadata(scope, map, rule, slot);
+    set_private_value(scope, rule, slot, map.into());
     rv.set(map.into());
 }
 

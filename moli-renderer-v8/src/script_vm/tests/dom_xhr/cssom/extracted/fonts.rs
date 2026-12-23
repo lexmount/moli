@@ -224,6 +224,32 @@ fn css_font_face_descriptor_dot_accessors_cover_stylo_descriptors() {
     assert_eq!(result, "");
 }
 #[test]
+fn registered_font_feature_rules_share_family_changes_and_named_maps() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@font-feature-values Seed { @styleset { existing: 2; } }");
+        const rule = sheet.cssRules[0];
+        globalThis.featureView = new Proxy(rule, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["featureView"]);
+    let result = vm.eval(r###"(() => {
+        for (const group of ['annotation', 'ornaments', 'stylistic', 'styleset', 'characterVariant', 'swash']) {
+            if (!featureView[group] || featureView[group] !== rule[group]) return group;
+        }
+        featureView.fontFamily = 'Edited';
+        if (rule.fontFamily !== 'Edited' || featureView.fontFamily !== rule.fontFamily) return 'family';
+        featureView.styleset.set('more', [3, 4]);
+        if (rule.styleset.get('more').join() !== '3,4') return 'map';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_font_feature_values_rule_exposes_feature_maps() {
     let mut vm = new_storage_test_vm("https://css-font-feature-values-rule.test/");
 
