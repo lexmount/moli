@@ -2503,6 +2503,36 @@ fn child_document_write_constructs_predefined_custom_elements_without_a_body() {
 }
 
 #[test]
+fn template_shadow_keywords_have_distinct_missing_and_invalid_defaults() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const doc = document.implementation.createHTMLDocument('');
+        const template = doc.createElement('template');
+        const read = () => template.shadowRootMode + '|' + template.shadowRootSlotAssignment;
+        template.setAttributeNS('urn:test', 'shadowrootmode', 'open');
+        template.setAttributeNS('urn:test', 'shadowrootslotassignment', 'manual');
+        if (read() !== '|named') return 'foreign';
+        template.shadowRootMode = 'CloSeD';
+        template.shadowRootSlotAssignment = 'MaNuAl';
+        if (read() !== 'closed|manual') return 'case';
+        template.shadowRootMode = ' open ';
+        template.shadowRootSlotAssignment = 'other';
+        if (read() !== '|named') return 'invalid';
+        template.setAttributeNS(null, 'shadowrootmode', 'OPEN');
+        if (read() !== 'open|named') return 'restore';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn template_shadow_root_getters_distinguish_strings_and_presence() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"
