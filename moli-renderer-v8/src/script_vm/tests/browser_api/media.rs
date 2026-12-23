@@ -4766,6 +4766,40 @@ fn remote_playback_opt_out_is_a_live_media_boolean_attribute() {
 }
 
 #[test]
+fn media_src_presence_controls_fallback_to_child_candidates() {
+    let mut vm = new_storage_html_test_vm("https://media.test/path/index.html");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        function pick(src) {
+            const audio = document.createElement("audio");
+            audio.preload = "none";
+            if (src !== undefined) audio.setAttribute("src", src);
+            // Start selection with all candidates present.
+            const candidates = document.createDocumentFragment();
+            for (const url of ["", "http://[", "clips/fallback.wav"]) {
+                const child = document.createElement("source");
+                child.setAttribute("src", url);
+                candidates.appendChild(child);
+            }
+            audio.appendChild(candidates);
+            document.body.appendChild(audio);
+            return audio.currentSrc;
+        }
+        if (pick() !== "https://media.test/path/clips/fallback.wav") return "fallback";
+        if (pick("") !== "" || pick("http://[") !== "") return "invalid direct source";
+        if (pick("../direct.wav") !== "https://media.test/direct.wav") return "priority";
+        return "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_source_selection_skips_inapplicable_media_and_unsupported_types() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"

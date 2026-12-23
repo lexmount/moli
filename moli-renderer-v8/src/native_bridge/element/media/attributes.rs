@@ -947,6 +947,20 @@ fn matches_media_source_hints(runtime: &PageScriptHost, node: &Node, source: &El
     true
 }
 
+fn media_source_url(
+    runtime: &PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    src: &str,
+) -> Option<SelectedMediaSource> {
+    if src.is_empty() {
+        return None;
+    }
+    Some(SelectedMediaSource {
+        request_url: parsed_url_attribute_value(runtime, handle, src)?,
+        original_input: src.to_owned(),
+    })
+}
+
 fn selected_media_source(
     runtime: &PageScriptHost,
     handle: crate::document_runtime::DomHandle,
@@ -957,17 +971,7 @@ fn selected_media_source(
         .and_then(crate::dom::native::Node::as_element)
         .ok_or(())?;
     if let Some(src) = element.attribute("src") {
-        if src.is_empty() {
-            return Err(());
-        }
-        return parsed_url_attribute_value(runtime, handle, src)
-            .map(|request_url| {
-                Some(SelectedMediaSource {
-                    request_url,
-                    original_input: src.to_owned(),
-                })
-            })
-            .ok_or(());
+        return media_source_url(runtime, handle, src).map(Some).ok_or(());
     }
     let mut invalid_source = false;
     for child in runtime.dom_host().child_handles(handle) {
@@ -986,16 +990,10 @@ fn selected_media_source(
         let Some(src) = source.attribute("src") else {
             continue;
         };
-        if src.is_empty() {
-            continue;
+        if let Some(selected) = media_source_url(runtime, child, src) {
+            return Ok(Some(selected));
         }
-        if let Some(request_url) = parsed_url_attribute_value(runtime, child, src) {
-            return Ok(Some(SelectedMediaSource {
-                request_url,
-                original_input: src.to_owned(),
-            }));
-        }
-        invalid_source = true;
+        invalid_source |= !src.is_empty();
     }
     if invalid_source { Err(()) } else { Ok(None) }
 }
