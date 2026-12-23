@@ -1535,6 +1535,43 @@ JSON.stringify((() => {
 }
 
 #[test]
+fn registered_async_iterator_return_drains_pending_reads_and_unlocks() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.reason = {};
+        globalThis.source = new ReadableStream({
+            start(c) { c.enqueue(7); },
+            cancel(value) { globalThis.cancelled = value; }
+        });
+        globalThis.steps = source.values();
+        void (globalThis.stepView = new Proxy(steps, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["stepView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        globalThis.outcome = 'pending';
+        Promise.all([stepView.next(), steps.return(reason), stepView.next()]).then(
+            ([first, last, end]) => {
+                outcome = [first.value, first.done, last.done, last.value === reason,
+                    end.done, cancelled === reason, source.locked].join(':');
+            }, e => { outcome = e.name; });
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    vm.eval("undefined").unwrap();
+    assert_eq!(
+        vm.eval("outcome").unwrap(),
+        "7:false:true:true:true:true:false"
+    );
+}
+
+#[test]
 fn readable_reader_access_transitions_acquire_release_and_reject_locked_cancel() {
     let mut vm = stream_test_vm();
 
