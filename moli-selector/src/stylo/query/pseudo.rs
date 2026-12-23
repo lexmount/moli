@@ -6,7 +6,7 @@ use crate::{
         NodeId,
         forms::{
             InputType, form_control_type_supports_intrinsic_validation, input_range_overflow,
-            input_range_underflow, parse_input_numeric_value, parse_non_negative_integer_prefix,
+            input_range_underflow, parse_input_numeric_value,
         },
         native::{Element, Node},
     },
@@ -248,33 +248,8 @@ impl<'a> QueryElement<'a> {
             return true;
         }
         selected_options.len() == 1
-            && self.select_placeholder_label_option() == Some(selected_options[0])
-    }
-
-    pub(super) fn select_placeholder_label_option(self) -> Option<NodeId> {
-        if self.element().has_attribute("multiple") || self.select_display_size() != 1 {
-            return None;
-        }
-        let first = self
-            .host
-            .select_option_elements(self.handle)
-            .first()
-            .copied()?;
-        if self.host.parent_node(first) != Some(self.handle) {
-            return None;
-        }
-        self.host
-            .option_value(first)
-            .is_some_and(|value| value.is_empty())
-            .then_some(first)
-    }
-
-    pub(super) fn select_display_size(self) -> i32 {
-        self.element()
-            .attribute("size")
-            .map(parse_non_negative_integer_prefix)
-            .unwrap_or(0)
-            .max(1)
+            && self.host.dom().select_placeholder_label_option(self.handle)
+                == Some(selected_options[0])
     }
 
     pub(super) fn is_disableable_element(self) -> bool {
