@@ -872,14 +872,10 @@ where
                 updates.or(local_updates)
             };
             crate::builder::update_layout_world(source, styles, &mut world, updates)?.map(
-                |(count, pruned, reuse_numeric_layout)| {
-                    let mode = if reuse_numeric_layout && !viewport_changed {
-                        DocumentLayoutMode::Retained {
-                            invalidated: Vec::new(),
-                        }
-                    } else {
-                        DocumentLayoutMode::Fresh
-                    };
+                |(count, pruned, mut mode)| {
+                    if viewport_changed {
+                        mode = DocumentLayoutMode::Fresh;
+                    }
                     (world, count, pruned, NumericLayoutPlan::Document(mode))
                 },
             )
