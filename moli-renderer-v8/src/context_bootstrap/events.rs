@@ -234,36 +234,15 @@ pub(super) fn ui_event_pseudo_target_getter_function<'s>(
     rv.set(v8::null(scope).into());
 }
 
-fn event_related_target_value<'s>(
+pub(super) fn event_related_target_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Value> {
-    wrappers::event_attribute_in_wrapper(scope, event, "relatedTarget")
-        .unwrap_or_else(|| v8::null(scope).into())
-}
-
-pub(super) fn focus_event_related_target_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_subclass_kind(scope, args.this()) != Some(EventSubclassKind::FocusEvent) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    rv.set(event_related_target_value(scope, args.this()));
-}
-
-pub(super) fn mouse_event_related_target_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if !event_is_mouse_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    rv.set(event_related_target_value(scope, args.this()));
+    let value = wrappers::event_attribute_in_wrapper(scope, instance.target(), "relatedTarget")
+        .unwrap_or_else(|| v8::null(scope).into());
+    rv.set(value);
 }
 
 pub(super) use base::{
