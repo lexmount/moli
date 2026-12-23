@@ -1,6 +1,44 @@
 use super::*;
 
 #[tokio::test]
+async fn registered_dom_string_lists_distinguish_database_and_transaction_names() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('names',1,db => {
+            db.createObjectStore('zebra');
+            db.createObjectStore('alpha');
+        });
+        const tx = db.transaction('zebra');
+        globalThis.subset = tx.objectStoreNames;
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        globalThis.namesView = new Proxy(db.objectStoreNames, {});
+        globalThis.subsetView = new Proxy(subset, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut page, &["namesView", "subsetView"]);
+    let result = run(&mut page, &loader, r#"
+        if (namesView.length !== 2 || namesView.item(0) !== 'alpha' || namesView.item(1) !== 'zebra') return 'order';
+        if (namesView.item(2) !== null || !namesView.contains('alpha') || namesView.contains('ALPHA')) return 'lookup';
+        if (subsetView.length !== 1 || subsetView.contains('alpha') || !subsetView.contains('zebra')) return 'scope';
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}
+
+#[tokio::test]
 async fn idb_sqlite_schema_validates_key_paths_synchronously_without_poisoning_upgrade() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
