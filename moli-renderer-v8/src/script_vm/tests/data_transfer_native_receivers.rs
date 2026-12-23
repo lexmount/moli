@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn registered_drag_items_and_lists_share_the_original_store() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const transfer = new DataTransfer();
+        const items = transfer.items;
+        const text = items.add('hello', 'text/plain');
+        const file = new File(['data'], 'name.txt', {type: 'text/plain'});
+        const entry = items.add(file);
+        globalThis.itemView = new Proxy(entry, {});
+        globalThis.stringView = new Proxy(text, {});
+        globalThis.listView = new Proxy(items, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["itemView", "stringView", "listView"]);
+    let result = vm.eval(r###"(() => {
+        if (listView.length !== 2 || listView.item(1) !== entry) return 'list';
+        if (itemView.kind !== 'file' || itemView.type !== 'text/plain' || itemView.getAsFile() !== file)
+            return 'file';
+        if (stringView.kind !== 'string' || stringView.getAsFile() !== null) return 'string';
+        listView.remove(0);
+        if (items.length !== 1 || items[0] !== entry) return 'remove';
+        const next = listView.add('<b>ok</b>', 'text/html');
+        if (items[1] !== next || transfer.getData('text/html') !== '<b>ok</b>') return 'add';
+        listView.clear();
+        if (items.length !== 0 || transfer.files.length !== 0) return 'clear';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn data_transfer_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://data-transfer-native-receivers.test/");
     let result = vm.eval(r#"

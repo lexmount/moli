@@ -237,21 +237,21 @@ struct DataTransferItemTemplateMethodsDeclaration {
     #[webapi(
         method = "getAsFile",
         length = 0,
-        callback = super::super::file_api::data_transfer_item_get_as_file_callback
+        resolved_callback = super::super::file_api::data_transfer_item_get_as_file_callback
     )]
     get_as_file: (),
 
     #[webapi(
         method = "getAsString",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_get_as_string_callback
+        resolved_callback = super::super::file_api::data_transfer_item_get_as_string_callback
     )]
     get_as_string: (),
 
     #[webapi(
         method = "webkitGetAsEntry",
         length = 0,
-        callback = super::super::file_api::data_transfer_item_webkit_get_as_entry_callback
+        resolved_callback = super::super::file_api::data_transfer_item_webkit_get_as_entry_callback
     )]
     webkit_get_as_entry: (),
 }
@@ -268,28 +268,28 @@ struct DataTransferItemListTemplateMethodsDeclaration {
     #[webapi(
         method = "add",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_list_add_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_add_callback
     )]
     add: (),
 
     #[webapi(
         method = "item",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_list_item_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_item_callback
     )]
     item: (),
 
     #[webapi(
         method = "remove",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_list_remove_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_remove_callback
     )]
     remove: (),
 
     #[webapi(
         method = "clear",
         length = 0,
-        callback = super::super::file_api::data_transfer_item_list_clear_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_clear_callback
     )]
     clear: (),
 }
