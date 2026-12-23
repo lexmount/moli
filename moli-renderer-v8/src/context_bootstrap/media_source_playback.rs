@@ -30,13 +30,13 @@ const MAX_APPEND_BYTES: usize = 128 * 1024 * 1024;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaSource, enumerable)]
 struct SourcePrototype {
-    #[webapi(accessor_property, getter = source_state)]
+    #[webapi(accessor_property, resolved_getter = source_state)]
     ready_state: (),
-    #[webapi(accessor_property, getter = duration, setter = set_duration)]
+    #[webapi(accessor_property, resolved_getter = duration, resolved_setter = set_duration)]
     duration: (),
-    #[webapi(accessor_property, getter = lists, data = v8str(scope, SOURCE_BUFFERS))]
+    #[webapi(accessor_property, resolved_getter = lists, data = v8str(scope, SOURCE_BUFFERS))]
     source_buffers: (),
-    #[webapi(accessor_property, getter = lists, data = v8str(scope, ACTIVE_BUFFERS))]
+    #[webapi(accessor_property, resolved_getter = lists, data = v8str(scope, ACTIVE_BUFFERS))]
     active_source_buffers: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceopen"))]
     onsourceopen: (),
@@ -44,9 +44,9 @@ struct SourcePrototype {
     onsourceclose: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceended"))]
     onsourceended: (),
-    #[webapi(method, length = 1, callback = add_source_buffer)]
+    #[webapi(method, length = 1, resolved_callback = add_source_buffer)]
     add_source_buffer: (),
-    #[webapi(method, length = 0, callback = end_of_stream)]
+    #[webapi(method, length = 0, resolved_callback = end_of_stream)]
     end_of_stream: (),
 }
 
@@ -241,20 +241,22 @@ fn source_attachment<'s>(
 
 fn source_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let state = state(scope, source);
     rv.set(v8str(scope, state).into());
 }
 
 fn duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let duration = get_private_value(scope, source, DURATION)
         .and_then(|value| value.number_value(scope))
         .unwrap_or(f64::NAN);
@@ -263,6 +265,7 @@ fn duration<'s>(
 
 fn set_duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -272,7 +275,7 @@ fn set_duration<'s>(
     if value.is_nan() || value < 0.0 {
         return crate::util::throw_type_error(scope, "MediaSource duration must be nonnegative.");
     }
-    let source = target(scope, args.this());
+    let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -303,6 +306,7 @@ fn invalid_state(scope: &mut v8::PinScope<'_, '_>) {
 
 fn add_source_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -322,7 +326,7 @@ fn add_source_buffer<'s>(
             "NotSupportedError",
         );
     };
-    let source = target(scope, args.this());
+    let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -361,10 +365,11 @@ fn add_source_buffer<'s>(
 
 fn end_of_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -385,10 +390,11 @@ fn end_of_stream<'s>(
 
 fn lists<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let key = args.data().to_rust_string_lossy(scope);
     if let Some(list) = get_private_object(scope, source, &key) {
         rv.set(list.into());

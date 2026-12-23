@@ -3479,6 +3479,38 @@ fn text_track_id_and_cue_order_follow_wpt_edges() {
 
     assert_eq!(result, "LoremIpsum:true|123|231|123|312");
 }
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn registered_media_sources_preserve_list_identity_and_closed_state() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.source = new MediaSource();
+        globalThis.sourceView = new Proxy(source, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["sourceView"]);
+    let result = vm.eval(r###"(() => {
+        if (sourceView.readyState !== 'closed' || !Number.isNaN(sourceView.duration)) return 'state';
+        if (sourceView.sourceBuffers !== source.sourceBuffers ||
+            sourceView.activeSourceBuffers !== source.activeSourceBuffers ||
+            sourceView.sourceBuffers === source.activeSourceBuffers) return 'lists';
+        for (const action of [() => sourceView.endOfStream(), () => { sourceView.duration = 1; }]) {
+            try { action(); return 'open'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        }
+        try { sourceView.duration = -1; return 'duration'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn media_source_constructor_preserves_prototype_chain_and_static_surface() {
     let mut vm = new_storage_test_vm("https://example.com/");
