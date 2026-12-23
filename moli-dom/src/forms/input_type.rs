@@ -92,30 +92,34 @@ pub(crate) fn sanitize_input_value_for_type_with_context(
 
 fn sanitize_email_input_value(value: &str, multiple: bool) -> String {
     let stripped = strip_input_value_line_breaks(value);
-    if !multiple {
-        return sanitize_email_address(stripped.trim_ascii());
+    let mut output = String::with_capacity(stripped.len());
+    if multiple {
+        for (index, address) in stripped.split(',').enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            append_email_address(&mut output, address.trim_ascii());
+        }
+    } else {
+        append_email_address(&mut output, stripped.trim_ascii());
     }
-    stripped
-        .split(',')
-        .map(str::trim_ascii)
-        .map(sanitize_email_address)
-        .collect::<Vec<String>>()
-        .join(",")
+    output
 }
 
-fn sanitize_email_address(address: &str) -> String {
-    let Some((local, domain)) = address.rsplit_once('@') else {
-        return address.to_owned();
-    };
-    // Only IDN domains need conversion. URL host parsing would also lowercase
-    // ordinary addresses and percent-decode invalid email domain syntax.
-    if domain.is_ascii() || domain.contains('%') {
-        return address.to_owned();
+fn append_email_address(output: &mut String, address: &str) {
+    // Parse only internationalized domains. Parsing ASCII domains would
+    // change their case and could decode invalid percent sequences.
+    if let Some((local, domain)) = address.rsplit_once('@')
+        && !domain.is_ascii()
+        && !domain.contains('%')
+        && let Ok(url::Host::Domain(ascii)) = url::Host::parse(domain)
+    {
+        output.push_str(local);
+        output.push('@');
+        output.push_str(&ascii);
+    } else {
+        output.push_str(address);
     }
-    let Ok(url::Host::Domain(domain)) = url::Host::parse(domain) else {
-        return address.to_owned();
-    };
-    format!("{local}@{domain}")
 }
 
 fn strip_input_value_line_breaks(value: &str) -> String {
@@ -378,6 +382,23 @@ mod tests {
                 value
             );
         }
+    }
+
+    #[test]
+    fn email_lists_preserve_empty_positions_while_normalizing_each_domain() {
+        let mixed = " , A@TEST.test,\r\n, X@bücher.test , a@é%20.test, ";
+        assert_eq!(
+            sanitize_input_value_for_type_with_multiple(InputType::Email, mixed, true),
+            ",A@TEST.test,,X@xn--bcher-kva.test,a@é%20.test,"
+        );
+        assert_eq!(
+            sanitize_input_value_for_type_with_multiple(
+                InputType::Email,
+                "  X@bücher.test  ",
+                false
+            ),
+            "X@xn--bcher-kva.test"
+        );
     }
 
     #[test]
