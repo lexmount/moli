@@ -476,7 +476,7 @@ use global_attributes::canonical_fetch_priority_value;
 pub(super) use global_attributes::{
     anchor_target_getter_function, anchor_target_setter_function, area_no_href_setter_function,
     area_target_getter_function, area_target_setter_function, base_target_getter_function,
-    base_target_setter_function, canonical_cross_origin_value, canonical_loading_value,
+    base_target_setter_function, canonical_cross_origin_getter, canonical_loading_value,
     canonical_preload_value, canonical_referrer_policy_value,
     dom_string_reflection_getter_function, dom_string_reflection_setter_function,
     html_align_getter_function, html_align_setter_function, html_alt_getter_function,

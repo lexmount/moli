@@ -1,8 +1,8 @@
 use super::super::geometry::read_bounding_client_rect;
 use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::{
-    canonical_cross_origin_value, canonical_loading_value, canonical_preload_value,
-    construct_simple_event, dispatch_public_event, element_attribute, element_has_attribute,
+    canonical_cross_origin_getter, canonical_loading_value, canonical_preload_value,
+    construct_simple_event, dispatch_public_event, element_has_attribute,
     html_element_getter_receiver, html_element_setter_receiver, html_media_element_getter_receiver,
     html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
     resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
@@ -128,16 +128,7 @@ pub(in crate::native_bridge) fn media_cross_origin_getter_function<'s>(
         rv.set_null();
         return;
     };
-    match element_attribute(unsafe { &*runtime_ptr }, handle, "crossorigin") {
-        Some(value) => {
-            let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
-                rv.set_null();
-                return;
-            };
-            rv.set(value.into());
-        }
-        None => rv.set_null(),
-    }
+    canonical_cross_origin_getter(scope, unsafe { &*runtime_ptr }, handle, rv);
 }
 
 pub(in crate::native_bridge) fn media_cross_origin_setter_function<'s>(

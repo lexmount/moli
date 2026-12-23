@@ -973,7 +973,7 @@ pub(in crate::native_bridge) fn canonical_referrer_policy_value(raw: &str) -> &'
     ""
 }
 
-pub(in crate::native_bridge) fn canonical_cross_origin_value(raw: &str) -> &'static str {
+fn canonical_cross_origin_value(raw: &str) -> &'static str {
     // "Limited to only known values" with the special invalid-value default
     // "anonymous" (per HTML spec, an unrecognised content attribute maps to
     // CORS-anonymous mode, not the missing-value default). The IDL getter
@@ -982,6 +982,24 @@ pub(in crate::native_bridge) fn canonical_cross_origin_value(raw: &str) -> &'sta
         "use-credentials"
     } else {
         "anonymous"
+    }
+}
+
+pub(in crate::native_bridge) fn canonical_cross_origin_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let value = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("crossorigin"))
+        .and_then(|raw| v8_string(scope, canonical_cross_origin_value(raw)));
+    match value {
+        Some(value) => rv.set(value.into()),
+        None => rv.set_null(),
     }
 }
 
