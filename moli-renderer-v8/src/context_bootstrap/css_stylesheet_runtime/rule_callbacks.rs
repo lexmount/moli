@@ -503,13 +503,11 @@ pub(crate) fn css_rule_current_css_text<'s>(
 
 pub(crate) fn css_condition_rule_condition_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSConditionRule", "conditionText") {
-        return;
-    }
-    let condition_text = css_condition_rule_read_from_object(scope, args.this())
+    let condition_text = css_condition_rule_read_from_object(scope, instance.target())
         .map(|view| view.condition_text)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &condition_text));
@@ -517,10 +515,11 @@ pub(crate) fn css_condition_rule_condition_text_getter_callback<'s>(
 
 pub(crate) fn css_container_rule_container_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_condition_rule_read_from_object(scope, args.this())
+    let name = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Container)
         .filter(|view| view.container_conditions.len() == 1)
         .and_then(|view| view.container_conditions.into_iter().next())
@@ -531,10 +530,11 @@ pub(crate) fn css_container_rule_container_name_getter_callback<'s>(
 
 pub(crate) fn css_container_rule_container_query_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let query = css_condition_rule_read_from_object(scope, args.this())
+    let query = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Container)
         .filter(|view| view.container_conditions.len() == 1)
         .and_then(|view| view.container_conditions.into_iter().next())
@@ -545,10 +545,11 @@ pub(crate) fn css_container_rule_container_query_getter_callback<'s>(
 
 pub(crate) fn css_container_rule_conditions_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let conditions = css_condition_rule_read_from_object(scope, args.this())
+    let conditions = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Container)
         .map(|view| view.container_conditions)
         .unwrap_or_default();

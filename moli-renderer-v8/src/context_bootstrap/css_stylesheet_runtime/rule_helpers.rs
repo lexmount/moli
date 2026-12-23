@@ -235,13 +235,11 @@ pub(crate) fn keyframes_name_candidate_matches(name: &str, serialized_name: &str
 
 pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSSupportsRule", "matches") {
-        return;
-    }
-    let matches = css_condition_rule_read_from_object(scope, args.this())
+    let matches = css_condition_rule_read_from_object(scope, instance.target())
         .filter(|view| view.rule_type == CssRuleType::Supports)
         .is_some_and(|view| css_supports_condition_text(&view.condition_text));
     rv.set_bool(matches);
