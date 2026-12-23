@@ -115,6 +115,26 @@ fn canvas_transform_dictionary_rejects_each_inconsistent_alias_atomically() {
 }
 
 #[test]
+fn canvas_context_identity_ignores_expandos_and_nested_acquisition() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const c = document.createElement('canvas');
+        c.__moliCanvasContextKind = '2d';
+        const fake = c.__moliCanvasContext2D = {};
+        let inner;
+        const outer = c.getContext('2d', {get alpha() { inner = c.getContext('2d'); return true; }});
+        if (!inner || inner !== outer || inner === fake || inner.canvas !== c) return 'identity';
+        if (c.__moliCanvasContext2D !== fake) return 'expando';
+        if (c.getContext('2d') !== inner || c.getContext('webgl') !== null) return 'mode';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_transform_dictionary_reads_members_in_webidl_order() {
     check(
         r#"
@@ -195,6 +215,42 @@ fn canvas_transform_overloads_reject_invalid_arity_and_primitives() {
     "#,
         r#"["TypeError","TypeError","TypeError","TypeError","TypeError","ok"]"#,
     );
+}
+
+#[test]
+fn canvas_transfer_checks_the_mode_after_argument_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const c = document.createElement('canvas');
+        c.width = 32;
+        let owner;
+        function transferred(action) {
+            try { action(); }
+            catch (e) { if (e.name === 'InvalidStateError') return; throw e; }
+            throw new Error('placeholder retained control');
+        }
+        transferred(() => c.getContext('2d', {
+            get alpha() { owner = c.transferControlToOffscreen(); return true; }
+        }));
+        if (!owner || owner.width !== 32) return 'owner';
+        transferred(() => c.transferControlToOffscreen());
+        transferred(() => c.getContext('unsupported'));
+        transferred(() => { c.width = 12; });
+        transferred(() => { c.height = 14; });
+        if (c.width !== 32 || c.height !== 150) return 'mutated';
+        const sentinel = {};
+        try { c.getContext({toString() { throw sentinel; }}); return 'conversion'; }
+        catch (e) { if (e !== sentinel) throw e; }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

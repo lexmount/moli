@@ -6,7 +6,7 @@ use crate::{
         canvas_like_to_data_url,
     },
     dom::native::{Element, Node},
-    util::{get_own_static_property, object_own_static_string_property, v8_string, v8str},
+    util::{get_private_value, set_private_value, v8_string},
     v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction,
     webidl,
     webidl_callback_execution::PreparedWebIdlCallbackExecution,
@@ -16,6 +16,7 @@ use super::super::node::{node_relevant_context, node_runtime_and_handle_from_obj
 use super::set_reflected_attribute;
 
 const CANVAS_CONTEXT_KIND_SLOT: &str = "__moliCanvasContextKind";
+const PLACEHOLDER_MODE: &str = "placeholder";
 const CANVAS_CONTEXT_2D_SLOT: &str = "__moliCanvasContext2D";
 const CANVAS_CONTEXT_WEBGL_SLOT: &str = "__moliCanvasContextWebGL";
 const CANVAS_CONTEXT_WEBGL2_SLOT: &str = "__moliCanvasContextWebGL2";
@@ -51,6 +52,23 @@ fn canvas_context_slot(kind: CanvasContextKind) -> Option<&'static str> {
         CanvasContextKind::WebGpu => "__moliCanvasContextWebGPU",
         CanvasContextKind::BitmapRenderer => return None,
     })
+}
+
+fn canvas_context_mode<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    get_private_value(scope, canvas, CANVAS_CONTEXT_KIND_SLOT)
+        .and_then(|value| value.to_string(scope))
+        .map(|value| value.to_rust_string_lossy(scope))
+}
+
+fn require_canvas_control(scope: &mut v8::PinScope<'_, '_>, mode: Option<&str>) -> bool {
+    if mode == Some(PLACEHOLDER_MODE) {
+        webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas control was transferred");
+        return false;
+    }
+    true
 }
 
 fn build_canvas_context_for_kind<'s>(
@@ -138,13 +156,8 @@ fn set_canvas_dimension_attribute<'s>(
             return false;
         }
     };
-    #[cfg(feature = "webgpu")]
-    if crate::context_bootstrap::webgpu::canvas::is_placeholder(scope, canvas) {
-        moli_webapi::dom_exception::throw_dom_exception_value(
-            scope,
-            "Cannot resize an HTML canvas after transfer",
-            "InvalidStateError",
-        );
+    let mode = canvas_context_mode(scope, canvas);
+    if !require_canvas_control(scope, mode.as_deref()) {
         return false;
     }
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, canvas)
@@ -192,15 +205,44 @@ pub(crate) fn canvas_get_context_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    #[cfg(feature = "webgpu")]
-    if crate::context_bootstrap::webgpu::canvas::is_placeholder(scope, args.this()) {
-        webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas control was transferred");
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<HtmlCanvasGetContextArgs>(scope, &args) else {
         return;
     };
-    let Some(kind) = CanvasContextKind::parse(&parsed.context_id) else {
+    let canvas = args.this();
+    let kind = CanvasContextKind::parse(&parsed.context_id);
+    #[cfg(feature = "webgl")]
+    let gl_settings = if let Some(kind) = kind {
+        let Some(settings) =
+            crate::context_bootstrap::native_webgl::options(scope, kind, args.get(1))
+        else {
+            return;
+        };
+        settings
+    } else {
+        None
+    };
+    let mut mode = canvas_context_mode(scope, canvas);
+    let settings = if kind == Some(CanvasContextKind::TwoD)
+        && matches!(mode.as_deref(), None | Some(PLACEHOLDER_MODE))
+    {
+        let options = args.get(1);
+        let Some(settings) =
+            moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(scope, options)
+        else {
+            return;
+        };
+        // Parsing a dictionary can run script that acquires or transfers the canvas.
+        if mode.is_none() && options.is_object() {
+            mode = canvas_context_mode(scope, canvas);
+        }
+        Some(settings)
+    } else {
+        None
+    };
+    if !require_canvas_control(scope, mode.as_deref()) {
+        return;
+    }
+    let Some(kind) = kind else {
         rv.set_null();
         return;
     };
@@ -208,36 +250,15 @@ pub(crate) fn canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
-    #[cfg(feature = "webgl")]
-    let Some(gl_settings) =
-        crate::context_bootstrap::native_webgl::options(scope, kind, args.get(1))
-    else {
-        return;
-    };
-    let settings = if kind == CanvasContextKind::TwoD {
-        let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
-            scope,
-            args.get(1),
-        ) else {
-            return;
-        };
-        Some(settings)
-    } else {
-        None
-    };
-    let canvas = args.this();
-    if let Some(existing_kind) =
-        object_own_static_string_property(scope, canvas, CANVAS_CONTEXT_KIND_SLOT)
-            .and_then(|value| CanvasContextKind::parse(&value))
-    {
-        if existing_kind != kind {
-            rv.set_null();
-            return;
-        }
-        if let Some(existing) = get_own_static_property(scope, canvas, slot) {
+    if let Some(existing_kind) = mode {
+        if existing_kind == kind.label()
+            && let Some(existing) = get_private_value(scope, canvas, slot)
+        {
             rv.set(existing);
-            return;
+        } else {
+            rv.set_null();
         }
+        return;
     }
 
     let relevant_context =
@@ -268,18 +289,13 @@ pub(crate) fn canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
-    let _ = canvas.define_own_property(
+    set_private_value(
         target_scope,
-        v8str(target_scope, CANVAS_CONTEXT_KIND_SLOT).into(),
+        canvas,
+        CANVAS_CONTEXT_KIND_SLOT,
         kind_value.into(),
-        v8::PropertyAttribute::DONT_ENUM,
     );
-    let _ = canvas.define_own_property(
-        target_scope,
-        v8str(target_scope, slot).into(),
-        value,
-        v8::PropertyAttribute::DONT_ENUM,
-    );
+    set_private_value(target_scope, canvas, slot, value);
     if let Ok(context) = v8::Local::<v8::Object>::try_from(value) {
         if let Some(settings) = settings {
             settings.initialize(target_scope, context);
@@ -294,46 +310,42 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    let canvas = args.this();
+    if get_private_value(scope, canvas, CANVAS_CONTEXT_KIND_SLOT).is_some() {
+        webidl::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            "Canvas already has a context or was transferred",
+        );
+        return;
+    }
+    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, canvas)
     else {
         rv.set_null();
         return;
     };
-    let (width, height) = (unsafe { &*runtime_ptr })
-        .dom_host()
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    let (width, height) = dom
         .node(handle)
         .and_then(Node::as_element)
         .map_or((300, 150), canvas_dimensions);
-    if crate::context_bootstrap::canvas::canvas_like_has_context(scope, args.this()) {
-        webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas already has a context");
+    let Some(offscreen) = build_offscreen_canvas_object(scope, width, height) else {
+        rv.set_null();
         return;
-    }
+    };
     #[cfg(feature = "webgpu")]
     {
         use crate::context_bootstrap::webgpu::canvas;
-        if canvas::is_placeholder(scope, args.this()) {
-            webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas already transferred");
-            return;
-        }
-        let Some(offscreen) = build_offscreen_canvas_object(scope, width, height) else {
-            return;
-        };
         let Some(surface) = canvas::Surface::for_placeholder(scope, handle) else {
             return;
         };
         unsafe { &mut *runtime_ptr }.register_gpu_canvas(handle, surface.clone());
-        canvas::attach_placeholder(scope, args.this(), surface.clone());
+        canvas::attach_placeholder(scope, canvas, surface.clone());
         canvas::attach_placeholder(scope, offscreen, surface);
-        rv.set(offscreen.into());
     }
-    #[cfg(not(feature = "webgpu"))]
-    {
-        let value = build_offscreen_canvas_object(scope, width, height)
-            .map(Into::into)
-            .unwrap_or_else(|| v8::null(scope).into());
-        rv.set(value);
-    }
+    let mode = crate::util::v8str(scope, PLACEHOLDER_MODE);
+    set_private_value(scope, canvas, CANVAS_CONTEXT_KIND_SLOT, mode.into());
+    rv.set(offscreen.into());
 }
 
 #[cfg(feature = "webgpu")]
