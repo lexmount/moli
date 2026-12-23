@@ -262,8 +262,8 @@ fn submit_form_with_submit_event_inner(
     if let Some(event) =
         construct_submit_event(scope, runtime_ptr, form_handle, submitter_value, true, true)
     {
-        if invocation.is_some() {
-            crate::context_bootstrap::mark_agent_submit_event(scope, event);
+        if let Some(id) = invocation {
+            crate::context_bootstrap::web_mcp::prepare_submit_event(scope, id, event);
         }
         let allows_default =
             dispatch_public_event(scope, runtime_ptr, form_handle, event).allows_default();

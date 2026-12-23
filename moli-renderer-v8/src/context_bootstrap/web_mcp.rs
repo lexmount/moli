@@ -20,7 +20,7 @@ mod tasks;
 pub(in crate::context_bootstrap) use bindings::{filter_exposure, install_template_bindings};
 pub(crate) use declarative::invocation::{
     begin_form_submit, cancel_form_execution, finish_form_navigation, finish_form_submit,
-    form_submission_failed,
+    form_submission_failed, prepare_submit_event,
 };
 pub(crate) use declarative::{note_mutation, prepare_registration_task, queue_registration_task};
 #[cfg(feature = "devtools")]
