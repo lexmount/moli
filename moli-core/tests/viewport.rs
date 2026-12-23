@@ -157,6 +157,8 @@ async fn viewport_cursor_uses_the_hit_element_text_and_computed_style() -> Resul
         #text { top: 120px; }
         #noselect { top: 160px; user-select: none; }
         #editable { top: 200px; }
+        #stage { top: 240px; display: flex; }
+        #stage button { cursor: pointer; width: 50px; }
         iframe { position: absolute; left: 120px; top: 0; border: 0; width: 80px; height: 50px; }
     </style>
     <a class="row" id="link" href="#link"><span>Link</span></a>
@@ -166,8 +168,15 @@ async fn viewport_cursor_uses_the_hit_element_text_and_computed_style() -> Resul
     <div class="row" id="text">Read this</div>
     <div class="row" id="noselect"><span>Static</span></div>
     <div class="row" id="editable" contenteditable></div>
+    <div class="row" id="stage"><canvas width="50" height="30"></canvas><button></button></div>
     <iframe srcdoc='<style>body { margin:0 } div { width:80px; height:50px; cursor:ew-resize }</style><div></div>'></iframe>
-    <script>globalThis.moves = 0; addEventListener('mousemove', () => ++moves);</script>"##)).await?;
+    <script>
+        globalThis.moves = 0;
+        addEventListener('mousemove', () => ++moves);
+        const stage = document.getElementById('stage');
+        stage.addEventListener('pointermove', () => stage.style.cursor = 'none');
+        stage.addEventListener('pointerleave', () => stage.style.cursor = '');
+    </script>"##)).await?;
     let surface = ViewportSurface {
         inner_width: 240,
         inner_height: 280,
@@ -184,6 +193,9 @@ async fn viewport_cursor_uses_the_hit_element_text_and_computed_style() -> Resul
         (10., 175., Cursor::Default),
         (80., 215., Cursor::Text),
         (140., 15., Cursor::EwResize),
+        (10., 250., Cursor::None),
+        (70., 250., Cursor::Pointer),
+        (30., 250., Cursor::None),
         (200., 250., Cursor::Default),
         (10., 55., Cursor::Text),
     ] {
