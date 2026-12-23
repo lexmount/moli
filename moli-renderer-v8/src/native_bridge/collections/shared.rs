@@ -84,22 +84,12 @@ pub(in crate::native_bridge::collections) fn object_collection_id(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> std::result::Result<u32, String> {
-    // Snapshots store a Web IDL type ID where live queries store their ID.
-    if object.internal_field_count() != templates::LIVE_COLLECTION_FIELDS {
-        return Err("not a live collection".to_owned());
-    }
     let value = object
-        .get_internal_field(scope, 1)
+        .get_internal_field(scope, builders::LIVE_COLLECTION_ID_INTERNAL_FIELD)
         .ok_or_else(|| "live collection missing descriptor field".to_owned())?;
-    let value = v8::Local::<v8::Value>::try_from(value)
-        .map_err(|_| "live collection descriptor field had invalid type".to_owned())?;
-    let number = value
-        .number_value(scope)
-        .ok_or_else(|| "live collection descriptor field was not numeric".to_owned())?;
-    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
-        return Err("live collection descriptor field was invalid".to_owned());
-    }
-    Ok(number as u32)
+    v8::Local::<v8::Uint32>::try_from(value)
+        .map(|id| id.value())
+        .map_err(|_| "live collection descriptor field had invalid type".to_owned())
 }
 
 pub(in crate::native_bridge::collections) fn named_item_matches(

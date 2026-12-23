@@ -7,6 +7,8 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 // Detached collections do not have the native snapshot fields.
 pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
+// Only live collections set this field. Snapshots leave it undefined.
+pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
 pub(in crate::native_bridge::collections) const STATIC_HANDLE_COLLECTION_ID_INTERNAL_FIELD: usize =
     3;
@@ -408,7 +410,10 @@ fn instantiate_live_collection_wrapper<'s>(
         "live collection wrapper must expose its runtime field"
     );
     assert!(
-        wrapper.set_internal_field(1, v8::Number::new(scope, collection_id as f64).into()),
+        wrapper.set_internal_field(
+            LIVE_COLLECTION_ID_INTERNAL_FIELD,
+            v8::Integer::new_from_unsigned(scope, collection_id).into(),
+        ),
         "live collection wrapper must expose its descriptor id field"
     );
     set_collection_prototype(scope, wrapper, collection_kind);

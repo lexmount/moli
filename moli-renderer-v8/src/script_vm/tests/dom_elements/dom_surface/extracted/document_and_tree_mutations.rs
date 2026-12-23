@@ -158,6 +158,9 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
     check(item.call(nodes, 0) === first, 'borrowed item after prototype override');
     root.remove();
   }
+  const detached = document.implementation.createHTMLDocument('');
+  const snapshot = detached.querySelectorAll('body');
+  check(getLength.call(snapshot) === 1 && snapshot.item(0) === detached.body, 'detached snapshot');
   const nodes = document.querySelectorAll('span');
   Object.defineProperty(NodeList.prototype, 'length', {get() { return 23; }, configurable: true});
   check(readLength(nodes) === 23000 && getLength.call(nodes) === 0, 'interface prototype override');
