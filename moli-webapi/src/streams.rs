@@ -345,14 +345,14 @@ struct ReadableStreamByobReaderPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReadableStreamBYOBRequest, enumerable)]
 struct ReadableStreamByobRequestPrototypeDeclaration {
-    #[webapi(accessor_property, getter = readable_stream_byob_request_view_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_byob_request_view_getter)]
     view: (),
-    #[webapi(method, length = 1, callback = readable_stream_byob_request_respond_callback)]
+    #[webapi(method, length = 1, resolved_callback = readable_stream_byob_request_respond_callback)]
     respond: (),
     #[webapi(
         method,
         length = 1,
-        callback = readable_stream_byob_request_respond_with_new_view_callback
+        resolved_callback = readable_stream_byob_request_respond_with_new_view_callback
     )]
     respond_with_new_view: (),
 }

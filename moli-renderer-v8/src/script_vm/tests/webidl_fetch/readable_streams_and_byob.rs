@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn registered_byob_requests_lose_their_view_after_a_partial_response() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        let sourceController;
+        const input = new ReadableStream({type:'bytes',start(c){sourceController=c}});
+        const reader = input.getReader({mode:'byob'});
+        const pending = reader.read(new Uint8Array(8));
+        const request = sourceController.byobRequest;
+        globalThis.requestView = new Proxy(request, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["requestView"]);
+    let result = vm.eval(r###"(() => {
+        if (!requestView.view || requestView.view !== request.view || requestView.view.byteLength !== 8) return 'initial';
+        requestView.view[0] = 41;
+        requestView.respond(1);
+        if (request.view !== null || requestView.view !== null) return 'stale';
+        try { requestView.respond(1); return 'accepted'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        sourceController.close();
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn readable_stream_underlying_source_algorithms_match_bad_sources_wpt() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
