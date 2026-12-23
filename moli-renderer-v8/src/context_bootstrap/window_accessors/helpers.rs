@@ -111,6 +111,56 @@ pub(in crate::context_bootstrap) fn window_current_dispatch_scope<'s>(
         .then(|| identity.dispatch_scope())
 }
 
+pub(in crate::context_bootstrap) fn realtime_scroll_root<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {
+    let ptr = window_host_ptr(scope, window)?;
+    let host = unsafe { &*ptr };
+    if !host.layout_policy().is_realtime() {
+        return None;
+    }
+    let owner = window_current_dispatch_scope(scope, window, host)?;
+    let document = host.window_document_handle_for_dispatch_scope(owner)?;
+    let root = host
+        .dom_host()
+        .dom()
+        .document_element_handle_for_document(document)?;
+    Some((ptr, root))
+}
+
+// Realtime layout can clamp the viewport without entering V8. All worlds
+// read the same offset as the scrolling element, including during input.
+pub(crate) fn window_scroll_position<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> (f64, f64) {
+    if let Some((ptr, root)) = realtime_scroll_root(scope, window) {
+        return unsafe { &*ptr }.scroll_position(root);
+    }
+    let mut read = |slot| {
+        get_private_value(scope, window, slot)
+            .and_then(|value| value.number_value(scope))
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.)
+    };
+    (read(WINDOW_SCROLL_X_SLOT), read(WINDOW_SCROLL_Y_SLOT))
+}
+
+pub(in crate::context_bootstrap) fn observable_window_scroll_axis<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    slot: &'static str,
+) -> f64 {
+    if let Some((ptr, root)) = realtime_scroll_root(scope, window) {
+        let (x, y) = unsafe { &*ptr }.observable_scroll_position(scope, root);
+        return if slot == WINDOW_SCROLL_X_SLOT { x } else { y };
+    }
+    window_hidden_value(scope, window, slot)
+        .and_then(|value| value.number_value(scope))
+        .unwrap_or_default()
+}
+
 pub(super) fn window_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,

@@ -154,15 +154,12 @@ fn live_scroll_translation(
     geometry
         .scroll_containers
         .iter()
-        .filter_map(|container| {
-            let live = runtime
-                .dom_host()
-                .node(container.source)
-                .and_then(Node::as_element)?;
-            Some((
-                container.metrics.scroll_offset.x - live.scroll_left() as f32,
-                container.metrics.scroll_offset.y - live.scroll_top() as f32,
-            ))
+        .map(|container| {
+            let live = runtime.layout_scroll_offset(container.source);
+            (
+                container.metrics.scroll_offset.x - live.x,
+                container.metrics.scroll_offset.y - live.y,
+            )
         })
         .fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy))
 }

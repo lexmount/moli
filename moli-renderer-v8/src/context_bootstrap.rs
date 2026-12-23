@@ -285,7 +285,7 @@ mod websocket;
 mod window_accessors;
 pub(crate) use window_accessors::{
     window_closed_value, window_frames_value, window_length_value, window_opener_value,
-    window_parent_value, window_self_value, window_top_value,
+    window_parent_value, window_scroll_position, window_self_value, window_top_value,
 };
 mod window_events;
 mod window_lazy_surface;

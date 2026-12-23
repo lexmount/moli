@@ -18,6 +18,100 @@ fn surface(width: u32, height: u32, scale: f32) -> ViewportSurface {
 }
 
 #[test]
+fn realtime_viewport_keeps_the_clamped_offset_when_overflow_grows_again() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          body { margin:0; height:600px }
+          #spinner { position:absolute; top:550px; left:50px; width:400px; height:20px }
+        </style><div id=spinner></div><div id=feed style="height:1200px"></div>"#,
+    );
+    vm.set_viewport_surface(Some(surface(500, 400, 1.0)))
+        .unwrap();
+    vm.eval("scrollTo(0, 300); feed.remove()").unwrap();
+    let read = r#"[
+        document.body.getBoundingClientRect().top, scrollY, pageYOffset,
+        document.documentElement.scrollTop, visualViewport.pageTop
+    ].join(',')"#;
+    for angle in [0, 90, 0, 90] {
+        assert_eq!(
+            vm.eval(&format!(
+                "spinner.style.transform='rotate({angle}deg)'; {read}"
+            ))
+            .unwrap(),
+            "-200,200,200,200,200",
+            "angle {angle}"
+        );
+    }
+    assert_eq!(
+        vm.eval(&format!("scrollBy(0, 10); {read}")).unwrap(),
+        "-210,210,210,210,210"
+    );
+    // The relative request itself is the first geometry consumer after shrink.
+    assert_eq!(
+        vm.eval(&format!(
+            "spinner.style.transform='none'; scrollBy(0, -10); {read}"
+        ))
+        .unwrap(),
+        "-190,190,190,190,190"
+    );
+}
+
+#[test]
+fn realtime_element_keeps_the_clamped_offset_in_zoomed_rtl_scroll_containers() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><div id=scroller style="overflow:auto;direction:rtl;zoom:1.25;width:160px;height:80px">
+           <div id=content style="width:400px;height:300px"></div></div>"#,
+    );
+    vm.eval("scroller.scrollTo(-150, 100.25)").unwrap();
+    for width in [200, 400] {
+        assert_eq!(
+            vm.eval(&format!(
+                r#"content.style.width='{width}px';
+                [scroller.scrollLeft, scroller.scrollTop].join(',')"#
+            ))
+            .unwrap(),
+            "-40,100.25"
+        );
+    }
+}
+
+#[test]
+fn realtime_scroll_range_belongs_to_the_screen_document() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><body style="margin:0;height:1000px">
+           <iframe id=frame style="height:100px;border:0"></iframe>"#,
+    );
+    vm.set_viewport_surface(Some(surface(500, 400, 1.0)))
+        .unwrap();
+    vm.eval(
+        r#"
+        const child = frame.contentWindow;
+        child.document.open();
+        child.document.write('<!doctype html><body style="margin:0;height:500px">');
+        child.document.close();
+        child.scrollTo(0, 220);
+        window.scrollTo(0, 300);
+    "#,
+    )
+    .unwrap();
+    // A taller capture has no vertical scroll range of its own.
+    vm.screenshot_layout_snapshot(LayoutViewport::new(500, 1200, 1.0))
+        .unwrap()
+        .unwrap();
+    let read = "[scrollY, child.scrollY, child.document.documentElement.scrollTop].join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "300,220,220");
+    for height in [180, 500] {
+        assert_eq!(
+            vm.eval(&format!(
+                "child.document.body.style.height='{height}px'; {read}"
+            ))
+            .unwrap(),
+            "300,80,80"
+        );
+    }
+}
+
+#[test]
 fn viewport_changes_retain_boxes_and_shaping_but_recompute_wrapping() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{margin:0;overflow:hidden;font:16px/1.25 sans-serif}",

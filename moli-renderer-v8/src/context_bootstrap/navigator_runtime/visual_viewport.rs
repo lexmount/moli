@@ -146,16 +146,17 @@ fn visual_viewport_attribute_getter_callback<'s>(
     };
     #[cfg(not(feature = "molio"))]
     let (scale, offset) = (1., (0., 0.));
-    let scroll = |scope: &mut v8::PinScope<'s, '_>, slot| {
-        get_private_value(scope, window, slot)
-            .and_then(|value| value.number_value(scope))
-            .unwrap_or(0.)
-    };
     let value = match slot {
         VISUAL_VIEWPORT_OFFSET_LEFT_SLOT => offset.0,
         VISUAL_VIEWPORT_OFFSET_TOP_SLOT => offset.1,
-        VISUAL_VIEWPORT_PAGE_LEFT_SLOT => scroll(scope, WINDOW_SCROLL_X_SLOT) + offset.0,
-        VISUAL_VIEWPORT_PAGE_TOP_SLOT => scroll(scope, WINDOW_SCROLL_Y_SLOT) + offset.1,
+        VISUAL_VIEWPORT_PAGE_LEFT_SLOT => {
+            window_accessors::observable_window_scroll_axis(scope, window, WINDOW_SCROLL_X_SLOT)
+                + offset.0
+        }
+        VISUAL_VIEWPORT_PAGE_TOP_SLOT => {
+            window_accessors::observable_window_scroll_axis(scope, window, WINDOW_SCROLL_Y_SLOT)
+                + offset.1
+        }
         VISUAL_VIEWPORT_SCALE_SLOT => mobile.map_or(scale, |view| view.scale),
         _ => {
             if !window_accessors::prepare_window_viewport_read(scope, window) {

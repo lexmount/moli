@@ -934,10 +934,7 @@ fn prepare_touch_point<'s>(
     let (scroll_x, scroll_y) = dom
         .owner_document_handle(handle)
         .and_then(|document| dom.dom().document_element_handle_for_document(document))
-        .and_then(|root| dom.node(root)?.as_element())
-        .map_or((0.0, 0.0), |element| {
-            (element.scroll_left(), element.scroll_top())
-        });
+        .map_or((0.0, 0.0), |root| runtime.scroll_position(root));
     let target = runtime
         .native_bridge_mut()
         .wrap_handle(scope, runtime_ptr, handle)?;
@@ -2530,18 +2527,11 @@ impl ScriptVm {
         if event_name == "mousedown" && button == 0 {
             // Geometry and range come from the rendered snapshot. Apply each
             // new scroll action to the live offset, even before the next paint.
-            if let Some(element) = self
-                ._context_host
-                .borrow()
-                .dom_host()
-                .node(hit.source)
-                .and_then(Node::as_element)
-            {
-                hit.scrollbar.current_offset = match hit.scrollbar.axis {
-                    moli_layout::LayoutScrollbarAxis::Horizontal => element.scroll_left() as f32,
-                    moli_layout::LayoutScrollbarAxis::Vertical => element.scroll_top() as f32,
-                };
-            }
+            let position = self._context_host.borrow().layout_scroll_offset(hit.source);
+            hit.scrollbar.current_offset = match hit.scrollbar.axis {
+                moli_layout::LayoutScrollbarAxis::Horizontal => position.x,
+                moli_layout::LayoutScrollbarAxis::Vertical => position.y,
+            };
             match hit.part {
                 moli_layout::LayoutScrollbarPart::Thumb => {
                     self.active_scrollbar_drag = Some(ActiveScrollbarDrag {

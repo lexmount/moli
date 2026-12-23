@@ -160,6 +160,17 @@ where
         })
     }
 
+    /// CSS pixel ranges for the actual scrollers in this screen projection.
+    /// Reuse the projection's source list so callers need no document scan.
+    pub fn projected_scroll_inputs(&self) -> impl Iterator<Item = LayoutScrollInput<N>> + '_ {
+        self.scroll_projection.iter().flat_map(|projection| {
+            projection
+                .scroll_sources
+                .iter()
+                .filter_map(|&(id, _)| self.scroll_input_for_box(id))
+        })
+    }
+
     pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
         let (tree, layout_box) = self.principal_box_for_source(source)?;
         tree.scroll_input_for_box(layout_box.id)

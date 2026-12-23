@@ -594,6 +594,10 @@ fn window_scroll_x_replaceable_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    if let Some((host, root)) = super::window_accessors::realtime_scroll_root(scope, args.this()) {
+        rv.set_double(unsafe { &*host }.observable_scroll_position(scope, root).0);
+        return;
+    }
     let value = get_private_value(scope, args.this(), WINDOW_SCROLL_X_SLOT)
         .or_else(|| {
             let global = scope.get_current_context().global(scope);

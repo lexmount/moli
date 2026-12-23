@@ -27,9 +27,7 @@ fn node_scroll_position_value<'s>(
     if !runtime.dom_host().is_connected(handle) {
         return 0.0;
     }
-    // Scroll properties expose live state immediately. Layout geometry and
-    // hit-testing keep the offset captured by the last visual publication.
-    let (left, top) = node_scroll_position(runtime, handle);
+    let (left, top) = runtime.observable_scroll_position(scope, handle);
     if horizontal { left } else { top }
 }
 
@@ -142,9 +140,11 @@ fn scroll_node_to<'s>(
     if receiver_is_detached {
         return Ok(());
     }
-    let (current_left, current_top) = node_scroll_position(unsafe { &*runtime_ptr }, handle);
-    let (left, top) = coordinates.resolve(current_left, current_top, relative);
-    let Some((left, top)) = clamp_scroll_position(unsafe { &*runtime_ptr }, handle, left, top)?
+    let runtime = unsafe { &*runtime_ptr };
+    let Some((left, top)) = clamp_scroll_position(runtime, handle, || {
+        let (x, y) = runtime.scroll_position(handle);
+        coordinates.resolve(x, y, relative)
+    })?
     else {
         return Ok(());
     };
@@ -155,12 +155,13 @@ fn scroll_node_to<'s>(
 pub(crate) fn clamp_scroll_position(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    left: f64,
-    top: f64,
+    resolve: impl FnOnce() -> (f64, f64),
 ) -> Result<Option<(f64, f64)>, moli_layout::LayoutError> {
     let Some(metrics) = read_element_metrics(runtime, handle)? else {
         return Ok(None);
     };
+    // Reading metrics may itself clamp the offset used by scrollBy.
+    let (left, top) = resolve();
     let left = left.clamp(
         f64::from(metrics.minimum_scroll_offset.x),
         f64::from(metrics.maximum_scroll_offset.x),

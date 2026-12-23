@@ -243,10 +243,11 @@ pub(in crate::context_bootstrap) fn window_scroll_x_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args) else {
         return;
     };
-    let value = window_hidden_value(scope, receiver, WINDOW_SCROLL_X_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    rv.set(v8::Number::new(scope, value).into());
+    rv.set_double(observable_window_scroll_axis(
+        scope,
+        receiver,
+        WINDOW_SCROLL_X_SLOT,
+    ));
 }
 
 pub(in crate::context_bootstrap) fn window_scroll_y_getter<'s>(
@@ -257,10 +258,11 @@ pub(in crate::context_bootstrap) fn window_scroll_y_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args) else {
         return;
     };
-    let value = window_hidden_value(scope, receiver, WINDOW_SCROLL_Y_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    rv.set(v8::Number::new(scope, value).into());
+    rv.set_double(observable_window_scroll_axis(
+        scope,
+        receiver,
+        WINDOW_SCROLL_Y_SLOT,
+    ));
 }
 
 pub(in crate::context_bootstrap) fn window_navigator_getter<'s>(

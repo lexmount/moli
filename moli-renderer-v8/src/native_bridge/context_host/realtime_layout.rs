@@ -32,6 +32,7 @@ use crate::{
 
 mod intrinsic_size;
 mod screen_update;
+mod scroll;
 #[cfg(test)]
 mod test_support;
 
@@ -94,6 +95,7 @@ pub(super) struct RealtimeLayoutState {
     intrinsic_sizes: RefCell<std::collections::HashMap<DomHandle, intrinsic_size::IntrinsicSize>>,
     non_dom_revision: Cell<Option<u64>>,
     dirty_scroll_documents: RefCell<HashSet<DomHandle>>,
+    scroll_positions: RefCell<std::collections::HashMap<DomHandle, (f64, f64)>>,
     // Completing a page pass admits post-layout work. Reuse is checked against
     // the live inputs of each Document.
     has_complete_publication: Cell<bool>,
@@ -124,6 +126,7 @@ impl Default for RealtimeLayoutState {
             intrinsic_sizes: RefCell::default(),
             non_dom_revision: Cell::new(Some(0)),
             dirty_scroll_documents: RefCell::default(),
+            scroll_positions: RefCell::default(),
             has_complete_publication: Cell::new(false),
             css_images: RefCell::default(),
             css_images_need_preparation: Cell::new(false),
@@ -190,6 +193,7 @@ impl RealtimeLayoutState {
     pub(super) fn reset(&self) {
         self.clear_publication();
         self.intrinsic_sizes.take();
+        self.scroll_positions.take();
         self.non_dom_revision.set(Some(0));
     }
 }
@@ -299,7 +303,7 @@ impl PageScriptHost {
 
     fn did_publish_screen_layout(
         &self,
-        _state: &RealtimeLayoutState,
+        state: &RealtimeLayoutState,
         feedback: ScreenLayoutFeedback,
         sampled_animation: bool,
     ) {
@@ -315,6 +319,12 @@ impl PageScriptHost {
                     .sum::<usize>(),
             );
         }
+        // A detached scroller can be reinserted with its previous offset.
+        // Drop positions only after the DOM has retired the node itself.
+        state
+            .scroll_positions
+            .borrow_mut()
+            .retain(|&node, _| self.dom_host().node(node).is_some());
         crate::observer_runtime::did_publish_realtime_resize_observer_layout(self, |document| {
             feedback.documents.contains_key(&document)
         });
@@ -324,9 +334,9 @@ impl PageScriptHost {
             let main_was_solved = feedback.documents.contains_key(&main);
             #[cfg(test)]
             {
-                *_state.last_solved_documents.borrow_mut() =
+                *state.last_solved_documents.borrow_mut() =
                     feedback.documents.keys().copied().collect();
-                let mut metrics = _state.working_set_metrics.borrow_mut();
+                let mut metrics = state.working_set_metrics.borrow_mut();
                 metrics.retain(|document, _| {
                     !feedback.documents.contains_key(document)
                         && layout.latest_layout.member(*document).is_some()
