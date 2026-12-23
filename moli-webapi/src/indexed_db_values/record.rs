@@ -23,11 +23,11 @@ struct RecordDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IDBRecord, enumerable)]
 struct RecordPrototype {
-    #[webapi(accessor_property, getter = key_getter)]
+    #[webapi(accessor_property, resolved_getter = key_getter)]
     key: (),
-    #[webapi(accessor_property, getter = primary_key_getter)]
+    #[webapi(accessor_property, resolved_getter = primary_key_getter)]
     primary_key: (),
-    #[webapi(accessor_property, getter = value_getter)]
+    #[webapi(accessor_property, resolved_getter = value_getter)]
     value: (),
 }
 
@@ -59,18 +59,20 @@ pub fn create_record<'s>(
 
 fn key_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _ = convert_key_attribute(scope, args.this(), KEY, KEY_CACHE, rv);
+    let _ = convert_key_attribute(scope, instance.target(), KEY, KEY_CACHE, rv);
 }
 
 fn primary_key_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _ = convert_key_attribute(scope, args.this(), PRIMARY_KEY, PRIMARY_KEY_CACHE, rv);
+    let _ = convert_key_attribute(scope, instance.target(), PRIMARY_KEY, PRIMARY_KEY_CACHE, rv);
 }
 
 fn convert_key_attribute<'s>(
@@ -124,10 +126,11 @@ fn materialize_record_key<'s>(
 
 fn value_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), VALUE) {
+    if let Some(value) = get_private_value(scope, instance.target(), VALUE) {
         rv.set(value);
     }
 }
