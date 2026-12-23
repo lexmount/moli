@@ -105,17 +105,17 @@ const ROOTLESS_IO_VERTICAL_GEOMETRY_PROPERTIES: [&str; 18] = [
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable)]
 struct IntersectionObserverPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     root: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
     root_margin: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
     scroll_margin: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
     thresholds: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
     delay: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
     track_visibility: (),
 }
 
@@ -1140,6 +1140,7 @@ pub(super) fn intersection_observer_constructor_callback<'s>(
 
 pub(super) fn intersection_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1158,7 +1159,7 @@ pub(super) fn intersection_observer_observe_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !dom_access::observe_intersection_target(scope, host_ptr, args.this(), target) {
+    if !dom_access::observe_intersection_target(scope, host_ptr, instance.target(), target) {
         throw_type_error(
             scope,
             "Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.",
@@ -1170,6 +1171,7 @@ pub(super) fn intersection_observer_observe_callback<'s>(
 
 pub(super) fn intersection_observer_unobserve_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1188,7 +1190,7 @@ pub(super) fn intersection_observer_unobserve_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !dom_access::unobserve_intersection_target(scope, host_ptr, args.this(), target) {
+    if !dom_access::unobserve_intersection_target(scope, host_ptr, instance.target(), target) {
         throw_type_error(
             scope,
             "Failed to execute 'unobserve' on 'IntersectionObserver': parameter 1 is not of type 'Element'.",
@@ -1200,27 +1202,30 @@ pub(super) fn intersection_observer_unobserve_callback<'s>(
 
 pub(super) fn intersection_observer_disconnect_callback(
     scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    instance: moli_webapi_declare::WebApiInstance<'_>,
+    _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set_undefined();
         return;
     };
-    dom_access::disconnect_intersection_observer(scope, host_ptr, args.this());
+    dom_access::disconnect_intersection_observer(scope, host_ptr, instance.target());
     rv.set_undefined();
 }
 
 pub(super) fn intersection_observer_take_records_callback(
     scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    instance: moli_webapi_declare::WebApiInstance<'_>,
+    _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
-    let Some(entries) = dom_access::take_intersection_records(scope, host_ptr, args.this()) else {
+    let Some(entries) = dom_access::take_intersection_records(scope, host_ptr, instance.target())
+    else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
@@ -2147,6 +2152,7 @@ fn observer_id_from_private_slot(
 
 fn intersection_observer_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2172,7 +2178,8 @@ fn intersection_observer_attribute_getter_callback<'s>(
         }
     };
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 

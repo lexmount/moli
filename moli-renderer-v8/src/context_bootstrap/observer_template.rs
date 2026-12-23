@@ -40,28 +40,28 @@ struct IntersectionObserverTemplateMethodsDeclaration {
     #[webapi(
         method,
         length = 1,
-        callback = observer_runtime::intersection_observer_observe_callback
+        resolved_callback = observer_runtime::intersection_observer_observe_callback
     )]
     observe: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = observer_runtime::intersection_observer_unobserve_callback
+        resolved_callback = observer_runtime::intersection_observer_unobserve_callback
     )]
     unobserve: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::intersection_observer_disconnect_callback
+        resolved_callback = observer_runtime::intersection_observer_disconnect_callback
     )]
     disconnect: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::intersection_observer_take_records_callback
+        resolved_callback = observer_runtime::intersection_observer_take_records_callback
     )]
     take_records: (),
 }
