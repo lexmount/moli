@@ -72,15 +72,28 @@ pub(in crate::native_bridge) fn media_src_setter_function<'s>(
     else {
         return;
     };
-    let previous = element_attribute(unsafe { &*runtime_ptr }, handle, "src");
-    set_reflected_attribute(scope, runtime_ptr, handle, "src", &value);
-    if previous.as_deref() == Some(value.as_str()) {
-        // The generic attribute mutation hook owns changed values. Preserve
-        // HTMLMediaElement's same-value resource-selection restart without
-        // starting a second sequence for ordinary IDL reflection.
-        queue_media_load_if_source_or_loading_change(scope, runtime_ptr, handle, "src");
-    }
+    set_media_selection_attribute(scope, runtime_ptr, handle, "src", &value);
     rv.set_undefined();
+}
+
+fn set_media_selection_attribute(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    name: &str,
+    value: &str,
+) {
+    let unchanged = unsafe { &*runtime_ptr }
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(name))
+        == Some(value);
+    set_reflected_attribute(scope, runtime_ptr, handle, name, value);
+    // Changed values already trigger selection through the attribute mutation hook.
+    if unchanged {
+        queue_media_load_if_source_or_loading_change(scope, runtime_ptr, handle, name);
+    }
 }
 
 pub(in crate::native_bridge) fn media_current_src_getter_function<'s>(
@@ -199,11 +212,7 @@ pub(in crate::native_bridge) fn media_loading_setter_function<'s>(
     else {
         return;
     };
-    let previous = element_attribute(unsafe { &*runtime_ptr }, handle, "loading");
-    set_reflected_attribute(scope, runtime_ptr, handle, "loading", &value);
-    if previous.as_deref() == Some(value.as_str()) {
-        queue_media_load_if_source_or_loading_change(scope, runtime_ptr, handle, "loading");
-    }
+    set_media_selection_attribute(scope, runtime_ptr, handle, "loading", &value);
     rv.set_undefined();
 }
 

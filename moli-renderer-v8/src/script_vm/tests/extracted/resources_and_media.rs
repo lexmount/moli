@@ -957,6 +957,48 @@ fn inserting_a_child_source_preserves_a_deferred_media_selection() {
 }
 
 #[test]
+fn assigning_the_same_media_src_restarts_resource_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-reload.test/",
+        "<!doctype html><body><audio id='clip'></audio>",
+    );
+    let media = vm.document_runtime.get_element_by_id("clip").unwrap();
+    vm.exec(
+        r#"
+        const clip = document.getElementById('clip');
+        clip.src = 'data:audio/mpeg;base64,AA==';
+    "#,
+        None,
+    )
+    .unwrap();
+    let first = vm
+        ._context_host
+        .borrow()
+        .pending_media_load_sequence(media)
+        .unwrap()
+        .id();
+    vm.exec("clip.src = clip.getAttribute('src');", None)
+        .unwrap();
+    let second = vm
+        ._context_host
+        .borrow()
+        .pending_media_load_sequence(media)
+        .unwrap()
+        .id();
+    assert_ne!(first, second);
+    vm.exec("clip.loading = 'eager'; clip.loading = 'eager';", None)
+        .unwrap();
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .pending_media_load_sequence(media)
+            .unwrap()
+            .id(),
+        second
+    );
+}
+
+#[test]
 fn media_preload_none_defers_automatic_load_until_explicit_load() {
     let mut vm = new_parsed_test_vm(
         "https://media-preload-none.test/",
