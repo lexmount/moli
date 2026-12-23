@@ -142,6 +142,67 @@ fn mock_text_fragments_refresh_for_inner_text_and_selection() {
 }
 
 #[test]
+fn inner_text_uses_the_effective_language_across_live_attribute_changes() {
+    let mut vm = new_rendered_test_vm(
+        "https://inner-text-casing.test/",
+        r#"<!doctype html><div><div style="text-transform: uppercase">i ı <span lang="en">i</span></div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+JSON.stringify((() => {
+  const parent = document.querySelector('div');
+  parent.lang = 'tr-TR';
+  const child = parent.firstChild;
+  const result = [child.innerText, child.outerText, child.textContent];
+  child.lang = '';
+  result.push(child.innerText);
+  child.lang = 'en';
+  child.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:lang', 'AZ-Latn-AZ');
+  result.push(child.innerText);
+  child.removeAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang');
+  result.push(child.innerText);
+  child.removeAttribute('lang');
+  parent.lang = 'en';
+  result.push(child.innerText);
+  parent.lang = 'tr';
+  result.push(child.innerText);
+  child.remove();
+  result.push(child.innerText);
+  return result;
+})())
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["İ I I","İ I I","i ı i","I I I","İ I I","I I I","I I I","İ I I","i ı i"]"#
+    );
+}
+
+#[test]
+fn inner_text_maps_contextual_case_across_inline_text_nodes() {
+    let mut vm = new_rendered_test_vm(
+        "https://inner-text-casing.test/",
+        r#"<!doctype html><div><div lang="tr" style="text-transform:lowercase">I<span>̇</span> I İ</div><div lang="el" style="text-transform:lowercase">Ο<b>Σ</b> ΟΣΑ</div><div lang="nl" style="text-transform:capitalize">ijs<span>sel</span> dOM</div><div lang="tr" style="text-transform:capitalize">istan<span>bul</span><br>izmir</div><div lang="lt" style="text-transform:lowercase">Í</div><div lang="de" style="text-transform:uppercase">Maß</div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+JSON.stringify((() => {
+  const host = document.querySelector('div');
+  return Array.from(host.children, node => node.innerText);
+})())
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["i ı i","ος οσα","IJssel DOM","İstanbul\nİzmir","i̇́","MASS"]"#
+    );
+}
+
+#[test]
 fn live_inner_text_applies_inline_text_transform() {
     let mut vm = new_rendered_test_vm(
         "https://inner-text-transform.test/",

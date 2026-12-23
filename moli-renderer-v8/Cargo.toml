@@ -145,6 +145,9 @@ tracing = "0.1.41"
 unicode-segmentation = "1.13.2"
 url = "2.5.7"
 urlpattern = { git = "https://github.com/lexmount/rust-urlpattern", rev = "0cb2793ad3e6bc809fb3a2ff16075d6393dca056" }
+icu_casemap = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.3", default-features = false, features = ["alloc"] }
+icu_segmenter = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
 idna = "1.0"
 uuid = { version = "1.23.1", default-features = false }
 v8.workspace = true
