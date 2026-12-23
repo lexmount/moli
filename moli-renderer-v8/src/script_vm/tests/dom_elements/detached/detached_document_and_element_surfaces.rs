@@ -1369,6 +1369,34 @@ fn resource_policy_getters_ignore_namespaced_lookalikes() {
 }
 
 #[test]
+fn referrer_policy_keywords_follow_unqualified_attributes_on_detached_elements() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const doc = document.implementation.createHTMLDocument('');
+        for (const tag of ['a','area','img','iframe','link','script']) {
+            const node = doc.createElement(tag);
+            node.setAttributeNS('urn:test', 'referrerpolicy', 'origin');
+            if (node.referrerPolicy !== '') return tag + ': foreign';
+            node.setAttributeNS(null, 'referrerpolicy', 'NO-REFERRER');
+            if (node.referrerPolicy !== 'no-referrer') return tag + ': case';
+            node.setAttributeNS(null, 'referrerpolicy', 'invalid');
+            if (node.referrerPolicy !== '') return tag + ': invalid';
+            node.removeAttributeNS(null, 'referrerpolicy');
+            if (node.referrerPolicy !== '') return tag + ': removed';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn referrer_policy_accessors_use_owner_prototypes() {
     let mut vm = new_storage_test_vm("https://referrer-policy-prototypes.test/");
 
