@@ -32,6 +32,43 @@ async fn hidden_content_remembers_inner_size_only_at_rendering_updates() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_range_clamp_queues_scroll_once_and_does_not_restore_the_old_position() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://scroll-clamp.test/");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        document.body.style.cssText = "margin:0; height:4000px";
+        scrollTo(0, 300);
+        requestAnimationFrame(() => {});
+    "#,
+    )
+    .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    vm.eval(
+        r#"
+        globalThis.events = [];
+        document.addEventListener("scroll", () => events.push("scroll:" + scrollY));
+        document.addEventListener("scrollend", () => events.push("end:" + scrollY));
+        requestAnimationFrame(() => {
+            document.body.style.height = "20px";
+            requestAnimationFrame(() => { document.body.style.height = "4000px"; });
+        });
+    "#,
+    )
+    .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(vm.eval("events.length + ',' + scrollY").unwrap(), "0,0");
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    vm.eval("requestAnimationFrame(() => {})").unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(
+        vm.eval("[...events, scrollY].join(',')").unwrap(),
+        "scroll:0,end:0,0"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn window_scroll_coalesces_into_one_rendering_update_without_a_timer() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://scroll-rendering-update.test/");

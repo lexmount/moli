@@ -170,14 +170,15 @@ impl PageScriptHost {
         endpoint: PendingWindowMessageEndpoint,
         x: f64,
         y: f64,
-    ) {
+    ) -> bool {
         if matches!(endpoint, PendingWindowMessageEndpoint::LightweightPopup(_)) {
-            return;
+            return false;
         }
         let Some(context) = self.window_endpoint_context(scope, endpoint) else {
-            return;
+            return false;
         };
         let target_scope = &mut v8::ContextScope::new(scope, context);
         crate::window_host::scroll_window_to(target_scope, self, x, y);
+        true
     }
 }

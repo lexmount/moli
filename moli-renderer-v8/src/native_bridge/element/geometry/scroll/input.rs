@@ -62,18 +62,7 @@ fn wheel_scroll_position(
     runtime: &PageScriptHost,
     node: LayoutScrollInput<DomHandle>,
 ) -> (f64, f64) {
-    let (x, y) = node_scroll_position(runtime, node.source);
-    // Scripted requests can exceed the current layout range.
-    (
-        x.clamp(
-            f64::from(node.minimum_offset.x),
-            f64::from(node.maximum_offset.x),
-        ),
-        y.clamp(
-            f64::from(node.minimum_offset.y),
-            f64::from(node.maximum_offset.y),
-        ),
-    )
+    node.clamp_offset(node_scroll_position(runtime, node.source))
 }
 
 fn select_wheel_scroll_input(

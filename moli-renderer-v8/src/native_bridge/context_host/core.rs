@@ -757,6 +757,12 @@ impl PageScriptHost {
         descendant_count_before: usize,
     ) {
         let retired_document_handle = self.document_handle();
+        // document.open() replaces the tree but keeps the Window's viewport
+        // and pending scroll events. Only its offset survives the layout reset.
+        let viewport_offset = self
+            .layout_policy()
+            .is_realtime()
+            .then(|| self.scroll_position(retired_document_handle));
         let retired_image_event_count =
             self.retire_image_state_for_document(retired_document_handle);
         let retired_media_load_count =
@@ -863,11 +869,12 @@ impl PageScriptHost {
         );
         self.style_engine
             .clear_for_document_replacement(document_handle);
-        if self.layout_policy().is_realtime() {
+        if let Some((left, top)) = viewport_offset {
             // Retire services before author code can measure the rewritten
             // document. The deferred ScriptVm journal must not later erase a
             // new layout already published by a getter or this frame's body.
             self.reset_document_layout_state();
+            self.set_scroll_position(document_handle, left, top);
         }
         if let Some(lifecycle) = &self.root_document_lifecycle {
             lifecycle.did_open_document();

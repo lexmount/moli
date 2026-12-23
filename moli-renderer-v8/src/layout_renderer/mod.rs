@@ -22,7 +22,6 @@ pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
 pub(crate) use source_view::native_replaced_image;
-pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
 pub(crate) use style_resolver::layout_style_read_scope;
 

@@ -8,6 +8,7 @@ use super::{
     context_bootstrap::mark_event_trusted,
     context_bootstrap::resolve_event_target,
     context_bootstrap::trusted_script_string_or_type_error,
+    context_bootstrap::window_scroll_position,
     document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle},
     native_bridge::{
         ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, PageScriptHost,
@@ -1032,15 +1033,18 @@ fn scroll_window_from_script<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
-    let (x, y) = coordinates.resolve(scroll_x(scope, global), scroll_y(scope, global), relative);
     let runtime = unsafe { &*host_ptr };
     let (document, root) = window_scroll_target(scope, runtime);
+    let global = scope.get_current_context().global(scope);
+    let resolve = || {
+        let (left, top) = window_scroll_position(scope, global);
+        coordinates.resolve(left, top, relative)
+    };
     // Compare and publish the applied position so a request past an edge
     // can't schedule another scroll event at the same offset.
     let (x, y) = if runtime.layout_policy().uses_real_layout() {
         let Some(root) = root else { return };
-        match clamp_scroll_position(runtime, root, x, y) {
+        match clamp_scroll_position(runtime, root, resolve) {
             Ok(Some(position)) => position,
             Ok(None) => return,
             Err(error) => {
@@ -1051,6 +1055,7 @@ fn scroll_window_from_script<'s>(
         }
     } else {
         // Mock has no measured scroll range and stores synthetic offsets.
+        let (x, y) = resolve();
         (x.max(0.0), y.max(0.0))
     };
     apply_window_scroll(scope, host_ptr, document, root, x, y);
@@ -1092,18 +1097,17 @@ fn apply_window_scroll(
     x: f64,
     y: f64,
 ) {
-    let scrolling_element_changed = scrolling_element.is_some_and(|handle| {
-        unsafe { &mut *host_ptr }
-            .dom_host_mut()
-            .node_mut(handle)
-            .and_then(|node| node.data_mut().as_element_mut())
-            .is_some_and(|element| element.set_scroll_left(x) | element.set_scroll_top(y))
-    });
-    let global = scope.get_current_context().global(scope);
-    if !set_scroll_position(scope, global, x, y) && !scrolling_element_changed {
+    let host = unsafe { &mut *host_ptr };
+    let mut changed =
+        scrolling_element.is_some_and(|handle| host.set_scroll_position(handle, x, y));
+    if !host.layout_policy().is_realtime() {
+        let global = scope.get_current_context().global(scope);
+        changed |= set_scroll_position(scope, global, x, y);
+    }
+    if !changed {
         return;
     }
-    unsafe { &*host_ptr }.note_realtime_scroll_change(scrolling_element);
+    host.note_realtime_scroll_change(scrolling_element);
     queue_scroll_observable_effects(scope, host_ptr, document, true);
 }
 
@@ -1879,7 +1883,7 @@ pub(crate) fn mouse_event_view_scroll_offset<'s>(
     {
         return (0.0, 0.0);
     }
-    (scroll_x(scope, view), scroll_y(scope, view))
+    window_scroll_position(scope, view)
 }
 
 /// Platform input supplies target-frame client coordinates. Sample that
@@ -1897,10 +1901,8 @@ pub(crate) fn sample_input_event_page_point<'s>(
         return;
     };
     let view = context.global(scope);
-    for (client, page, scroll) in [
-        ("clientX", "pageX", scroll_x(scope, view)),
-        ("clientY", "pageY", scroll_y(scope, view)),
-    ] {
+    let (left, top) = window_scroll_position(scope, view);
+    for (client, page, scroll) in [("clientX", "pageX", left), ("clientY", "pageY", top)] {
         if let Some(value) =
             event_attribute(scope, event, client).and_then(|value| value.number_value(scope))
         {
@@ -1910,25 +1912,13 @@ pub(crate) fn sample_input_event_page_point<'s>(
     }
 }
 
-fn scroll_x<'s>(scope: &mut v8::PinScope<'s, '_>, global: v8::Local<'s, v8::Object>) -> f64 {
-    get_private_value(scope, global, WINDOW_SCROLL_X_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0)
-}
-
-fn scroll_y<'s>(scope: &mut v8::PinScope<'s, '_>, global: v8::Local<'s, v8::Object>) -> f64 {
-    get_private_value(scope, global, WINDOW_SCROLL_Y_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0)
-}
-
 fn set_scroll_position<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
     x: f64,
     y: f64,
 ) -> bool {
-    if scroll_x(scope, global) == x && scroll_y(scope, global) == y {
+    if window_scroll_position(scope, global) == (x, y) {
         return false;
     }
     let scroll_x = v8::Number::new(scope, x);

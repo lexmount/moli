@@ -115,14 +115,6 @@ pub(crate) fn native_replaced_image(
     }
 }
 
-pub(crate) fn native_scroll_offset(host: &DomHost, node: DomHandle) -> moli_layout::LayoutPoint {
-    host.node(node)
-        .and_then(Node::as_element)
-        .map_or(moli_layout::LayoutPoint::ZERO, |element| {
-            moli_layout::LayoutPoint::new(element.scroll_left() as f32, element.scroll_top() as f32)
-        })
-}
-
 impl LayoutSource for NativeLayoutSourceView<'_> {
     type NodeId = DomHandle;
     type ChildIter<'a>
@@ -300,7 +292,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
     }
 
     fn scroll_offset(&self, node: Self::NodeId) -> moli_layout::LayoutPoint {
-        native_scroll_offset(self.host(), node)
+        self.runtime.layout_scroll_offset(node)
     }
 
     fn replaced_metrics(&self, node: Self::NodeId) -> Option<ReplacedMetrics> {

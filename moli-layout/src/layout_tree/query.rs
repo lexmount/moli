@@ -124,6 +124,22 @@ pub struct LayoutScrollInput<N> {
     pub is_viewport: bool,
 }
 
+impl<N> LayoutScrollInput<N> {
+    /// Clamp a live CSS pixel offset without rounding its in-range axes to f32.
+    pub fn clamp_offset(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        (
+            x.clamp(
+                f64::from(self.minimum_offset.x),
+                f64::from(self.maximum_offset.x),
+            ),
+            y.clamp(
+                f64::from(self.minimum_offset.y),
+                f64::from(self.maximum_offset.y),
+            ),
+        )
+    }
+}
+
 /// Geometry needed to run one `scrollIntoView` operation without retaining
 /// layout state or forcing source-dependent follow-up passes.
 #[derive(Clone, Debug, PartialEq)]

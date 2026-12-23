@@ -346,7 +346,10 @@ impl PageScriptHost {
                 numeric_only,
             );
         }
-        if reuse.is_ok() {
+        if let Ok(action) = reuse {
+            if matches!(action, ScreenReuse::Projection) {
+                self.clamp_screen_scroll_positions(document);
+            }
             return None;
         }
         if !style_dirty {
@@ -798,13 +801,15 @@ impl PageScriptHost {
             }
         }
         let mut scroll_changed = false;
+        let mut published = SmallVec::<[DomHandle; 4]>::new();
         {
             let mut layout = self.document_layout_state.borrow_mut();
             for document in scrolled {
                 if let Some(member) = layout.latest_layout.member_mut(document) {
-                    scroll_changed |= member.tree.refresh_scroll_projection(|source| {
-                        crate::layout_renderer::native_scroll_offset(self.dom_host(), source)
-                    })? == ScrollProjectionRefresh::Changed;
+                    scroll_changed |= member
+                        .tree
+                        .refresh_scroll_projection(|source| self.layout_scroll_offset(source))?
+                        == ScrollProjectionRefresh::Changed;
                 }
             }
             if let Some((input, patch)) = update.fragments {
@@ -830,6 +835,7 @@ impl PageScriptHost {
                 );
             }
             if changes_geometry {
+                published.extend(update.documents.keys().copied());
                 layout.latest_layout.apply_updates(
                     context.document,
                     update.documents,
@@ -853,6 +859,9 @@ impl PageScriptHost {
             }
         }
         if changes_geometry {
+            for document in published {
+                self.clamp_screen_scroll_positions(document);
+            }
             // Removing a rootless or hidden Document can also remove existing
             // cross-frame geometry, even when the parent did not need solving.
             self.finish_layout_geometry_publication(
@@ -1139,9 +1148,7 @@ impl PageScriptHost {
             }
             self.document_layout_state
                 .borrow_mut()
-                .refresh_screen_styles(styles, resolver, |source| {
-                    crate::layout_renderer::native_scroll_offset(host, source)
-                })
+                .refresh_screen_styles(styles, resolver, |source| self.layout_scroll_offset(source))
         })?;
         if reprojected {
             self.clear_layout_rect_cache();

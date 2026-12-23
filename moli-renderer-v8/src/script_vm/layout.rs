@@ -616,14 +616,7 @@ impl ScriptVm {
             .dom_host()
             .dom()
             .document_element_handle_for_document(document)
-            .and_then(|root| host.dom_host().node(root))
-            .and_then(|node| node.as_element())
-            .map(|element| {
-                moli_layout::LayoutPoint::new(
-                    element.scroll_left() as f32,
-                    element.scroll_top() as f32,
-                )
-            })
+            .map(|root| host.layout_scroll_offset(root))
             .unwrap_or(moli_layout::LayoutPoint::ZERO);
         Ok(moli_layout::LayoutDocumentMetrics {
             viewport,
