@@ -20,27 +20,27 @@ struct AudioListenerObjectDeclaration {}
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioListener, enumerable)]
 struct AudioListenerPrototypeDeclaration {
-    #[webapi(accessor_property = "positionX", getter = parameter, data = v8str(scope, "positionX"))]
+    #[webapi(accessor_property = "positionX", resolved_getter = parameter, data = v8str(scope, "positionX"))]
     position_x: (),
-    #[webapi(accessor_property = "positionY", getter = parameter, data = v8str(scope, "positionY"))]
+    #[webapi(accessor_property = "positionY", resolved_getter = parameter, data = v8str(scope, "positionY"))]
     position_y: (),
-    #[webapi(accessor_property = "positionZ", getter = parameter, data = v8str(scope, "positionZ"))]
+    #[webapi(accessor_property = "positionZ", resolved_getter = parameter, data = v8str(scope, "positionZ"))]
     position_z: (),
-    #[webapi(accessor_property = "forwardX", getter = parameter, data = v8str(scope, "forwardX"))]
+    #[webapi(accessor_property = "forwardX", resolved_getter = parameter, data = v8str(scope, "forwardX"))]
     forward_x: (),
-    #[webapi(accessor_property = "forwardY", getter = parameter, data = v8str(scope, "forwardY"))]
+    #[webapi(accessor_property = "forwardY", resolved_getter = parameter, data = v8str(scope, "forwardY"))]
     forward_y: (),
-    #[webapi(accessor_property = "forwardZ", getter = parameter, data = v8str(scope, "forwardZ"))]
+    #[webapi(accessor_property = "forwardZ", resolved_getter = parameter, data = v8str(scope, "forwardZ"))]
     forward_z: (),
-    #[webapi(accessor_property = "upX", getter = parameter, data = v8str(scope, "upX"))]
+    #[webapi(accessor_property = "upX", resolved_getter = parameter, data = v8str(scope, "upX"))]
     up_x: (),
-    #[webapi(accessor_property = "upY", getter = parameter, data = v8str(scope, "upY"))]
+    #[webapi(accessor_property = "upY", resolved_getter = parameter, data = v8str(scope, "upY"))]
     up_y: (),
-    #[webapi(accessor_property = "upZ", getter = parameter, data = v8str(scope, "upZ"))]
+    #[webapi(accessor_property = "upZ", resolved_getter = parameter, data = v8str(scope, "upZ"))]
     up_z: (),
-    #[webapi(method, length = 3, callback = set_position)]
+    #[webapi(method, length = 3, resolved_callback = set_position)]
     set_position: (),
-    #[webapi(method, length = 6, callback = set_orientation)]
+    #[webapi(method, length = 6, resolved_callback = set_orientation)]
     set_orientation: (),
 }
 
@@ -125,12 +125,13 @@ pub(super) fn render_parameters<'s>(
 
 fn parameter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let name = args.data().to_rust_string_lossy(scope);
-    let param =
-        get_private_value(scope, args.this(), &name).expect("AudioListener has native parameters");
+    let param = get_private_value(scope, instance.target(), &name)
+        .expect("AudioListener has native parameters");
     rv.set(param);
 }
 
@@ -147,6 +148,7 @@ fn set_parameters<'s, const N: usize>(
 
 fn set_position<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -155,7 +157,7 @@ fn set_position<'s>(
     };
     set_parameters(
         scope,
-        args.this(),
+        instance.target(),
         [
             ("positionX", parsed.x),
             ("positionY", parsed.y),
@@ -166,6 +168,7 @@ fn set_position<'s>(
 
 fn set_orientation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -174,7 +177,7 @@ fn set_orientation<'s>(
     };
     set_parameters(
         scope,
-        args.this(),
+        instance.target(),
         [
             ("forwardX", parsed.x),
             ("forwardY", parsed.y),

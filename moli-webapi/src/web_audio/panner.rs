@@ -15,37 +15,37 @@ const ORIENTATION: [&str; 3] = ["orientationX", "orientationY", "orientationZ"];
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PannerNode, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, setter = set_enum, data = v8str(scope, PANNING_MODEL))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_enum, data = v8str(scope, PANNING_MODEL))]
     panning_model: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_enum, data = v8str(scope, DISTANCE_MODEL))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_enum, data = v8str(scope, DISTANCE_MODEL))]
     distance_model: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, "positionX"))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, "positionX"))]
     position_x: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, "positionY"))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, "positionY"))]
     position_y: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, "positionZ"))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, "positionZ"))]
     position_z: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, "orientationX"))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, "orientationX"))]
     orientation_x: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, "orientationY"))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, "orientationY"))]
     orientation_y: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, "orientationZ"))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, "orientationZ"))]
     orientation_z: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_number, data = v8str(scope, REF_DISTANCE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_number, data = v8str(scope, REF_DISTANCE))]
     ref_distance: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_number, data = v8str(scope, MAX_DISTANCE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_number, data = v8str(scope, MAX_DISTANCE))]
     max_distance: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_number, data = v8str(scope, ROLLOFF_FACTOR))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_number, data = v8str(scope, ROLLOFF_FACTOR))]
     rolloff_factor: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_number, data = v8str(scope, CONE_INNER_ANGLE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_number, data = v8str(scope, CONE_INNER_ANGLE))]
     cone_inner_angle: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_number, data = v8str(scope, CONE_OUTER_ANGLE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_number, data = v8str(scope, CONE_OUTER_ANGLE))]
     cone_outer_angle: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = set_number, data = v8str(scope, CONE_OUTER_GAIN))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_number, data = v8str(scope, CONE_OUTER_GAIN))]
     cone_outer_gain: (),
-    #[webapi(method, length = 3, callback = set_position)]
+    #[webapi(method, length = 3, resolved_callback = set_position)]
     set_position: (),
-    #[webapi(method, length = 3, callback = set_orientation)]
+    #[webapi(method, length = 3, resolved_callback = set_orientation)]
     set_orientation: (),
 }
 
@@ -221,11 +221,12 @@ fn initialize<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let name = args.data().to_rust_string_lossy(scope);
-    rv.set(get_private_value(scope, args.this(), &name).expect("PannerNode slot"));
+    rv.set(get_private_value(scope, instance.target(), &name).expect("PannerNode slot"));
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -237,6 +238,7 @@ struct EnumArg {
 
 fn set_enum<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -251,7 +253,7 @@ fn set_enum<'s>(
     };
     if let Some(token) = token {
         let value = v8str(scope, token);
-        set_private_value(scope, args.this(), &name, value.into());
+        set_private_value(scope, instance.target(), &name, value.into());
     }
 }
 
@@ -264,12 +266,13 @@ struct NumberArg {
 
 fn set_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     if let Some(parsed) = webidl::parse_args::<NumberArg>(scope, &args) {
         let name = args.data().to_rust_string_lossy(scope);
-        apply_number(scope, args.this(), &name, parsed.value);
+        apply_number(scope, instance.target(), &name, parsed.value);
     }
 }
 
@@ -317,30 +320,33 @@ struct Coordinates {
 
 fn set_position<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    set_coordinates(scope, &args, POSITION);
+    set_coordinates(scope, instance.target(), &args, POSITION);
 }
 
 fn set_orientation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    set_coordinates(scope, &args, ORIENTATION);
+    set_coordinates(scope, instance.target(), &args, ORIENTATION);
 }
 
 fn set_coordinates<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     names: [&'static str; 3],
 ) {
     let Some(parsed) = webidl::parse_args::<Coordinates>(scope, args) else {
         return;
     };
-    let parameters = names
-        .map(|name| web_audio_object_slot(scope, args.this(), name).expect("PannerNode parameter"));
+    let parameters =
+        names.map(|name| web_audio_object_slot(scope, node, name).expect("PannerNode parameter"));
     audio_param::set_spatial_values(scope, parameters, [parsed.x, parsed.y, parsed.z]);
 }
 
