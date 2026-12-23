@@ -256,13 +256,9 @@ impl ScriptVm {
             return host.common.animation_clock.enter_script_time(sample);
         }
         if host.animation_service().has_ticking_effects() {
-            // A timer-driven capture needs a new visual token. Realtime
-            // already checks the animation sample in its screen revisions.
-            if host.layout_policy().is_realtime() {
-                host.invalidate_layout_projection();
-            } else {
-                host.invalidate_animation_layout();
-            }
+            // A timer-driven capture needs a new visual token. The capture
+            // itself publishes geometry when it succeeds.
+            host.invalidate_layout_projection();
         }
         host.common
             .animation_clock
