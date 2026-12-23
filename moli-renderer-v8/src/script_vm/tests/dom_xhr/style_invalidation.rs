@@ -2978,7 +2978,6 @@ fn form_submission_and_reset_update_user_validity_selectors() {
     );
 }
 
-#[cfg(feature = "devtools")]
 #[test]
 fn required_radio_validity_follows_checked_peers_and_form_owners() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
@@ -3000,6 +2999,7 @@ fn required_radio_validity_follows_checked_peers_and_form_owners() {
     assert_eq!(result, "ok");
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn user_validity_marks_only_the_interacted_radio_until_submit() {
     let mut vm = new_parsed_test_vm(
