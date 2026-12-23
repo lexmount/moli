@@ -314,6 +314,39 @@ fn resource_timing_ignores_non_http_resources() {
 }
 
 #[test]
+fn registered_resource_timing_controls_clear_only_the_original_resource_entries() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let url = Url::parse("https://bindings.test/").unwrap();
+    record_failed_script_resource(&mut vm, &url, 1);
+    vm.eval(
+        r###"
+        performance.mark('keep');
+        void (globalThis.view = new Proxy(performance, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const handler = () => {};
+        view.onresourcetimingbufferfull = handler;
+        if (performance.onresourcetimingbufferfull !== handler) return 'handler';
+        performance.onresourcetimingbufferfull = null;
+        if (view.onresourcetimingbufferfull !== null) return 'clear handler';
+        if (performance.getEntriesByType('resource').length !== 1) return 'fixture';
+        view.setResourceTimingBufferSize(1);
+        view.clearResourceTimings();
+        if (performance.getEntriesByType('resource').length) return 'resources';
+        if (performance.getEntriesByName('keep').length !== 1) return 'mark';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn resource_timing_default_buffer_is_finite_and_fires_event_handler() {
     let document_url = Url::parse("https://resource-buffer-default.test/").expect("document URL");
     let mut vm = new_storage_test_vm(document_url.as_str());

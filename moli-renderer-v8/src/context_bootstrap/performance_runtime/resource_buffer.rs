@@ -19,16 +19,16 @@ struct SetResourceTimingBufferSizeArgs {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Performance, enumerable)]
 struct PerformanceResourceTimingBufferMembersDeclaration {
-    #[webapi(method, length = 0, callback = clear_resource_timings_callback)]
+    #[webapi(method, length = 0, resolved_callback = clear_resource_timings_callback)]
     clear_resource_timings: (),
 
-    #[webapi(method, length = 1, callback = set_resource_timing_buffer_size_callback)]
+    #[webapi(method, length = 1, resolved_callback = set_resource_timing_buffer_size_callback)]
     set_resource_timing_buffer_size: (),
 
     #[webapi(
         accessor_property,
-        getter = on_resource_timing_buffer_full_getter,
-        setter = on_resource_timing_buffer_full_setter,
+        resolved_getter = on_resource_timing_buffer_full_getter,
+        resolved_setter = on_resource_timing_buffer_full_setter,
         enumerable
     )]
     onresourcetimingbufferfull: (),
@@ -106,10 +106,11 @@ pub(in crate::context_bootstrap) fn resource_timing_dropped_entries_count<'s>(
 
 fn clear_resource_timings_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     // Resource Timing §3.4 intentionally clears only the primary buffer and
     // its current size here. The pending flag and secondary buffer survive so
     // the already-queued buffer-full task can process overflow entries; see
@@ -120,10 +121,11 @@ fn clear_resource_timings_callback<'s>(
 
 fn set_resource_timing_buffer_size_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let Some(parsed) = webidl::parse_args::<SetResourceTimingBufferSizeArgs>(scope, &args) else {
         return;
     };
@@ -138,10 +140,11 @@ fn set_resource_timing_buffer_size_callback<'s>(
 
 fn on_resource_timing_buffer_full_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let handler = get_private_value(
         scope,
         performance,
@@ -154,10 +157,11 @@ fn on_resource_timing_buffer_full_getter<'s>(
 
 fn on_resource_timing_buffer_full_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     simple_object_event_set_handler(
         scope,
         performance,
