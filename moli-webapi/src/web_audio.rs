@@ -45,9 +45,9 @@ struct BaseAudioContextNodeFactoryDeclaration {
     render_quantum_size: (),
     #[webapi(method, length = 3, callback = buffer::create)]
     create_buffer: (),
-    #[webapi(method, length = 0, callback = wave_shaper::create)]
+    #[webapi(method, length = 0, resolved_callback = wave_shaper::create)]
     create_wave_shaper: (),
-    #[webapi(method, length = 0, callback = convolver::create)]
+    #[webapi(method, length = 0, resolved_callback = convolver::create)]
     create_convolver: (),
     #[webapi(method = "createIIRFilter", length = 2, callback = iir::create)]
     create_iir_filter: (),
