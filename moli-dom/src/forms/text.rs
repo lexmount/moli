@@ -36,22 +36,11 @@ pub fn normalize_custom_validation_message(message: &str) -> String {
 
 pub fn normalize_form_submission_newlines(value: &str) -> String {
     let mut normalized = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {
-                normalized.push('\r');
-                normalized.push('\n');
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                }
-            }
-            '\n' => {
-                normalized.push('\r');
-                normalized.push('\n');
-            }
-            _ => normalized.push(ch),
+    for ch in normalized_line_breaks(value.chars(), '\r', '\n') {
+        if ch == '\n' {
+            normalized.push('\r');
         }
+        normalized.push(ch);
     }
     normalized
 }
