@@ -2196,3 +2196,34 @@ async fn registered_fetch_wrappers_share_slots_streams_and_live_header_iterators
     .await;
     assert_eq!(vm.eval("String(fetchResult)").unwrap(), "true");
 }
+
+#[test]
+fn registered_search_params_remain_live_on_their_owning_url() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const owner = new URL('https://params.test/?z=1&a=two&a=3');
+        const params = owner.searchParams;
+        void (globalThis.paramsView = new Proxy(params, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["paramsView"]);
+    let result = vm.eval(r###"(() => {
+        if (paramsView.size !== 3 || paramsView.get('z') !== '1' || paramsView.getAll('a').join() !== 'two,3') return 'read';
+        const iter = paramsView.keys();
+        if (iter.next().value !== 'z') return 'iterator';
+        params.append('x', 'a b');
+        if (Array.from(iter).join() !== 'a,a,x') return 'live';
+        paramsView.sort();
+        if (owner.search !== '?a=two&a=3&x=a+b&z=1') return 'sort';
+        paramsView.delete('a','two');
+        paramsView.set('z','last');
+        paramsView.append('end','!');
+        if (String(paramsView) !== 'a=3&x=a+b&z=last&end=%21' || !params.has('end')) return 'write';
+        owner.search = '?k=next';
+        if (!paramsView.has('k','next') || Array.from(paramsView.values()).join() !== 'next') return 'sync';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
