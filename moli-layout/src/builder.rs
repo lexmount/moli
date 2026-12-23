@@ -595,19 +595,23 @@ where
                 Ok(())
             }
             BoxParticipation::Principal => {
+                let has_eager_pseudos = before.is_some() || after.is_some();
                 if let Some(id) = reusable
                     && !self
                         .retained
                         .as_ref()
                         .is_some_and(|retained| retained.split_inline_sources.contains(&node))
-                    && !world.boxes[id].children.is_empty()
+                    // A positioned host can gain its first child via ::before
+                    // or ::after. Keep its ID so it remains the same boundary.
+                    && (!world.boxes[id].children.is_empty()
+                        || (has_eager_pseudos && style.is_absolute_positioned() && !semantics.is_replaced()))
                     && let Some(restore_item_styles) = self.restyle_existing_container(
                         world,
                         id,
                         node,
                         &semantics,
                         &style,
-                        before.is_some() || after.is_some(),
+                        has_eager_pseudos,
                     )
                 {
                     self.retained

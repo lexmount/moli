@@ -686,6 +686,32 @@ where
     })
 }
 
+/// Generated text has static positioning even under an absolute pseudo.
+/// Check its own pseudo box since display:contents can put the text
+/// directly in the host's flow.
+fn root_pseudo_allows_relayout<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
+    world: &LayoutWorld<N>,
+    id: LayoutBoxId,
+    node: N,
+    positioned_root: bool,
+) -> bool {
+    let item = &world.boxes[id];
+    if item.owner != Some(node) || item.pseudo.is_none() {
+        return true;
+    }
+    if !positioned_root {
+        return false;
+    }
+    item.style.is_absolute_positioned()
+        || (item.kind == LayoutBoxKind::Text
+            && item.structural_parent.is_some_and(|parent| {
+                let parent = &world.boxes[parent];
+                parent.owner == item.owner
+                    && parent.pseudo == item.pseudo
+                    && parent.style.is_absolute_positioned()
+            }))
+}
+
 fn prepare_relayout_candidate<S, R>(
     source: &S,
     styles: &mut R,
@@ -718,10 +744,7 @@ where
     // Moves can leave an old contribution elsewhere in the formatting
     // tree even if all the current paths meet at this boundary.
     if members.iter().any(|&id| {
-        let item = &world.boxes[id];
-        item.owner == Some(node)
-            && item.pseudo.is_some()
-            && !(snapshot.permits_root_style_change() && item.style.is_absolute_positioned())
+        !root_pseudo_allows_relayout(world, id, node, snapshot.permits_root_style_change())
     }) || damage.any(|node| {
         let previous = world.source_boxes(node);
         // Prefer the existing containing-block or inline update for an
@@ -1027,11 +1050,12 @@ where
         scope_members(world, root)
     };
     for &id in &members {
-        if world.boxes[id].owner == Some(node)
-            && world.boxes[id].pseudo.is_some()
-            && !(world.boxes[root].style.is_absolute_positioned()
-                && world.boxes[id].style.is_absolute_positioned())
-        {
+        if !root_pseudo_allows_relayout(
+            world,
+            id,
+            node,
+            world.boxes[root].style.is_absolute_positioned(),
+        ) {
             RelayoutRejection::IncompatibleStructure.trace("refresh", None);
             return Ok(None);
         }
