@@ -6,6 +6,32 @@ use crate::runtime::{
 use moli_page_types::LayoutPolicy;
 
 #[test]
+fn selectedcontent_option_display_tracks_the_source_selection() {
+    let mut vm = new_parsed_test_vm("https://selectedcontent-display.test/", "<!doctype html>");
+    let result = vm
+        .eval(
+            r#"
+        const select = document.createElement('select');
+        select.innerHTML = '<button><selectedcontent></selectedcontent></button>' +
+            '<option selected>One</option><option>Two</option>';
+        document.body.append(select);
+        select.multiple = true;
+        const [one, two] = select.options;
+        const [first, second] = select.querySelector('selectedcontent').children;
+        const a = getComputedStyle(first);
+        const b = getComputedStyle(second);
+        const displays = [a.display, b.display, getComputedStyle(two).display];
+        one.selected = false;
+        two.selected = true;
+        displays.push(a.display, b.display);
+        displays.join(',');
+        "#,
+        )
+        .expect("option clones should have live computed styles");
+    assert_eq!(result, "block,none,block,none,block");
+}
+
+#[test]
 fn select_value_refreshes_selected_peer_and_has_styles_in_every_layout_policy() {
     for policy in [LayoutPolicy::Mock, LayoutPolicy::Lazy] {
         for (case, change, same_before, same_after) in [
