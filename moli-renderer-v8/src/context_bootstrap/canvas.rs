@@ -20,43 +20,8 @@ pub(crate) use moli_webapi::canvas_context_values::{
 
 /// Composite operations accepted by the 2D context. Unrecognized or
 /// differently capitalized keywords leave the current value unchanged.
-pub(crate) const VALID_GLOBAL_COMPOSITE_OPERATIONS: &[&str] = &[
-    "clear",
-    "source-over",
-    "source-in",
-    "source-out",
-    "source-atop",
-    "destination-over",
-    "destination-in",
-    "destination-out",
-    "destination-atop",
-    "lighter",
-    "copy",
-    "xor",
-    "multiply",
-    "screen",
-    "overlay",
-    "darken",
-    "lighten",
-    "color-dodge",
-    "color-burn",
-    "hard-light",
-    "soft-light",
-    "difference",
-    "exclusion",
-    "hue",
-    "saturation",
-    "color",
-    "luminosity",
-    "plus-darker",
-    "plus-lighter",
-];
-
 pub(crate) fn canvas_composite_operation_canonical(value: &str) -> Option<&'static str> {
-    VALID_GLOBAL_COMPOSITE_OPERATIONS
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == value)
+    moli_canvas::CompositeOperation::parse(value).map(moli_canvas::CompositeOperation::as_str)
 }
 
 #[derive(WebApiFunctionTemplate)]

@@ -5663,6 +5663,33 @@ fn canvas_gradient_add_color_stop_distinguishes_conversion_range_and_syntax_erro
 }
 
 #[test]
+fn both_canvas_contexts_use_exact_composite_operation_keywords() {
+    let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const canvas of [document.createElement("canvas"), new OffscreenCanvas(2, 2)]) {
+            const ctx = canvas.getContext("2d");
+            for (const token of ["source-in", "color-burn", "plus-lighter", "clear", "xor"]) {
+                ctx.globalCompositeOperation = token;
+                if (ctx.globalCompositeOperation !== token) return "rejected " + token;
+            }
+            for (const invalid of ["Source-In", " screen", "overlay ", "darker", "", "highlight"]) {
+                ctx.globalCompositeOperation = invalid;
+                if (ctx.globalCompositeOperation !== "xor") return "accepted " + invalid;
+            }
+        }
+        return "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn draw_image_composites_the_entire_source_with_global_alpha() {
     let mut vm = new_storage_html_test_vm("https://canvas-draw-image-operators.test/");
     let result = vm
