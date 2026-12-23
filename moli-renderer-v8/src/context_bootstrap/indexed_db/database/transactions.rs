@@ -6,18 +6,6 @@ mod lifecycle;
 mod names;
 mod object_store;
 
-fn idb_transaction_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let transaction = args.this();
-    if indexed_db_typed_wrapper_is(scope, transaction, IndexedDbWrapperKind::Transaction) {
-        return Some(transaction);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
-}
-
 pub(in crate::context_bootstrap::indexed_db) use self::attributes::*;
 pub(in crate::context_bootstrap::indexed_db) use self::database::{
     close_indexed_db_database_connection, finish_indexed_db_database_close,
