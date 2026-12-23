@@ -35,7 +35,7 @@ struct UrlSearchParamsIteratorDeclaration<'scope> {
 struct UrlSearchParamsIteratorPrototypeDeclaration {
     #[webapi(
         method = "next",
-        callback = url_search_params_iterator_next_callback
+        resolved_callback = url_search_params_iterator_next_callback
     )]
     next: (),
 }
@@ -61,10 +61,11 @@ pub(super) fn live_url_search_params_iterator<'s>(
 
 fn url_search_params_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let iterator = args.this();
+    let iterator = instance.target();
     let Some(target) = get_private_object(scope, iterator, URL_SEARCH_PARAMS_ITERATOR_TARGET_SLOT)
     else {
         throw_type_error(
