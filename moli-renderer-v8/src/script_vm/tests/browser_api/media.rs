@@ -2664,6 +2664,36 @@ async fn media_active_cues_update_after_media_load_and_play() {
     assert_eq!(after, "true|0:2|1:first|2:third:first");
 }
 #[test]
+fn default_track_eligibility_uses_current_unqualified_attributes() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        function mode(configure) {
+            const video = document.createElement('video');
+            const element = document.createElement('track');
+            element.setAttributeNS('urn:test', 'default', '');
+            element.setAttributeNS('urn:test', 'kind', 'metadata');
+            video.append(element);
+            configure(element);
+            video.play();
+            video.pause();
+            return element.track.mode;
+        }
+        if (mode(() => {}) !== 'disabled') return 'foreign';
+        if (mode(t => { t.default = true; }) !== 'showing') return 'foreign kind';
+        if (mode(t => { t.default = true; t.kind = 'ChApTeRs'; }) !== 'hidden') return 'kind';
+        if (mode(t => { t.default = true; t.default = false; }) !== 'disabled') return 'removed';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn default_metadata_and_chapter_tracks_load_in_hidden_mode() {
     let mut vm = new_storage_test_vm("https://default-text-track-modes.test/");
     let modes = vm
