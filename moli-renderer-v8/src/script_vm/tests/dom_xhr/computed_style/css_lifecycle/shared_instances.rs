@@ -232,13 +232,110 @@ async fn css_effect_transferred_during_timing_conversion_keeps_its_new_owner() {
     .await;
 }
 
+#[tokio::test]
+async fn lazy_geometry_survives_css_and_script_animation_updates() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for start in [
+        "box.classList.add('fade')",
+        "box.style.opacity = '0.2'",
+        "box.animate({opacity: [1, 0.2]}, {duration: 10000, iterations: Infinity})",
+        "box.classList.add('grow')",
+        "box.style.width = '200px'",
+        "box.animate({width: ['10px', '110px'], opacity: [1, 0]}, 10000)",
+    ] {
+        let mut vm = new_parsed_page_task_executor_test_vm(
+            "https://animation-core.test/lazy-geometry",
+            r#"<!doctype html><style>
+                @keyframes fade { to { opacity: 0.2 } }
+                .fade { animation: fade 10s linear infinite }
+                @keyframes grow { to { width: 300px } }
+                .grow { animation: grow 10s linear infinite }
+                #box { width: 100px; transition: opacity 10s linear, width 10s linear }
+            </style><div id=box></div><div id=other style="width:60px"></div>"#,
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+        vm.eval(
+            "globalThis.box = document.getElementById('box');
+             globalThis.read = () => document.getElementById('other').getBoundingClientRect().width;
+             void getComputedStyle(box).opacity; read()",
+        )
+        .unwrap();
+        let publications = vm.layout_snapshot_cache_observability_for_test().2;
+        vm.eval(start).unwrap();
+        assert_eq!(
+            vm.eval("box.getAnimations().length").unwrap(),
+            "1",
+            "{start}"
+        );
+        vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+            .await
+            .unwrap();
+        assert_eq!(vm.eval("read() + read()").unwrap(), "120", "{start}");
+        vm.eval(
+            "globalThis.effect = box.getAnimations()[0]; effect.pause(); effect.currentTime = 5000",
+        )
+        .unwrap();
+        assert_eq!(vm.eval("read()").unwrap(), "60", "{start}");
+        vm.eval("effect.cancel()").unwrap();
+        assert_eq!(vm.eval("read()").unwrap(), "60", "{start}");
+        assert_eq!(
+            vm.layout_snapshot_cache_observability_for_test().2,
+            publications,
+            "{start}"
+        );
+    }
+}
+
 #[test]
-fn seeked_effects_drive_typed_layout_and_leave_authored_style_unchanged() {
+fn lazy_geometry_samples_the_effect_only_on_publication() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-core.test/lazy-publication",
+        r#"<!doctype html><div id=box style="position:absolute;left:0;width:10px;height:20px"></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.eval(
+        r#"
+        const box = document.getElementById('box');
+        const read = () => {
+            const rect = box.getBoundingClientRect();
+            return JSON.stringify([box.offsetWidth, rect.width, rect.x]);
+        };
+        const animation = box.animate({
+            width: ['10px', '110px'], transform: ['translateX(0px)', 'translateX(100px)'],
+            opacity: [0, 1]
+        }, {duration: 1000, fill: 'both'});
+        animation.pause();
+        animation.currentTime = 250;
+        "#,
+    )
+    .unwrap();
+    // The first read samples the current effect. CSSOM continues to advance.
+    assert_eq!(vm.eval("read()").unwrap(), "[35,35,25]");
+    assert_eq!(
+        vm.eval("animation.currentTime = 750; getComputedStyle(box).opacity")
+            .unwrap(),
+        "0.75"
+    );
+    assert_eq!(vm.eval("read()").unwrap(), "[35,35,25]");
+    vm.publish_layout().unwrap();
+    assert_eq!(vm.eval("read()").unwrap(), "[85,85,75]");
+    assert_eq!(
+        vm.eval("animation.effect.setKeyframes({opacity: [0, 1]}); animation.cancel(); read()")
+            .unwrap(),
+        "[85,85,75]"
+    );
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("read()").unwrap(), "[10,10,0]");
+}
+
+#[test]
+fn realtime_seeked_effects_drive_typed_layout_and_leave_authored_style_unchanged() {
     let mut vm = new_parsed_test_vm(
         "https://animation-core.test/layout",
         r#"<!doctype html><style>body{margin:0}#box{position:absolute;left:0;top:0;width:10px;height:20px}</style><div id=box></div>"#,
     );
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
     let result=vm.eval(r#"(() => {
       const box=document.getElementById('box');
       const a=box.animate([{width:'10px',transform:'translateX(0px)'},{width:'110px',transform:'translateX(100px)'}],{duration:1000,easing:'linear',fill:'both'});
@@ -464,7 +561,7 @@ fn reversing_a_transition_starts_at_its_sampled_value_and_shortens_the_return() 
 }
 
 #[tokio::test]
-async fn infinite_effects_keep_demand_sampling_without_arming_periodic_deadlines() {
+async fn lazy_infinite_effects_wait_for_publication_without_arming_periodic_deadlines() {
     assert_infinite_effect_demand_sampling(moli_page_types::LayoutPolicy::Lazy).await;
 }
 
@@ -509,8 +606,9 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
     })
     .unwrap();
     vm.set_layout_policy(policy);
-    vm.eval("document.getElementById('box').getBoundingClientRect().width")
-        .unwrap();
+    let read = "Math.round(document.getElementById('box').getBoundingClientRect().width)";
+    let initial = vm.eval(read).unwrap();
+    let publications = vm.layout_snapshot_cache_observability_for_test().2;
     let _sample = vm
         .with_default_context_scope_and_checkpoint_for_test(|scope, runtime| {
             let now = std::time::Instant::now();
@@ -534,11 +632,15 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
             Ok(sample)
         })
         .unwrap();
-    assert_eq!(
-        vm.eval("Math.round(document.getElementById('box').getBoundingClientRect().width)")
-            .unwrap(),
-        "60"
-    );
+    if policy == moli_page_types::LayoutPolicy::Lazy {
+        assert_eq!(vm.eval(read).unwrap(), initial);
+        assert_eq!(
+            vm.layout_snapshot_cache_observability_for_test().2,
+            publications
+        );
+        vm.publish_layout().unwrap();
+    }
+    assert_eq!(vm.eval(read).unwrap(), "60");
 }
 
 #[test]

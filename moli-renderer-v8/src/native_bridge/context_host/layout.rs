@@ -240,7 +240,13 @@ impl PageScriptHost {
     pub(crate) fn invalidate_animation_layout(&self) {
         self.clear_layout_rect_cache();
         if let Ok(mut layout) = self.document_layout_state.try_borrow_mut() {
-            layout.clear_latest_layout();
+            // Lazy geometry stays frozen until a screen publication. An
+            // animation still changes what the next capture should paint.
+            if self.layout_policy == LayoutPolicy::Lazy {
+                layout.mark_visual_state_dirty();
+            } else {
+                layout.clear_latest_layout();
+            }
         }
     }
 
@@ -467,13 +473,6 @@ impl PageScriptHost {
             return Err(LayoutError::ReentrantLayoutPass);
         }
         let document = self.document_handle();
-        if self.animation_service().has_ticking_effects() {
-            // Sampling is demand-driven. A live effect invalidates only the
-            // requested layout, without a periodic render or full DOM scan.
-            self.document_layout_state
-                .borrow_mut()
-                .clear_latest_layout();
-        }
         if self
             .document_layout_state
             .borrow()

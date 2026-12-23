@@ -75,15 +75,15 @@ fn animation_admission() {
 #[test]
 fn pseudo_layout_inherits_the_same_sample_as_cssom() {
     assert_sample(
-        r#"<!doctype html><style>#box{display:inline-block;font-size:10px;font-family:monospace}#box::before{content:'XX';font-size:inherit}</style><div id=box></div>"#,
+        r#"<!doctype html><style>div{display:inline-block;font-size:10px;font-family:monospace}div::before{content:'XX';font-size:inherit}</style><div id=box></div><br><div id=reference style="font-size:20px"></div>"#,
         r#"JSON.stringify((()=>{
             const box=document.getElementById('box');
             const a=box.animate({fontSize:['10px','30px']},{duration:1000,fill:'both'});
             a.pause();a.currentTime=500;
             const animated=box.getBoundingClientRect().width;
-            a.cancel();box.style.fontSize='20px';
-            const fixed=box.getBoundingClientRect().width;
-            return animated>0 && Math.abs(animated-fixed)<.01;
+            const fixed=document.getElementById('reference').getBoundingClientRect().width;
+            const pseudo=getComputedStyle(box, '::before').fontSize;
+            return pseudo==='20px' && animated>0 && Math.abs(animated-fixed)<.01;
         })())"#,
         "true",
     );

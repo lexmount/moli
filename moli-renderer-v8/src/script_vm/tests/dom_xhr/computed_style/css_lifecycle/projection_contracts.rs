@@ -856,31 +856,45 @@ async fn child_transition_recascade_uses_the_previous_root_font_basis() {
 
 #[test]
 fn sampled_root_font_supplies_cssom_layout_and_pseudo_lengths() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-projection.test/root-font",
+        r#"<!doctype html><style>
+            html { font-size: 10px; line-height: 12px }
+            #box { width: 2rem; height: 2rlh; font-size: 6px; line-height: 6px }
+            #box::before { content: ''; display: block; width: 3rem; height: 3rlh }
+        </style><div id=box></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.eval(
+        r#"
+        const animation = document.documentElement.animate({
+            fontSize: ['10px', '30px'], lineHeight: ['12px', '32px']
+        }, 1000);
+        animation.pause();
+        animation.currentTime = 500;
+        const sizes = () => {
+            const style = getComputedStyle(box);
+            const pseudo = getComputedStyle(box, '::before');
+            const rect = box.getBoundingClientRect();
+            return JSON.stringify([style.width, style.height, pseudo.width, pseudo.height, rect.width, rect.height]);
+        };
+        "#,
+    )
+    .unwrap();
     assert_eq!(
-        sample(
-            r#"<!doctype html><style>
-                html { font-size: 10px; line-height: 12px }
-                #box { width: 2rem; height: 2rlh; font-size: 6px; line-height: 6px }
-                #box::before { content: ''; display: block; width: 3rem; height: 3rlh }
-            </style><div id=box></div>"#,
-            r#"
-            const animation = document.documentElement.animate({
-                fontSize: ['10px', '30px'], lineHeight: ['12px', '32px']
-            }, 1000);
-            animation.pause();
-            animation.currentTime = 500;
-            const sizes = () => {
-                const style = getComputedStyle(box);
-                const pseudo = getComputedStyle(box, '::before');
-                const rect = box.getBoundingClientRect();
-                return [style.width, style.height, pseudo.width, pseudo.height, rect.width, rect.height];
-            };
-            const animated = sizes();
-            animation.cancel();
-            JSON.stringify([animated, sizes()]);
-            "#,
-        ),
-        r#"[["40px","44px","60px","66px",40,44],["20px","24px","30px","36px",20,24]]"#,
+        vm.eval("sizes()").unwrap(),
+        r#"["40px","44px","60px","66px",40,44]"#,
+    );
+    // The pseudo's computed lengths update immediately. Used box sizes
+    // still refer to the last Lazy publication.
+    assert_eq!(
+        vm.eval("animation.cancel(); sizes()").unwrap(),
+        r#"["40px","44px","30px","36px",40,44]"#,
+    );
+    vm.publish_layout().unwrap();
+    assert_eq!(
+        vm.eval("sizes()").unwrap(),
+        r#"["20px","24px","30px","36px",20,24]"#,
     );
 }
 
