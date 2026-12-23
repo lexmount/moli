@@ -535,6 +535,33 @@ async fn explicit_collection_for_each_uses_callback_relevant_realm() {
 }
 
 #[test]
+fn registered_snapshot_iterators_advance_the_same_font_cursor() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.a = new FontFace('CursorA', 'local(Arial)');
+        globalThis.b = new FontFace('CursorB', 'local(Arial)');
+        document.fonts.add(a);
+        document.fonts.add(b);
+        globalThis.pairs = document.fonts.entries();
+        globalThis.fonts = document.fonts.values();
+        globalThis.pairView = new Proxy(pairs, {});
+        void (globalThis.fontView = new Proxy(fonts, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["pairView", "fontView"]);
+    let result = vm.eval(r###"(() => {
+        const head = pairView.next().value;
+        if (head[0] !== a || head[1] !== a) return 'pair';
+        if (pairs.next().value[1] !== b || !pairView.next().done) return 'tail';
+        if (fonts.next().value !== a || fontView.next().value !== b || !fonts.next().done) return 'values';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn event_counts_for_each_agrees_with_entries_and_stops_at_the_throwing_key() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm

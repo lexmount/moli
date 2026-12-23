@@ -203,7 +203,7 @@ struct SnapshotWebIdlIteratorResultDeclaration<'s> {
     enumerable
 )]
 struct StylePropertyMapReadOnlyIteratorPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = snapshot_webidl_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = snapshot_webidl_iterator_next_callback)]
     next: (),
 }
 
@@ -216,7 +216,7 @@ struct StylePropertyMapReadOnlyIteratorPrototypeDeclaration {
     enumerable
 )]
 struct EventCountsIteratorPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = snapshot_webidl_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = snapshot_webidl_iterator_next_callback)]
     next: (),
 }
 
@@ -229,7 +229,7 @@ struct EventCountsIteratorPrototypeDeclaration {
     enumerable
 )]
 struct FontFaceSetIteratorPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = snapshot_webidl_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = snapshot_webidl_iterator_next_callback)]
     next: (),
 }
 
@@ -302,7 +302,7 @@ struct GpuSupportedFeaturesIterator {
     enumerable
 )]
 struct CssFontFeatureValuesMapIteratorPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = snapshot_webidl_iterator_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = snapshot_webidl_iterator_next_callback)]
     next: (),
 }
 
@@ -590,10 +590,11 @@ fn setlike_webidl_iterator_prototype<'s>(
 
 fn snapshot_webidl_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let iterator = args.this();
+    let iterator = instance.target();
     let Some(values) = get_private_object(scope, iterator, SNAPSHOT_ITERATOR_VALUES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
