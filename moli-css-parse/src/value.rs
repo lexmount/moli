@@ -255,33 +255,21 @@ fn strip_ascii_case_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> 
 }
 
 fn validate_css_var_functions_in_component_values(input: &mut Parser<'_>) -> Option<()> {
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        let nested_block = match token {
-            Token::Function(name) => Some((Some(name), Token::CloseParenthesis)),
-            Token::ParenthesisBlock => Some((None, Token::CloseParenthesis)),
-            Token::SquareBracketBlock => Some((None, Token::CloseSquareBracket)),
-            Token::CurlyBracketBlock => Some((None, Token::CloseCurlyBracket)),
-            _ => None,
+    while let Ok(token) = input.next_including_whitespace_and_comments() {
+        let validate = match token {
+            Token::Function(name) if name.eq_ignore_ascii_case("var") => {
+                validate_css_var_function_body
+            }
+            Token::Function(_)
+            | Token::ParenthesisBlock
+            | Token::SquareBracketBlock
+            | Token::CurlyBracketBlock => validate_css_var_functions_in_component_values,
+            _ => continue,
         };
-        let Some((function_name, _)) = nested_block else {
-            continue;
-        };
-        if function_name
-            .as_ref()
-            .is_some_and(|name| name.eq_ignore_ascii_case("var"))
-        {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                validate_css_var_function_body(input)
-                    .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
-            });
-            nested.ok()?;
-        } else {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                validate_css_var_functions_in_component_values(input)
-                    .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
-            });
-            nested.ok()?;
-        }
+        let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
+            validate(input).ok_or_else(|| cssparser::ParseError::custom::<()>(()))
+        });
+        nested.ok()?;
     }
     Some(())
 }
@@ -295,7 +283,7 @@ fn validate_css_var_function_body(input: &mut Parser<'_>) -> Option<()> {
         return None;
     }
 
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
+    while let Ok(token) = input.next_including_whitespace_and_comments() {
         match token {
             Token::WhiteSpace(_) | Token::Comment(_) => {}
             Token::Comma => return validate_css_var_functions_in_component_values(input),
@@ -514,6 +502,23 @@ mod tests {
         assert!(!css_declaration_value_has_valid_var_functions(
             "var(--x 20px;"
         ));
+    }
+
+    #[test]
+    fn nested_var_validation_visits_all_component_block_kinds() {
+        for (value, expected) in [
+            ("f(([{VAR(--x, var(--y))}]))", true),
+            ("var(--x, [f({var(invalid)})])", false),
+            (r"f([v\61 r(bad)])", false),
+            ("var(--a, {ok} (var(--b extra)))", false),
+            ("[var(--x,)] var(--y, /**/)", true),
+        ] {
+            assert_eq!(
+                super::css_var_functions_are_valid(value),
+                expected,
+                "{value}"
+            );
+        }
     }
 
     #[test]
