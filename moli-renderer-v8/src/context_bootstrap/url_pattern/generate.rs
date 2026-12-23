@@ -13,17 +13,18 @@ struct GenerateArgs {
 
 pub(super) fn generate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<GenerateArgs>(scope, &args) else {
         return;
     };
-    let Some(parts) = parsed.component.parts(scope, args.this()) else {
+    let Some(parts) = parsed.component.parts(scope, instance.target()) else {
         return;
     };
-    let special_scheme =
-        get_private_value(scope, args.this(), SPECIAL_SCHEME).is_some_and(|value| value.is_true());
+    let special_scheme = get_private_value(scope, instance.target(), SPECIAL_SCHEME)
+        .is_some_and(|value| value.is_true());
     let Some(result) = parsed.expand(parts, special_scheme) else {
         webidl::throw_type_error(
             scope,

@@ -77,29 +77,29 @@ struct MatchResult<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::URLPattern, constructor_callback = constructor, constructor_length = 0, enumerable)]
 struct PatternTemplate {
-    #[webapi(method, callback = test, length = 0)]
+    #[webapi(method, resolved_callback = test, length = 0)]
     test: (),
-    #[webapi(method, callback = exec, length = 0)]
+    #[webapi(method, resolved_callback = exec, length = 0)]
     exec: (),
-    #[webapi(method, callback = generate::generate, length = 2)]
+    #[webapi(method, resolved_callback = generate::generate, length = 2)]
     generate: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 0))]
     protocol: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 1))]
     username: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 2))]
     password: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 3))]
     hostname: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 4))]
     port: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 5))]
     pathname: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 6))]
     search: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, 7))]
     hash: (),
-    #[webapi(accessor_property, getter = has_groups_getter)]
+    #[webapi(accessor_property, resolved_getter = has_groups_getter)]
     has_reg_exp_groups: (),
 }
 
@@ -191,11 +191,12 @@ fn component<'s>(
 
 fn component_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some(index) = args.data().uint32_value(scope)
-        && let Some(part) = component(scope, args.this(), index)
+        && let Some(part) = component(scope, instance.target(), index)
         && let Some(value) = get_private_value(scope, part, PATTERN)
     {
         rv.set(value);
@@ -204,36 +205,40 @@ fn component_getter<'s>(
 
 fn has_groups_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), HAS_GROUPS) {
+    if let Some(value) = get_private_value(scope, instance.target(), HAS_GROUPS) {
         rv.set(value);
     }
 }
 
 fn test<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = matches(scope, &args, false) {
+    if let Some(value) = matches(scope, instance.target(), &args, false) {
         rv.set(value);
     }
 }
 
 fn exec<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = matches(scope, &args, true) {
+    if let Some(value) = matches(scope, instance.target(), &args, true) {
         rv.set(value);
     }
 }
 
 fn matches<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    pattern: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     result_needed: bool,
 ) -> Option<v8::Local<'s, v8::Value>> {
@@ -270,7 +275,7 @@ fn matches<'s>(
     ];
     let mut results = Vec::with_capacity(8);
     for (index, value) in values.into_iter().enumerate() {
-        let part = component(scope, args.this(), index as u32)?;
+        let part = component(scope, pattern, index as u32)?;
         let regexp =
             v8::Local::<v8::RegExp>::try_from(get_private_value(scope, part, REGEXP)?).ok()?;
         let regexp = NativeRegExp::from_compiled(scope, regexp);
