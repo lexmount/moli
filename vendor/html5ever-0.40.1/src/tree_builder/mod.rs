@@ -44,7 +44,8 @@ mod rules;
 mod sanitization;
 mod types;
 
-pub use content_patching::ContentPatching;
+use content_patching::TemplateMode;
+pub use content_patching::{content_patch_namespace, ContentPatching};
 pub use sanitization::{Sanitization, SanitizerAction};
 pub use types::InsertionPoint;
 
@@ -115,7 +116,7 @@ pub struct TreeBuilder<Handle, Sink> {
     orig_mode: Cell<Option<InsertionMode>>,
 
     /// Stack of template insertion modes.
-    template_modes: RefCell<Vec<InsertionMode>>,
+    template_modes: RefCell<Vec<TemplateMode>>,
 
     /// Pending table character tokens.
     pending_table_text: RefCell<Vec<(SplitStatus, StrTendril)>>,
@@ -209,7 +210,7 @@ where
         let context_is_template =
             sink.elem_name(&context_elem).expanded() == expanded_name!(html "template");
         let template_modes = if context_is_template {
-            RefCell::new(vec![InsertionMode::InTemplate])
+            RefCell::new(vec![TemplateMode::new(ns!(html))])
         } else {
             RefCell::new(vec![])
         };
@@ -629,7 +630,11 @@ where
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
         !self.open_elems.borrow().is_empty()
-            && *self.sink.elem_name(&self.adjusted_current_node()).ns() != ns!(html)
+            && self.parser_namespace(
+                self.sink
+                    .elem_name(&self.adjusted_current_node())
+                    .expanded(),
+            ) != ns!(html)
     }
 }
 
@@ -1420,7 +1425,7 @@ where
                 local_name!("caption") => return InsertionMode::InCaption,
                 local_name!("colgroup") => return InsertionMode::InColumnGroup,
                 local_name!("table") => return InsertionMode::InTable,
-                local_name!("template") => return *self.template_modes.borrow().last().unwrap(),
+                local_name!("template") => return self.template_modes.borrow().last().unwrap().mode,
                 local_name!("head") => {
                     if !last {
                         return InsertionMode::InHead;
@@ -1758,6 +1763,24 @@ where
         self.remove_from_stack(&node);
     }
 
+    fn reprocess_in_template(&self, mode: InsertionMode, token: Token) -> ProcessResult<Handle> {
+        self.template_modes.borrow_mut().last_mut().unwrap().mode = mode;
+        ProcessResult::Reprocess(mode, token)
+    }
+
+    // A template remains an HTML element. Its content namespace controls
+    // token dispatch, CDATA and element creation until the template closes.
+    fn parser_namespace(&self, name: ExpandedName<'_>) -> Namespace {
+        if name == expanded_name!(html "template") {
+            return self
+                .template_modes
+                .borrow()
+                .last()
+                .map_or_else(|| ns!(html), |template| template.namespace.clone());
+        }
+        name.ns.clone()
+    }
+
     //§ tree-construction
     fn is_foreign(&self, token: &Token) -> bool {
         if let Token::Eof = *token {
@@ -1771,8 +1794,9 @@ where
         let current = self.adjusted_current_node();
         let elem_name = self.sink.elem_name(&current);
         let name = elem_name.expanded();
-        if let ns!(html) = *name.ns {
-            return false;
+        if *name.ns == ns!(html) {
+            return *name.local == local_name!("template")
+                && self.parser_namespace(name) != ns!(html);
         }
 
         if mathml_text_integration_point(name) {
@@ -1992,11 +2016,11 @@ where
     }
 
     fn foreign_start_tag(&self, mut tag: Tag) -> ProcessResult<Handle> {
-        let current_ns = self
-            .sink
-            .elem_name(&self.adjusted_current_node())
-            .ns()
-            .clone();
+        let current_ns = self.parser_namespace(
+            self.sink
+                .elem_name(&self.adjusted_current_node())
+                .expanded(),
+        );
         match current_ns {
             ns!(mathml) => self.adjust_mathml_attributes(&mut tag),
             ns!(svg) => {
@@ -2030,11 +2054,31 @@ where
 
     fn unexpected_start_tag_in_foreign_content(&self, tag: Tag) -> ProcessResult<Handle> {
         self.unexpected(&tag);
-        while !self.current_node_in(|n| {
-            *n.ns == ns!(html) || mathml_text_integration_point(n) || svg_html_integration_point(n)
-        }) {
-            self.pop();
-        }
+        // Locate the boundary before popping. A rejected breakout must leave
+        // all the current foreign elements on the stack.
+        let boundary = {
+            let open = self.open_elems.borrow();
+            let index = open
+                .iter()
+                .rposition(|node| {
+                    let element = self.sink.elem_name(node);
+                    let name = element.expanded();
+                    *name.ns == ns!(html)
+                        || mathml_text_integration_point(name)
+                        || svg_html_integration_point(name)
+                        || (name == expanded_name!(mathml "annotation-xml")
+                            && self.sink.is_mathml_annotation_xml_integration_point(node))
+                })
+                .expect("foreign content has an HTML root");
+            let element = self.sink.elem_name(&open[index]);
+            if element.expanded() == expanded_name!(html "template")
+                && self.parser_namespace(element.expanded()) != ns!(html)
+            {
+                return ProcessResult::Done;
+            }
+            index
+        };
+        self.pop_to_length(boundary + 1);
         self.step(self.mode.get(), Token::Tag(tag))
     }
 }

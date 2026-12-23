@@ -771,22 +771,20 @@ impl DocumentRuntime {
         let parsing_context = context_handle
             .map(|context| self.dom_host().shadow_root_host(context).unwrap_or(context));
         let context_node = parsing_context.and_then(|element| self.dom_host().node(element));
-        let context_namespace = context_node
-            .and_then(Node::namespace)
-            .unwrap_or("http://www.w3.org/1999/xhtml")
-            .to_owned();
-        let context_local_name = context_node
-            .and_then(Node::local_name)
-            .unwrap_or("body")
-            .to_owned();
-        let mut context =
-            HtmlFragmentContext::new(parsing_context, &context_namespace, &context_local_name)
-                .with_script_execution(run_scripts);
+        let mut context = match (parsing_context, context_node.and_then(Node::as_element)) {
+            (Some(id), Some(element)) => HtmlFragmentContext::from_element(id, element),
+            _ => HtmlFragmentContext::new(parsing_context, "http://www.w3.org/1999/xhtml", "body"),
+        }
+        .with_script_execution(run_scripts);
         if let Some(sanitizer) = sanitizer {
             context = context.with_sanitizer(sanitizer);
         }
-        let is_frameset_context = context_namespace == "http://www.w3.org/1999/xhtml"
-            && context_local_name.eq_ignore_ascii_case("frameset");
+        let is_frameset_context = context_node
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.namespace() == "http://www.w3.org/1999/xhtml"
+                    && element.local_name().eq_ignore_ascii_case("frameset")
+            });
         let registry_association = match context_handle {
             Some(element) => {
                 self.fragment_context_custom_element_registry_association(host_ptr, element)
@@ -1151,12 +1149,8 @@ impl DocumentRuntime {
             .dom_host()
             .shadow_root_host(target.context)
             .unwrap_or(target.context);
-        let context_node = self.dom_host().node(parsing_context)?;
-        let mut context = HtmlFragmentContext::new(
-            Some(parsing_context),
-            context_node.namespace()?,
-            context_node.local_name()?,
-        );
+        let element = self.dom_host().node(parsing_context)?.as_element()?;
+        let mut context = HtmlFragmentContext::from_element(parsing_context, element);
         if let Some(sanitizer) = sanitizer {
             context = context.with_sanitizer(sanitizer);
         }

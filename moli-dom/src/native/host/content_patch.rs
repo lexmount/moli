@@ -105,6 +105,8 @@ impl NativeDom {
 /// removal can invoke events or move the remaining nodes.
 pub struct HtmlContentPatchPlan {
     pub target: DomHandle,
+    /// A hostless fragment takes its namespace from the parser context.
+    pub target_namespace: Option<html5ever::Namespace>,
     pub start_marker: DomHandle,
     pub end_marker: Option<DomHandle>,
     pub nodes_to_remove: Vec<DomHandle>,
@@ -126,9 +128,24 @@ impl DomHost {
             .min_by(|&left, &right| self.compare_handles_in_document_order(left, right))?;
         let node = self.node(start_marker)?;
         let target = node.parent_node()?;
+        let parent = self.node(target)?;
+        let context = match parent.as_document_fragment() {
+            Some(fragment) => fragment.host().and_then(|host| self.node(host)),
+            None => Some(parent),
+        };
+        let target_namespace = match context {
+            Some(node) => Some(match node.as_element() {
+                Some(element) => {
+                    html5ever::tree_builder::content_patch_namespace(element.expanded_name())?
+                }
+                None => html5ever::ns!(html),
+            }),
+            None => None,
+        };
         if node.target() == Some("marker") {
             return Some(HtmlContentPatchPlan {
                 target,
+                target_namespace,
                 start_marker,
                 end_marker: Some(start_marker),
                 nodes_to_remove: Vec::new(),
@@ -154,6 +171,7 @@ impl DomHost {
         }
         Some(HtmlContentPatchPlan {
             target,
+            target_namespace,
             start_marker,
             end_marker,
             nodes_to_remove,
