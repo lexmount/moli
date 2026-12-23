@@ -1398,6 +1398,37 @@ fn detached_character_data_edits_update_live_ranges() {
 }
 
 #[test]
+fn registered_range_boundary_writes_and_collapses_move_only_the_original() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.container = document.createElement('div');
+        container.innerHTML = '<b>a</b><i>bc</i><u>d</u>';
+        globalThis.range = document.createRange();
+        void (globalThis.view = new Proxy(range, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        view.selectNodeContents(container);
+        if (range.startContainer !== container || range.endOffset !== 3) return 'contents';
+        view.setStartAfter(container.firstChild);
+        view.setEndBefore(container.lastChild);
+        if (range.startOffset !== 1 || range.endOffset !== 2) return 'relative';
+        const copy = view.cloneRange();
+        view.collapse(false);
+        if (!range.collapsed || range.startOffset !== 2 || copy.collapsed || copy.startOffset !== 1) return 'collapse';
+        const text = container.children[1].firstChild;
+        view.setStart(text, 0);
+        view.setEnd(text, 1);
+        if (range.startContainer !== text || range.endOffset !== 1 || String(range) !== 'b') return 'absolute';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn range_select_node_rejects_parentless_nodes_and_doctype_contents() {
     let mut vm = new_storage_test_vm("https://range-select-node-errors.test/");
 

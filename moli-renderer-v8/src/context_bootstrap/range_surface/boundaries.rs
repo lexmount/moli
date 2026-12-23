@@ -46,6 +46,7 @@ struct RangeCollapseArgs {
 
 pub(super) fn range_set_start_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -54,7 +55,7 @@ pub(super) fn range_set_start_callback<'s>(
     };
     if set_range_boundary_checked(
         scope,
-        args.this(),
+        instance.target(),
         RangeBoundarySide::Start,
         parsed.container,
         parsed.offset,
@@ -68,6 +69,7 @@ pub(super) fn range_set_start_callback<'s>(
 
 pub(super) fn range_set_end_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -76,7 +78,7 @@ pub(super) fn range_set_end_callback<'s>(
     };
     if set_range_boundary_checked(
         scope,
-        args.this(),
+        instance.target(),
         RangeBoundarySide::End,
         parsed.container,
         parsed.offset,
@@ -123,9 +125,11 @@ pub(in crate::context_bootstrap) fn set_range_boundary_checked<'s>(
 
 pub(super) fn range_select_node_contents_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let range = instance.target();
     let Some(parsed) = webidl::parse_args::<RangeSelectNodeContentsArgs<'s>>(scope, &args) else {
         return;
     };
@@ -138,19 +142,21 @@ pub(super) fn range_select_node_contents_callback<'s>(
         );
         return;
     }
-    let selection_updates = selection_range_update_states(scope, args.this());
+    let selection_updates = selection_range_update_states(scope, range);
     let end_offset = range_node_length(scope, node).unwrap_or(0);
-    set_range_boundary(scope, args.this(), RangeBoundarySide::Start, node, 0);
-    set_range_boundary(scope, args.this(), RangeBoundarySide::End, node, end_offset);
-    range_sync_selection_to_current_range(scope, selection_updates, args.this());
+    set_range_boundary(scope, range, RangeBoundarySide::Start, node, 0);
+    set_range_boundary(scope, range, RangeBoundarySide::End, node, end_offset);
+    range_sync_selection_to_current_range(scope, selection_updates, range);
     rv.set_undefined();
 }
 
 pub(super) fn range_collapse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let range = instance.target();
     let Some(parsed) = webidl::parse_args::<RangeCollapseArgs>(scope, &args) else {
         return;
     };
@@ -160,36 +166,38 @@ pub(super) fn range_collapse_callback<'s>(
     } else {
         RangeBoundarySide::End
     };
-    let target_container = range_boundary_container_object(scope, args.this(), target_side);
-    let target_offset = range_boundary_offset(scope, args.this(), target_side) as u32;
+    let target_container = range_boundary_container_object(scope, range, target_side);
+    let target_offset = range_boundary_offset(scope, range, target_side) as u32;
     let Some(target_container) = target_container else {
         rv.set_undefined();
         return;
     };
-    let selection_updates = selection_range_update_states(scope, args.this());
+    let selection_updates = selection_range_update_states(scope, range);
     set_range_boundary(
         scope,
-        args.this(),
+        range,
         RangeBoundarySide::Start,
         target_container,
         target_offset,
     );
     set_range_boundary(
         scope,
-        args.this(),
+        range,
         RangeBoundarySide::End,
         target_container,
         target_offset,
     );
-    range_sync_selection_to_current_range(scope, selection_updates, args.this());
+    range_sync_selection_to_current_range(scope, selection_updates, range);
     rv.set_undefined();
 }
 
 pub(super) fn range_select_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let range = instance.target();
     let Some(parsed) = webidl::parse_args::<RangeSelectNodeArgs<'s>>(scope, &args) else {
         return;
     };
@@ -206,59 +214,59 @@ pub(super) fn range_select_node_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let selection_updates = selection_range_update_states(scope, args.this());
-    set_range_boundary(scope, args.this(), RangeBoundarySide::Start, parent, index);
-    set_range_boundary(
-        scope,
-        args.this(),
-        RangeBoundarySide::End,
-        parent,
-        index + 1,
-    );
-    range_sync_selection_to_current_range(scope, selection_updates, args.this());
+    let selection_updates = selection_range_update_states(scope, range);
+    set_range_boundary(scope, range, RangeBoundarySide::Start, parent, index);
+    set_range_boundary(scope, range, RangeBoundarySide::End, parent, index + 1);
+    range_sync_selection_to_current_range(scope, selection_updates, range);
     rv.set_undefined();
 }
 
 pub(super) fn range_set_start_before_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    range_set_boundary_relative(scope, args, rv, true, false);
+    range_set_boundary_relative(scope, instance.target(), args, rv, true, false);
 }
 
 pub(super) fn range_set_start_after_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    range_set_boundary_relative(scope, args, rv, true, true);
+    range_set_boundary_relative(scope, instance.target(), args, rv, true, true);
 }
 
 pub(super) fn range_set_end_before_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    range_set_boundary_relative(scope, args, rv, false, false);
+    range_set_boundary_relative(scope, instance.target(), args, rv, false, false);
 }
 
 pub(super) fn range_set_end_after_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    range_set_boundary_relative(scope, args, rv, false, true);
+    range_set_boundary_relative(scope, instance.target(), args, rv, false, true);
 }
 
 pub(super) fn range_clone_range_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let range = instance.target();
     let Some(document) =
-        super::super::range::range_attribute_document(scope, args.this()).or_else(|| {
-            range_boundary_container_object(scope, args.this(), RangeBoundarySide::Start)
+        super::super::range::range_attribute_document(scope, range).or_else(|| {
+            range_boundary_container_object(scope, range, RangeBoundarySide::Start)
                 .and_then(|node| node_owner_document_or_self(scope, node))
         })
     else {
@@ -270,10 +278,10 @@ pub(super) fn range_clone_range_callback<'s>(
         return;
     };
     for side in [RangeBoundarySide::Start, RangeBoundarySide::End] {
-        let Some(container) = range_boundary_container_object(scope, args.this(), side) else {
+        let Some(container) = range_boundary_container_object(scope, range, side) else {
             continue;
         };
-        let offset = range_boundary_offset(scope, args.this(), side) as u32;
+        let offset = range_boundary_offset(scope, range, side) as u32;
         set_range_boundary(scope, clone, side, container, offset);
     }
     rv.set(clone.into());
@@ -294,6 +302,7 @@ struct RangeRelativeBoundaryArgs<'s> {
 
 fn range_set_boundary_relative<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     is_start: bool,
@@ -325,7 +334,7 @@ fn range_set_boundary_relative<'s>(
     } else {
         RangeBoundarySide::End
     };
-    range_set_boundary_and_sync_selection(scope, args.this(), side, parent, offset);
+    range_set_boundary_and_sync_selection(scope, range, side, parent, offset);
     rv.set_undefined();
 }
 
