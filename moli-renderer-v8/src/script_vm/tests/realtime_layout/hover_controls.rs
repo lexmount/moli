@@ -489,6 +489,50 @@ async fn realtime_hover_starts_and_removes_effects_on_the_same_visible_boxes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_equal_calc_inputs_survive_reparsed_paint_styles() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0;position:relative;width:200px;height:80px}
+                    #panel {position:absolute;height:20px;background:orange}
+                </style><div id=panel style="width:calc(100% - 10px);top:calc(100% + 8px)"></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            paint(&mut vm, &session);
+            let before = solves();
+            for (inset, gap, opacity, expected) in [
+                (8, 10, 0.5, "88,190"),
+                (8, 10, 0.8, "88,190"),
+                (12, 10, 0.8, "92,190"),
+                (12, 25, 0.4, "92,175"),
+            ] {
+                let edit = format!(
+                    "width:calc(100% - {gap}px);top:calc(100% + {inset}px);opacity:{opacity}"
+                );
+                assert_eq!(
+                    vm.eval(&format!(
+                        r#"
+                        panel.style.cssText='{edit}';
+                        var r=panel.getBoundingClientRect(); [r.top,r.width].join(',')
+                    "#
+                    ))
+                    .unwrap(),
+                    expected
+                );
+                let snapshot = paint(&mut vm, &session);
+                if inset == 8 {
+                    assert_eq!(solves(), before, "{edit}");
+                }
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_refreshes_ink_reaching_into_the_viewport() {
     tokio::task::LocalSet::new()
         .run_until(async {
