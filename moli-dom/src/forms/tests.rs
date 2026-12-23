@@ -453,6 +453,28 @@ fn meter_values_share_html_numeric_clamping_and_gauge_region_rules() {
 }
 
 #[test]
+fn decimal_step_alignment_preserves_fraction_scale_and_long_zero_prefixes() {
+    for (value, step, base, mismatch) in [
+        ("-0.003", "1e-3", "0", false),
+        (
+            "00000000000000000000000000000000000000000000000000003.25",
+            ".5",
+            ".25",
+            false,
+        ),
+        ("3.2E+1", "3", "-1", false),
+        ("3.201E1", "3", "-1", true),
+        (".0002", "0.0003", "-.0001", false),
+    ] {
+        assert_eq!(
+            number_step_mismatch(value, Some(step), Some(base), None),
+            Some(mismatch),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn input_numeric_steps_preserve_decimal_values() {
     let state = InputStepState {
         input_type: InputType::Number,

@@ -573,19 +573,15 @@ fn parse_decimal_number(value: &str) -> Option<DecimalNumber> {
     if integer.is_empty() && fraction.is_empty() {
         return None;
     }
-    if !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
+    let mut coefficient = 0_i128;
+    for digit in integer.bytes().chain(fraction.bytes()) {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        coefficient = coefficient
+            .checked_mul(10)?
+            .checked_add(i128::from(digit - b'0'))?;
     }
-
-    let digits = format!("{integer}{fraction}");
-    let digits = digits.trim_start_matches('0');
-    let mut coefficient = if digits.is_empty() {
-        0
-    } else {
-        digits.parse::<i128>().ok()?
-    };
     if negative {
         coefficient = -coefficient;
     }
