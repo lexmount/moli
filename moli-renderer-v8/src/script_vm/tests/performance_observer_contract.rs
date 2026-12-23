@@ -42,6 +42,41 @@ fn performance_observer_delivery_follows_registration_order_after_reobserve() {
 }
 
 #[test]
+fn registered_performance_observers_drain_and_disconnect_the_same_queue() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.observer = new PerformanceObserver(() => {});
+        void (globalThis.observerView = new Proxy(observer, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["observerView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        observerView.observe({type: 'mark'});
+        performance.mark('first');
+        const batch = observer.takeRecords();
+        if (batch.length !== 1 || batch[0].name !== 'first') return 'registration';
+        if (observerView.takeRecords().length !== 0) return 'duplicate';
+        performance.mark('second');
+        if (observerView.takeRecords()[0].name !== 'second') return 'drain';
+        observerView.disconnect();
+        performance.mark('ignored');
+        if (observer.takeRecords().length !== 0) return 'disconnect';
+        observer.observe({type: 'mark'});
+        performance.mark('third');
+        if (observerView.takeRecords()[0].name !== 'third') return 'reobserve';
+        observer.disconnect();
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_observer_delivery_preserves_batches_and_reentrant_registration() {
     let mut vm = new_storage_test_vm("https://performance-observer-delivery.test/");
     let source = format!(

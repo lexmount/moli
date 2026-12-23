@@ -95,13 +95,13 @@ struct ResizeObserverTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PerformanceObserver, enumerable)]
 struct PerformanceObserverTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, callback = performance_observer_observe_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_observer_observe_callback)]
     observe: (),
 
-    #[webapi(method, length = 0, callback = performance_observer_disconnect_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_observer_disconnect_callback)]
     disconnect: (),
 
-    #[webapi(method, length = 0, callback = performance_observer_take_records_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_observer_take_records_callback)]
     take_records: (),
 }
 
