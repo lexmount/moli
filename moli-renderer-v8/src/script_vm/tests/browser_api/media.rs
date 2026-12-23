@@ -1064,6 +1064,45 @@ fn media_play_returns_a_fulfilled_promise() {
 }
 
 #[test]
+fn registered_media_errors_read_the_native_decode_failure() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+        let value =
+            moli_webapi::media_error::new_media_error_value(scope, 3, "bad sample").unwrap();
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sample");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), value.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r###"
+
+        void (globalThis.view = new Proxy(sample, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        if (view.code !== MediaError.MEDIA_ERR_DECODE || view.message !== 'bad sample') return 'error';
+        for (const name of ['code', 'message']) {
+            const original = view[name];
+            Object.defineProperty(sample, name, {value: 'shadow'});
+            const get = Object.getOwnPropertyDescriptor(MediaError.prototype, name).get;
+            if (get.call(view) !== original) return name;
+            try { get.call({}); return 'receiver'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_numeric_setters_parse_webidl_values() {
     let mut vm = new_storage_test_vm("https://media-numeric-setters-webidl.test/");
 

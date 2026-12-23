@@ -36,14 +36,14 @@ struct MediaErrorConstantsDeclaration {
 struct MediaErrorPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = media_error_attribute_getter,
+        resolved_getter = media_error_attribute_getter,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     code: (),
     #[webapi(
         accessor_property,
-        getter = media_error_attribute_getter,
+        resolved_getter = media_error_attribute_getter,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
@@ -52,6 +52,7 @@ struct MediaErrorPrototypeDeclaration {
 
 fn media_error_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -63,7 +64,7 @@ fn media_error_attribute_getter<'s>(
     ) else {
         return;
     };
-    let Some(value) = get_private_value(scope, args.this(), slot) else {
+    let Some(value) = get_private_value(scope, instance.target(), slot) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
