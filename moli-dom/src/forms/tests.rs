@@ -41,6 +41,19 @@ fn custom_validation_message_normalizes_to_lf() {
 }
 
 #[test]
+fn submission_normalization_handles_adjacent_cr_and_is_idempotent() {
+    for (raw, expected) in [
+        ("\r\r\n", "\r\n\r\n"),
+        ("a\n\rb\r", "a\r\n\r\nb\r\n"),
+        ("😄\r\n界\n", "😄\r\n界\r\n"),
+        ("a\u{2028}b", "a\u{2028}b"),
+    ] {
+        assert_eq!(normalize_form_submission_newlines(raw), expected);
+        assert_eq!(normalize_form_submission_newlines(expected), expected);
+    }
+}
+
+#[test]
 fn form_submission_newlines_normalize_to_crlf() {
     assert_eq!(
         normalize_form_submission_newlines("a\r\nb\rc\nd"),
