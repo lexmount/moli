@@ -73,3 +73,40 @@ fn time_ranges_nonempty_native_snapshots_preserve_endpoints_and_uint32_conversio
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn time_range_endpoint_conversion_can_reenter_a_registered_snapshot() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.ranges = document.createElement('video').seekable;
+        void (globalThis.view = new Proxy(ranges, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const sentinel = {};
+        for (const key of ['start', 'end']) {
+            let calls = 0;
+            const index = {valueOf() {
+                calls++;
+                if (view.length !== 0) throw new Error('length');
+                try { ranges[key](0); } catch (e) {
+                    if (e.name === 'IndexSizeError') throw sentinel;
+                }
+                return 0;
+            }};
+            try { view[key](index); return 'conversion'; }
+            catch (e) { if (e !== sentinel || calls !== 1) throw e; }
+            try { view[key](0); return 'bounds'; }
+            catch (e) { if (e.name !== 'IndexSizeError') throw e; }
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

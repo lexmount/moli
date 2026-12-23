@@ -17,11 +17,11 @@ struct TimeRangesObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TimeRanges, enumerable)]
 struct TimeRangesPrototypeDeclaration {
-    #[webapi(accessor_property, getter = length_getter)]
+    #[webapi(accessor_property, resolved_getter = length_getter)]
     length: (),
-    #[webapi(method, length = 1, callback = start_callback)]
+    #[webapi(method, length = 1, resolved_callback = start_callback)]
     start: (),
-    #[webapi(method, length = 1, callback = end_callback)]
+    #[webapi(method, length = 1, resolved_callback = end_callback)]
     end: (),
 }
 
@@ -79,42 +79,43 @@ fn native_ranges<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    let target = moli_webapi_declare::web_api_object_target(scope, receiver)
-        .expect("validated TimeRanges receiver");
     v8::Local::<v8::Array>::try_from(
-        get_private_value(scope, target, RANGES_SLOT).expect("TimeRanges snapshot slot"),
+        get_private_value(scope, receiver, RANGES_SLOT).expect("TimeRanges snapshot slot"),
     )
     .expect("TimeRanges native interval array")
 }
 
 fn length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_uint32(native_ranges(scope, args.this()).length() / 2);
+    rv.set_uint32(native_ranges(scope, instance.target()).length() / 2);
 }
 
 fn start_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<StartArgs>(scope, &args) else {
         return;
     };
-    endpoint(scope, args.this(), parsed.index, 0, rv);
+    endpoint(scope, instance.target(), parsed.index, 0, rv);
 }
 
 fn end_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<EndArgs>(scope, &args) else {
         return;
     };
-    endpoint(scope, args.this(), parsed.index, 1, rv);
+    endpoint(scope, instance.target(), parsed.index, 1, rv);
 }
 
 fn endpoint<'s>(
