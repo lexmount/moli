@@ -7132,3 +7132,75 @@ fn empty_submitter_overrides_do_not_fall_through_to_the_form() {
         }
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn listbox_mouse_click_replaces_the_selection_before_notifying_listeners() {
+    use crate::native_bridge::element::{ClickEventSource, activate_handle_after_pointer_release};
+
+    let mut vm = new_parsed_test_vm("https://listbox-selection.test/", "<!doctype html>");
+    vm.eval(
+        r#"
+        const list = document.createElement('select');
+        list.innerHTML = '<option id=one selected>One</option><option id=two>Two</option>';
+        document.body.append(list);
+        list.multiple = true;
+        const values = nodes => Array.from(nodes, option => option.text).join(',');
+        const log = [];
+        for (const type of ['input', 'change']) {
+            list.addEventListener(type, () => {
+                log.push([type, values(list.selectedOptions), values(Array.from(list.options).filter(o => o.selected))]);
+            });
+        }
+        "#,
+    )
+    .unwrap();
+    let click = |vm: &mut ScriptVm, id: &str, modifiers| {
+        let option = vm
+            ._context_host
+            .borrow()
+            .dom_host()
+            .element_handle_by_id(id)
+            .unwrap();
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+            Ok(activate_handle_after_pointer_release(
+                scope,
+                host,
+                option,
+                Default::default(),
+                0,
+                0,
+                1,
+                modifiers,
+                ClickEventSource::Pointer {
+                    pointer_id: 1,
+                    pointer_type: "mouse",
+                },
+            ))
+        })
+        .unwrap();
+    };
+
+    click(&mut vm, "two", 0);
+    click(&mut vm, "two", 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[["input","Two","Two"],["change","Two","Two"]]"#
+    );
+
+    vm.eval("list.size = 4; log.length = 0").unwrap();
+    const CTRL: u8 = 2;
+    click(&mut vm, "one", CTRL);
+    click(&mut vm, "two", 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[["input","One,Two","One,Two"],["change","One,Two","One,Two"],["input","Two","Two"],["change","Two","Two"]]"#
+    );
+
+    vm.eval("list.size = 1; log.length = 0").unwrap();
+    click(&mut vm, "two", 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[["input","",""],["change","",""]]"#
+    );
+}
