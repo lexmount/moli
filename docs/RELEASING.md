@@ -1,6 +1,6 @@
 # Releasing Moli
 
-The release workflow publishes the following seven archives with stable names.
+The release workflow publishes archives with stable names for seven targets.
 
 | System | Rust target | Archive |
 | --- | --- | --- |
@@ -21,7 +21,11 @@ Stable names are intentional: the latest non-prerelease asset is always
 available at
 `https://github.com/lexmount/moli/releases/latest/download/<asset-name>`.
 The installers use those URLs, select the archive for the current platform,
-and install the executable.
+and install the executable. For each Linux target the workflow also publishes
+the same tar as `moli-<target>.tar.zst` and verifies that the two archives
+decompress to identical bytes. On Linux the shell installer tries this smaller
+download when `zstd` is available. It uses gzip when the tool is missing or
+the Zstandard archive cannot be downloaded. Decompression errors stop installation.
 
 The Linux ARMv7 archive targets GNU armhf systems with NEON. An x86_64 runner
 cross-builds it using Debian Bookworm armhf libraries. The workflow runs the
@@ -89,9 +93,9 @@ for tests that assert on panics.
 3. Enter the version (with or without a leading `v`).
 4. Choose whether the release should be a prerelease or a draft, then run it.
 
-The workflow validates the selected commit, builds all seven artifacts in
+The workflow validates the selected commit, builds all seven targets in
 parallel, verifies the expected archives, creates the corresponding `vX.Y.Z`
-tag, generates release notes, and uploads seven archives and two installers.
+tag, generates release notes, and uploads ten archives and two installers.
 A build failure, manifest version mismatch, or existing tag blocks publishing.
 A published, non-prerelease release is explicitly marked as the latest
 release so the stable installer URLs switch to it immediately.
