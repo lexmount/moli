@@ -35,6 +35,32 @@ fn scheduled_buffer_loops_wrap_at_the_exclusive_end_until_stop() {
 }
 
 #[test]
+fn borrowed_scheduled_source_factories_use_the_registered_child_context() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://audio-sources.test/");
+    vm.eval(
+        r###"
+        document.body.innerHTML = '<iframe></iframe>';
+        globalThis.child = document.querySelector('iframe').contentWindow;
+        globalThis.audio = new child.OfflineAudioContext(1, 64, 44100);
+        void (globalThis.view = new Proxy(audio, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        for (const [method, type] of [['createBufferSource', 'AudioBufferSourceNode'], ['createConstantSource', 'ConstantSourceNode']]) {
+            const node = BaseAudioContext.prototype[method].call(view);
+            if (Object.getPrototypeOf(node) !== child[type].prototype) return type;
+            if (node.context !== audio) return 'owner';
+            node.connect(audio.destination);
+            node.disconnect();
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_scheduled_sources_share_one_start_and_ended_handler() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(

@@ -61,9 +61,9 @@ struct BaseAudioContextNodeFactoryDeclaration {
     create_delay: (),
     #[webapi(method, length = 0, callback = param_nodes::create_stereo_panner)]
     create_stereo_panner: (),
-    #[webapi(method, length = 0, callback = source::create_buffer_source)]
+    #[webapi(method, length = 0, resolved_callback = source::create_buffer_source)]
     create_buffer_source: (),
-    #[webapi(method, length = 0, callback = source::create_constant_source)]
+    #[webapi(method, length = 0, resolved_callback = source::create_constant_source)]
     create_constant_source: (),
 
     #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
