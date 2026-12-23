@@ -21,21 +21,21 @@ struct DomImplementationPrototypeMethodsDeclaration {
         method,
         enumerable,
         length = 3,
-        callback = dom_implementation_create_document_type_callback
+        resolved_callback = dom_implementation_create_document_type_callback
     )]
     create_document_type: (),
     #[webapi(
         method = "createHTMLDocument",
         enumerable,
         length = 0,
-        callback = dom_implementation_create_html_document_callback
+        resolved_callback = dom_implementation_create_html_document_callback
     )]
     create_html_document: (),
     #[webapi(
         method,
         enumerable,
         length = 2,
-        callback = dom_implementation_create_document_callback
+        resolved_callback = dom_implementation_create_document_callback
     )]
     create_document: (),
 }
@@ -137,6 +137,7 @@ fn create_document_type_value<'s>(
 
 fn dom_implementation_create_document_type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -153,10 +154,10 @@ fn dom_implementation_create_document_type_callback<'s>(
         );
         return;
     }
-    let owner_document = dom_implementation_owner_document(scope, args.this());
+    let owner_document = dom_implementation_owner_document(scope, instance.target());
     let relevant_context = owner_document
         .and_then(|document| crate::native_bridge::node_relevant_context(scope, document))
-        .or_else(|| args.this().get_creation_context(scope))
+        .or_else(|| instance.target().get_creation_context(scope))
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_document_type_value(target_scope, &parsed, owner_document) {
@@ -173,6 +174,7 @@ fn is_valid_document_type_name(name: &str) -> bool {
 
 fn dom_implementation_create_html_document_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -181,7 +183,7 @@ fn dom_implementation_create_html_document_callback<'s>(
         return;
     };
     let (relevant_context, execution_context) =
-        dom_implementation_document_creation_context(scope, args.this());
+        dom_implementation_document_creation_context(scope, instance.target());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_html_document_value(target_scope, parsed.title) {
         Some(value) => {
@@ -259,6 +261,7 @@ fn create_document_value<'s>(
 
 fn dom_implementation_create_document_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -267,7 +270,7 @@ fn dom_implementation_create_document_callback<'s>(
         return;
     };
     let (relevant_context, execution_context) =
-        dom_implementation_document_creation_context(scope, args.this());
+        dom_implementation_document_creation_context(scope, instance.target());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_document_value(
         target_scope,

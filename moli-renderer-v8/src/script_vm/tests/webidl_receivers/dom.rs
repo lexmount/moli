@@ -368,3 +368,27 @@ fn comment_factory_preserves_dom_string_utf16() {
         .expect("Comment construction should preserve DOMString code units");
     assert_eq!(result, "[true,true]");
 }
+
+#[test]
+fn registered_dom_implementations_preserve_document_type_ownership() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const other = document.implementation.createHTMLDocument('Owner');
+        const impl = other.implementation;
+        globalThis.implView = new Proxy(impl, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["implView"]);
+    let result = vm.eval(r###"(() => {
+        const type = implView.createDocumentType('record','','');
+        if (type.ownerDocument !== other) return 'owner';
+        const xml = implView.createDocument('urn:doc','record',type);
+        if (xml.doctype !== type || type.ownerDocument !== xml || xml.documentElement.namespaceURI !== 'urn:doc') return 'xml';
+        const html = implView.createHTMLDocument('new title');
+        if (html === other || html.title !== 'new title' || other.title !== 'Owner') return 'html';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
