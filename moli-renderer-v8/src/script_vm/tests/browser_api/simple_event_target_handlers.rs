@@ -134,6 +134,35 @@ fn simple_window_handlers_share_dispatch_and_mutation_semantics() {
 }
 
 #[test]
+fn registered_screens_share_the_native_orientation_and_change_handler() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.display = screen;
+        globalThis.direction = screen.orientation;
+        globalThis.displayView = new Proxy(display, {});
+        void (globalThis.directionView = new Proxy(direction, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["displayView", "directionView"]);
+    let result = vm.eval(r###"(() => {
+        if (displayView.orientation !== direction || displayView.width !== display.width) return 'screen';
+        if (directionView.type !== direction.type || directionView.angle !== direction.angle) return 'orientation';
+        let calls = 0;
+        function listener(e) { if (this === direction && e.target === direction) calls++; }
+        directionView.onchange = listener;
+        if (direction.onchange !== listener) return 'assignment';
+        direction.dispatchEvent(new Event('change'));
+        direction.onchange = null;
+        direction.dispatchEvent(new Event('change'));
+        if (directionView.onchange !== null || calls !== 1) return 'delivery';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn simple_event_target_handlers_share_dispatch_and_mutation_semantics() {
     let mut vm = new_parsed_test_vm(
         "https://simple-event-target-handlers.test/",
