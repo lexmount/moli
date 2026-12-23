@@ -1047,9 +1047,6 @@ impl PageScriptHost {
                 if resample
                     && (!host.is_connected(node)
                         || host.owner_document_handle(node) != Some(document)
-                        || host.containing_shadow_root(node).is_some()
-                        || host.shadow_root_handle(node).is_some()
-                        || host.assigned_slot_for_node(node).is_some()
                         || self.style_engine.screen_uses_lazy_pseudo(document, node))
                 {
                     bail!("unsupported_sample");
@@ -1140,7 +1137,7 @@ impl PageScriptHost {
         let hint = work.sample_primary(update, crate::style_engine::published_style_difference)?;
         if !hint.is_empty() {
             let only_reset = RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.contains(hint);
-            targets.extend(host.child_handles(update.source()).filter(|child| {
+            let inherits = |child: &DomHandle| {
                 host.node(*child).is_some_and(|n| n.is_element())
                     && (!only_reset
                         || work.published_style(*child).is_none_or(|style| {
@@ -1148,7 +1145,23 @@ impl PageScriptHost {
                                 .flags
                                 .contains(ComputedValueFlags::INHERITS_RESET_STYLE)
                         }))
-            }));
+            };
+            // A sample changes values on the already published tree. Follow
+            // the builder's inheritance edges through hosts and slots. A
+            // distribution change still needs the ordinary DOM update.
+            let node = update.source();
+            if host.has_shadow_roots()
+                && (host.shadow_root_handle(node).is_some()
+                    || host.is_html_element_named(node, "slot"))
+            {
+                targets.extend(
+                    crate::dom_presentation::flat_children(host, document, node)
+                        .into_iter()
+                        .filter(inherits),
+                );
+            } else {
+                targets.extend(host.child_handles(node).filter(inherits));
+            }
         }
         Ok(())
     }
