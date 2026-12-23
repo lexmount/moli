@@ -32,23 +32,23 @@ struct XPathResultSnapshotItemArgs {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::XPathResult, enumerable)]
 struct XPathResultPrototypeDeclaration {
-    #[webapi(accessor_property, getter = xpath_result_result_type_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_result_type_getter_callback)]
     result_type: (),
-    #[webapi(accessor_property, getter = xpath_result_invalid_iterator_state_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_invalid_iterator_state_getter_callback)]
     invalid_iterator_state: (),
-    #[webapi(accessor_property, getter = xpath_result_string_value_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_string_value_getter_callback)]
     string_value: (),
-    #[webapi(accessor_property, getter = xpath_result_number_value_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_number_value_getter_callback)]
     number_value: (),
-    #[webapi(accessor_property, getter = xpath_result_boolean_value_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_boolean_value_getter_callback)]
     boolean_value: (),
-    #[webapi(accessor_property, getter = xpath_result_single_node_value_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_single_node_value_getter_callback)]
     single_node_value: (),
-    #[webapi(accessor_property, getter = xpath_result_snapshot_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = xpath_result_snapshot_length_getter_callback)]
     snapshot_length: (),
-    #[webapi(method, length = 0, callback = xpath_result_iterate_next_callback)]
+    #[webapi(method, length = 0, resolved_callback = xpath_result_iterate_next_callback)]
     iterate_next: (),
-    #[webapi(method, length = 1, callback = xpath_result_snapshot_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = xpath_result_snapshot_item_callback)]
     snapshot_item: (),
 }
 
@@ -246,28 +246,31 @@ fn xpath_result_iterator_invalidated<'s>(
 
 fn xpath_result_invalid_iterator_state_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let invalidated = xpath_result_iterator_invalidated(scope, args.this());
+    let invalidated = xpath_result_iterator_invalidated(scope, instance.target());
     rv.set(v8::Boolean::new(scope, invalidated).into());
 }
 
 fn xpath_result_result_type_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result_type = xpath_result_type(scope, args.this());
+    let result_type = xpath_result_type(scope, instance.target());
     rv.set(v8::Integer::new_from_unsigned(scope, result_type).into());
 }
 
 fn xpath_result_number_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     if xpath_result_type(scope, result) != XPATH_NUMBER_TYPE {
         xpath_result_throw_type_error(scope, "The result type is not a number.");
         return;
@@ -279,10 +282,11 @@ fn xpath_result_number_value_getter_callback<'s>(
 
 fn xpath_result_string_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     if xpath_result_type(scope, result) != XPATH_STRING_TYPE {
         xpath_result_throw_type_error(scope, "The result type is not a string.");
         return;
@@ -294,10 +298,11 @@ fn xpath_result_string_value_getter_callback<'s>(
 
 fn xpath_result_boolean_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     if xpath_result_type(scope, result) != XPATH_BOOLEAN_TYPE {
         xpath_result_throw_type_error(scope, "The result type is not a boolean.");
         return;
@@ -309,10 +314,11 @@ fn xpath_result_boolean_value_getter_callback<'s>(
 
 fn xpath_result_single_node_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     if !xpath_result_type_is_single_node(xpath_result_type(scope, result)) {
         xpath_result_throw_type_error(scope, "The result type is not a single node.");
         return;
@@ -324,10 +330,11 @@ fn xpath_result_single_node_value_getter_callback<'s>(
 
 fn xpath_result_snapshot_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     if !xpath_result_type_is_snapshot(xpath_result_type(scope, result)) {
         xpath_result_throw_type_error(scope, "The result type is not a snapshot.");
         return;
@@ -431,10 +438,11 @@ fn xpath_value_string(value: &SnapshotValue) -> String {
 
 fn xpath_result_iterate_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     if !xpath_result_type_is_iterator(xpath_result_type(scope, result)) {
         xpath_result_throw_type_error(scope, "The result type is not an iterator.");
         return;
@@ -475,10 +483,11 @@ fn xpath_result_iterate_next_callback<'s>(
 
 fn xpath_result_snapshot_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = args.this();
+    let result = instance.target();
     let Some(parsed) = webidl::parse_args::<XPathResultSnapshotItemArgs>(scope, &args) else {
         return;
     };
