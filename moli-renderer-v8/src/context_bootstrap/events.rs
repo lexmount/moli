@@ -317,16 +317,17 @@ pub(super) fn submit_event_submitter_getter_function<'s>(
 
 pub(super) fn form_data_event_form_data_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let value = crate::context_bootstrap::event_private_value(
         scope,
-        args.this(),
+        instance.target(),
         FORM_DATA_EVENT_FORM_DATA_SLOT,
     )
     .unwrap_or_else(|| v8::undefined(scope).into());
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     if let Some(value) = super::platform_object_worlds::in_realm(scope, value, context) {

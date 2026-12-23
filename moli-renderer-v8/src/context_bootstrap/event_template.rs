@@ -140,7 +140,7 @@ struct TouchEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FormDataEvent, enumerable)]
 struct FormDataEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "formData", getter = form_data_event_form_data_getter_function)]
+    #[webapi(accessor_property = "formData", resolved_getter = form_data_event_form_data_getter_function)]
     form_data: (),
 }
 
