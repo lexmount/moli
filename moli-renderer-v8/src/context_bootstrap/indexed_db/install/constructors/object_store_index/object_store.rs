@@ -16,17 +16,17 @@ struct IdbObjectStorePrototypeDeclaration {
     index_names: (),
     #[webapi(accessor_property, resolved_getter = idb_schema_attribute_getter, data = v8str(scope, OBJECT_STORE_TRANSACTION))]
     transaction: (),
-    #[webapi(method, length = 1, callback = idb_object_store_get_callback)]
+    #[webapi(method, length = 1, resolved_callback = idb_object_store_get_callback)]
     get: (),
     #[webapi(method, length = 0, callback = idb_object_store_get_all_callback)]
     get_all: (),
-    #[webapi(method, length = 1, callback = idb_object_store_get_key_callback)]
+    #[webapi(method, length = 1, resolved_callback = idb_object_store_get_key_callback)]
     get_key: (),
     #[webapi(method, length = 0, callback = idb_object_store_get_all_keys_callback)]
     get_all_keys: (),
     #[webapi(method, length = 0, callback = idb_object_store_get_all_records_callback)]
     get_all_records: (),
-    #[webapi(method, length = 0, callback = idb_object_store_count_callback)]
+    #[webapi(method, length = 0, resolved_callback = idb_object_store_count_callback)]
     count: (),
     #[webapi(method, length = 1, callback = idb_object_store_put_callback)]
     put: (),
