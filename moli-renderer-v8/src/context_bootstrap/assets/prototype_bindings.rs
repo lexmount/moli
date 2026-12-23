@@ -174,10 +174,10 @@ struct HtmlCanvasElementTemplateMethodsDeclaration {
     #[webapi(method = "getContext", length = 1, callback = element::canvas_get_context_callback)]
     get_context: (),
 
-    #[webapi(method = "toDataURL", length = 0, callback = element::canvas_to_data_url_callback)]
+    #[webapi(method = "toDataURL", length = 0, resolved_callback = element::canvas_to_data_url_callback)]
     to_data_url: (),
 
-    #[webapi(method = "toBlob", length = 1, callback = element::canvas_to_blob_callback)]
+    #[webapi(method = "toBlob", length = 1, resolved_callback = element::canvas_to_blob_callback)]
     to_blob: (),
 
     #[webapi(
