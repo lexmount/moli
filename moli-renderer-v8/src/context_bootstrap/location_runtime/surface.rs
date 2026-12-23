@@ -166,13 +166,11 @@ pub(crate) fn sync_window_location_history_navigation_runtime_surface<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) {
-    if window_runtime_slot_value(scope, window, WINDOW_LOCATION_SLOT).is_some() {
+    if get_private_value(scope, window, WINDOW_LOCATION_SLOT).is_some() {
         install_public_window_location_accessor(scope, window);
     }
-    if window_runtime_slot_value(scope, window, WINDOW_HISTORY_SLOT).is_some() {
+    if super::super::history_runtime::native::window_history(scope, window).is_some() {
         install_public_window_history_accessor(scope, window);
-    }
-    if window_runtime_slot_value(scope, window, WINDOW_NAVIGATION_SLOT).is_some() {
         install_public_window_navigation_accessor(scope, window);
     }
 }
@@ -251,28 +249,21 @@ pub(in crate::context_bootstrap) fn window_location_setter<'s>(
     }
 }
 
-fn window_runtime_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    get_private_value(scope, window, slot).filter(|value| !value.is_undefined())
-}
-
 fn window_history_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Some(value) = window_runtime_slot_value(scope, receiver, WINDOW_HISTORY_SLOT) else {
+    let Some(value) = super::super::navigation_window::window_history_for_holder(scope, receiver)
+    else {
         webidl::throw_type_error(
             scope,
             "Window.history getter called on incompatible receiver.",
         );
         return;
     };
-    rv.set(value);
+    rv.set(value.into());
 }
 
 fn window_navigation_getter<'s>(
@@ -281,14 +272,16 @@ fn window_navigation_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Some(value) = window_runtime_slot_value(scope, receiver, WINDOW_NAVIGATION_SLOT) else {
+    let Some(value) =
+        super::super::navigation_window::window_navigation_for_holder(scope, receiver)
+    else {
         webidl::throw_type_error(
             scope,
             "Window.navigation getter called on incompatible receiver.",
         );
         return;
     };
-    rv.set(value);
+    rv.set(value.into());
 }
 
 pub(in crate::context_bootstrap) fn window_navigation_setter<'s>(

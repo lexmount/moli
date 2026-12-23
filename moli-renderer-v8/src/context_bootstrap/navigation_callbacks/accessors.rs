@@ -1,6 +1,6 @@
 use super::super::location_runtime::document_location;
 use super::*;
-use crate::util::{context_host_ptr_from_window_object, get_private_value};
+use crate::util::context_host_ptr_from_window_object;
 use crate::webidl;
 
 fn window_receiver<'s>(
@@ -27,10 +27,8 @@ pub(in crate::context_bootstrap) fn window_history_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args, "history") else {
         return;
     };
-    match object_window_slot_value(scope, receiver, WINDOW_HISTORY_SLOT)
-        .or_else(|| global_window_slot_value(scope, WINDOW_HISTORY_SLOT))
-    {
-        Some(v) => rv.set(v),
+    match window_history_for_holder(scope, receiver) {
+        Some(v) => rv.set(v.into()),
         None => rv.set(v8::undefined(scope).into()),
     }
 }
@@ -43,10 +41,8 @@ pub(in crate::context_bootstrap) fn window_navigation_getter<'s>(
     let Some(receiver) = window_receiver(scope, &args, "navigation") else {
         return;
     };
-    match object_window_slot_value(scope, receiver, WINDOW_NAVIGATION_SLOT)
-        .or_else(|| global_window_slot_value(scope, WINDOW_NAVIGATION_SLOT))
-    {
-        Some(v) => rv.set(v),
+    match window_navigation_for_holder(scope, receiver) {
+        Some(v) => rv.set(v.into()),
         None => rv.set(v8::undefined(scope).into()),
     }
 }
@@ -131,20 +127,4 @@ pub(in crate::context_bootstrap) fn document_location_setter<'s>(
         return;
     }
     rv.set_undefined();
-}
-
-fn object_window_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    get_private_value(scope, object, slot).filter(|value| !value.is_undefined())
-}
-
-fn global_window_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    slot: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let global = scope.get_current_context().global(scope);
-    object_window_slot_value(scope, global, slot)
 }

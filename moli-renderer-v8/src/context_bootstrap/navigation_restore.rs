@@ -1,15 +1,9 @@
-use super::navigation_activation::{
-    install_navigation_activation_runtime_state, set_navigation_current_entry,
-};
-use super::navigation_entry::{
-    cache_current_history_state, set_history_entries, set_history_index,
-};
-use super::navigation_entry_state::clone_history_entry_state;
+use super::WINDOW_NAVIGATION_SLOT;
+use super::history_runtime::native;
+use super::navigation_activation::{clear_navigation_activation_cache, set_history_activation};
 use super::navigation_result::clear_active_cross_document_navigation_if_matches;
-use super::navigation_seed::{
-    build_current_navigation_entry_from_seed, build_history_entries_from_seed,
-};
-use super::navigation_window::{window_history_for_holder, window_navigation_for_holder};
+use super::navigation_seed::build_history_entries_from_seed;
+use super::navigation_window::window_history_for_holder;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::NavigationHistoryEntrySeed;
 
@@ -128,41 +122,28 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
     if super::history_runtime::state::window_has_shared_history(scope, owner) {
         return;
     }
-    let Some(history) = window_history_for_holder(scope, owner) else {
-        return;
-    };
-    let Some(navigation) = window_navigation_for_holder(scope, owner) else {
+    let Some(history) = native::window_history(scope, owner) else {
         return;
     };
     let entries = build_history_entries_from_seed(entry_seed);
-    let current_entry = entries
-        .get(entry_seed.current_index as usize)
-        .map(|entry| entry_wrappers::for_window(scope, owner, entry.clone()))
-        .unwrap_or_else(|| {
-            build_current_navigation_entry_from_seed(
-                scope,
-                owner,
-                entry_seed,
-                v8::null(scope).into(),
-            )
-        });
-    let current_state =
-        clone_history_entry_state(scope, current_entry).unwrap_or_else(|| v8::null(scope).into());
-    set_history_entries(scope, history, entries);
-    set_history_index(scope, history, entry_seed.current_index);
-    cache_current_history_state(scope, history, current_state);
-    set_navigation_current_entry(scope, navigation, current_entry);
-    if let Some(snapshot) = entry_seed
-        .entries
-        .iter()
-        .find(|entry| entry.history_index == entry_seed.current_index)
+    entry_wrappers::prune_for_window(scope, owner, &entries);
     {
-        clear_active_cross_document_navigation_if_matches(scope, navigation, &snapshot.url);
+        // Restoring native records invalidates the realm-local state caches.
+        // Leave structured-clone deserialization to the first History.state read.
+        let mut history = history.borrow_mut();
+        history.restore_entries(entries);
+        history.set_current_index(entry_seed.current_index);
+        set_history_activation(&mut history, entry_seed.activation.as_ref());
     }
-    install_navigation_activation_runtime_state(
-        scope,
-        navigation,
-        history,
-        entry_seed.activation.as_ref(),
-    );
+    if let Some(navigation) = crate::util::get_private_object(scope, owner, WINDOW_NAVIGATION_SLOT)
+    {
+        if let Some(snapshot) = entry_seed
+            .entries
+            .iter()
+            .find(|entry| entry.history_index == entry_seed.current_index)
+        {
+            clear_active_cross_document_navigation_if_matches(scope, navigation, &snapshot.url);
+        }
+        clear_navigation_activation_cache(scope, navigation);
+    }
 }

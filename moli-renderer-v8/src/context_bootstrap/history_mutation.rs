@@ -6,7 +6,6 @@ use super::navigation_entry::{
     cache_current_history_state, copy_navigation_entry_document_id, create_navigation_entry,
     navigation_current_entry, navigation_current_entry_index, navigation_entry_key_value,
     new_navigation_entry_id, new_navigation_entry_key,
-    sync_navigation_current_entry_from_history_entry,
 };
 use super::navigation_entry_state::clone_history_entry_state;
 use super::navigation_events::{
@@ -261,7 +260,6 @@ fn mutate_history_object<'s>(
         clone_history_entry_state(scope, entry).unwrap_or_else(|| v8::null(scope).into());
     cache_current_history_state(scope, history, current_state);
     sync_location_object(scope, location, url.as_str());
-    sync_navigation_current_entry_from_history_entry(scope, owner, entry);
     super::session_history::commit(
         scope,
         owner,

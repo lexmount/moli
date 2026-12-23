@@ -1,24 +1,12 @@
+use super::history_runtime::native;
 use super::history_runtime::state::{history_window_owner, window_has_shared_history};
 use super::location_history_storage::WINDOW_RUNTIME_OWNER_SLOT;
 use super::location_runtime::{
     install_location_runtime_state, sync_window_location_history_navigation_runtime_surface,
 };
-use super::navigation_activation::{
-    install_navigation_activation_runtime_state, set_navigation_current_entry,
-};
-use super::navigation_entry::{set_history_entries, set_history_index};
-use super::navigation_result::clear_active_cross_document_navigation_if_matches;
-use super::navigation_seed::{
-    build_current_navigation_entry_from_seed, build_history_entries_from_seed,
-    initial_navigation_history_seed,
-};
-use super::navigation_surface::{
-    build_history_runtime_state, build_navigation_runtime_state,
-    install_history_scroll_restoration_runtime_state, install_history_state_runtime_state,
-};
-use super::navigation_window::set_runtime_window_owner;
+use super::navigation_activation::set_history_activation;
+use super::navigation_seed::{build_history_entries_from_seed, initial_navigation_history_seed};
 use super::*;
-use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use anyhow::Result;
@@ -65,14 +53,18 @@ pub(crate) fn install_window_location_history_navigation_runtime_state<'s>(
     super::location_runtime::sync_window_location_runtime_state(scope, window, href);
 
     let initial_seed = initial_navigation_history_seed(scope, window, href);
-    let history = build_history_runtime_state(scope, window, &initial_seed)?;
-    let owner = history_window_owner(scope, window);
-    set_runtime_window_owner(scope, history, owner);
-    set_private_value(scope, window, WINDOW_HISTORY_SLOT, history.into());
-
-    let navigation = build_navigation_runtime_state(scope, window, &initial_seed)?;
-    set_runtime_window_owner(scope, navigation, owner);
-    set_private_value(scope, window, WINDOW_NAVIGATION_SLOT, navigation.into());
+    let record = if window_has_shared_history(scope, window) {
+        let owner = history_window_owner(scope, window);
+        native::window_history(scope, owner).ok_or_else(|| {
+            anyhow::anyhow!("isolated History is missing its native Window history")
+        })?
+    } else {
+        let entries = build_history_entries_from_seed(&initial_seed);
+        let mut history = moli_history::WindowHistory::new(entries, initial_seed.current_index);
+        set_history_activation(&mut history, initial_seed.activation.as_ref());
+        std::rc::Rc::new(std::cell::RefCell::new(history))
+    };
+    native::install_window_history(scope, window, record);
     if crate::native_bridge::lightweight_popup_id_from_window(scope, window).is_some() {
         super::session_history::initialize(scope, window, &initial_seed);
     }
@@ -94,55 +86,11 @@ pub(crate) fn reset_window_location_history_navigation_runtime_state<'s>(
     }
     super::location_runtime::sync_window_location_runtime_state(scope, window, href);
 
-    let initial_seed = initial_navigation_history_seed(scope, window, href);
-    let history = match window_runtime_object(scope, window, WINDOW_HISTORY_SLOT) {
-        Some(history) => history,
-        None => build_history_runtime_state(scope, window, &initial_seed)?,
-    };
-    set_runtime_window_owner(scope, history, window);
-    install_history_scroll_restoration_runtime_state(scope, history, "auto");
-    install_history_state_runtime_state(scope, history, v8::null(scope).into());
-    let entries = build_history_entries_from_seed(&initial_seed);
-    let current_entry = entries
-        .get(initial_seed.current_index as usize)
-        .map(|entry| entry_wrappers::for_window(scope, window, entry.clone()))
-        .unwrap_or_else(|| {
-            build_current_navigation_entry_from_seed(
-                scope,
-                window,
-                &initial_seed,
-                v8::null(scope).into(),
-            )
-        });
-    set_history_entries(scope, history, entries);
-    set_history_index(scope, history, initial_seed.current_index);
-    set_private_value(scope, window, WINDOW_HISTORY_SLOT, history.into());
-
-    let navigation = match window_runtime_object(scope, window, WINDOW_NAVIGATION_SLOT) {
-        Some(navigation) => navigation,
-        None => build_navigation_runtime_state(scope, window, &initial_seed)?,
-    };
-    set_runtime_window_owner(scope, navigation, window);
-    set_navigation_current_entry(scope, navigation, current_entry);
-    clear_active_cross_document_navigation_if_matches(scope, navigation, href);
-    install_navigation_activation_runtime_state(
-        scope,
-        navigation,
-        history,
-        initial_seed.activation.as_ref(),
-    );
-    set_private_value(scope, window, WINDOW_NAVIGATION_SLOT, navigation.into());
-
+    if native::window_history(scope, window).is_none() {
+        return install_window_location_history_navigation_runtime_state(scope, window, href);
+    }
+    let seed = initial_navigation_history_seed(scope, window, href);
+    super::navigation_restore::install_navigation_entry_view_for_holder(scope, window, &seed);
     sync_window_location_history_navigation_runtime_surface(scope, window);
     Ok(())
-}
-
-fn window_runtime_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    get_private_value(scope, window, slot)
-        .filter(|value| !value.is_undefined())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }

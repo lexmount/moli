@@ -146,6 +146,13 @@ pub(super) fn restore<'s>(
     }
 }
 
+fn main_entry_reference(scope: &mut v8::PinScope<'_, '_>) -> Option<SessionHistoryEntry> {
+    let owner = scope.get_current_context().global(scope);
+    let history = super::history_runtime::native::window_history(scope, owner)?;
+    let entry = history.borrow().current_entry()?.clone();
+    Some(native_entry_reference(&entry.borrow()))
+}
+
 pub(crate) fn install_session_history_position(
     scope: &mut v8::PinScope<'_, '_>,
     position: SessionHistoryPosition,
@@ -153,13 +160,7 @@ pub(crate) fn install_session_history_position(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let owner = scope.get_current_context().global(scope);
-    let entry = window_history_for_holder(scope, owner).and_then(|history| {
-        let index = history_index(scope, history);
-        history_entries(scope, history)?
-            .get(index as usize)
-            .map(|entry| native_entry_reference(&entry.borrow()))
-    });
+    let entry = main_entry_reference(scope);
     let history = unsafe { &mut *host_ptr }.session_histories.get_mut(None);
     *history = JointSessionHistory::new(position);
     if let Some(entry) = entry {
@@ -170,17 +171,7 @@ pub(crate) fn install_session_history_position(
 /// Called after the main realm is admitted. Child realms may be prebootstrapped
 /// before it; creating their JS surfaces cannot register a main-frame entry.
 pub(crate) fn initialize_main_session_history(scope: &mut v8::PinScope<'_, '_>) {
-    let owner = scope.get_current_context().global(scope);
-    let Some(history) = window_history_for_holder(scope, owner) else {
-        return;
-    };
-    let index = history_index(scope, history);
-    let entry = history_entries(scope, history).and_then(|entries| {
-        entries
-            .get(index as usize)
-            .map(|entry| native_entry_reference(&entry.borrow()))
-    });
-    if let Some(entry) = entry
+    if let Some(entry) = main_entry_reference(scope)
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {
         unsafe { &mut *host_ptr }

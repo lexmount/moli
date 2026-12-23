@@ -1,5 +1,6 @@
-//! Realm wrappers lease native records. The registry holds only weak V8
-//! handles, so a wrapper/Window cycle cannot keep a retired history alive.
+//! Each Window realm retains its native history independently of public
+//! wrappers. The weak registry leases records to observable wrappers and
+//! lightweight popup Windows, which share their opener's V8 context.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -47,6 +48,42 @@ fn id<'s>(
     let value = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (id, lossless) = value.u64_value();
     lossless.then_some(id)
+}
+
+pub(in crate::context_bootstrap) fn install_window_history<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    history: HistoryRef,
+) {
+    if let Some(context) = window.get_creation_context(scope)
+        && window.strict_equals(context.global(scope).into())
+    {
+        // A WindowProxy can be reused. Its old Context keeps the old records.
+        context.set_slot(history);
+    } else {
+        bind_history(scope, window, history);
+    }
+}
+
+pub(in crate::context_bootstrap) fn window_history<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> Option<HistoryRef> {
+    if let Some(context) = window.get_creation_context(scope)
+        && window.strict_equals(context.global(scope).into())
+    {
+        context.get_slot::<RefCell<WindowHistory>>()
+    } else {
+        history(scope, window)
+    }
+}
+
+pub(in crate::context_bootstrap) fn window_entries<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> Option<Vec<HistoryEntryRef>> {
+    let history = window_history(scope, window)?;
+    Some(history.borrow().entries().to_vec())
 }
 
 pub(in crate::context_bootstrap) fn bind_history<'s>(

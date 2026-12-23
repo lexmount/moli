@@ -44,7 +44,6 @@ pub(in crate::context_bootstrap) fn update_navigation_current_entry_for_same_doc
                 next_entry,
                 moli_page_types::SessionHistoryCommit::Push,
             );
-            set_navigation_current_entry(scope, navigation, next_entry);
         }
         LocationNavigationKind::Replace => {
             let key = navigation_entry_key_value(scope, current_entry)
@@ -61,7 +60,6 @@ pub(in crate::context_bootstrap) fn update_navigation_current_entry_for_same_doc
             copy_navigation_entry_document_id(scope, current_entry, entry);
             copy_entry_serialized_states(scope, current_entry, entry, navigation_state);
             replace_history_entry(scope, history, entry);
-            set_navigation_current_entry(scope, navigation, entry);
             super::super::session_history::commit(
                 scope,
                 owner,
@@ -131,7 +129,6 @@ pub(in crate::context_bootstrap) fn apply_navigation_navigate_same_document<'s>(
                 moli_page_types::SessionHistoryCommit::Push,
             );
             cache_current_history_state(scope, history, history_state);
-            set_navigation_current_entry(scope, navigation, next_entry);
             if let Some(location) = window_location_for_holder(scope, owner) {
                 sync_location_object(scope, location, href);
             }
@@ -161,7 +158,6 @@ pub(in crate::context_bootstrap) fn apply_navigation_navigate_same_document<'s>(
             }
             replace_history_entry(scope, history, entry);
             cache_current_history_state(scope, history, history_state);
-            set_navigation_current_entry(scope, navigation, entry);
             super::super::session_history::commit(
                 scope,
                 owner,
