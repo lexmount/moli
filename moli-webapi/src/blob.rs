@@ -59,22 +59,22 @@ fn stream_blob<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Blob, enumerable)]
 struct BlobTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, returns_promise, callback = blob_text_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = blob_text_callback)]
     text: (),
 
-    #[webapi(method, length = 0, returns_promise, callback = blob_array_buffer_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = blob_array_buffer_callback)]
     array_buffer: (),
 
-    #[webapi(method, length = 0, returns_promise, callback = blob_bytes_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = blob_bytes_callback)]
     bytes: (),
 
-    #[webapi(method, length = 0, callback = blob_stream_callback)]
+    #[webapi(method, length = 0, resolved_callback = blob_stream_callback)]
     stream: (),
 
-    #[webapi(method, length = 0, callback = blob_text_stream_callback)]
+    #[webapi(method, length = 0, resolved_callback = blob_text_stream_callback)]
     text_stream: (),
 
-    #[webapi(method, length = 0, callback = blob_slice_callback)]
+    #[webapi(method, length = 0, resolved_callback = blob_slice_callback)]
     slice: (),
 }
 
@@ -202,50 +202,55 @@ fn blob_type_attribute_getter_callback<'s>(
 
 fn blob_text_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(promise) = read_blob(scope, args.this(), BlobReadMode::Text) {
+    if let Some(promise) = read_blob(scope, instance.target(), BlobReadMode::Text) {
         rv.set(promise.into());
     }
 }
 
 fn blob_array_buffer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(promise) = read_blob(scope, args.this(), BlobReadMode::ArrayBuffer) {
+    if let Some(promise) = read_blob(scope, instance.target(), BlobReadMode::ArrayBuffer) {
         rv.set(promise.into());
     }
 }
 
 fn blob_bytes_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(promise) = read_blob(scope, args.this(), BlobReadMode::Bytes) {
+    if let Some(promise) = read_blob(scope, instance.target(), BlobReadMode::Bytes) {
         rv.set(promise.into());
     }
 }
 
 fn blob_stream_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(stream) = stream_blob(scope, args.this()) {
+    if let Some(stream) = stream_blob(scope, instance.target()) {
         rv.set(stream.into());
     }
 }
 
 fn blob_text_stream_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(bytes) = stream_blob(scope, args.this()) else {
+    let Some(bytes) = stream_blob(scope, instance.target()) else {
         return;
     };
     // The byte stream is created in the Blob's relevant realm.
@@ -260,13 +265,14 @@ fn blob_text_stream_callback<'s>(
 
 fn blob_slice_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<BlobSliceArgs>(scope, &args) else {
         return;
     };
-    let Some(bytes) = blob_data_from_object(scope, args.this()) else {
+    let Some(bytes) = blob_data_from_instance(scope, instance) else {
         return;
     };
     let size = bytes.len();
@@ -280,7 +286,7 @@ fn blob_slice_callback<'s>(
     let sliced = bytes.slice(relative_start..relative_start + span);
 
     // Convert arguments in the method's realm, then allocate in the receiver's realm.
-    let Some(receiver_context) = args.this().get_creation_context(scope) else {
+    let Some(receiver_context) = instance.target().get_creation_context(scope) else {
         rv.set(v8::undefined(scope).into());
         return;
     };
