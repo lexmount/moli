@@ -15,6 +15,39 @@ fn audio_nodes_share_native_inheritance_channels_and_receiver_validation() {
 }
 
 #[test]
+fn borrowed_audio_node_options_apply_each_channel_member_once() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://audio-options.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        for (const Ctor of [GainNode, PannerNode]) {
+            const reads = [];
+            const node = new Ctor(ctx, {
+                get channelCount() { reads.push('count'); return 1; },
+                get channelCountMode() { reads.push('mode'); return 'explicit'; },
+                get channelInterpretation() { reads.push('interpretation'); return 'discrete'; }
+            });
+            if (reads.join() !== 'count,mode,interpretation') return Ctor.name + ' ' + reads;
+            if (node.channelCount !== 1 || node.channelCountMode !== 'explicit' ||
+                node.channelInterpretation !== 'discrete') return Ctor.name + ' state';
+            try {
+                new Ctor(ctx, {channelCount: 0});
+                return Ctor.name + ' accepted zero';
+            } catch (e) {
+                if (e.name !== 'NotSupportedError') return Ctor.name + ' ' + e.name;
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn offline_destination_channels_come_from_native_context_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-node-channels.test/");
     assert_eq!(vm.eval(r#"(() => {

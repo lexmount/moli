@@ -41,22 +41,7 @@ pub fn apply_options<'s>(
     node: v8::Local<'s, v8::Object>,
     options: AudioNodeOptions,
 ) -> bool {
-    if let Some(count) = options.channel_count
-        && !set_channel_count(scope, node, count)
-    {
-        return false;
-    }
-    if let Some(mode) = options.channel_count_mode
-        && !set_channel_mode(scope, node, mode)
-    {
-        return false;
-    }
-    if let Some(interpretation) = options.channel_interpretation
-        && !set_interpretation(scope, node, interpretation)
-    {
-        return false;
-    }
-    true
+    options.apply(scope, node)
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -431,15 +416,22 @@ impl AudioNodeOptions {
         scope: &mut v8::PinScope<'s, '_>,
         node: v8::Local<'s, v8::Object>,
     ) -> bool {
-        apply_options(
-            scope,
-            node,
-            Self {
-                channel_count: self.channel_count,
-                channel_count_mode: self.channel_count_mode,
-                channel_interpretation: self.channel_interpretation,
-            },
-        )
+        if let Some(count) = self.channel_count
+            && !set_channel_count(scope, node, count)
+        {
+            return false;
+        }
+        if let Some(mode) = self.channel_count_mode
+            && !set_channel_mode(scope, node, mode)
+        {
+            return false;
+        }
+        if let Some(interpretation) = self.channel_interpretation
+            && !set_interpretation(scope, node, interpretation)
+        {
+            return false;
+        }
+        true
     }
 }
 
