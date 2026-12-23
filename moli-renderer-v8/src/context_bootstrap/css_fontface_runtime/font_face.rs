@@ -53,125 +53,125 @@ struct FontFaceObjectDeclaration<'s> {
 struct FontFacePrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     family: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     style: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     weight: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     stretch: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 4),
         enumerable
     )]
     variant: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 5),
         enumerable
     )]
     feature_settings: (),
     #[webapi(
         accessor_property = "variationSettings",
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 6),
         enumerable
     )]
     variation_settings: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 7),
         enumerable
     )]
     display: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 8),
         enumerable
     )]
     unicode_range: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 9),
         enumerable
     )]
     ascent_override: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 10),
         enumerable
     )]
     descent_override: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 11),
         enumerable
     )]
     line_gap_override: (),
     #[webapi(
         accessor_property,
-        getter = font_face_writable_attribute_getter_callback,
-        setter = font_face_attribute_setter_callback,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
         data = callback_data_index_value(scope, 12),
         enumerable
     )]
     size_adjust: (),
     #[webapi(
         accessor_property,
-        getter = font_face_readonly_attribute_getter_callback,
+        resolved_getter = font_face_readonly_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     source: (),
     #[webapi(
         accessor_property,
-        getter = font_face_readonly_attribute_getter_callback,
+        resolved_getter = font_face_readonly_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     status: (),
     #[webapi(
         accessor_property,
-        getter = font_face_readonly_attribute_getter_callback,
+        resolved_getter = font_face_readonly_attribute_getter_callback,
         data = callback_data_index_value(scope, 2),
         returns_promise,
         enumerable
@@ -203,6 +203,7 @@ pub(in crate::context_bootstrap) fn install_font_face_template_accessors<'s>(
 
 fn font_face_writable_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -215,13 +216,14 @@ fn font_face_writable_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let value = font_face_slot_value(scope, args.this(), descriptor.slot)
+    let value = font_face_slot_value(scope, instance.target(), descriptor.slot)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn font_face_readonly_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -235,25 +237,26 @@ fn font_face_readonly_attribute_getter_callback<'s>(
         return;
     };
     if slot == FONT_FACE_STATUS_SLOT {
-        let status = super::loading::status(scope, args.this());
+        let status = super::loading::status(scope, instance.target());
         if let Some(value) = v8_string(scope, status.as_str()) {
             rv.set(value.into());
         }
         return;
     }
     if slot == FONT_FACE_LOADED_SLOT {
-        if let Some(promise) = super::loading::loaded_promise(scope, args.this()) {
+        if let Some(promise) = super::loading::loaded_promise(scope, instance.target()) {
             rv.set(promise.into());
         }
         return;
     }
-    let value = font_face_slot_value(scope, args.this(), slot)
+    let value = font_face_slot_value(scope, instance.target(), slot)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn font_face_attribute_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -281,8 +284,8 @@ fn font_face_attribute_setter_callback<'s>(
         };
         value
     };
-    set_font_face_slot_value(scope, args.this(), descriptor.slot, value.into());
-    super::loading::update_descriptor(scope, args.this());
+    set_font_face_slot_value(scope, instance.target(), descriptor.slot, value.into());
+    super::loading::update_descriptor(scope, instance.target());
     rv.set_undefined();
 }
 
@@ -419,10 +422,11 @@ const FONT_FACE_READONLY_ATTRIBUTE_SLOTS: &[&str] = &[
 
 pub(in crate::context_bootstrap) fn font_face_load_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    match super::loading::load_font(scope, args.this()) {
+    match super::loading::load_font(scope, instance.target()) {
         Some(promise) => rv.set(v8::Local::<v8::Value>::from(promise)),
         None => rv.set(v8::undefined(scope).into()),
     }
