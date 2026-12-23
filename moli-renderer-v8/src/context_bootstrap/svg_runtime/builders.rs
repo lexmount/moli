@@ -3040,23 +3040,23 @@ fn parse_svg_float_value(value: &str) -> Option<f64> {
 }
 
 fn parse_svg_number_pair(value: &str) -> Option<(f64, f64)> {
-    let values = svg_geometry::parse_number_list(value)?;
-    match values.as_slice() {
-        [first] => {
-            let first = rounded_svg_float_value(*first)?;
-            Some((first, first))
-        }
-        [first, second] => Some((
-            rounded_svg_float_value(*first)?,
-            rounded_svg_float_value(*second)?,
-        )),
-        _ => None,
+    // A comma requires a second number, even when followed only by whitespace.
+    if let Some((x, y)) = value.split_once(',') {
+        return Some((parse_svg_float_value(x)?, parse_svg_float_value(y)?));
     }
+    let mut numbers = value.split_ascii_whitespace();
+    let x = parse_svg_float_value(numbers.next()?)?;
+    let y = match numbers.next() {
+        Some(y) => parse_svg_float_value(y)?,
+        None => x,
+    };
+    numbers.next().is_none().then_some((x, y))
 }
 
 fn parse_svg_number_or_percentage(value: &str) -> Option<f64> {
     let value = value.trim();
     match value.strip_suffix('%') {
+        Some(percentage) if percentage.ends_with(char::is_whitespace) => None,
         Some(percentage) => parse_svg_number_value(percentage).map(|value| value / 100.0),
         None => parse_svg_number_value(value),
     }

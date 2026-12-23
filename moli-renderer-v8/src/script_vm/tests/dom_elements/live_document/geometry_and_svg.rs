@@ -2689,6 +2689,40 @@ fn retained_svg_animated_value_lists_track_edits_and_reject_item_writes() {
 }
 
 #[test]
+fn svg_filter_pairs_and_stop_percentages_follow_their_numeric_grammar() {
+    let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const ns = 'http://www.w3.org/2000/svg';
+        const shadow = document.createElementNS(ns, 'feDropShadow');
+        const x = shadow.stdDeviationX;
+        const y = shadow.stdDeviationY;
+        for (const [raw, a, b] of [[' 3\t4 ', 3, 4], ['5, 6',5,6], ['7',7,7],
+             ['3,',2,2], ['3, 4, ',2,2], ['3,,4',2,2], ['3 4 5',2,2], ['3-4',2,2]]) {
+            shadow.setAttribute('stdDeviation', raw);
+            if (x.baseVal !== a || y.animVal !== b || shadow.getAttribute('stdDeviation') !== raw)
+                return raw;
+        }
+        const stop = document.createElementNS(ns, 'stop');
+        const offset = stop.offset;
+        for (const raw of ['50 %', '50\t%', '50\n%']) {
+            stop.setAttribute('offset', '50%');
+            if (offset.baseVal !== 0.5) return 'valid percentage';
+            stop.setAttribute('offset', raw);
+            if (offset.baseVal !== 0 || stop.getAttribute('offset') !== raw) return raw;
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-number.test/",
