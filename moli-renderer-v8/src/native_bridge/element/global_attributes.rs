@@ -2471,6 +2471,8 @@ pub(in crate::native_bridge) fn node_autofocus_setter_function<'s>(
     rv.set_undefined();
 }
 
+const HIDDEN_UNTIL_FOUND: &str = "until-found";
+
 pub(in crate::native_bridge) fn node_hidden_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2481,12 +2483,15 @@ pub(in crate::native_bridge) fn node_hidden_getter_function<'s>(
     else {
         return;
     };
-    match (unsafe { &*runtime_ptr })
+    let runtime = unsafe { &*runtime_ptr };
+    match runtime
         .dom_host()
-        .get_attribute(handle, "hidden")
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("hidden"))
     {
-        Some(value) if value.eq_ignore_ascii_case("until-found") => {
-            if let Some(value) = v8_string(scope, "until-found") {
+        Some(value) if value.eq_ignore_ascii_case(HIDDEN_UNTIL_FOUND) => {
+            if let Some(value) = v8_string(scope, HIDDEN_UNTIL_FOUND) {
                 rv.set(value.into());
             }
         }
@@ -2516,8 +2521,8 @@ pub(in crate::native_bridge) fn node_hidden_setter_function<'s>(
         );
     } else if let Some(value) = value.to_string(scope) {
         let value = value.to_rust_string_lossy(scope);
-        if value.eq_ignore_ascii_case("until-found") {
-            set_reflected_attribute(scope, runtime_ptr, handle, "hidden", "until-found");
+        if value.eq_ignore_ascii_case(HIDDEN_UNTIL_FOUND) {
+            set_reflected_attribute(scope, runtime_ptr, handle, "hidden", HIDDEN_UNTIL_FOUND);
         } else {
             set_reflected_boolean_attribute(
                 scope,

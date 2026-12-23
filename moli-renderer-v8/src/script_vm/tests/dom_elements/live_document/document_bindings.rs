@@ -351,6 +351,30 @@ fn ordered_list_type_uses_plain_string_reflection_on_the_ordered_list_receiver()
 }
 
 #[test]
+fn hidden_reflection_distinguishes_literal_keywords_and_foreign_attributes() {
+    let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
+    let result = vm.eval(r###"
+    (() => {
+
+        const el = document.createElement('section');
+        el.setAttributeNS('urn:other', 'hidden', 'until-found');
+        if (el.hidden !== false) return 'namespace';
+        for (const [value, expected] of [['', true], ['false', true],
+            [' UnTiL-FoUnD ', true], ['UnTiL-FoUnD', 'until-found']]) {
+            el.setAttributeNS(null, 'hidden', value);
+            if (el.hidden !== expected || el.getAttributeNS(null, 'hidden') !== value) return 'reflection ' + value;
+        }
+        el.hidden = false;
+        if (el.hidden !== false || el.getAttributeNS('urn:other', 'hidden') !== 'until-found')
+            return 'removal';
+        el.hidden = 'UNTIL-FOUND';
+        return el.getAttributeNS(null, 'hidden') === 'until-found' ? 'ok' : 'canonical';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_element_hidden_reflects_nullable_boolean_number_and_string_union() {
     let mut vm = new_parsed_test_vm(
         "https://hidden-reflection.test/",
