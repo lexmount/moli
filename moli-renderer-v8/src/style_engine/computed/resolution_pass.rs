@@ -249,19 +249,24 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         ))
     }
 
-    pub(crate) fn animation_restyle_targets(
+    pub(crate) fn prepare_animation_restyle_targets(
         &mut self,
         scope: crate::style_engine::AnimationRestyleScope,
     ) -> Vec<DomHandle> {
         let world = self.context.world;
-        world.document_state.animation_restyles.targets(
+        let targets = world.document_state.animation_restyles.targets(
             self.host,
             world.document,
             scope,
             |handle| {
                 self.prepare(handle);
             },
-        )
+        );
+        // Each subsequent animation read can use the clean element styles.
+        // Resolve dirty siblings together while this document's Stylo binding,
+        // ancestor bloom filter and selector caches are still available.
+        self.prepare_targets(&targets);
+        targets
     }
 
     pub(crate) fn screen_style_coverage(&self) -> crate::style_engine::ScreenStyleCoverage {

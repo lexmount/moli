@@ -836,6 +836,33 @@ fn css_animation_end_only_fires_for_rendered_elements_and_restarts_after_display
 }
 
 #[test]
+fn css_animation_tick_shares_a_style_context_for_new_siblings() {
+    use crate::style_engine::take_style_resolution_context_count_for_test;
+
+    run_page_vm_large_stack_async_test("animation-batch", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = document_events_page(&loader, LayoutPolicy::Lazy).await;
+        page.vm_mut()
+            .eval(
+                r#"
+            const events = [];
+            document.addEventListener('animationend', e => events.push(e.animationName));
+            document.body.innerHTML = `<style>
+               @keyframes done { to { opacity:0 } }
+               i:last-child { animation:done 0s }
+            </style><section>${'<i></i>'.repeat(128)}</section>`;
+        "#,
+            )
+            .unwrap();
+        take_style_resolution_context_count_for_test();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(take_style_resolution_context_count_for_test(), 1);
+        drain_rendering_updates(&mut page, &loader).await;
+        assert_eq!(page.vm_mut().eval("events.join()").unwrap(), "done");
+    });
+}
+
+#[test]
 fn css_animation_reconciliation_follows_restyled_targets_after_synchronous_reads() {
     run_page_vm_large_stack_async_test("animation-restyle-targets", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

@@ -240,7 +240,7 @@ pub(super) fn reconcile_document(
 ) -> AnimationUpdates {
     let mut observation = StyleObservation::new(runtime);
     let handles = observation.with_resolution_pass(document, |pass| {
-        pass.animation_restyle_targets(AnimationRestyleScope::Tick)
+        pass.prepare_animation_restyle_targets(AnimationRestyleScope::Tick)
     });
     #[cfg(test)]
     runtime
@@ -300,7 +300,7 @@ pub(super) fn ensure_animation_styles_current(
         return;
     }
     let handles = observation.with_resolution_pass(document, |pass| {
-        pass.animation_restyle_targets(AnimationRestyleScope::Query(root))
+        pass.prepare_animation_restyle_targets(AnimationRestyleScope::Query(root))
     });
     #[cfg(test)]
     observation
