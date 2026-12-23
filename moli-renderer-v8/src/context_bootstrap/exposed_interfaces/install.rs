@@ -219,11 +219,9 @@ pub(crate) fn filter_window_exposed_interfaces<'s>(
     global: v8::Local<'s, v8::Object>,
     secure_context: bool,
 ) -> Result<()> {
-    super::super::window_events::install_secure_window_event_handler_accessors(
-        scope,
-        global,
-        secure_context,
-    );
+    if !secure_context {
+        super::super::window_events::remove_secure_window_event_handlers(scope, global)?;
+    }
     let registry = ExposedInterfaceTemplateRegistry::current(scope)
         .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
     if secure_context {

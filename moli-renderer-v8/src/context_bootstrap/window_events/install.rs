@@ -5,19 +5,29 @@ use super::{
     SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES, SECURE_WINDOW_EVENT_HANDLER_PROPERTIES,
     TOUCH_EVENT_HANDLER_PROPERTIES, WINDOW_EVENT_HANDLER_PROPERTIES,
 };
-use crate::definitions::{define_function_accessor_property, set_event_handler_accessor_template};
+use crate::definitions::set_event_handler_accessor_template;
 use crate::util::{get_private_value, set_private_value, v8str};
+
+fn secure_window_handler_names() -> impl Iterator<Item = &'static str> {
+    SECURE_WINDOW_EVENT_HANDLER_PROPERTIES
+        .iter()
+        .chain(SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES)
+        .copied()
+}
+
+fn window_handler_names() -> impl Iterator<Item = &'static str> {
+    WINDOW_EVENT_HANDLER_PROPERTIES
+        .iter()
+        .copied()
+        .chain(secure_window_handler_names())
+}
 
 pub(crate) fn install_simple_window_event_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) {
     let touch = realm_touch_events_enabled(scope);
-    let properties: Vec<_> = WINDOW_EVENT_HANDLER_PROPERTIES
-        .iter()
-        .chain(SECURE_WINDOW_EVENT_HANDLER_PROPERTIES)
-        .chain(SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES)
-        .copied()
+    let properties: Vec<_> = window_handler_names()
         .filter(|property| touch || !TOUCH_EVENT_HANDLER_PROPERTIES.contains(property))
         .filter(|property| event_handler_property_is_exposed(scope, window, property))
         .collect();
@@ -30,11 +40,7 @@ pub(crate) fn clear_simple_window_event_handler_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) {
-    for property in WINDOW_EVENT_HANDLER_PROPERTIES
-        .iter()
-        .chain(SECURE_WINDOW_EVENT_HANDLER_PROPERTIES)
-        .chain(SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES)
-    {
+    for property in window_handler_names() {
         set_private_value(scope, window, property, v8::null(scope).into());
     }
 }
@@ -43,7 +49,7 @@ pub(in crate::context_bootstrap) fn install_window_event_handler_templates<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     global: v8::Local<'s, v8::ObjectTemplate>,
 ) {
-    for name in WINDOW_EVENT_HANDLER_PROPERTIES {
+    for name in window_handler_names() {
         set_event_handler_accessor_template(
             scope,
             global,
@@ -54,32 +60,23 @@ pub(in crate::context_bootstrap) fn install_window_event_handler_templates<'s>(
     }
 }
 
-pub(crate) fn install_secure_window_event_handler_accessors<'s>(
+// The shared template only captures names. Strip secure-only handlers
+// from this realm before any author code can see an insecure Window.
+pub(in crate::context_bootstrap) fn remove_secure_window_event_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
-    secure_context_available: bool,
-) {
-    for name in SECURE_WINDOW_EVENT_HANDLER_PROPERTIES
-        .iter()
-        .chain(SECURE_GLOBAL_EVENT_HANDLER_PROPERTIES)
-    {
-        if secure_context_available {
-            let data = v8str(scope, name).into();
-            define_function_accessor_property(
-                scope,
-                window,
-                name,
-                window_event_handler_getter_function,
-                Some(data),
-                window_event_handler_setter_function,
-                Some(data),
-                v8::PropertyAttribute::NONE,
-            )
-            .expect("secure Window event handler accessor should initialize");
-        } else {
-            let _ = window.delete(scope, v8str(scope, name).into());
+) -> anyhow::Result<()> {
+    for name in secure_window_handler_names() {
+        if !window
+            .delete(scope, v8str(scope, name).into())
+            .unwrap_or(false)
+        {
+            return Err(anyhow::anyhow!(
+                "failed to remove secure Window event handler `{name}`"
+            ));
         }
     }
+    Ok(())
 }
 
 pub(in crate::context_bootstrap) fn finalize_secure_global_event_handler_realm_bindings<'s>(
