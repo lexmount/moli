@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn registered_blobs_preserve_slice_ranges_types_and_independent_streams() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const blob = new Blob(['abc', 'def'], {type:'text/plain'});
+        globalThis.blobView = new Proxy(blob, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["blobView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const part = blobView.slice(-4, -1, 'TEXT/CSV');
+        if (!(part instanceof Blob) || part.size !== 3 || part.type !== 'text/csv') return 'slice';
+        if (blobView.slice(5, 1).size !== 0 || blobView.size !== 6) return 'bounds';
+        const a = blobView.stream(), b = blob.stream();
+        if (a === b || a.locked || b.locked) return 'streams';
+        const reader = a.getReader();
+        if (!a.locked || b.locked) return 'lock';
+        reader.releaseLock();
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn file_reader_read_as_text_symbol_encoding_throws_before_reading() {
     let mut vm = new_storage_test_vm("https://filereader-symbol-encoding.test/");
 
