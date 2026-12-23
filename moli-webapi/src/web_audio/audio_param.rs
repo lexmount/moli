@@ -9,6 +9,10 @@ const MIN_VALUE: &str = "__moliAudioParamMinValue";
 const MAX_VALUE: &str = "__moliAudioParamMaxValue";
 const SCHEDULE: &str = "__moliAudioParamSchedule";
 const HAS_VALUE_CURVES: &str = "__moliAudioParamHasValueCurves";
+const SET_VALUE_EVENT: i32 = 0;
+const LINEAR_RAMP_EVENT: i32 = 1;
+const EXPONENTIAL_RAMP_EVENT: i32 = 2;
+const SET_TARGET_EVENT: i32 = 3;
 const VALUE_CURVE_EVENT: i32 = 4;
 const AUTOMATION_RATE: &str = "__moliAudioParamAutomationRate";
 const FIXED_AUTOMATION_RATE: &str = "__moliAudioParamFixedAutomationRate";
@@ -214,16 +218,18 @@ fn read_events<'s>(
     (0..schedule.length())
         .map(|index| {
             let event = stored_event(scope, schedule, index);
-            let kind = match read_event_number(scope, event, 2) as i32 {
-                0 => AutomationKind::SetValue,
-                1 => AutomationKind::LinearRamp {
-                    initial_value: read_event_number(scope, event, 3),
+            let tag = read_event_number(scope, event, 2) as i32;
+            let detail = read_event_number(scope, event, 3);
+            let kind = match tag {
+                SET_VALUE_EVENT => AutomationKind::SetValue,
+                LINEAR_RAMP_EVENT => AutomationKind::LinearRamp {
+                    initial_value: detail,
                 },
-                2 => AutomationKind::ExponentialRamp {
-                    initial_value: read_event_number(scope, event, 3),
+                EXPONENTIAL_RAMP_EVENT => AutomationKind::ExponentialRamp {
+                    initial_value: detail,
                 },
-                3 => AutomationKind::SetTarget {
-                    time_constant: read_event_number(scope, event, 3) as f32,
+                SET_TARGET_EVENT => AutomationKind::SetTarget {
+                    time_constant: detail as f32,
                 },
                 VALUE_CURVE_EVENT => {
                     let samples = event
@@ -238,7 +244,7 @@ fn read_events<'s>(
                         .collect();
                     AutomationKind::ValueCurve {
                         values,
-                        duration: read_event_number(scope, event, 3),
+                        duration: detail,
                         end_time: read_event_number(scope, event, 4),
                     }
                 }
@@ -628,7 +634,7 @@ fn schedule_event<'s>(
     {
         let last = stored_event(scope, schedule, last_index);
         if read_event_number(scope, last, 0) == event.time
-            && read_event_number(scope, last, 2) == 0.0
+            && read_event_number(scope, last, 2) as i32 == SET_VALUE_EVENT
         {
             // Adjacent steps at the same time collapse to the most recent value.
             index = last_index;
@@ -675,10 +681,14 @@ fn store_event<'s>(
     event: AutomationEvent,
 ) -> v8::Local<'s, v8::Array> {
     let (kind, detail) = match &event.kind {
-        AutomationKind::SetValue => (0, 0.0),
-        AutomationKind::LinearRamp { initial_value } => (1, *initial_value),
-        AutomationKind::SetTarget { time_constant } => (3, f64::from(*time_constant)),
-        AutomationKind::ExponentialRamp { initial_value } => (2, *initial_value),
+        AutomationKind::SetValue => (SET_VALUE_EVENT, 0.0),
+        AutomationKind::LinearRamp { initial_value } => (LINEAR_RAMP_EVENT, *initial_value),
+        AutomationKind::SetTarget { time_constant } => {
+            (SET_TARGET_EVENT, f64::from(*time_constant))
+        }
+        AutomationKind::ExponentialRamp { initial_value } => {
+            (EXPONENTIAL_RAMP_EVENT, *initial_value)
+        }
         AutomationKind::ValueCurve { duration, .. } => (VALUE_CURVE_EVENT, *duration),
     };
     let fields = [
