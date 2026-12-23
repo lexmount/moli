@@ -9,7 +9,7 @@ const FEEDBACK: &str = "__moliIirFeedback";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IIRFilterNode, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(method, length = 3, callback = get_frequency_response)]
+    #[webapi(method, length = 3, resolved_callback = get_frequency_response)]
     get_frequency_response: (),
 }
 
@@ -267,6 +267,7 @@ struct ResponseArgs<'s> {
 
 fn get_frequency_response<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -282,9 +283,9 @@ fn get_frequency_response<'s>(
         return;
     };
     let context =
-        graph::node_context(scope, args.this()).expect("IIRFilterNode should have a context");
+        graph::node_context(scope, instance.target()).expect("IIRFilterNode should have a context");
     let rate = audio_context_sample_rate(scope, context);
-    let feedforward = coefficients(scope, args.this(), FEEDFORWARD);
-    let feedback = coefficients(scope, args.this(), FEEDBACK);
+    let feedforward = coefficients(scope, instance.target(), FEEDFORWARD);
+    let feedback = coefficients(scope, instance.target(), FEEDBACK);
     arrays.write(|frequency| dsp::iir_frequency_response(&feedforward, &feedback, frequency, rate));
 }

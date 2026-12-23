@@ -128,6 +128,43 @@ fn web_audio_listener_validates_receivers_and_all_arguments_before_mutation() {
 }
 
 #[test]
+fn registered_audio_filters_use_target_coefficients_and_context() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const biquad = ctx.createBiquadFilter();
+        const iir = ctx.createIIRFilter([0.5, 0.25], [1, -0.25]);
+        globalThis.biquadView = new Proxy(biquad, {});
+        globalThis.iirView = new Proxy(iir, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["biquadView", "iirView"]);
+    let result = vm.eval(r###"(() => {
+        biquadView.type = 'highpass';
+        if (biquad.type !== 'highpass' || biquadView.frequency !== biquad.frequency) return 'biquad';
+        function response(node) {
+            const mag = new Float32Array(3);
+            const phase = new Float32Array(3);
+            node.getFrequencyResponse(new Float32Array([50, 5000, 25000]), mag, phase);
+            if (!Number.isFinite(mag[0]) || !Number.isNaN(mag[2])) throw Error('sample range');
+            return [mag, phase].join();
+        }
+        if (response(biquadView) !== response(biquad) || response(iirView) !== response(iir))
+            return 'coefficients';
+        try {
+            BiquadFilterNode.prototype.getFrequencyResponse.call(iirView, null, null, null);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
     let mut vm = new_storage_test_vm("https://audio-factories.test/");
     let result = vm
