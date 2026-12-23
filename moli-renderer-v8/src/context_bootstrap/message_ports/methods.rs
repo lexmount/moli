@@ -2,10 +2,11 @@ use super::*;
 
 pub(in crate::context_bootstrap) fn message_port_post_message_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let port = args.this();
+    let port = instance.target();
     if message_port_is_closed(scope, port) {
         rv.set_undefined();
         return;
@@ -53,23 +54,25 @@ pub(in crate::context_bootstrap) fn message_port_post_message_callback<'s>(
 
 pub(in crate::context_bootstrap) fn message_port_start_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    start_message_port(scope, args.this());
+    start_message_port(scope, instance.target());
     rv.set_undefined();
 }
 
 pub(in crate::context_bootstrap) fn message_port_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(port_id) = message_port_id_from_object(scope, args.this())
+    if let Some(port_id) = message_port_id_from_object(scope, instance.target())
         && let Some(registry) = current_message_port_registry(scope)
     {
         registry.close_message_port(port_id);
     }
-    close_message_port_object(scope, args.this());
+    close_message_port_object(scope, instance.target());
     rv.set_undefined();
 }
