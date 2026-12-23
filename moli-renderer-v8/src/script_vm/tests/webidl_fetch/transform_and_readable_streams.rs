@@ -890,6 +890,36 @@ fn readable_stream_bad_strategy_size_errors_stream() {
 }
 
 #[test]
+fn registered_stream_strategies_keep_size_algorithms_and_limits() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.count = new CountQueuingStrategy({highWaterMark: 3});
+        globalThis.bytes = new ByteLengthQueuingStrategy({highWaterMark: 2.5});
+        globalThis.countView = new Proxy(count, {});
+        void (globalThis.bytesView = new Proxy(bytes, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["countView", "bytesView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (countView.highWaterMark !== 3 || bytesView.highWaterMark !== 2.5) return 'mark';
+        if (countView.size !== count.size || bytesView.size !== bytes.size) return 'identity';
+        const data = new Uint16Array(3);
+        if (bytesView.size(data) !== 6 || countView.size(data) !== 1) return 'sizes';
+        const get = Object.getOwnPropertyDescriptor(CountQueuingStrategy.prototype, 'size').get;
+        try { get.call(bytesView); return 'brand'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn queuing_strategy_constructors_expose_high_water_mark_and_size() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

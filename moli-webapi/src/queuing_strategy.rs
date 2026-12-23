@@ -23,18 +23,18 @@ struct ByteLengthQueuingStrategyObjectDeclaration {}
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CountQueuingStrategy, enumerable)]
 struct CountQueuingStrategyPrototypeDeclaration {
-    #[webapi(accessor_property, getter = count_queuing_strategy_high_water_mark_getter)]
+    #[webapi(accessor_property, resolved_getter = count_queuing_strategy_high_water_mark_getter)]
     high_water_mark: (),
-    #[webapi(accessor_property, getter = count_queuing_strategy_size_getter)]
+    #[webapi(accessor_property, resolved_getter = count_queuing_strategy_size_getter)]
     size: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ByteLengthQueuingStrategy, enumerable)]
 struct ByteLengthQueuingStrategyPrototypeDeclaration {
-    #[webapi(accessor_property, getter = byte_length_queuing_strategy_high_water_mark_getter)]
+    #[webapi(accessor_property, resolved_getter = byte_length_queuing_strategy_high_water_mark_getter)]
     high_water_mark: (),
-    #[webapi(accessor_property, getter = byte_length_queuing_strategy_size_getter)]
+    #[webapi(accessor_property, resolved_getter = byte_length_queuing_strategy_size_getter)]
     size: (),
 }
 
@@ -134,12 +134,13 @@ pub fn install_queuing_strategy_template_bindings<'s>(
 
 fn count_queuing_strategy_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if get_private_value(
         scope,
-        args.this(),
+        instance.target(),
         COUNT_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
     )
     .is_none()
@@ -152,7 +153,7 @@ fn count_queuing_strategy_size_getter<'s>(
     }
     if let Some(function) = cached_size_function(
         scope,
-        args.this(),
+        instance.target(),
         COUNT_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
         count_queuing_strategy_size_callback,
         0,
@@ -165,12 +166,13 @@ fn count_queuing_strategy_size_getter<'s>(
 
 fn byte_length_queuing_strategy_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if get_private_value(
         scope,
-        args.this(),
+        instance.target(),
         BYTE_LENGTH_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
     )
     .is_none()
@@ -183,7 +185,7 @@ fn byte_length_queuing_strategy_size_getter<'s>(
     }
     if let Some(function) = cached_size_function(
         scope,
-        args.this(),
+        instance.target(),
         BYTE_LENGTH_QUEUING_STRATEGY_SIZE_FUNCTION_SLOT,
         byte_length_queuing_strategy_size_callback,
         1,
@@ -196,12 +198,13 @@ fn byte_length_queuing_strategy_size_getter<'s>(
 
 fn count_queuing_strategy_high_water_mark_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(value) = get_private_value(
         scope,
-        args.this(),
+        instance.target(),
         COUNT_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
     ) else {
         throw_type_error(
@@ -215,12 +218,13 @@ fn count_queuing_strategy_high_water_mark_getter<'s>(
 
 fn byte_length_queuing_strategy_high_water_mark_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(value) = get_private_value(
         scope,
-        args.this(),
+        instance.target(),
         BYTE_LENGTH_QUEUING_STRATEGY_HIGH_WATER_MARK_SLOT,
     ) else {
         throw_type_error(
