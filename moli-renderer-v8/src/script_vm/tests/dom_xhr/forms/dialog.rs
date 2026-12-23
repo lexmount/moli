@@ -49,6 +49,35 @@ fn dialog_submission_uses_the_html_submitter_value_and_preserves_a_missing_resul
 }
 
 #[test]
+fn dialog_closed_by_fallback_tracks_modal_state_and_attribute_changes() {
+    let mut vm = new_parsed_test_vm("https://closedby.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const dialog = document.createElement('dialog');
+        document.body.appendChild(dialog);
+        dialog.setAttributeNS('urn:test', 'x:closedby', 'any');
+        if (dialog.closedBy !== 'none') return 'closed';
+        dialog.showModal();
+        if (dialog.closedBy !== 'closerequest') return 'modal';
+        dialog.setAttribute('closedby', 'AnY');
+        if (dialog.closedBy !== 'any') return 'explicit';
+        dialog.setAttribute('closedby', 'unknown');
+        if (dialog.closedBy !== 'closerequest') return 'invalid';
+        dialog.close();
+        dialog.show();
+        if (dialog.closedBy !== 'none') return 'non-modal';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dialog_show_methods_enforce_requested_state_and_active_document() {
     let mut vm = new_storage_test_vm("https://dialog-requested-state.test/");
 
