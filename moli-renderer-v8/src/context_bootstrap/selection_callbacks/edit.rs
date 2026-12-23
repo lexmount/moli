@@ -19,16 +19,18 @@ struct SelectionModifyArgs {
 
 pub(in crate::context_bootstrap) fn selection_delete_from_document_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(range) = selection_range(scope, args.this()) else {
+    let selection = instance.target();
+    let Some(range) = selection_range(scope, selection) else {
         return;
     };
     if range_is_collapsed(scope, range) {
         return;
     }
-    let _ = delete_selection_range(scope, args.this(), range);
+    let _ = delete_selection_range(scope, selection, range);
 }
 
 /// Read the live native range after beforeinput. Page code may have moved
@@ -96,9 +98,11 @@ fn delete_selection_range<'s>(
 
 pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(mut parsed) = webidl::parse_args::<SelectionModifyArgs>(scope, &args) else {
         return;
     };
@@ -122,10 +126,10 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
     }
     match parsed.action.as_str() {
         "move" => {
-            let Some(focus_node) = selection_focus_node(scope, args.this()) else {
+            let Some(focus_node) = selection_focus_node(scope, selection) else {
                 return;
             };
-            let focus_offset = selection_focus_offset(scope, args.this());
+            let focus_offset = selection_focus_offset(scope, selection);
             let Some((next_node, next_offset)) = selection_modify_target(
                 scope,
                 focus_node,
@@ -135,19 +139,19 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
             ) else {
                 return;
             };
-            if selection_set_collapsed(scope, args.this(), next_node, next_offset) {
+            if selection_set_collapsed(scope, selection, next_node, next_offset) {
                 selection_dispatch_change(scope);
             }
         }
         "extend" => {
-            let Some(anchor_node) = selection_anchor_node(scope, args.this()) else {
+            let Some(anchor_node) = selection_anchor_node(scope, selection) else {
                 return;
             };
-            let anchor_offset = selection_anchor_offset(scope, args.this());
-            let Some(focus_node) = selection_focus_node(scope, args.this()) else {
+            let anchor_offset = selection_anchor_offset(scope, selection);
+            let Some(focus_node) = selection_focus_node(scope, selection) else {
                 return;
             };
-            let focus_offset = selection_focus_offset(scope, args.this());
+            let focus_offset = selection_focus_offset(scope, selection);
             let Some((next_focus_node, next_focus_offset)) = selection_modify_target(
                 scope,
                 focus_node,
@@ -176,7 +180,7 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
             };
             selection_store(
                 scope,
-                args.this(),
+                selection,
                 range,
                 anchor_node,
                 anchor_offset,

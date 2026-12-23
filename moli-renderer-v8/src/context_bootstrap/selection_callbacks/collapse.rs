@@ -99,15 +99,17 @@ struct SelectionSetBaseAndExtentArgs<'s> {
 
 pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(parsed) = webidl::parse_args::<SelectionCollapseArgs>(scope, &args) else {
         return;
     };
     let Some(node) = parsed.node else {
-        if selection_has_range(scope, args.this()) {
-            selection_clear(scope, args.this());
+        if selection_has_range(scope, selection) {
+            selection_clear(scope, selection);
             selection_dispatch_change(scope);
         }
         return;
@@ -134,10 +136,10 @@ pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
     // element / foreign-doc element). WPT explicitly asserts that
     // anchorNode/anchorOffset stay at their pre-call values, so we must
     // NOT mutate state here.
-    if !node_is_in_selection_document(scope, args.this(), node) {
+    if !node_is_in_selection_document(scope, selection, node) {
         return;
     }
-    if selection_set_collapsed(scope, args.this(), node, parsed.offset) {
+    if selection_set_collapsed(scope, selection, node, parsed.offset) {
         selection_focus_editing_host_for_boundary(scope, node);
         selection_dispatch_change(scope);
     }
@@ -203,20 +205,14 @@ fn selection_shadow_including_tree_root<'s>(
     }
 }
 
-pub(in crate::context_bootstrap) fn selection_set_position_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    selection_collapse_callback(scope, args, rv);
-}
-
 pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(range) = selection_range(scope, args.this()) else {
+    let selection = instance.target();
+    let Some(range) = selection_range(scope, selection) else {
         throw_invalid_state_error(scope, "Selection has no range.");
         return;
     };
@@ -225,17 +221,19 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(
         return;
     };
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
-    if selection_set_collapsed(scope, args.this(), start_node, start_offset) {
+    if selection_set_collapsed(scope, selection, start_node, start_offset) {
         selection_dispatch_change(scope);
     }
 }
 
 pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(range) = selection_range(scope, args.this()) else {
+    let selection = instance.target();
+    let Some(range) = selection_range(scope, selection) else {
         throw_invalid_state_error(scope, "Selection has no range.");
         return;
     };
@@ -244,20 +242,22 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
         return;
     };
     let end_offset = range_boundary_offset(scope, range, RangeBoundarySide::End) as u32;
-    if selection_set_collapsed(scope, args.this(), end_node, end_offset) {
+    if selection_set_collapsed(scope, selection, end_node, end_offset) {
         selection_dispatch_change(scope);
     }
 }
 
 pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(parsed) = webidl::parse_args::<SelectionExtendArgs>(scope, &args) else {
         return;
     };
-    let Some(anchor_node) = selection_anchor_node(scope, args.this()) else {
+    let Some(anchor_node) = selection_anchor_node(scope, selection) else {
         throw_invalid_state_error(scope, "Selection has no range.");
         return;
     };
@@ -282,7 +282,7 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
         return;
     }
 
-    let anchor_offset = selection_anchor_offset(scope, args.this());
+    let anchor_offset = selection_anchor_offset(scope, selection);
     let direction = match boundary_order(
         scope,
         anchor_node,
@@ -306,7 +306,7 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
     };
     selection_store(
         scope,
-        args.this(),
+        selection,
         range,
         anchor_node,
         anchor_offset,
@@ -319,9 +319,11 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
 
 pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(parsed) = webidl::parse_args::<SelectionSelectAllChildrenArgs>(scope, &args) else {
         return;
     };
@@ -344,7 +346,7 @@ pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
         );
         return;
     }
-    if !node_is_in_selection_document(scope, args.this(), parsed.node) {
+    if !node_is_in_selection_document(scope, selection, parsed.node) {
         return;
     }
     let Some(document) = node_owner_document_or_self(scope, parsed.node) else {
@@ -355,7 +357,7 @@ pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
             object_number_property(scope, child_nodes, "length").map(|len| len as u32)
         })
         .unwrap_or(0);
-    select_all_children(scope, args.this(), document, parsed.node, end_offset);
+    select_all_children(scope, selection, document, parsed.node, end_offset);
 }
 
 pub(crate) fn select_all_children<'s>(
@@ -378,9 +380,11 @@ pub(crate) fn select_all_children<'s>(
 
 pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(parsed) = webidl::parse_args::<SelectionSetBaseAndExtentArgs>(scope, &args) else {
         return;
     };
@@ -406,8 +410,8 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
         throw_index_size_error(scope, "Index or offset is out of range.");
         return;
     }
-    if !node_is_in_selection_document(scope, args.this(), parsed.anchor_node)
-        || !node_is_in_selection_document(scope, args.this(), parsed.focus_node)
+    if !node_is_in_selection_document(scope, selection, parsed.anchor_node)
+        || !node_is_in_selection_document(scope, selection, parsed.focus_node)
     {
         return;
     }
@@ -431,7 +435,7 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
         };
         selection_store(
             scope,
-            args.this(),
+            selection,
             range,
             parsed.anchor_node,
             parsed.anchor_offset,
@@ -468,7 +472,7 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
         };
         selection_store_with_composed_boundaries(
             scope,
-            args.this(),
+            selection,
             range,
             collapsed_node,
             collapsed_offset,
