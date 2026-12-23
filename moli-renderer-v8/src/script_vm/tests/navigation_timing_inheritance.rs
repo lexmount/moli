@@ -114,6 +114,31 @@ fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecy
 }
 
 #[test]
+fn resource_timing_prototype_reads_registered_navigation_snapshots() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.entry = performance.getEntriesByType('navigation')[0];
+        void (globalThis.view = new Proxy(entry, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        const proto = PerformanceResourceTiming.prototype;
+        for (const key of ['initiatorType', 'fetchStart', 'responseEnd', 'transferSize', 'deliveryType']) {
+            const get = Object.getOwnPropertyDescriptor(proto, key).get;
+            if (!Object.is(get.call(view), get.call(entry))) return key;
+        }
+        const expected = proto.toJSON.call(entry);
+        if (JSON.stringify(proto.toJSON.call(view)) !== JSON.stringify(expected)) return 'JSON';
+        if (expected.initiatorType !== 'navigation') return 'type';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn resource_delivery_type_is_readonly_and_serializes_from_native_state() {
     let mut vm = new_storage_html_test_vm("https://timing-cache-delivery.test/");
     let result = vm.eval(r##"

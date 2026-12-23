@@ -300,7 +300,7 @@ struct PerformanceEntryDetailPrototypeAccessorsDeclaration {
 struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 20),
         enumerable
     )]
@@ -308,147 +308,147 @@ struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     initiator_type: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     next_hop_protocol: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     worker_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     redirect_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 4),
         enumerable
     )]
     redirect_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 5),
         enumerable
     )]
     fetch_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 6),
         enumerable
     )]
     domain_lookup_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 7),
         enumerable
     )]
     domain_lookup_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 8),
         enumerable
     )]
     connect_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 9),
         enumerable
     )]
     connect_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 10),
         enumerable
     )]
     secure_connection_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 11),
         enumerable
     )]
     request_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 12),
         enumerable
     )]
     response_start: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 13),
         enumerable
     )]
     response_end: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 14),
         enumerable
     )]
     transfer_size: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 15),
         enumerable
     )]
     encoded_body_size: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 16),
         enumerable
     )]
     decoded_body_size: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 17),
         enumerable
     )]
     render_blocking_status: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 18),
         enumerable
     )]
     response_status: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 19),
         enumerable
     )]
     content_type: (),
     #[webapi(
         accessor_property,
-        getter = performance_resource_timing_attribute_getter_callback,
+        resolved_getter = performance_resource_timing_attribute_getter_callback,
         data = callback_data_index_value(scope, 21),
         enumerable
     )]
@@ -464,7 +464,7 @@ struct PerformanceResourceTimingPrototypeMethodsDeclaration {
         method,
         name = "toJSON",
         length = 0,
-        callback = performance_resource_timing_to_json_callback
+        resolved_callback = performance_resource_timing_to_json_callback
     )]
     to_json: (),
 }
@@ -519,10 +519,11 @@ fn performance_entry_to_json_callback<'s>(
 
 fn performance_resource_timing_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(snapshot) = resource_timing_json_snapshot(scope, args.this()) else {
+    let Some(snapshot) = resource_timing_json_snapshot(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -577,6 +578,7 @@ fn performance_entry_detail_attribute_getter_callback<'s>(
 
 fn performance_resource_timing_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -589,7 +591,7 @@ fn performance_resource_timing_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    performance_entry_attribute_getter(scope, args.this(), slot, &mut rv);
+    performance_entry_attribute_getter(scope, instance.target(), slot, &mut rv);
 }
 
 fn performance_entry_attribute_getter<'s>(
