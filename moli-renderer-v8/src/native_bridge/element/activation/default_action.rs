@@ -1719,14 +1719,19 @@ fn anchor_click_default_action(
         return anchor_download_activation(scope, runtime_ptr, handle, url, user_initiated, None);
     }
     let resolved = url.as_str();
-    let declared_target_name =
-        element_attribute(runtime, handle, "target").filter(|value| !value.is_empty());
     let (target_name, popup_disposition) = match navigation_policy {
         HyperlinkNavigationPolicy::Auxiliary(disposition) => {
             (Some("_blank".to_owned()), disposition)
         }
         HyperlinkNavigationPolicy::Current => {
-            (declared_target_name, RendererPopupDisposition::Foreground)
+            let target = runtime
+                .dom_host()
+                .dom()
+                .element(handle)
+                .and_then(|element| element.attribute("target"))
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            (target, RendererPopupDisposition::Foreground)
         }
         HyperlinkNavigationPolicy::Download => {
             unreachable!("download hyperlink policy returned before target selection")
@@ -1932,8 +1937,13 @@ fn anchor_default_navigation_yields_to_pending_child_navigation(
     resolved: &str,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let raw_href = element_attribute(runtime, handle, "href").unwrap_or_default();
-    if raw_href.trim_start().starts_with('#') {
+    if runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("href"))
+        .is_some_and(|href| href.trim_start().starts_with('#'))
+    {
         return true;
     }
     let Ok(url) = url::Url::parse(resolved) else {

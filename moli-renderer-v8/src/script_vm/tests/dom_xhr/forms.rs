@@ -4143,6 +4143,34 @@ fn anchor_same_document_fragment_click_does_not_queue_top_level_navigation() {
     );
 }
 #[test]
+fn anchor_default_action_reads_the_post_click_html_target() {
+    for target in ["", "_SeLf"] {
+        let mut vm = new_storage_html_test_vm("https://anchor-target.test/base/");
+        vm.eval(&format!(
+            r#"
+            const link = document.body.appendChild(document.createElement("a"));
+            link.href = "before";
+            link.setAttributeNS("urn:other", "target", "_blank");
+            link.target = "_blank";
+            link.addEventListener("click", () => {{
+                link.target = "{target}";
+                link.href = "after";
+            }});
+            link.click();
+        "#
+        ))
+        .unwrap();
+        let pending = vm
+            .take_pending_location_navigation_with_seed()
+            .expect("current window");
+        assert_eq!(
+            pending.url.as_str(),
+            "https://anchor-target.test/base/after"
+        );
+    }
+}
+
+#[test]
 fn anchor_top_and_parent_targets_queue_plain_top_level_navigation() {
     for target in ["_top", "_parent", "_ToP", "_PaReNt", "_SeLf"] {
         let mut vm = new_storage_test_vm("https://anchor-target-navigation.test/path/index.html");
