@@ -1,6 +1,6 @@
 use super::*;
 use crate::taffy_tree::{
-    NumericTree,
+    DocumentLayoutMode, NumericTree,
     relayout_scope::{
         RelayoutRejection, RelayoutScope, is_block_owner, scope_members, validate_scope_member,
     },
@@ -994,7 +994,7 @@ pub(crate) fn update_layout_world<S, R>(
     styles: &mut R,
     world: &mut LayoutWorld<S::NodeId>,
     updates: Option<&LayoutSourceUpdates<'_, S::NodeId>>,
-) -> Result<Option<(usize, usize, bool)>, LayoutError>
+) -> Result<Option<(usize, usize, DocumentLayoutMode)>, LayoutError>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
@@ -1057,6 +1057,10 @@ where
             split_inline_sources.insert(owner);
         }
     }
+    // A removed float can still have influenced the cached line breaks
+    // and clearance of surviving siblings. Capture the old context first.
+    let mut invalidated = Vec::new();
+    let reusable = !had_floats || collect_float_contexts(world, &mut invalidated);
     let hints = updates.and_then(|updates| {
         Some(TraversalHints {
             updates,
@@ -1101,13 +1105,36 @@ where
             }
         }
     }
-    // Taffy's cache key does not include its shared block float context.
-    let reuse_numeric_layout = !had_floats && no_floats;
-    Ok(Some((
-        retained_count,
-        pruned_source_count,
-        reuse_numeric_layout,
-    )))
+    invalidated.retain(|&id| world.boxes.get(id).is_some());
+    let mode = if reusable && (no_floats || collect_float_contexts(world, &mut invalidated)) {
+        DocumentLayoutMode::Retained { invalidated }
+    } else {
+        DocumentLayoutMode::Fresh
+    };
+    Ok(Some((retained_count, pruned_source_count, mode)))
+}
+
+/// Taffy's cache key omits the shared block float context. Replay each
+/// affected flow root in full, including earlier siblings and nested blocks.
+/// The usual numeric invalidation walk covers its ancestor paths. Without
+/// an explicit isolating root keep the conservative document-wide reset.
+fn collect_float_contexts<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
+    world: &LayoutWorld<N>,
+    invalidated: &mut Vec<LayoutBoxId>,
+) -> bool {
+    let mut roots = HashSet::new();
+    for item in world.boxes.values().filter(|item| item.style.is_floated()) {
+        let Some(root) = std::iter::successors(item.parent, |&id| world.boxes[id].parent)
+            .find(|&id| world.boxes[id].style.numeric().display() == taffy::Display::FlowRoot)
+        else {
+            return false;
+        };
+        roots.insert(root);
+    }
+    for root in roots {
+        invalidated.extend(world.boxes_in_subtree_order(&root).map(|(id, _, _)| id));
+    }
+    true
 }
 
 impl<S, R> BoxBuilder<'_, S, R>

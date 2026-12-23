@@ -123,7 +123,8 @@ fn text_edit_preserves_shared_order_and_numeric_tree() {
     assert_eq!(world.boxes[id].text(), Some(after.text));
     assert_eq!(world.boxes[id].text_selection, Some(after.selection));
     assert_eq!(world.boxes.storage_revision(), storage_revision);
-    assert!(reuse_numeric && world.numeric_tree.is_some());
+    assert!(matches!(reuse_numeric, DocumentLayoutMode::Retained { .. }));
+    assert!(world.numeric_tree.is_some());
     world.validate_invariants().unwrap();
 }
 

@@ -2065,3 +2065,58 @@ fn replacing_a_line_run_validates_the_original_publication() {
         assert_eq!(tree.fragments, previous);
     }
 }
+
+#[test]
+fn float_damage_stays_in_its_flow_root_across_resize_and_removal() {
+    let request =
+        LayoutPassRequest::with_paint(LayoutViewport::new(320, 200, 1.0), LayoutFlushReason::Test)
+            .with_retained_layout_world();
+    for isolated in [true, false] {
+        let mut services = DocumentLayoutServices::default();
+        let mut before = Fixture {
+            children: BTreeMap::from([
+                (0, vec![1, 2]),
+                (1, vec![3, 4]),
+                (2, vec![5]),
+                (3, vec![6]),
+                (4, vec![7]),
+            ]),
+            text: BTreeMap::from([(7, "text that wraps next to the float")]),
+            ..Fixture::default()
+        };
+        if isolated {
+            before
+                .styles
+                .insert(1, (LayoutDisplay::FlowRoot, Style::default()));
+        }
+        before.set_size(5, 80., 16.);
+        before.set_size(6, 40., 48.);
+        before.styles.get_mut(&6).unwrap().1.float = taffy::Float::Left;
+        let mut current = before.cold(&mut services, request);
+        for width in [Some(190.), None, Some(90.)] {
+            let mut after = before.clone();
+            if let Some(width) = width {
+                after.children.insert(3, vec![6]);
+                after.set_size(6, width, 48.);
+            } else {
+                after.children.insert(3, vec![]);
+            }
+            let next = relayout(
+                &before,
+                &after,
+                &mut current,
+                &[LayoutSourceChange::Subtree(3)],
+                request,
+                &mut services,
+                ExpectedLayout::Document,
+            );
+            assert_eq!(
+                next.metrics.retained_numeric_layout_hits > 0,
+                isolated,
+                "isolation={isolated} width={width:?}"
+            );
+            current = next;
+            before = after;
+        }
+    }
+}
