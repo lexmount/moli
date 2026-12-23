@@ -96,6 +96,8 @@ pub struct SvgAttributeSpec {
     pub property: SvgPropertyId,
     pub grammar: SvgAttributeGrammar,
     pub initial: Option<&'static str>,
+    /// Negative lengths are serialized normally but reflect the initial value.
+    pub non_negative_length: bool,
     pub animation: SvgAnimationKind,
     pub presentation: Option<&'static str>,
 }
