@@ -1,5 +1,14 @@
 use crate::{HistoryEntryRef, ScrollRestoration, SerializedScriptValue};
 
+/// Entries at activation time. They can outlive a replace or a forward
+/// history prune, even if script has never observed the activation.
+#[derive(Clone, Debug)]
+pub struct NavigationActivation {
+    pub entry: HistoryEntryRef,
+    pub from: Option<HistoryEntryRef>,
+    pub navigation_type: Option<String>,
+}
+
 /// No wrappers or engine handles are stored here. A binding's state cache is
 /// invalidated by `revision`, including when a traversal returns to an entry
 /// whose original serialized state has not changed.
@@ -8,6 +17,8 @@ pub struct WindowHistory {
     entries: Vec<HistoryEntryRef>,
     current: u32,
     revision: u64,
+    activation: Option<NavigationActivation>,
+    activation_revision: u64,
 }
 
 impl WindowHistory {
@@ -16,7 +27,26 @@ impl WindowHistory {
             entries,
             current,
             revision: 0,
+            activation: None,
+            activation_revision: 0,
         }
+    }
+
+    pub fn activation(&self) -> Option<&NavigationActivation> {
+        self.activation.as_ref()
+    }
+
+    /// Same-document history mutations leave each realm's activation intact.
+    pub fn activation_revision(&self) -> u64 {
+        self.activation_revision
+    }
+
+    pub fn set_activation(&mut self, activation: Option<NavigationActivation>) {
+        self.activation = activation;
+        self.activation_revision = self
+            .activation_revision
+            .checked_add(1)
+            .expect("activation revision exhausted");
     }
 
     pub fn entries(&self) -> &[HistoryEntryRef] {

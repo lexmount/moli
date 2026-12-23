@@ -1,10 +1,9 @@
-use super::navigation_activation::navigation_activation_value;
 use super::navigation_entry::{
     history_index, navigation_current_entry, navigation_entry_referrer_policy_value,
 };
 use super::navigation_window::{
     child_browsing_context_handle_for_runtime_owner, runtime_window_is_global,
-    runtime_window_owner, window_history_for_holder, window_navigation_for_holder,
+    runtime_window_owner, window_history_for_holder,
 };
 use super::*;
 use crate::content_security_policy::ContentSecurityPolicy;
@@ -20,12 +19,23 @@ fn capture_navigation_entry_seed_for_holder<'s>(
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<NavigationHistoryEntrySeed> {
     let history = window_history_for_holder(scope, owner)?;
-    let navigation = window_navigation_for_holder(scope, owner)?;
+    let entries = serialize_history_entries(scope, history);
+    let record = super::history_runtime::native::history(scope, history)?;
+    let activation = record.borrow().activation().map(|activation| {
+        let snapshot = |entry: &moli_history::HistoryEntryRef| {
+            serialize_entry_record(&entry.borrow(), &entries)
+        };
+        NavigationActivationSeed {
+            entry: snapshot(&activation.entry),
+            from: activation.from.as_ref().map(snapshot),
+            navigation_type: activation.navigation_type.clone(),
+        }
+    });
     Some(NavigationHistoryEntrySeed {
         session_history: Default::default(),
-        entries: serialize_history_entries(scope, history),
+        entries,
         current_index: history_index(scope, history),
-        activation: serialize_navigation_activation_seed(scope, navigation),
+        activation,
     })
 }
 
@@ -96,14 +106,20 @@ pub(super) fn serialize_navigation_entry_object<'s>(
             key: NavigationHistoryEntryKey::allocate(),
         };
     };
-    let record = record.borrow();
+    serialize_entry_record(&record.borrow(), history_entries)
+}
+
+fn serialize_entry_record(
+    record: &moli_history::HistoryEntry,
+    history_entries: &[NavigationHistorySerializedEntry],
+) -> NavigationHistorySerializedEntry {
     if let Some(snapshot) = history_entries
         .iter()
         .find(|snapshot| snapshot.id.as_str() == record.id && snapshot.key == record.key)
     {
         return snapshot.clone();
     }
-    snapshot_native_entry(&record, record.index)
+    snapshot_native_entry(record, record.index)
 }
 
 fn snapshot_native_entry(
@@ -123,32 +139,6 @@ fn snapshot_native_entry(
         id: NavigationHistoryEntryId::from_serialized(entry.id.clone()),
         key: entry.key.clone(),
     }
-}
-
-fn serialize_navigation_activation_seed<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    navigation: v8::Local<'s, v8::Object>,
-) -> Option<NavigationActivationSeed> {
-    let owner = runtime_window_owner(scope, navigation);
-    let history = window_history_for_holder(scope, owner)?;
-    let history_entries = serialize_history_entries(scope, history);
-    let activation = navigation_activation_value(scope, navigation)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-    let entry = get_own_static_property(scope, activation, "entry")
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|entry| serialize_navigation_entry_object(scope, entry, &history_entries))?;
-    let from = get_own_static_property(scope, activation, "from")
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|entry| serialize_navigation_entry_object(scope, entry, &history_entries));
-    let navigation_type = get_own_static_property(scope, activation, "navigationType")
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .filter(|value| !value.is_empty() && value != "null");
-    Some(NavigationActivationSeed {
-        entry,
-        from,
-        navigation_type,
-    })
 }
 
 pub(super) fn serialize_history_entries<'s>(

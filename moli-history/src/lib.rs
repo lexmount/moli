@@ -10,7 +10,7 @@ mod window;
 
 pub use entry::{HistoryEntry, HistoryEntryRef, ScrollRestoration};
 pub use moli_structured_clone::SerializedScriptValue;
-pub use window::WindowHistory;
+pub use window::{NavigationActivation, WindowHistory};
 
 #[cfg(test)]
 mod tests;

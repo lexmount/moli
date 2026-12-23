@@ -43,10 +43,12 @@ pub(in crate::context_bootstrap) fn build_history_runtime_state<'s>(
             })?
     } else {
         let records = build_history_entries_from_seed(initial_seed);
-        std::rc::Rc::new(std::cell::RefCell::new(moli_history::WindowHistory::new(
-            records,
-            initial_seed.current_index,
-        )))
+        let mut history = moli_history::WindowHistory::new(records, initial_seed.current_index);
+        super::super::navigation_activation::set_history_activation(
+            &mut history,
+            initial_seed.activation.as_ref(),
+        );
+        std::rc::Rc::new(std::cell::RefCell::new(history))
     };
     let history = HistoryRuntimeObjectDeclaration::new()
         .bind(scope)
@@ -93,12 +95,6 @@ pub(in crate::context_bootstrap) fn build_navigation_runtime_state<'s>(
     {
         super::super::shared_event_targets::bind_shared_target(scope, navigation, canonical);
     }
-    install_navigation_activation_runtime_state(
-        scope,
-        navigation,
-        current_entry,
-        initial_seed.activation.as_ref(),
-    );
     Ok(navigation)
 }
 

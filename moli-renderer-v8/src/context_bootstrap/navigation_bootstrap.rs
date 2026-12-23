@@ -128,7 +128,7 @@ pub(crate) fn reset_window_location_history_navigation_runtime_state<'s>(
     install_navigation_activation_runtime_state(
         scope,
         navigation,
-        current_entry,
+        history,
         initial_seed.activation.as_ref(),
     );
     set_private_value(scope, window, WINDOW_NAVIGATION_SLOT, navigation.into());
