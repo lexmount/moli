@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn registered_text_decoder_shares_a_partially_consumed_utf8_sequence() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
+        globalThis.decoderView = new Proxy(decoder, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["decoderView"]);
+    let result = vm.eval(r###"(() => {
+        if (decoderView.encoding !== 'utf-8' || !decoderView.fatal || !decoderView.ignoreBOM) return 'options';
+        if (decoderView.decode(Uint8Array.of(226,130), {stream:true}) !== '') return 'prefix';
+        if (decoder.decode(Uint8Array.of(172)) !== '€') return 'sequence';
+        decoder.decode(Uint8Array.of(194), {stream:true});
+        try { decoderView.decode(); return 'missing error'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        if (decoderView.decode(Uint8Array.of(65)) !== 'A') return 'reset';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_encoder_stream_preserves_surrogates_through_empty_and_converted_chunks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://text-encoder-boundaries.test/");
     vm.eval(r##"
