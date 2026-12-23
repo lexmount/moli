@@ -2909,6 +2909,32 @@ fn css_page_rule_lazy_fields_use_attached_native_rule() {
     );
 }
 #[test]
+fn registered_property_rule_retains_descriptors_after_detachment() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@property --depth { syntax: \"<length>\"; inherits: true; initial-value: 2px; } @property --any { syntax: \"*\"; inherits: false; }");
+        globalThis.depthRule = new Proxy(sheet.cssRules[0], {});
+        globalThis.anyRule = new Proxy(sheet.cssRules[1], {});
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["depthRule", "anyRule"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (depthRule.name !== '--depth' || depthRule.syntax !== '<length>' ||
+            !depthRule.inherits || depthRule.initialValue !== '2px') return 'present';
+        if (anyRule.name !== '--any' || anyRule.inherits || anyRule.initialValue !== null)
+            return 'absent';
+        sheet.deleteRule(0);
+        if (depthRule.name !== '--depth' || depthRule.initialValue !== '2px') return 'detached';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_property_rule_survives_stylo_stylesheet_mutations() {
     let mut vm = new_storage_test_vm("https://css-property-stylo-mutation.test/");
 
