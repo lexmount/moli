@@ -4,7 +4,6 @@ mod tests;
 
 const LOCATION: &str = "__moliCrossOriginLocationObject";
 const TARGET_WINDOW: &str = "__moliCrossOriginLocationWindow";
-const WINDOW_LOCATION_SLOT: &str = "__moliWindowLocation";
 
 pub(super) fn set_slot(
     scope: &mut v8::PinScope<'_, '_>,
@@ -185,7 +184,7 @@ pub(super) fn window_location<'s>(
     window: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     if caller_can_access_window(scope, window) {
-        return get_private_value(scope, window, WINDOW_LOCATION_SLOT);
+        return crate::context_bootstrap::window_location_for_holder(scope, window).map(Into::into);
     }
     shared_cross_origin_location(scope, window).map(Into::into)
 }

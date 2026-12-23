@@ -33,15 +33,28 @@ struct LocationRuntimeObjectDeclaration<'scope> {
     href: String,
 }
 
-fn new_location_runtime_object<'s>(
+/// The private Window slot starts as a URL and becomes the realm's stable
+/// Location on first use. Never return the raw slot to JavaScript.
+pub(crate) fn window_location_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
-    href: &str,
-) -> Result<v8::Local<'s, v8::Object>> {
+) -> Option<v8::Local<'s, v8::Object>> {
+    let slot = get_private_value(scope, window, WINDOW_LOCATION_SLOT)?;
+    if let Ok(location) = v8::Local::<v8::Object>::try_from(slot) {
+        return Some(location);
+    }
+    let href = v8::Local::<v8::String>::try_from(slot)
+        .ok()?
+        .to_rust_string_lossy(scope);
+    let context = window.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let owner = history_window_owner(scope, window);
-    LocationRuntimeObjectDeclaration::new(owner, href.to_owned())
+    let location = LocationRuntimeObjectDeclaration::new(owner, href.clone())
         .bind(scope)
-        .map_err(|error| anyhow::anyhow!("failed to initialize Location object: {error}"))
+        .ok()?;
+    install_location_runtime_state(scope, location, &href).ok()?;
+    set_private_value(scope, window, WINDOW_LOCATION_SLOT, location.into());
+    Some(location)
 }
 
 pub(crate) fn install_window_location_history_navigation_runtime_state<'s>(
@@ -49,9 +62,7 @@ pub(crate) fn install_window_location_history_navigation_runtime_state<'s>(
     window: v8::Local<'s, v8::Object>,
     href: &str,
 ) -> Result<()> {
-    let location = new_location_runtime_object(scope, window, href)?;
-    install_location_runtime_state(scope, location, href)?;
-    set_private_value(scope, window, WINDOW_LOCATION_SLOT, location.into());
+    super::location_runtime::sync_window_location_runtime_state(scope, window, href);
 
     let initial_seed = initial_navigation_history_seed(scope, window, href);
     let history = build_history_runtime_state(scope, window, &initial_seed)?;
@@ -81,18 +92,7 @@ pub(crate) fn reset_window_location_history_navigation_runtime_state<'s>(
     if window_has_shared_history(scope, window) {
         return Ok(());
     }
-    let location = match window_runtime_object(scope, window, WINDOW_LOCATION_SLOT) {
-        Some(location) => location,
-        None => {
-            let location = new_location_runtime_object(scope, window, href)?;
-            set_private_value(scope, window, WINDOW_LOCATION_SLOT, location.into());
-            location
-        }
-    };
-    LocationRuntimeObjectDeclaration::new(window, href.to_owned())
-        .initialize(scope, location)
-        .map_err(|error| anyhow::anyhow!("failed to initialize Location object: {error}"))?;
-    install_location_runtime_state(scope, location, href)?;
+    super::location_runtime::sync_window_location_runtime_state(scope, window, href);
 
     let initial_seed = initial_navigation_history_seed(scope, window, href);
     let history = match window_runtime_object(scope, window, WINDOW_HISTORY_SLOT) {

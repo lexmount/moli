@@ -67,14 +67,7 @@ pub(super) fn runtime_top_window_owner<'s>(
         .unwrap_or_else(|| runtime_window_owner(scope, window))
 }
 
-pub(super) fn window_location_for_holder<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    window: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    get_private_value(scope, window, WINDOW_LOCATION_SLOT)
-        .filter(|value| !value.is_undefined())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
+pub(super) use super::navigation_bootstrap::window_location_for_holder;
 
 pub(super) fn window_history_for_holder<'s>(
     scope: &mut v8::PinScope<'s, '_>,

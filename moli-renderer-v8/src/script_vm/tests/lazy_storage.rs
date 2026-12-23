@@ -32,7 +32,6 @@ fn navigator_storage_diagnostics(vm: &mut ScriptVm) -> (bool, bool) {
 fn blank_window_only_materializes_bootstrap_required_interface_objects() {
     const BOOTSTRAP_REQUIRED_INTERFACES: &[(&str, usize)] = &[
         ("History", 1),
-        ("Location", 1),
         ("Navigation", 1),
         ("NavigationHistoryEntry", 1),
         ("EventTarget", 1),
@@ -64,6 +63,36 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         ready_templates, expected_ready_templates,
         "blank Window must retain only Window and templates required by materialized wrappers"
     );
+}
+
+#[test]
+fn lazy_location_tracks_the_url_before_and_after_first_access() {
+    let mut vm = new_storage_test_vm("https://lazy-location.test/start");
+    vm.eval("void document; void performance.getEntriesByType('navigation');")
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        crate::context_bootstrap::sync_global_location_runtime_state(
+            scope,
+            "https://lazy-location.test/before",
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(constructor_materialization_count(&mut vm, "Location"), 0);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const first = document.location;
+        if (first !== location || first.pathname !== '/before') return false;
+        history.replaceState(null, '', '/after');
+        return first === window.location && first === document.location &&
+            first.pathname === '/after' && new Document().location === null;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(constructor_materialization_count(&mut vm, "Location"), 1);
 }
 
 #[test]
