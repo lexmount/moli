@@ -427,13 +427,12 @@ pub(crate) fn css_rule_serialized_css_text<'s>(
 
 pub(crate) fn css_rule_type_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "type") {
-        return;
-    }
-    let value = css_rule_type_from_object(scope, args.this()).unwrap_or(CSS_RULE_UNKNOWN_RULE_TYPE);
+    let value =
+        css_rule_type_from_object(scope, instance.target()).unwrap_or(CSS_RULE_UNKNOWN_RULE_TYPE);
     rv.set(v8::Integer::new_from_unsigned(scope, value).into());
 }
 
@@ -451,14 +450,12 @@ pub(crate) fn css_rule_is_at_rule_wrapper<'s>(
 
 pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "parentRule") {
-        return;
-    }
     rv.set(
-        get_private_value(scope, args.this(), CSS_RULE_PARENT_RULE_SLOT)
+        get_private_value(scope, instance.target(), CSS_RULE_PARENT_RULE_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }

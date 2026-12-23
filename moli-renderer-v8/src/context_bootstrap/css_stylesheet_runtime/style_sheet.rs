@@ -1015,14 +1015,12 @@ pub(crate) fn css_style_sheet_owner_node<'s>(
 
 pub(crate) fn css_rule_parent_style_sheet_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "parentStyleSheet") {
-        return;
-    }
     rv.set(
-        get_private_value(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
+        get_private_value(scope, instance.target(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }

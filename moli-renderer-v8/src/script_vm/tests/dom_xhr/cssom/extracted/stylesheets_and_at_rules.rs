@@ -1045,6 +1045,39 @@ fn constructed_stylesheet_replacement_retires_rule_wrappers_without_rebinding() 
     );
 }
 #[test]
+fn registered_css_rule_keeps_parent_links_and_native_serialization() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@media all { a { color: red; } }");
+        const group = sheet.cssRules[0];
+        const rule = group.cssRules[0];
+        globalThis.wrappedRule = new Proxy(rule, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["wrappedRule"]);
+    let result = vm.eval(r###"(() => {
+        if (wrappedRule.type !== CSSRule.STYLE_RULE || wrappedRule.parentRule !== group ||
+            wrappedRule.parentStyleSheet !== sheet) return 'metadata';
+        if (wrappedRule.cssText !== rule.cssText || !wrappedRule.cssText.includes('red')) return 'text';
+        wrappedRule.cssText = 'a { color: blue; }';
+        if (wrappedRule.cssText !== rule.cssText) return 'write';
+        group.deleteRule(0);
+        if (wrappedRule.parentRule !== null || wrappedRule.parentStyleSheet !== null) return 'removed';
+        try {
+            Object.getOwnPropertyDescriptor(CSSRule.prototype, 'type').get.call(new Proxy(rule, {}));
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn deleted_rule_subtree_becomes_independent_and_clears_stylesheet_parent() {
     let mut vm = new_storage_test_vm("https://css-deleted-rule-subtree.test/");
 
