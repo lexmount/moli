@@ -78,3 +78,34 @@ globalThis.aborting = new WritableStream();
     "#).unwrap();
     assert_eq!(vm.eval("receiverResult").unwrap(), "ok");
 }
+
+#[test]
+fn registered_writers_observe_backpressure_and_release_only_their_own_lock() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sink = new WritableStream({}, {highWaterMark:3});
+        const writer = sink.getWriter();
+        globalThis.writerView = new Proxy(writer, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["writerView"]);
+    let result = vm.eval(r###"(() => {
+        if (writerView.ready !== writer.ready || writerView.closed !== writer.closed) return 'promises';
+        if (writerView.desiredSize !== 3) return 'desiredSize';
+        writerView.write('chunk').catch(() => {});
+        if (writer.desiredSize !== 2 || writerView.desiredSize !== 2) return 'pressure';
+        writer.closed.catch(() => {});
+        writerView.releaseLock();
+        if (sink.locked) return 'release';
+        const next = sink.getWriter();
+        next.closed.catch(() => {});
+        writerView.releaseLock();
+        if (!sink.locked) return 'replacement';
+        try { void writerView.desiredSize; return 'size'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        next.releaseLock();
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
