@@ -1776,6 +1776,34 @@ mod tests {
     }
 
     #[test]
+    fn select_validity_selectors_follow_wrapped_placeholders_and_display_size() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let select = host.create_element("select");
+        let wrapper = host.create_element("div");
+        let option = host.create_element("option");
+        let group = host.create_element("optgroup");
+        assert!(host.set_attribute(select, "required", ""));
+        assert!(host.set_attribute(option, "value", ""));
+        assert!(host.set_attribute(option, "selected", ""));
+        assert!(host.append_child(body, select));
+        assert!(host.append_child(select, wrapper));
+        assert!(host.append_child(wrapper, option));
+        let engine = QueryEngine;
+        assert!(engine.matches_host(&host, select, ":invalid").unwrap());
+        assert!(host.append_child(select, group));
+        assert!(host.append_child(group, wrapper));
+        assert!(engine.matches_host(&host, select, ":valid").unwrap());
+        assert!(host.append_child(select, wrapper));
+        assert!(host.set_attribute(select, "multiple", ""));
+        assert!(engine.matches_host(&host, select, ":valid").unwrap());
+        assert!(host.set_attribute(select, "size", "1"));
+        assert!(engine.matches_host(&host, select, ":invalid").unwrap());
+    }
+
+    #[test]
     fn form_validity_excludes_controls_in_datalists_and_disabled_controls() {
         let url = url::Url::parse("https://example.test/").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));
