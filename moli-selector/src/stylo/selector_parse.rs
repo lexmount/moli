@@ -42,13 +42,27 @@ pub(crate) fn parse_dom_api_selector_list_for_url(
             "terminal pseudo-elements cannot be chained",
         ));
     }
-    if dom_api_selector_list_has_only_known_pseudo_elements(selector)
-        || (dom_api_selector_list_contains_known_pseudo_element(selector)
-            && validate_style_rule_selector_list(selector).is_ok())
-    {
+    if dom_api_selector_list_has_only_known_pseudo_elements(selector) {
         return Ok(ParsedDomApiSelectorList::EmptyKnownPseudoElement);
     }
-    parse_dom_api_selector_list_text_for_url(selector, url).map(ParsedDomApiSelectorList::Parsed)
+
+    // Validate the whole selector list before excluding pseudo-element branches.
+    let parsed = parse_dom_api_selector_list_text_for_url(selector, url)?;
+    if !dom_api_selector_list_contains_known_pseudo_element(selector) {
+        return Ok(ParsedDomApiSelectorList::Parsed(parsed));
+    }
+    let elements: Vec<_> = parsed
+        .slice()
+        .iter()
+        .filter(|s| !s.has_pseudo_element() && !s.is_part() && !s.is_slotted())
+        .cloned()
+        .collect();
+    if elements.is_empty() {
+        return Ok(ParsedDomApiSelectorList::EmptyKnownPseudoElement);
+    }
+    Ok(ParsedDomApiSelectorList::Parsed(
+        DomApiSelectorList::from_iter(elements.into_iter()),
+    ))
 }
 
 fn parse_dom_api_selector_list_text_for_url(

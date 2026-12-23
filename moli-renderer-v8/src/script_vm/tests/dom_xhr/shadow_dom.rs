@@ -645,6 +645,33 @@ fn detached_shadow_root_selectors_do_not_cross_nested_shadow_boundaries() {
     );
 }
 #[test]
+fn selector_queries_keep_element_branches_with_pseudo_elements() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const root = document.createElement('section');
+        root.innerHTML = '<span id="first"><b></b></span><i></i>';
+        const first = root.firstChild;
+        const last = root.lastChild;
+        for (const connected of [false, true]) {
+            if (connected) document.body.append(root);
+            const list = 'i, ::before, #first, ::part(label), span';
+            const results = root.querySelectorAll(list);
+            if (results.length !== 2 || results[0] !== first || results[1] !== last) return 'order';
+            if (root.querySelector(list) !== first || !first.matches('::after, #first')) return 'match';
+            if (first.firstChild.closest('::before, span') !== first) return 'closest';
+            if (root.querySelector('::before, i::after') !== null) return 'pseudo';
+            try { root.querySelector('span, ::unknown'); return 'syntax'; }
+            catch (e) { if (e.name !== 'SyntaxError') throw e; }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_selectors_handle_target_inside_not_pseudo_class() {
     let mut vm = new_storage_test_vm("https://detached-selector-target.test/#target");
 
