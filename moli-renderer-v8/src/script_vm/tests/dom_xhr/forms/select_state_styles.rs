@@ -339,3 +339,38 @@ fn autofill_commits_user_validity_only_when_the_choice_changes() {
         "false"
     );
 }
+
+#[test]
+fn selectedcontent_option_display_is_scoped_and_overridable() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-display.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const select = document.createElement('select');
+        select.multiple = true;
+        const content = document.createElement('selectedcontent');
+        select.append(content);
+        document.body.append(select);
+        const option = new Option('Extra');
+        content.append(option);
+        const style = getComputedStyle(option);
+        const displays = [style.display];
+        option.selected = true;
+        displays.push(style.display);
+        option.selected = false;
+        option.style.display = 'inline';
+        displays.push(style.display);
+        option.style.removeProperty('display');
+        const outside = document.createElement('selectedcontent');
+        document.body.append(outside);
+        outside.append(option);
+        displays.push(style.display);
+        displays.join(',');
+        "#,
+        )
+        .expect("an authored option should use the normal cascade");
+    assert_eq!(result, "none,block,inline,block");
+}
