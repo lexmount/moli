@@ -55,6 +55,29 @@ fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_calle
 }
 
 #[test]
+fn token_list_raw_value_keeps_whitespace_and_duplicates_live() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        for (const [tag, attr, member] of [['div', 'class', 'classList'], ['a', 'rel', 'relList'],
+                                           ['link', 'sizes', 'sizes'], ['output', 'for', 'htmlFor']]) {
+            const node = document.createElement(tag);
+            const list = node[member];
+            node.setAttributeNS('urn:test', attr, 'other');
+            if (list.value !== '' || String(list) !== '') return tag + ' missing';
+            const raw = '  x  x\n\u{1f600}\t';
+            node.setAttributeNS(null, attr, raw);
+            if (list.length !== 2 || list.value !== raw || String(list) !== raw) return tag + ' raw';
+            node.removeAttributeNS(null, attr);
+            if (list.value !== '' || list.length) return tag + ' stale';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn ordered_token_lists_preserve_non_separators_and_atomic_updates() {
     let mut vm = new_storage_html_test_vm("https://ordered-token-mutations.test/");
     let result = vm.eval(r##"
