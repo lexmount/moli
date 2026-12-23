@@ -216,6 +216,54 @@ fn navigator_geolocation_is_same_object_and_rejects_insecure_requests_asynchrono
     );
 }
 #[test]
+fn registered_positions_and_coordinates_preserve_nulls_and_json() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+        let value = moli_webapi::geolocation::build_position(
+            scope,
+            &moli_webapi::geolocation::Coordinates {
+                latitude: 10.5,
+                longitude: -1.25,
+                altitude: None,
+                accuracy: 4.0,
+                altitude_accuracy: None,
+                heading: Some(90.0),
+                speed: Some(3.0),
+            },
+            1234.0,
+        );
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sample");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), value.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r###"
+
+        globalThis.view = new Proxy(sample, {});
+        void (globalThis.coordsView = new Proxy(sample.coords, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view", "coordsView"]);
+    let result = vm.eval(r###"(() => {
+        if (view.coords !== sample.coords || view.timestamp !== 1234) return 'position';
+        if (coordsView.latitude !== 10.5 || coordsView.longitude !== -1.25) return 'location';
+        if (coordsView.altitude !== null || coordsView.altitudeAccuracy !== null) return 'nullable';
+        const result = view.toJSON();
+        if (result.coords.speed !== 3 || result.coords.heading !== 90 || result.timestamp !== 1234) return 'json';
+        if (JSON.stringify(result.coords) !== JSON.stringify(coordsView.toJSON())) return 'coords';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn navigator_geolocation_zero_timeout_reports_timeout_in_secure_context() {
     let mut vm = new_storage_test_vm("https://secure-geolocation.test/");
     vm.set_permission_overrides(&[crate::protocol_types::PermissionOverrideRegistration {

@@ -52,32 +52,32 @@ struct PositionDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::GeolocationCoordinates, enumerable)]
 struct CoordinatesPrototype {
-    #[webapi(accessor_property, getter = coordinate_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 0))]
     latitude: (),
-    #[webapi(accessor_property, getter = coordinate_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 1))]
     longitude: (),
-    #[webapi(accessor_property, getter = coordinate_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 2))]
     altitude: (),
-    #[webapi(accessor_property, getter = coordinate_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 3))]
     accuracy: (),
-    #[webapi(accessor_property = "altitudeAccuracy", getter = coordinate_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property = "altitudeAccuracy", resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 4))]
     altitude_accuracy: (),
-    #[webapi(accessor_property, getter = coordinate_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 5))]
     heading: (),
-    #[webapi(accessor_property, getter = coordinate_getter, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 6))]
     speed: (),
-    #[webapi(method, name = "toJSON", length = 0, callback = coordinates_to_json)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = coordinates_to_json)]
     to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::GeolocationPosition, enumerable)]
 struct PositionPrototype {
-    #[webapi(accessor_property, getter = position_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = position_getter, data = callback_data_index_value(scope, 0))]
     coords: (),
-    #[webapi(accessor_property, getter = position_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = position_getter, data = callback_data_index_value(scope, 1))]
     timestamp: (),
-    #[webapi(method, name = "toJSON", length = 0, callback = position_to_json)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = position_to_json)]
     to_json: (),
 }
 
@@ -147,10 +147,11 @@ fn require_slot<'s>(
 
 fn coordinate_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(values) = require_slot(scope, args.this(), COORDINATES_SLOT)
+    let Some(values) = require_slot(scope, instance.target(), COORDINATES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         return;
@@ -170,6 +171,7 @@ fn coordinate_getter<'s>(
 
 fn position_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -181,7 +183,7 @@ fn position_getter<'s>(
     ) else {
         return;
     };
-    if let Some(value) = require_slot(scope, args.this(), slot) {
+    if let Some(value) = require_slot(scope, instance.target(), slot) {
         rv.set(value);
     }
 }
@@ -205,20 +207,22 @@ fn coordinate_json<'s>(
 
 fn coordinates_to_json<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(result) = coordinate_json(scope, args.this()) {
+    if let Some(result) = coordinate_json(scope, instance.target()) {
         rv.set(result.into());
     }
 }
 
 fn position_to_json<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(coords) = require_slot(scope, args.this(), POSITION_COORDS_SLOT)
+    let Some(coords) = require_slot(scope, instance.target(), POSITION_COORDS_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
         return;
@@ -226,7 +230,7 @@ fn position_to_json<'s>(
     let Some(coords) = coordinate_json(scope, coords) else {
         return;
     };
-    let Some(timestamp) = require_slot(scope, args.this(), POSITION_TIME_SLOT) else {
+    let Some(timestamp) = require_slot(scope, instance.target(), POSITION_TIME_SLOT) else {
         return;
     };
     let result = v8::Object::new(scope);
