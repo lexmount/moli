@@ -49,8 +49,11 @@ impl DocumentRuntime {
                     .dom_host
                     .option_nearest_ancestor_select(option)
                     .is_none()
+                && let Some(element) = self.dom_host.node(option).and_then(Node::as_element)
+                && !element.selected()
             {
-                let _ = self.set_selected_state_with_dirty(scope, host_ptr, option, true, false);
+                let dirty = element.selected_dirty();
+                self.set_selected_state_with_dirty(scope, host_ptr, option, true, dirty);
             }
         }
     }
