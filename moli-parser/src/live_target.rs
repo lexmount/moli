@@ -204,6 +204,15 @@ pub trait ParserDomReadConsumer {
 
     fn child_handles(&mut self, node_id: NativeNodeId) -> Vec<NativeNodeId>;
 
+    /// The parser can run without a JavaScript registry.
+    fn has_customized_template_definition(
+        &mut self,
+        _template: NativeNodeId,
+        _parent: NativeNodeId,
+    ) -> bool {
+        false
+    }
+
     fn plan_html_content_patch(
         &mut self,
         scope: NativeNodeId,
@@ -292,6 +301,7 @@ struct ParserDomReadSink {
     previous_sibling: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
     last_child: unsafe fn(NonNull<()>, NativeNodeId) -> Option<NativeNodeId>,
     child_handles: unsafe fn(NonNull<()>, NativeNodeId) -> Vec<NativeNodeId>,
+    has_customized_template_definition: unsafe fn(NonNull<()>, NativeNodeId, NativeNodeId) -> bool,
     plan_html_content_patch:
         unsafe fn(NonNull<()>, NativeNodeId, &str) -> Option<HtmlContentPatchPlan>,
     document_order_script_handles: unsafe fn(NonNull<()>, NativeNodeId) -> Vec<NativeNodeId>,
@@ -387,6 +397,15 @@ impl ParserDomReadSink {
             // SAFETY: ParserDomReadSink::from_consumer_unchecked requires the pointed-to
             // consumer to remain live and exclusive for the pump step.
             unsafe { data.cast::<T>().as_mut() }.child_handles(node_id)
+        }
+        unsafe fn has_customized_template_definition_impl<T: ParserDomReadConsumer>(
+            data: NonNull<()>,
+            template: NativeNodeId,
+            parent: NativeNodeId,
+        ) -> bool {
+            // SAFETY: the same consumer is borrowed for this parser step.
+            unsafe { data.cast::<T>().as_mut() }
+                .has_customized_template_definition(template, parent)
         }
         unsafe fn plan_html_content_patch_impl<T: ParserDomReadConsumer>(
             data: NonNull<()>,
@@ -508,6 +527,7 @@ impl ParserDomReadSink {
             previous_sibling: previous_sibling_impl::<T>,
             last_child: last_child_impl::<T>,
             child_handles: child_handles_impl::<T>,
+            has_customized_template_definition: has_customized_template_definition_impl::<T>,
             plan_html_content_patch: plan_html_content_patch_impl::<T>,
             document_order_script_handles: document_order_script_handles_impl::<T>,
             document_order_stylesheet_candidate_handles_before:
@@ -577,6 +597,15 @@ impl ParserDomReadSink {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe { (self.child_handles)(self.data, node_id) }
+    }
+
+    fn has_customized_template_definition(
+        self,
+        template: NativeNodeId,
+        parent: NativeNodeId,
+    ) -> bool {
+        // SAFETY: the consumer remains live and exclusive for the pump step.
+        unsafe { (self.has_customized_template_definition)(self.data, template, parent) }
     }
 
     fn plan_html_content_patch(
@@ -4292,6 +4321,13 @@ impl<'host> ParserStreamHtmlTreeSinkTarget<'host> {
             reference_child: None,
         });
         if !self.can_insert_at(point) {
+            return None;
+        }
+        if let Some(owner) = &self.runtime_dom_sinks
+            && owner
+                .dom_read_sink()
+                .has_customized_template_definition(template, point.parent)
+        {
             return None;
         }
         let adjusted_scope = point.parent;

@@ -2045,3 +2045,46 @@ fn document_write_preserves_the_constructed_template_and_the_target_range() {
     ).expect("parse a customized template through document.write");
     assert_eq!(result, r#"[true,"g",true]"#);
 }
+
+#[test]
+fn customized_template_definition_prevents_a_content_patch_in_its_registry() {
+    let mut vm = new_storage_test_vm("https://template-registry.test/");
+    let result = vm.eval(
+        r#"
+        (() => {
+          class SlotTemplate extends HTMLTemplateElement {}
+          customElements.define('slot-template', SlotTemplate, { extends: 'template' });
+          customElements.define('slot-button', class extends HTMLButtonElement {}, { extends: 'button' });
+          function parse(parent, name) {
+            parent.innerHTML =
+              '<svg><?start name="slot"><g/><?end></svg>' +
+              '<template for="slot" is="' + name + '"><circle/></template>';
+            const template = parent.querySelector('template');
+            const svg = parent.querySelector('svg');
+            return template ? [
+              template instanceof SlotTemplate,
+              template.content.firstElementChild.namespaceURI === 'http://www.w3.org/1999/xhtml',
+              svg.firstElementChild.localName
+            ] : [
+              svg.firstElementChild.namespaceURI === 'http://www.w3.org/2000/svg',
+              svg.firstElementChild.localName
+            ];
+          }
+          const root = document.createElement('div');
+          const shadow = root.attachShadow({ mode: 'open', customElementRegistry: new CustomElementRegistry() });
+          const container = document.createElement('div');
+          (document.body || document.documentElement || document).appendChild(container);
+          return JSON.stringify([
+            parse(container, 'slot-template'),
+            parse(container, 'not-defined'),
+            parse(container, 'slot-button'),
+            parse(shadow, 'slot-template')
+          ]);
+        })()
+        "#,
+    ).expect("parse content patches in distinct registries");
+    assert_eq!(
+        result,
+        r#"[[true,true,"g"],[true,"circle"],[true,"circle"],[true,"circle"]]"#
+    );
+}
