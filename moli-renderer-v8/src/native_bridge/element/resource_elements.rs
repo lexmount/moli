@@ -702,7 +702,7 @@ fn svg_fetch_priority_receiver<'s>(
 fn svg_fetch_priority_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
     interface: &'static str,
     local_name: &'static str,
 ) {
@@ -711,15 +711,13 @@ fn svg_fetch_priority_getter_function<'s>(
     else {
         return;
     };
-    let raw = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "fetchpriority")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical_fetch_priority_value(&raw)) else {
-        rv.set_empty_string();
-        return;
-    };
-    rv.set(value.into());
+    super::global_attributes::return_fetch_priority(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        "fetchpriority",
+        rv,
+    );
 }
 
 fn svg_fetch_priority_setter_function<'s>(

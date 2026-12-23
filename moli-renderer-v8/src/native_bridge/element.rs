@@ -472,7 +472,6 @@ pub(super) use geometry::{
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::{observable_deep_hit_test, scroll_node_into_view_at_center};
 pub(in crate::native_bridge) use global_attributes::canonical_dir_value;
-use global_attributes::canonical_fetch_priority_value;
 pub(super) use global_attributes::{
     anchor_target_getter_function, anchor_target_setter_function, area_no_href_setter_function,
     area_target_getter_function, area_target_setter_function, base_target_getter_function,

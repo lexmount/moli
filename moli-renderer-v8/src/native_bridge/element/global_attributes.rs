@@ -1691,7 +1691,7 @@ pub(in crate::native_bridge) fn canonical_preload_value(raw: &str) -> &'static s
     }
 }
 
-pub(super) fn canonical_fetch_priority_value(raw: &str) -> &'static str {
+fn canonical_fetch_priority_value(raw: &str) -> &'static str {
     if raw.eq_ignore_ascii_case("low") {
         "low"
     } else if raw.eq_ignore_ascii_case("high") {
@@ -1704,7 +1704,7 @@ pub(super) fn canonical_fetch_priority_value(raw: &str) -> &'static str {
 pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(descriptor) = DomStringReflection::descriptor_from_callback_data(scope, args.data())
     else {
@@ -1722,15 +1722,27 @@ pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     ) else {
         return;
     };
-    let Some(element) = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-    else {
+    return_fetch_priority(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        descriptor.attribute,
+        rv,
+    );
+}
+
+pub(super) fn return_fetch_priority<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    attribute: &str,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some(element) = runtime.dom_host().dom().element(handle) else {
         rv.set_undefined();
         return;
     };
-    let raw = element.attribute(descriptor.attribute).unwrap_or_default();
+    let raw = element.attribute(attribute).unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_fetch_priority_value(raw)) else {
         rv.set_empty_string();
         return;
