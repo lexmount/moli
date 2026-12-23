@@ -15,37 +15,37 @@ use moli_webapi_declare::{WebApiFunctionTemplate, v8};
     enumerable
 )]
 struct FormDataTemplateDeclaration {
-    #[webapi(method, length = 2, callback = form_data_append_callback)]
+    #[webapi(method, length = 2, resolved_callback = form_data_append_callback)]
     append: (),
 
-    #[webapi(method, length = 2, callback = form_data_set_callback)]
+    #[webapi(method, length = 2, resolved_callback = form_data_set_callback)]
     set: (),
 
-    #[webapi(method, length = 1, callback = form_data_get_callback)]
+    #[webapi(method, length = 1, resolved_callback = form_data_get_callback)]
     get: (),
 
-    #[webapi(method, length = 1, callback = form_data_get_all_callback)]
+    #[webapi(method, length = 1, resolved_callback = form_data_get_all_callback)]
     get_all: (),
 
-    #[webapi(method, length = 1, callback = form_data_has_callback)]
+    #[webapi(method, length = 1, resolved_callback = form_data_has_callback)]
     has: (),
 
-    #[webapi(method, length = 1, callback = form_data_delete_callback)]
+    #[webapi(method, length = 1, resolved_callback = form_data_delete_callback)]
     r#delete: (),
 
-    #[webapi(method, length = 0, callback = form_data_keys_callback)]
+    #[webapi(method, length = 0, resolved_callback = form_data_keys_callback)]
     keys: (),
 
-    #[webapi(method, length = 0, callback = form_data_values_callback)]
+    #[webapi(method, length = 0, resolved_callback = form_data_values_callback)]
     values: (),
 
-    #[webapi(method, length = 0, callback = form_data_entries_callback)]
+    #[webapi(method, length = 0, resolved_callback = form_data_entries_callback)]
     entries: (),
 
     #[webapi(alias = "entries", symbol = "iterator")]
     iterator: (),
 
-    #[webapi(method, length = 1, callback = form_data_for_each_callback)]
+    #[webapi(method, length = 1, resolved_callback = form_data_for_each_callback)]
     for_each: (),
 }
 
