@@ -26,14 +26,14 @@ struct ReadableStreamAsyncIteratorPrototypeDeclaration {
     #[webapi(
         method,
         name = "next",
-        callback = readable_stream_async_iterator_next_callback,
+        resolved_callback = readable_stream_async_iterator_next_callback,
         length = 0
     )]
     next: (),
     #[webapi(
         method,
         name = "return",
-        callback = readable_stream_async_iterator_return_callback,
+        resolved_callback = readable_stream_async_iterator_return_callback,
         length = 1
     )]
     return_method: (),
@@ -64,12 +64,13 @@ pub(in crate::streams) fn readable_stream_async_iterator_prototype<'s>(
 
 pub(in crate::streams) fn readable_stream_async_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     enqueue_iterator_operation(
         scope,
-        args.this(),
+        instance.target(),
         IteratorOperationKind::Next,
         v8::undefined(scope).into(),
         &mut rv,
@@ -443,6 +444,7 @@ fn release_readable_stream_async_iterator_reader<'s>(
 
 pub(in crate::streams) fn readable_stream_async_iterator_return_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -453,7 +455,7 @@ pub(in crate::streams) fn readable_stream_async_iterator_return_callback<'s>(
     };
     enqueue_iterator_operation(
         scope,
-        args.this(),
+        instance.target(),
         IteratorOperationKind::Return,
         value,
         &mut rv,
