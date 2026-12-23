@@ -1325,6 +1325,53 @@ async fn html_stream_abort_after_a_blocking_script_stops_the_resumed_parser() {
     );
 }
 
+#[tokio::test]
+async fn abort_at_streamed_script_checkpoint_also_prevents_clones_from_running() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        "https://fragment-stream.test/",
+        &loader,
+    );
+    page.eval(
+        r#"
+        const target = document.createElement('div');
+        document.body.append(target);
+        const writer = target.streamHTMLUnsafe({runScripts: true}).getWriter();
+        window.runs = 0;
+        window.stopped = '';
+        const observer = new MutationObserver(() => {
+            const script = target.querySelector('script#late');
+            if (!script?.text.includes('runs')) return;
+            observer.disconnect();
+            writer.abort('observer');
+            target.append(script.cloneNode(true));
+        });
+        observer.observe(target, {childList: true, subtree: true});
+        writer.closed.catch(reason => window.stopped = reason);
+        writer.write(
+            '<script src="data:text/javascript,void%200"></script>' +
+            '<script id="late">window.runs++</script><em>tail</em>'
+        );
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "window.stopped",
+        "observer",
+        "abort during script preparation",
+    )
+    .await;
+    assert_eq!(
+        page.eval(r#"
+            target.append(target.querySelector('script#late').cloneNode(true));
+            [window.runs, target.querySelectorAll('script#late').length, target.querySelector('em') === null].join()
+        "#).unwrap(),
+        "0,3,true"
+    );
+}
+
 #[test]
 fn document_fragment_insert_runs_nested_scripts_in_tree_order() {
     let mut vm = new_storage_html_test_vm("https://document-fragment-script-order.test/");
