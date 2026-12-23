@@ -1921,6 +1921,35 @@ fn form_data_and_url_search_params_template_methods_have_webidl_descriptors() {
 }
 
 #[test]
+fn registered_url_iterators_follow_query_replacement_at_the_current_index() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.url = new URL('https://example.test/?a=1&b=2');
+        globalThis.pairs = url.searchParams.entries();
+        globalThis.valuesIterator = url.searchParams.values();
+        globalThis.pairView = new Proxy(pairs, {});
+        void (globalThis.valueView = new Proxy(valuesIterator, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["pairView", "valueView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (pairs.next().value.join(':') !== 'a:1') return 'first';
+        url.search = '?x=3&x=4&y=5';
+        if (pairView.next().value.join(':') !== 'x:4') return 'replacement';
+        if (pairs.next().value.join(':') !== 'y:5' || !pairView.next().done) return 'position';
+        if (valueView.next().value !== '3' || valuesIterator.next().value !== '4') return 'kind';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn url_search_params_iterators_share_a_webidl_iterator_prototype() {
     let mut vm = new_storage_test_vm("https://url-search-params-iterator-prototype.test/");
 
