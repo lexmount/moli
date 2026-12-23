@@ -163,28 +163,18 @@ fn process<'s>(
     }
 }
 
-fn endpoint_getter<'s, const DECOMPRESS: bool, const READABLE: bool>(
+fn endpoint_getter<'s, const READABLE: bool>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let interface = if DECOMPRESS {
-        "DecompressionStream"
-    } else {
-        "CompressionStream"
-    };
-    if !web_api_interfaces::descriptor(interface)
-        .is_some_and(|interface| interface.is_instance(scope, args.this()))
-    {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let slot = if READABLE {
         TRANSFORM_STREAM_READABLE_SLOT
     } else {
         TRANSFORM_STREAM_WRITABLE_SLOT
     };
-    let transform = stream_slot_object(scope, args.this(), TRANSFORM_SLOT)
+    let transform = stream_slot_object(scope, instance.target(), TRANSFORM_SLOT)
         .expect("compression wrapper must own a transform");
     rv.set(
         stream_slot_object(scope, transform, slot)
@@ -196,18 +186,18 @@ fn endpoint_getter<'s, const DECOMPRESS: bool, const READABLE: bool>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CompressionStream, enumerable)]
 struct CompressionPrototype {
-    #[webapi(accessor_property, getter = endpoint_getter::<false, true>)]
+    #[webapi(accessor_property, resolved_getter = endpoint_getter::<true>)]
     readable: (),
-    #[webapi(accessor_property, getter = endpoint_getter::<false, false>)]
+    #[webapi(accessor_property, resolved_getter = endpoint_getter::<false>)]
     writable: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DecompressionStream, enumerable)]
 struct DecompressionPrototype {
-    #[webapi(accessor_property, getter = endpoint_getter::<true, true>)]
+    #[webapi(accessor_property, resolved_getter = endpoint_getter::<true>)]
     readable: (),
-    #[webapi(accessor_property, getter = endpoint_getter::<true, false>)]
+    #[webapi(accessor_property, resolved_getter = endpoint_getter::<false>)]
     writable: (),
 }
 
