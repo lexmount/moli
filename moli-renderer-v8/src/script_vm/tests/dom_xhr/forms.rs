@@ -3336,6 +3336,46 @@ fn live_form_request_submit_dispatches_submit_event_with_submitter() {
     assert_eq!(result, "true:true:submit:true:true:true|true:true:true");
 }
 #[test]
+fn request_submit_checks_validation_flags_on_the_actual_submitter() {
+    let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const form = document.createElement("form");
+        const required = document.createElement("input");
+        required.required = true;
+        const button = document.createElement("button");
+        const input = document.createElement("input");
+        input.type = "submit";
+        form.append(required, button, input);
+        document.body.append(form);
+        const log = [];
+        required.oninvalid = () => log.push("invalid");
+        form.onsubmit = event => {
+            event.preventDefault();
+            log.push(event.submitter === button ? "button" : "input");
+        };
+        button.setAttributeNS("urn:test", "formnovalidate", "");
+        form.requestSubmit(button);
+        input.setAttribute("formnovalidate", "false");
+        form.requestSubmit(input);
+        form.requestSubmit(button);
+        button.formNoValidate = true;
+        form.requestSubmit(button);
+        input.formNoValidate = false;
+        form.noValidate = true;
+        form.requestSubmit(input);
+        return log.join() === "invalid,input,invalid,button,input" ? "ok" : log.join();
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn live_form_request_submit_parses_webidl_submitter_argument() {
     let mut vm = new_storage_test_vm("https://request-submit-webidl.test/");
 
