@@ -14,8 +14,11 @@ use crate::{
 mod tests;
 
 fn can_refresh_style(style: &ResolvedLayoutStyle) -> bool {
+    (!style.is_out_of_flow() || style.is_absolute_positioned()) && can_restyle_container(style)
+}
+
+fn can_restyle_container(style: &ResolvedLayoutStyle) -> bool {
     style.uses_horizontal_writing_mode()
-        && (!style.is_out_of_flow() || style.is_absolute_positioned())
         && !style.is_floated()
         && style
             .stylo_computed_values()
@@ -388,10 +391,24 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         let pruned_sources = sources.len() - rebuilt_sources;
         world.source_mapping = sources;
         if live_count != world.boxes.len() {
-            let live = world
+            let mut live = world
                 .boxes_in_tree_order()
                 .map(|(id, _, _)| (id, ()))
                 .collect::<slotmap::SecondaryMap<_, _>>();
+            // Formatting traversal excludes numeric static-position probes.
+            // Keep them and the graph only if normalization left exactly the
+            // original set of boxes. A new live ID or any changed edge must
+            // still rebuild even when the box count happens to match.
+            let tree = world.numeric_tree.take().filter(|tree| {
+                tree.covers(self.original_count)
+                    && live.len() + tree.static_placeholder_count() == self.original_count
+                    && live
+                        .keys()
+                        .all(|id| world.boxes.index_of(id) < self.original_count)
+            });
+            if let Some(tree) = &tree {
+                live.extend(tree.positioned_static_placeholders().map(|id| (id, ())));
+            }
             if let Some(prefix) = output_prefix {
                 // Dense removal can move a surviving sibling. Only slots
                 // preceding the first removal are guaranteed unchanged.
@@ -403,6 +420,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                     .count();
             }
             world.retain_reachable(&live);
+            world.numeric_tree = tree;
         }
         Ok(Some((retained_count, pruned_sources, !has_floats)))
     }
@@ -1252,16 +1270,8 @@ where
             || children.reattach
             || children.boxes != world.boxes[id].children
         {
-            let old_children = std::mem::take(&mut world.boxes[id].children);
-            let style = world.boxes[id].style.clone();
-            let was_ifc = world.boxes[id].inline_formatting_context;
-            let roots =
-                self.attach_children(world, id, node, &style, children.boxes, id != world.root)?;
-            let structure_changed =
-                roots.as_slice() != [id] || world.boxes[id].children != old_children;
-            if structure_changed || world.boxes[id].inline_formatting_context != was_ifc {
-                crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
-            }
+            let (roots, structure_changed) =
+                self.reattach_children(world, id, node, children.boxes, id != world.root)?;
             changed |= structure_changed;
             parent.boxes.extend(roots);
         } else {
@@ -1273,6 +1283,26 @@ where
         }
         parent.changed |= changed || restyled;
         Ok(())
+    }
+
+    pub(super) fn reattach_children(
+        &mut self,
+        world: &mut LayoutWorld<S::NodeId>,
+        id: LayoutBoxId,
+        node: S::NodeId,
+        children: Vec<LayoutBoxId>,
+        allow_split: bool,
+    ) -> Result<(Vec<LayoutBoxId>, bool), LayoutError> {
+        let old_children = std::mem::take(&mut world.boxes[id].children);
+        let style = world.boxes[id].style.clone();
+        let was_ifc = world.boxes[id].inline_formatting_context;
+        let roots = self.attach_children(world, id, node, &style, children, allow_split)?;
+        let structure_changed =
+            roots.as_slice() != [id] || world.boxes[id].children != old_children;
+        if structure_changed || world.boxes[id].inline_formatting_context != was_ifc {
+            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
+        }
+        Ok((roots, structure_changed))
     }
 
     /// Reproject a principal container and keep its child allocations when
@@ -1297,7 +1327,8 @@ where
             || (has_independent_child_stream(previous_display)
                 && has_independent_child_stream(display));
         if old.element_semantics() != Some(semantics)
-            || !can_refresh_style(style)
+            || !can_restyle_container(style)
+            || old.style.is_fixed_positioned() != style.is_fixed_positioned()
             || old.style.is_out_of_flow() != style.is_out_of_flow()
             || !can_refresh_children
         {
@@ -1316,6 +1347,9 @@ where
             None,
         );
         world.replace_retained_box(id, replacement);
+        if kind == LayoutBoxKind::FormControl {
+            world.boxes[id].text_selection = self.source.text_selection(node);
+        }
         Some(restore_item_styles)
     }
 }

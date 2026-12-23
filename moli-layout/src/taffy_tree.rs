@@ -222,7 +222,15 @@ where
     let separate_fixed_viewport =
         viewport.frame_size() != (viewport.css_width, viewport.css_height);
     let retained_tree = world.numeric_tree.take().filter(|tree| {
-        tree.covers(world.boxes.len()) && tree.separate_fixed_viewport == separate_fixed_viewport
+        let compatible = tree.covers(world.boxes.len())
+            && tree.separate_fixed_viewport == separate_fixed_viewport;
+        if !compatible && tree.static_placeholder_count() != 0 {
+            // A mobile viewport switch or synthesized editor rows can
+            // invalidate an otherwise unchanged formatting tree. Retire
+            // the old numeric-only probes before creating their replacements.
+            world.compact_reachable();
+        }
+        compatible
     });
     let reused_tree = retained_tree.is_some();
     let preserve_final_layout = reuse_numeric_layout && world.layout_results.is_some();

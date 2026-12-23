@@ -93,8 +93,7 @@ where
             );
             wrapper.inline_formatting_context = true;
             wrapper.text_selection = selection;
-            let wrapper_id = world.allocate(wrapper);
-            let text_id = world.allocate(LayoutWorld::new_box(
+            let mut leaf = LayoutWorld::new_box(
                 None,
                 Some(owner),
                 None,
@@ -105,8 +104,17 @@ where
                 LayoutBoxKind::Text,
                 text_style.clone(),
                 Some(text),
-            ));
-            world.boxes[text_id].text_selection = selection;
+            );
+            leaf.text_selection = selection;
+            if let Some(&wrapper_id) = world.boxes[control].children.get(row) {
+                let text_id = world.boxes[wrapper_id].children[0];
+                world.invalidate_retained_inline(wrapper_id);
+                world.replace_retained_box(wrapper_id, wrapper);
+                world.replace_retained_box(text_id, leaf);
+                continue;
+            }
+            let wrapper_id = world.allocate(wrapper);
+            let text_id = world.allocate(leaf);
             world.append_synthesized_child(wrapper_id, text_id)?;
             world.append_synthesized_child(control, wrapper_id)?;
         }

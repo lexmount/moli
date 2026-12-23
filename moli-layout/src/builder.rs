@@ -464,7 +464,8 @@ where
             id
         } else {
             let style = ResolvedLayoutStyle::text_leaf_from(inherited);
-            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
+            // Anonymous run normalization can drop whitespace again. Only
+            // an attached run changes the parent's numeric children.
             world.allocate(Self::text_box(node, label, text, style, selection))
         };
         world.map_source(node, id);
@@ -595,7 +596,29 @@ where
                 Ok(())
             }
             BoxParticipation::Principal => {
-                if let Some(id) = reusable
+                // Some containers need fresh element inputs on every visit.
+                // They cannot be pruned, but rebuilding their principal in
+                // place keeps the structural parent of ordinary children.
+                let container = reusable.or_else(|| {
+                    previous.filter(|_| {
+                        listbox_scope.is_none()
+                            && !semantics.is_replaced()
+                            && match semantics.category {
+                                LayoutElementCategory::FormControl(
+                                    LayoutFormControlKind::Button
+                                    | LayoutFormControlKind::FieldSet
+                                    | LayoutFormControlKind::Legend,
+                                ) => true,
+                                LayoutElementCategory::Generic => {
+                                    semantics.namespace == crate::LayoutNamespace::Html
+                                        && !semantics.is_html_element("img")
+                                        && style.is_fixed_positioned()
+                                }
+                                _ => false,
+                            }
+                    })
+                });
+                if let Some(id) = container
                     && !self
                         .retained
                         .as_ref()
@@ -672,7 +695,7 @@ where
             .is_replaced()
             .then(|| self.source.replaced_metrics(node))
             .flatten();
-        let layout_box = self.principal_box(
+        let mut layout_box = self.principal_box(
             node,
             self.source.label(node),
             semantics,
@@ -680,6 +703,35 @@ where
             style,
             metrics,
         );
+        if is_control {
+            layout_box.text_selection = self.source.text_selection(node);
+            // Anonymous editor rows are prepared after box construction.
+            // Retain their slots only for the same text and selection inputs.
+            if let Some(id) = previous
+                && layout_box.is_replaced()
+                && listbox_style.is_none()
+                && let old = &world.boxes[id]
+                && old.element_semantics == layout_box.element_semantics
+                && old.style.text_transform() == layout_box.style.text_transform()
+                && old.text_selection == layout_box.text_selection
+                && !old.children.is_empty()
+                && old.children.iter().all(|&child| {
+                    world.boxes[child].anonymous_reason
+                        == Some(LayoutAnonymousReason::FormControlContent)
+                })
+            {
+                world.replace_retained_box(id, layout_box);
+                world.map_source(node, id);
+                self.retained
+                    .as_mut()
+                    .expect("retained editor")
+                    .rebuilt_in_place
+                    .insert(id);
+                children.reattach = true;
+                children.boxes.push(id);
+                return Ok(());
+            }
+        }
         let previous_leaf = previous.filter(|id| world.boxes[*id].children.is_empty());
         if previous_leaf.is_none() {
             // A new principal retires the old numeric order before inserting.
@@ -687,9 +739,6 @@ where
         }
         let first_new = world.boxes.len();
         let id = world.allocate(layout_box);
-        if is_control {
-            world.boxes[id].text_selection = self.source.text_selection(node);
-        }
         world.map_source(node, id);
 
         let roots = if let Some(style) = listbox_style {
@@ -922,19 +971,53 @@ where
             }
             _ => {}
         }
-        let id = world.allocate(self.pseudo_box(owner, LayoutPseudo::DetailsContent, &style));
+        let previous = self.retained.as_ref().and_then(|_| {
+            world.boxes[stream.parent]
+                .children
+                .iter()
+                .copied()
+                .find(|&id| {
+                    let item = &world.boxes[id];
+                    item.owner == Some(owner)
+                        && item.pseudo == Some(LayoutPseudo::DetailsContent)
+                        && item.structural_parent == Some(stream.parent)
+                        && item.style.display() == style.display()
+                })
+        });
+        let content = self.pseudo_box(owner, LayoutPseudo::DetailsContent, &style);
+        let id = if let Some(id) = previous {
+            world.replace_retained_box(id, content);
+            self.retained
+                .as_mut()
+                .expect("retained details")
+                .rebuilt_in_place
+                .insert(id);
+            id
+        } else {
+            world.allocate(content)
+        };
         let mut contents = ChildBoxes::default();
         for child in nodes {
             self.build_source_node(world, child, ChildStream::principal(id), &mut contents)?;
         }
-        children.boxes.extend(self.attach_children(
-            world,
-            id,
-            owner,
-            &style,
-            contents.boxes,
-            false,
-        )?);
+        if previous.is_some() {
+            let (roots, changed) =
+                self.reattach_children(world, id, owner, contents.boxes, false)?;
+            if changed || contents.changed {
+                world.invalidate_retained_inline(id);
+            }
+            children.changed = true;
+            children.boxes.extend(roots);
+        } else {
+            children.boxes.extend(self.attach_children(
+                world,
+                id,
+                owner,
+                &style,
+                contents.boxes,
+                false,
+            )?);
+        }
         Ok(())
     }
 
@@ -1461,17 +1544,14 @@ where
             None,
         );
         anonymous.inline_formatting_context = true;
-        // A text run in a flex/grid item has no DOM handle of its own.
+        // An anonymous text run has no DOM handle of its own.
         // Its first leaf still points to the old wrapper. Keep the slot only
         // for the same container and exact run, never the old shaped text.
         let id = if let Some(retained) = &mut self.retained
-            && matches!(
-                run_role,
-                AnonymousInlineRunRole::FlexItem | AnonymousInlineRunRole::GridItem
-            )
             && let Some(id) = world.boxes[run[0]].parent
             && let old = &world.boxes[id]
             && old.kind == run_role.box_kind()
+            && old.anonymous_reason == Some(run_role.reason())
             && old.owner == Some(owner)
             && old.parent.is_some()
             && old.parent == world.source_box(owner)
