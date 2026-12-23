@@ -229,6 +229,37 @@ fn css_grouping_rule_css_text_reset_uses_native_rule_serialization() {
     );
 }
 #[test]
+fn registered_scope_and_layer_preludes_come_from_the_correct_rule() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("@layer base, theme; @layer theme {} @scope (.host) to (.end) {}");
+        const [names, block, scopeRule] = sheet.cssRules;
+        globalThis.statementView = new Proxy(names, {});
+        globalThis.layerView = new Proxy(block, {});
+        globalThis.scopeView = new Proxy(scopeRule, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["statementView", "layerView", "scopeView"]);
+    let result = vm.eval(r###"(() => {
+        if (statementView.nameList.join() !== 'base,theme' || layerView.name !== 'theme')
+            return 'layers';
+        if (!scopeView.start || !scopeView.end ||
+            scopeView.start !== scopeRule.start || scopeView.end !== scopeRule.end) return 'scope';
+        try {
+            Object.getOwnPropertyDescriptor(CSSLayerBlockRule.prototype, 'name').get.call(statementView);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_grouping_insert_rule_materializes_supported_at_rules_from_native_seeds() {
     let mut vm = new_storage_test_vm("https://css-grouping-insert-supported-at-rules.test/");
 
