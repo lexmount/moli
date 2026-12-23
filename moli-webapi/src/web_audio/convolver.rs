@@ -11,9 +11,9 @@ const ACQUIRED_NORMALIZE: &str = "__moliConvolverAcquiredNormalize";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ConvolverNode, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, setter = buffer_setter, data = v8str(scope, BUFFER))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = buffer_setter, data = v8str(scope, BUFFER))]
     buffer: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = normalize_setter, data = v8str(scope, NORMALIZE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = normalize_setter, data = v8str(scope, NORMALIZE))]
     normalize: (),
 }
 
@@ -162,11 +162,12 @@ pub fn create<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
@@ -192,13 +193,14 @@ fn buffer_value<'s>(
 
 fn buffer_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<BufferArgs>(scope, &args) else {
         return;
     };
-    set_buffer(scope, args.this(), parsed.value);
+    set_buffer(scope, instance.target(), parsed.value);
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -210,6 +212,7 @@ struct NormalizeArgs {
 
 fn normalize_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -218,7 +221,7 @@ fn normalize_setter<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         NORMALIZE,
         v8::Boolean::new(scope, parsed.value).into(),
     );
