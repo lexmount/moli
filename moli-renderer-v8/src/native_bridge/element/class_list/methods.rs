@@ -17,8 +17,8 @@ struct ClassListItemArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList")]
 struct ClassListTokenArgs {
-    #[webidl(required)]
-    token: String,
+    #[webidl(required, converter = "dom_string16")]
+    token: Vec<u16>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -80,7 +80,7 @@ const LINK_REL_LIST_SUPPORTED_TOKENS: &[&str] = &[
 
 const NAVIGATION_REL_LIST_SUPPORTED_TOKENS: &[&str] = &["noreferrer", "noopener", "opener"];
 
-fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &str) -> bool {
+fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &[u16]) -> bool {
     let supported_tokens = if runtime.dom_host().is_html_element_named(handle, "link") {
         LINK_REL_LIST_SUPPORTED_TOKENS
     } else if ["a", "area", "form"]
@@ -98,7 +98,14 @@ fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &
     };
     supported_tokens
         .iter()
-        .any(|supported| token.eq_ignore_ascii_case(supported))
+        .any(|supported| token_matches_ascii_case_insensitively(token, supported))
+}
+
+fn token_matches_ascii_case_insensitively(token: &[u16], supported: &str) -> bool {
+    token.len() == supported.len()
+        && token.iter().zip(supported.bytes()).all(|(&unit, byte)| {
+            u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte))
+        })
 }
 
 pub(super) fn class_list_item_callback<'s>(

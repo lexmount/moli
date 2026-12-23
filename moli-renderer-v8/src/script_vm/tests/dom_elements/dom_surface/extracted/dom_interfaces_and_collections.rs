@@ -2678,6 +2678,30 @@ fn indexed_webapi_iterators_ignore_public_array_tampering() {
     assert_eq!(result, "");
 }
 #[test]
+fn rel_list_supports_matches_ascii_only_after_one_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const link = document.createElement('link').relList;
+        const anchor = document.createElement('a').relList;
+        let calls = 0;
+        if (!link.supports({toString() { ++calls; return 'PreLOAD'; }}) || calls !== 1)
+            return 'conversion';
+        if (anchor.supports('preload') || !anchor.supports('NoOpEnEr')) return 'navigation';
+        for (const token of ['preload ', '\ud800reload', '\u017ftylesheet', 'prel\u016fad'])
+            if (link.supports(token)) return 'accepted ' + token;
+        if (link.length !== 0 || link.value !== '') return 'side effect';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_link_rel_list_exposes_supported_tokens() {
     let mut vm = new_storage_test_vm("https://link-rel-list.test/");
 
