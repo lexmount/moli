@@ -73,6 +73,26 @@ pub(in crate::native_bridge::element) fn form_dom_string_property_value<'s>(
     }
 }
 
+fn form_dom_string_property_utf16_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    owner: &'static str,
+    member: &'static str,
+) -> Option<crate::dom::native::DomStringValue> {
+    use crate::dom::native::DomStringValue;
+    match webidl::convert::<webidl::DomString16>(
+        scope,
+        value,
+        webidl::Context::member(owner, member),
+    ) {
+        Ok(value) => Some(DomStringValue::from_utf16(&value.0)),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            None
+        }
+    }
+}
+
 pub(in crate::native_bridge::element) fn textarea_getter_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,

@@ -167,16 +167,10 @@ pub(in crate::native_bridge) fn option_text_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let value = match crate::webidl::convert::<crate::webidl::DomString16>(
-        scope,
-        args.get(0),
-        crate::webidl::Context::member("HTMLOptionElement", "text"),
-    ) {
-        Ok(value) => crate::dom::native::DomStringValue::from_utf16(&value.0),
-        Err(error) => {
-            crate::webidl::throw_error(scope, &error);
-            return;
-        }
+    let Some(value) =
+        form_dom_string_property_utf16_value(scope, args.get(0), "HTMLOptionElement", "text")
+    else {
+        return;
     };
     let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     rv.set_undefined();
