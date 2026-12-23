@@ -1383,3 +1383,39 @@ async fn audio_worklet_loading_and_ports_ignore_replaced_global_constructors() {
         assert_eq!(result, "true|0");
     }).await;
 }
+
+#[tokio::test]
+async fn audio_worklet_equivalent_relative_paths_share_a_module_request() {
+    run_page_vm_async_test(async move {
+        let (base, requests, server) = spawn_audio_worklet_repeated_add_module_server().await;
+        let document = Url::parse(&format!("{base}/pages/test.html")).unwrap();
+        let mut page = test_page_vm_with_document_url(document);
+        let executor = page.local_executor.clone();
+        let result = executor
+            .run(async move {
+                page.vm_mut().eval(
+                    r#"
+                const ctx = new AudioContext();
+                globalThis.outcome = 'pending';
+                Promise.all([
+                    ctx.audioWorklet.addModule('../worklet/./entry.js'),
+                    ctx.audioWorklet.addModule('/worklet/entry.js')
+                ]).then(() => { outcome = 'loaded'; }, e => { outcome = e.name; });
+            "#,
+                )?;
+                drive_websocket_until_done(
+                    &mut page,
+                    "String(outcome !== 'pending')",
+                    "equivalent worklet URLs should settle",
+                )
+                .await?;
+                page.vm_mut().eval("outcome")
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, "loaded");
+        assert_eq!(requests.await.unwrap(), 1);
+        server.await.unwrap();
+    })
+    .await;
+}
