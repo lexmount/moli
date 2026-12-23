@@ -303,12 +303,19 @@ impl PageScriptHost {
             {
                 return None;
             }
-            // Read tracked damage directly when a DOM edit has changed the revision.
-            layout.latest_layout.main().is_some_and(|member| {
-                member
-                    .revisions
-                    .is_some_and(|old| old.dom == input.revisions.dom)
-            })
+            // A style attribute edit also advances the DOM revision. Give
+            // it the same style validation as a full geometry query before
+            // resorting to numeric layout. Native edits still go straight
+            // to the tracked damage path.
+            (style_dirty
+                && self
+                    .dom_host()
+                    .tracked_layout_changes_allow_projection(document))
+                || layout.latest_layout.main().is_some_and(|member| {
+                    member
+                        .revisions
+                        .is_some_and(|old| old.dom == input.revisions.dom)
+                })
         } else {
             true
         };

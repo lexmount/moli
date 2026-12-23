@@ -2105,6 +2105,40 @@ async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_offset_reads_validate_inline_projection_before_measuring() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #tile {width:80px;height:40px;background:orange;transform:translateX(1px)}
+                </style><div id=tile></div><div id=sibling></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            paint(&mut vm, &session);
+            let before = solves();
+            for x in [35, 67, 1] {
+                let edit = format!(r#"
+                    tile.style.transform='translateX({x}px)';
+                    [tile.offsetWidth, sibling.offsetHeight, tile.getBoundingClientRect().left].join(',')
+                "#);
+                assert_eq!(vm.eval(&edit).unwrap(), format!("80,0,{x}"));
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "translate {x}");
+                check_fresh_paint(&vm, &snapshot, "offset");
+            }
+            let width = vm.eval("tile.style.width='103px'; tile.offsetWidth").unwrap();
+            assert_eq!(width, "103");
+            assert!(solves() > before);
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "width");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_details_samples_validate_the_content_pseudo_before_reusing_layout() {
     tokio::task::LocalSet::new()
         .run_until(async {
