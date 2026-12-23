@@ -1516,6 +1516,42 @@ fn custom_state_set_fallback_uses_declared_surface_when_set_is_missing() {
 }
 
 #[test]
+fn registered_custom_state_sets_update_the_original_element_and_iterators() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        class Stateful extends HTMLElement {
+            constructor() { super(); this.states = this.attachInternals().states; }
+        }
+        customElements.define('x-stateful', Stateful);
+        const el = document.body.appendChild(document.createElement('x-stateful'));
+        globalThis.statesView = new Proxy(el.states, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["statesView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        statesView.add('chosen');
+        el.states.add('next');
+        if (!el.matches(':state(chosen)') || !statesView.has('next') || statesView.size !== 2)
+            return 'state';
+        const seen = [];
+        statesView.forEach((v, k) => seen.push(k + ':' + v));
+        if (seen.join() !== 'chosen:chosen,next:next' ||
+            Array.from(statesView.values()).join() !== 'chosen,next') return 'iteration';
+        if (!statesView.delete('chosen') || el.matches(':state(chosen)')) return 'delete';
+        statesView.clear();
+        if (el.states.size !== 0 || el.matches(':state(next)')) return 'clear';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn custom_state_set_updates_state_selectors_and_invalidates_has_ancestors() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

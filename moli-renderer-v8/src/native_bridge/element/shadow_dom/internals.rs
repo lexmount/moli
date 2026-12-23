@@ -471,23 +471,23 @@ struct CustomStateSetObjectDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CustomStateSet, enumerable)]
 struct CustomStateSetPrototypeDeclaration {
-    #[webapi(accessor_property, getter = custom_state_set_size_getter)]
+    #[webapi(accessor_property, resolved_getter = custom_state_set_size_getter)]
     size: (),
-    #[webapi(method, length = 1, callback = custom_state_set_add_callback)]
+    #[webapi(method, length = 1, resolved_callback = custom_state_set_add_callback)]
     add: (),
-    #[webapi(method, length = 1, callback = custom_state_set_delete_callback)]
+    #[webapi(method, length = 1, resolved_callback = custom_state_set_delete_callback)]
     delete: (),
-    #[webapi(method, length = 0, callback = custom_state_set_clear_callback)]
+    #[webapi(method, length = 0, resolved_callback = custom_state_set_clear_callback)]
     clear: (),
-    #[webapi(method, length = 1, callback = custom_state_set_has_callback)]
+    #[webapi(method, length = 1, resolved_callback = custom_state_set_has_callback)]
     has: (),
-    #[webapi(method, length = 0, callback = custom_state_set_entries_callback)]
+    #[webapi(method, length = 0, resolved_callback = custom_state_set_entries_callback)]
     entries: (),
-    #[webapi(method, length = 0, callback = custom_state_set_values_callback)]
+    #[webapi(method, length = 0, resolved_callback = custom_state_set_values_callback)]
     keys: (),
-    #[webapi(method, length = 0, callback = custom_state_set_values_callback)]
+    #[webapi(method, length = 0, resolved_callback = custom_state_set_values_callback)]
     values: (),
-    #[webapi(method, length = 1, callback = custom_state_set_for_each_callback)]
+    #[webapi(method, length = 1, resolved_callback = custom_state_set_for_each_callback)]
     for_each: (),
     #[webapi(alias = "values", symbol = "iterator")]
     iterator: (),
@@ -765,11 +765,12 @@ fn custom_state_set_argument<'s>(
 
 fn custom_state_set_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some((runtime_ptr, handle)) =
-        require_custom_state_set_target(scope, args.this(), "get size")
+        require_custom_state_set_target(scope, instance.target(), "get size")
     else {
         return;
     };
@@ -783,10 +784,11 @@ fn custom_state_set_size_getter<'s>(
 
 fn custom_state_set_add_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some((runtime_ptr, handle)) = require_custom_state_set_target(scope, this, "add") else {
         return;
     };
@@ -815,10 +817,11 @@ fn custom_state_set_add_callback<'s>(
 
 fn custom_state_set_delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some((runtime_ptr, handle)) = require_custom_state_set_target(scope, this, "delete") else {
         return;
     };
@@ -845,10 +848,11 @@ fn custom_state_set_delete_callback<'s>(
 
 fn custom_state_set_clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some((runtime_ptr, handle)) = require_custom_state_set_target(scope, this, "clear") else {
         return;
     };
@@ -867,10 +871,11 @@ fn custom_state_set_clear_callback<'s>(
 
 fn custom_state_set_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some((runtime_ptr, handle)) = require_custom_state_set_target(scope, this, "has") else {
         return;
     };
@@ -889,13 +894,15 @@ fn custom_state_set_has_callback<'s>(
 
 fn custom_state_set_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_custom_state_set_target(scope, args.this(), "entries").is_none() {
+    if require_custom_state_set_target(scope, instance.target(), "entries").is_none() {
         return;
     }
-    let Some(backing) = require_custom_state_set_backing(scope, args.this(), "entries") else {
+    let Some(backing) = require_custom_state_set_backing(scope, instance.target(), "entries")
+    else {
         return;
     };
     set_custom_state_set_iterator(
@@ -908,13 +915,14 @@ fn custom_state_set_entries_callback<'s>(
 
 fn custom_state_set_values_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_custom_state_set_target(scope, args.this(), "values").is_none() {
+    if require_custom_state_set_target(scope, instance.target(), "values").is_none() {
         return;
     }
-    let Some(backing) = require_custom_state_set_backing(scope, args.this(), "values") else {
+    let Some(backing) = require_custom_state_set_backing(scope, instance.target(), "values") else {
         return;
     };
     set_custom_state_set_iterator(scope, backing, SetlikeWebIdlIteratorMethod::Values, &mut rv);
@@ -940,19 +948,21 @@ fn set_custom_state_set_iterator<'s>(
 
 fn custom_state_set_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_custom_state_set_target(scope, args.this(), "forEach").is_none() {
+    if require_custom_state_set_target(scope, instance.target(), "forEach").is_none() {
         return;
     }
-    let Some(backing) = require_custom_state_set_backing(scope, args.this(), "forEach") else {
+    let Some(backing) = require_custom_state_set_backing(scope, instance.target(), "forEach")
+    else {
         return;
     };
     if let Some(result) = call_setlike_webidl_for_each(
         scope,
         backing,
-        args.this(),
+        instance.target(),
         args.get(0),
         args.get(1),
         "CustomStateSet forEach",
