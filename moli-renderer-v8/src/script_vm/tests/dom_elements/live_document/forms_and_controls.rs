@@ -771,6 +771,35 @@ fn input_element_accessors_live_on_owner_prototype() {
 }
 
 #[test]
+fn submitter_validation_override_uses_unqualified_attribute_presence() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const tag of ['button', 'input']) {
+            const submitter = document.createElement(tag);
+            submitter.type = 'submit';
+            submitter.setAttributeNS('urn:test', 'x:formnovalidate', 'true');
+            if (submitter.formNoValidate) return tag + ': namespace';
+            submitter.setAttribute('formnovalidate', 'false');
+            if (!submitter.formNoValidate) return tag + ': present';
+            submitter.formNoValidate = 0;
+            if (submitter.hasAttribute('formnovalidate') ||
+                !submitter.hasAttributeNS('urn:test', 'formnovalidate')) return tag + ': removal';
+            submitter.formNoValidate = {};
+            if (submitter.getAttribute('formnovalidate') !== '') return tag + ': set';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_submitter_override_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://input-submit-overrides-brand.test/base/page.html",
