@@ -596,6 +596,59 @@ mod tests {
     }
 
     #[test]
+    fn stylo_element_state_follows_dom_direction_and_expires_with_the_binding() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let parent = host.create_element("div");
+        let input = host.create_element("input");
+        assert!(host.set_attribute(parent, "dir", "rtl"));
+        assert!(host.set_attribute(input, "disabled", ""));
+        assert!(host.append_child(body, parent));
+        assert!(host.append_child(parent, input));
+
+        let adapter = StyloDomStyleAdapter::new();
+        adapter.with_bound_host(&host, |binding| {
+            assert!(
+                binding
+                    .element(&host, parent)
+                    .unwrap()
+                    .state()
+                    .contains(ElementState::RTL)
+            );
+            let state = binding.element(&host, input).unwrap().state();
+            assert!(state.contains(ElementState::RTL | ElementState::DISABLED));
+            assert_eq!(binding.computed_element_state(&host, input), Some(state));
+        });
+        assert!(host.remove_attribute(input, "disabled"));
+        assert!(host.set_attribute(input, "dir", "ltr"));
+        adapter.with_bound_host(&host, |binding| {
+            assert!(
+                binding
+                    .element(&host, parent)
+                    .unwrap()
+                    .state()
+                    .contains(ElementState::RTL)
+            );
+            let state = binding.computed_element_state(&host, input).unwrap();
+            assert!(state.contains(ElementState::LTR | ElementState::ENABLED));
+            assert!(!state.intersects(ElementState::RTL | ElementState::DISABLED));
+        });
+        assert!(host.remove_attribute(input, "dir"));
+        assert!(host.set_attribute(parent, "dir", "ltr"));
+        adapter.with_bound_host(&host, |binding| {
+            // Child first must also work without a cached parent.
+            assert!(
+                binding
+                    .computed_element_state(&host, input)
+                    .unwrap()
+                    .contains(ElementState::LTR)
+            );
+        });
+    }
+
+    #[test]
     fn stylo_style_adapter_exposes_dom_traits_and_document_bucketed_element_data() {
         let url = url::Url::parse("https://example.test/").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));

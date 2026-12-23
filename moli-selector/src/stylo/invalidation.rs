@@ -101,7 +101,7 @@ impl StyleMutationSnapshots {
 
 impl StyleDomHostBinding<'_> {
     pub fn computed_element_state(&self, host: &DomHost, handle: NodeId) -> Option<ElementState> {
-        Some(self.element(host, handle)?.as_query().computed_state())
+        Some(self.element(host, handle)?.state())
     }
 
     pub fn with_mutation_snapshots(
@@ -114,8 +114,7 @@ impl StyleDomHostBinding<'_> {
         let mut handles = Vec::with_capacity(input.elements.len());
         for (&handle, input) in &input.elements {
             if let Some(element) = self.element(host, handle)
-                && let Some(snapshot) =
-                    input.to_stylo(host, handle, || element.as_query().computed_state())
+                && let Some(snapshot) = input.to_stylo(host, handle, || element.state())
             {
                 snapshots.insert(element.as_node().opaque(), snapshot);
                 handles.push(handle);
