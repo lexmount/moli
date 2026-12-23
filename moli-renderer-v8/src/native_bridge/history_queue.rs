@@ -76,6 +76,21 @@ pub(crate) enum PendingHistoryTraversalAction {
     ChildCrossDocument(Box<PendingChildCrossDocumentTraversal>),
 }
 
+impl PendingHistoryTraversalAction {
+    fn target_and_kind(&self) -> (WindowTaskTarget, RendererPageHistoryTraversalTaskKind) {
+        match self {
+            Self::SameDocument(pending) => (
+                pending.target,
+                RendererPageHistoryTraversalTaskKind::SameDocument,
+            ),
+            Self::ChildCrossDocument(pending) => (
+                pending.target,
+                RendererPageHistoryTraversalTaskKind::ChildCrossDocument,
+            ),
+        }
+    }
+}
+
 pub(crate) struct QueuedHistoryTraversalTask {
     pub(crate) task_id: RendererPageHistoryTraversalTaskId,
     pub(crate) execution_context: WindowExecutionContextIdentity,
@@ -704,16 +719,7 @@ impl PageScriptHost {
         if !self.window_execution_context_identity_is_current(queued.execution_context) {
             return None;
         }
-        let (target, kind) = match &queued.action {
-            PendingHistoryTraversalAction::SameDocument(pending) => (
-                pending.target,
-                RendererPageHistoryTraversalTaskKind::SameDocument,
-            ),
-            PendingHistoryTraversalAction::ChildCrossDocument(pending) => (
-                pending.target,
-                RendererPageHistoryTraversalTaskKind::ChildCrossDocument,
-            ),
-        };
+        let (target, kind) = queued.action.target_and_kind();
         if self.current_window_execution_context_owner(target.dispatch_scope())
             != Some(target.owner())
         {
@@ -730,16 +736,7 @@ impl PageScriptHost {
         kind: RendererPageHistoryTraversalTaskKind,
     ) -> Option<QueuedHistoryTraversalTask> {
         let queued = self.history_queue.pending_history_traversal_task(task_id)?;
-        let (queued_target, queued_kind) = match &queued.action {
-            PendingHistoryTraversalAction::SameDocument(pending) => (
-                pending.target,
-                RendererPageHistoryTraversalTaskKind::SameDocument,
-            ),
-            PendingHistoryTraversalAction::ChildCrossDocument(pending) => (
-                pending.target,
-                RendererPageHistoryTraversalTaskKind::ChildCrossDocument,
-            ),
-        };
+        let (queued_target, queued_kind) = queued.action.target_and_kind();
         if queued.execution_context != execution_context
             || queued_target != target
             || queued_kind != kind

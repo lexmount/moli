@@ -6,6 +6,45 @@ use crate::{
 };
 
 #[tokio::test(flavor = "current_thread")]
+async fn selected_history_traversal_keeps_its_owner_and_kind_until_dispatch() {
+    use crate::page_task_queue::RendererPageHistoryTraversalTaskKind;
+
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let url = Url::parse("https://example.com/traversal-owner").unwrap();
+        let (mut page_vm, _resource_source, _owner_wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+        page_vm
+            .vm_mut()
+            .eval("history.pushState(null, '', '#one'); history.back()")?;
+        let task = page_vm
+            .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::HistoryTraversal)
+            .expect("queued traversal");
+        let (owner, id) = task.history_traversal_owner_and_task_id().unwrap();
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .current_pending_history_traversal_owner(id, owner.root_document()),
+            Some((owner, RendererPageHistoryTraversalTaskKind::SameDocument))
+        );
+        page_vm
+            .run_claimed_selected_page_task_for_test(task, &loader)
+            .await?;
+        assert_eq!(page_vm.vm_mut().eval("location.hash")?, "");
+        assert!(
+            page_vm
+                .vm_mut()
+                .current_pending_history_traversal_owner(id, owner.root_document())
+                .is_none()
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("inspect and dispatch one history traversal");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn user_agent_popstate_is_trusted_but_author_constructed_event_is_not() {
     run_page_vm_async_test(async move {
         let loader =
