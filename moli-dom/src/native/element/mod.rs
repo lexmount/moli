@@ -637,18 +637,19 @@ impl Element {
         }
     }
 
-    pub fn input_value(&self) -> String {
+    pub fn input_value_str(&self) -> &str {
         if self.is_html_input()
             && self.input_type().is_checkable()
             && !self.input_value_dirty()
             && self.attribute("value").is_none()
         {
-            return "on".to_owned();
+            return "on";
         }
-        self.control_state()
-            .input_value()
-            .unwrap_or_default()
-            .to_owned()
+        self.control_state().input_value().unwrap_or_default()
+    }
+
+    pub fn input_value(&self) -> String {
+        self.input_value_str().to_owned()
     }
 
     pub fn input_value_dirty(&self) -> bool {

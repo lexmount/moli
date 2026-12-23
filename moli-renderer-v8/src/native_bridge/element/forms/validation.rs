@@ -521,13 +521,9 @@ fn control_suffers_type_mismatch(
     if !element.is_html_input() || !element_type_supports_intrinsic_validation(element) {
         return false;
     }
-    let value = element.input_value();
-    if value.is_empty() {
-        return false;
-    }
     input_type_value_mismatch(
         element.input_type(),
-        &value,
+        element.input_value_str(),
         element.has_attribute("multiple"),
     )
 }
@@ -542,7 +538,7 @@ fn control_suffers_pattern_mismatch(scope: &mut v8::PinScope<'_, '_>, element: &
     let Some(pattern) = element.attribute("pattern") else {
         return false;
     };
-    let value = element.input_value();
+    let value = element.input_value_str();
     if value.is_empty() {
         return false;
     }
@@ -555,7 +551,7 @@ fn control_suffers_pattern_mismatch(scope: &mut v8::PinScope<'_, '_>, element: &
             .split(',')
             .any(|part| pattern_mismatches_value(scope, &pattern, part));
     }
-    pattern_mismatches_value(scope, &pattern, &value)
+    pattern_mismatches_value(scope, &pattern, value)
 }
 
 pub(crate) fn v8_pattern_is_usable(scope: &mut v8::PinScope<'_, '_>, pattern: &str) -> Option<()> {
