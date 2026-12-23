@@ -126,18 +126,14 @@ fn strip_input_value_line_breaks(value: &str) -> String {
 }
 
 fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>) -> String {
-    let minimum = context
-        .min
-        .and_then(parse_valid_range_number)
-        .unwrap_or(0.0);
+    let parsed_min = context.min.and_then(parse_valid_range_number);
+    let minimum = parsed_min.unwrap_or(0.0);
     let maximum = context
         .max
         .and_then(parse_valid_range_number)
         .unwrap_or(100.0)
         .max(minimum);
-    let step_base = context
-        .min
-        .and_then(parse_valid_range_number)
+    let step_base = parsed_min
         .or_else(|| context.value_attribute.and_then(parse_valid_range_number))
         .unwrap_or(0.0);
     let step = match context.step {
@@ -150,10 +146,8 @@ fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>)
         None => Some(1.0),
     };
 
-    let clamp = |value| clamp_range_value(value, minimum, maximum, step_base, step);
-    let default_value = clamp(minimum / 2.0 + maximum / 2.0);
-    let value = parse_valid_range_number(value).unwrap_or(default_value);
-    serialize_range_number(clamp(value))
+    let value = parse_valid_range_number(value).unwrap_or(minimum / 2.0 + maximum / 2.0);
+    serialize_range_number(clamp_range_value(value, minimum, maximum, step_base, step))
 }
 
 fn parse_valid_range_number(value: &str) -> Option<f64> {
@@ -430,6 +424,27 @@ mod tests {
             "100"
         );
         assert_eq!(sanitize_input_value_for_type(InputType::Range, "-5"), "0");
+    }
+
+    #[test]
+    fn range_alignment_distinguishes_an_invalid_minimum_from_an_explicit_zero() {
+        let sanitize = |value, min, step| {
+            sanitize_input_value_for_type_with_context(
+                InputType::Range,
+                value,
+                InputValueSanitizationContext {
+                    min: Some(min),
+                    max: Some("10"),
+                    step: Some(step),
+                    value_attribute: Some("1"),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(sanitize("bad", "bad", "2"), "5");
+        assert_eq!(sanitize("bad", "0", "2"), "6");
+        assert_eq!(sanitize("3.25", "0", "any"), "3.25");
+        assert_eq!(sanitize("17", "0", "4"), "8");
     }
 
     #[test]
