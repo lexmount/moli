@@ -1263,22 +1263,9 @@ fn iframe_src_setter_function<'s>(
 fn iframe_srcdoc_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "srcdoc")
-        .unwrap_or_default();
-    match v8_string(scope, &value) {
-        Some(value) => rv.set(value.into()),
-        None => rv.set_null(),
-    }
+    attribute_property_getter_from_object_or_detached(scope, args.this(), "srcdoc", rv);
 }
 
 fn iframe_srcdoc_setter_function<'s>(

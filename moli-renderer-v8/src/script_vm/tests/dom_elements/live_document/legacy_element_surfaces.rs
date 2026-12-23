@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn iframe_srcdoc_reads_the_current_unqualified_markup_verbatim() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const doc = document.implementation.createHTMLDocument('');
+        const frame = doc.createElement('iframe');
+        frame.setAttributeNS('urn:test', 'srcdoc', 'other');
+        if (frame.srcdoc !== '') return 'missing';
+        const markup = '<!doctype html>\n<p data-k="&amp;">é 🌿</p>'.repeat(64);
+        frame.setAttributeNS(null, 'srcdoc', markup);
+        if (frame.srcdoc !== markup) return 'markup';
+        frame.setAttributeNS(null, 'srcdoc', '<b>new</b>');
+        if (frame.srcdoc !== '<b>new</b>') return 'replacement';
+        frame.removeAttributeNS(null, 'srcdoc');
+        if (frame.srcdoc !== '' || frame.getAttributeNS('urn:test', 'srcdoc') !== 'other') return 'removed';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn iframe_loading_and_global_keywords_follow_live_attribute_changes() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
