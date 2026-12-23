@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn link_disabled_only_reflects_the_unqualified_boolean_attribute() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const link = doc.createElement('link');
+            link.setAttributeNS('urn:test', 'disabled', 'foreign');
+            link.disabled = false;
+            if (link.disabled) return 'foreign';
+            link.disabled = 'false';
+            if (!link.disabled || link.getAttributeNS(null, 'disabled') !== '') return 'presence';
+            link.setAttributeNS(null, 'disabled', 'keep');
+            if (!link.disabled) return 'nonempty';
+            link.disabled = 0;
+            link.disabled = false;
+            if (link.disabled || link.hasAttributeNS(null, 'disabled') ||
+                link.getAttributeNS('urn:test', 'disabled') !== 'foreign') return 'removed';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn stylesheet_constructor_derives_options_and_uses_native_media_list_state() {
     let mut vm = new_storage_html_test_vm("https://stylesheet-options.test/");
     assert_eq!(
