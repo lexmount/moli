@@ -2133,6 +2133,40 @@ fn realtime_transform_boundaries_recheck_positioned_descendants() {
     );
 }
 
+#[test]
+fn realtime_projected_styles_preserve_image_and_pseudo_dependencies() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          #tile { width:80px }
+          #tile::before { content:""; display:block; height:12px }
+          #tile.move::before { transform:translateX(15px); mask-image:linear-gradient(red,blue) }
+          #tile.grow::before { height:30px }
+        </style><div id=tile></div>"#,
+    );
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(vm.eval("tile.offsetHeight").unwrap(), "12");
+    let before = solves();
+    assert_eq!(
+        vm.eval("tile.className='move';tile.offsetHeight").unwrap(),
+        "12"
+    );
+    assert_eq!(solves(), before);
+    assert_eq!(
+        vm.eval("tile.className='grow';tile.offsetHeight").unwrap(),
+        "30"
+    );
+    assert!(solves() > before);
+    for value in ["url(#mask)", "linear-gradient(red,blue)"] {
+        let before = solves();
+        vm.eval(&format!(
+            "tile.style.maskImage='{value}';tile.getBoundingClientRect().width"
+        ))
+        .unwrap();
+        assert!(solves() > before, "{value}");
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_gradient_mask_samples_repaint_without_hiding_width_damage() {
     tokio::task::LocalSet::new()

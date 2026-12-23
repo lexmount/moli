@@ -979,15 +979,9 @@ fn record_screen_restyle<E: TElement>(
                 .then_some(ServoRestyleDamage::RELAYOUT);
             }
 
-            // Stylo already combined the property changes of the primary
-            // style and eager pseudos. Check our box inputs for each style.
-            // Recheck pseudo damage if we narrow the primary damage.
+            // Stylo combines the primary and eager pseudo damage. Add
+            // inputs that are computed outside the longhand comparisons.
             let mut damage = data.damage;
-            if damage == ServoRestyleDamage::RELAYOUT
-                && let Some((old, new)) = old_primary.zip(new_primary)
-            {
-                damage = screen_relayout_damage(old, new);
-            }
             damage |= layout_damage_for_style_change(old_primary, new_primary);
             for (old, new) in previous
                 .pseudos
@@ -996,65 +990,9 @@ fn record_screen_restyle<E: TElement>(
                 .zip(data.styles.pseudos.as_array())
             {
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
-                if data.damage == ServoRestyleDamage::RELAYOUT
-                    && damage != ServoRestyleDamage::RELAYOUT
-                    && let (Some(a), Some(b)) = (old, new)
-                {
-                    damage |= ServoRestyleDamage::compute_style_difference::<
-                        moli_selector::StyloElement<'_>,
-                    >(a, b)
-                    .damage;
-                }
             }
             Some(damage)
         })
-}
-
-/// Recheck the remaining properties after taking out effects that the
-/// retained screen can project. A simultaneous size change must still win.
-fn screen_relayout_damage(old: &ComputedValues, new: &ComputedValues) -> ServoRestyleDamage {
-    use style::values::generics::image::GenericImage;
-    let before = old.get_box();
-    let after = new.get_box();
-    let transform = before.has_transform_or_perspective() != after.has_transform_or_perspective();
-    // Gradient masks carry no image references for the builder to collect.
-    let a = old.get_svg();
-    let b = new.get_svg();
-    let mask = (a.mask_image != b.mask_image || a.mask_size != b.mask_size)
-        && !a.mask_image.0.is_empty()
-        && !b.mask_image.0.is_empty()
-        && a.mask_image
-            .0
-            .iter()
-            .chain(b.mask_image.0.iter())
-            .all(|image| matches!(image, GenericImage::Gradient(_)));
-    if !transform && !mask {
-        return ServoRestyleDamage::RELAYOUT;
-    }
-    let mut other = new.clone();
-    if transform {
-        // Crossing 'none' can change containing blocks. The projection
-        // checks the actual box subtree before accepting this damage.
-        let style = other.mutate_box();
-        style.transform.clone_from(&before.transform);
-        style.scale.clone_from(&before.scale);
-        style.translate.clone_from(&before.translate);
-        style.rotate.clone_from(&before.rotate);
-    }
-    if mask {
-        let svg = other.mutate_svg();
-        svg.mask_image.clone_from(&a.mask_image);
-        svg.mask_size.clone_from(&a.mask_size);
-    }
-    let remaining = ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(
-        old, &other,
-    );
-    remaining.damage
-        | if transform {
-            ServoRestyleDamage::RECALCULATE_OVERFLOW
-        } else {
-            ServoRestyleDamage::REBUILD_STACKING_CONTEXT
-        }
 }
 
 /// Compare the values actually presented, including intermediate and final
@@ -1065,9 +1003,6 @@ pub(crate) fn published_style_difference(
 ) -> style::matching::StyleDifference {
     let mut difference =
         ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(old, new);
-    if difference.damage == ServoRestyleDamage::RELAYOUT {
-        difference.damage = screen_relayout_damage(old, new);
-    }
     if old.effective_zoom != new.effective_zoom || old.writing_mode != new.writing_mode {
         difference.damage |= ServoRestyleDamage::RELAYOUT;
     }
