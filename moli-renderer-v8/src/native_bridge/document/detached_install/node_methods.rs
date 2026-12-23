@@ -61,10 +61,17 @@ struct DetachedNodeMethodsDeclaration {
     normalize: (),
 }
 
-pub(super) fn install_detached_parent_node_move_before<'s>(
+pub(in crate::native_bridge::document) fn install_detached_node_methods<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     prototype: v8::Local<'s, v8::Object>,
+    kind: DetachedPrototype,
 ) {
+    DetachedNodeMethodsDeclaration::default()
+        .initialize(scope, prototype)
+        .expect("detached Node method declaration should initialize");
+    if matches!(kind, DetachedPrototype::DocumentType) {
+        return;
+    }
     #[derive(Default, WebApiObject)]
     #[webapi(fragment, prototype = "ParentNode")]
     struct DetachedParentNodeMoveBeforeDeclaration {
@@ -75,15 +82,4 @@ pub(super) fn install_detached_parent_node_move_before<'s>(
     DetachedParentNodeMoveBeforeDeclaration::default()
         .initialize(scope, prototype)
         .expect("detached ParentNode moveBefore declaration should initialize");
-}
-
-pub(super) fn install_detached_node_methods<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    prototypes: &[v8::Local<'s, v8::Object>],
-) {
-    for prototype in prototypes {
-        DetachedNodeMethodsDeclaration::default()
-            .initialize(scope, *prototype)
-            .expect("detached Node method declaration should initialize");
-    }
 }

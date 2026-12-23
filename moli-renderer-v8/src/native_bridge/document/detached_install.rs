@@ -1,18 +1,14 @@
-use super::attributes::{
-    detached_create_attribute_method_callback, detached_create_attribute_ns_method_callback,
-};
 use super::*;
 
 mod accessors;
-mod bridge_methods;
 mod instance_properties;
+mod node_methods;
 
 pub(in crate::native_bridge) use accessors::{
     clear_detached_iframe_cached_context, clear_detached_iframe_cached_context_for_handle,
     detached_form_owner_object, detached_label_control_object, detached_shadow_root_for_host,
     set_detached_text_replacement_value,
 };
-pub(in crate::native_bridge) use bridge_methods::install_detached_bridge_methods;
 pub(in crate::native_bridge::document) use instance_properties::{
     install_detached_anchor_instance_properties,
     install_detached_character_data_instance_properties,
@@ -28,3 +24,4 @@ pub(in crate::native_bridge::document) use instance_properties::{
     install_detached_select_instance_properties,
     install_detached_text_replacement_instance_properties,
 };
+pub(in crate::native_bridge::document) use node_methods::install_detached_node_methods;

@@ -40,10 +40,6 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         ("Node", 1),
         ("Document", 1),
         ("HTMLDocument", 1),
-        ("XMLDocument", 1),
-        ("DocumentFragment", 1),
-        ("DocumentType", 1),
-        ("ShadowRoot", 1),
         ("Element", 1),
         ("HTMLElement", 1),
         ("HTMLScriptElement", 1),
@@ -198,6 +194,60 @@ fn first_internal_wrapper_builds_template_without_public_constructor_lookup() {
         .expect("internal wrapper template diagnostics");
     assert_eq!(build_count, 1);
     assert_eq!(materialization_count, 1);
+}
+
+#[test]
+fn detached_prototypes_are_created_independently_on_first_use() {
+    for (name, create) in [
+        (
+            "DocumentType",
+            "document.implementation.createDocumentType('note', '', '')",
+        ),
+        (
+            "XMLDocument",
+            "document.implementation.createDocument(null, 'root')",
+        ),
+        ("DocumentFragment", "document.createDocumentFragment()"),
+        (
+            "ShadowRoot",
+            "document.implementation.createHTMLDocument('').createElement('div').attachShadow({mode:'open'})",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://lazy-detached-prototypes.test/");
+        assert_eq!(constructor_materialization_count(&mut vm, name), 0);
+        let result = vm
+            .eval(&format!(
+                r#"(() => {{
+            delete globalThis.{name};
+            Object.defineProperty(globalThis, '{name}', {{
+                get() {{ throw Error('public constructor lookup'); }}
+            }});
+            const first = {create};
+            const second = {create};
+            return first !== second && first.constructor.name === '{name}' &&
+                Object.getPrototypeOf(first) === Object.getPrototypeOf(second) &&
+                first.hasChildNodes === second.hasChildNodes &&
+                typeof first.hasChildNodes() === 'boolean';
+        }})()"#
+            ))
+            .unwrap();
+        assert_eq!(result, "true", "{name}");
+        assert_eq!(
+            constructor_materialization_count(&mut vm, name),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            constructor_materialization_count(&mut vm, "ShadowRoot"),
+            usize::from(name == "ShadowRoot"),
+            "{name}"
+        );
+        assert_eq!(
+            constructor_materialization_count(&mut vm, "XMLDocument"),
+            usize::from(name == "XMLDocument"),
+            "{name}"
+        );
+    }
 }
 
 #[test]

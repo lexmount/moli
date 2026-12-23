@@ -1,13 +1,7 @@
-use super::super::{
-    BridgeIdentityStore, NativeBridgeBindings, PageScriptHost, abort, document, traversal,
-};
+use super::super::{BridgeIdentityStore, NativeBridgeBindings, PageScriptHost, abort, traversal};
 use super::NativeDomBridge;
 use anyhow::Result;
 use std::ffi::c_void;
-
-pub(crate) fn install_detached_bridge_methods(scope: &mut v8::PinScope<'_, '_>) {
-    document::install_detached_bridge_methods(scope);
-}
 
 impl NativeDomBridge {
     pub(crate) fn new(bindings: NativeBridgeBindings) -> Self {

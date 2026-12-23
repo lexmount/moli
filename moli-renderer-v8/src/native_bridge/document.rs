@@ -139,6 +139,7 @@ pub(super) use construction::{
     node_import_node_callback,
 };
 pub(crate) use cookies::{document_cookie_for_receiver, set_document_cookie_for_receiver};
+use css_state::document_fonts_getter_function;
 #[cfg(test)]
 pub(crate) use css_state::take_owner_font_face_projection_count_for_test;
 pub(in crate::native_bridge) use css_state::{
@@ -150,7 +151,6 @@ pub(crate) use css_state::{
     apply_stylesheet_owner_css_projections, apply_stylesheet_source_css_projection,
     clear_adopted_stylesheet_font_face_wrappers, sync_document_fonts_for_handle,
 };
-use css_state::{detached_document_fonts_getter, document_fonts_getter_function};
 pub(crate) use css_state::{
     node_document_adopted_style_sheets_getter_function,
     node_document_adopted_style_sheets_setter_function, node_document_style_sheets_getter_function,
@@ -160,7 +160,6 @@ pub(in crate::native_bridge::document) use custom_element_options::{
     CreateElementOptions, DocumentCreateElementArgs, DocumentCreateElementNsArgs,
     flatten_create_element_options, initialize_non_html_element, parse_import_node_options,
 };
-pub(super) use detached_install::install_detached_bridge_methods;
 pub(in crate::native_bridge) use detached_install::{
     clear_detached_iframe_cached_context, clear_detached_iframe_cached_context_for_handle,
     detached_form_owner_object, detached_label_control_object, detached_shadow_root_for_host,

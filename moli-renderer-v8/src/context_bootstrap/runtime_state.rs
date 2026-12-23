@@ -1854,7 +1854,6 @@ pub(crate) fn finish_context_bootstrap(
     }
     install_window_global_accessors(scope, global);
 
-    native_bridge::install_detached_bridge_methods(scope);
     initialize_resize_observer_runtime_state(scope, global)?;
     super::exposed_interfaces::capture_eager_intrinsic_interfaces(
         scope,

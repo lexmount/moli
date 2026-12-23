@@ -7,7 +7,6 @@ mod style_sheets;
 #[cfg(test)]
 pub(crate) use font_faces::take_owner_font_face_projection_count_for_test;
 
-pub(super) use accessors::detached_document_fonts_getter;
 pub(in crate::native_bridge) use accessors::{
     AdoptedStyleSheetsArrayOwner, adopted_style_sheets_proxy,
     apply_adopted_style_sheets_array_owner, document_fonts_getter_function,

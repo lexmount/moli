@@ -15,16 +15,6 @@ struct DetachedDocumentObjectDeclaration<'scope, 'tag> {
     to_string_tag: Option<&'tag str>,
 }
 
-fn detached_document_bridge_prototype_name(kind: &str) -> &'static str {
-    if kind == "html" {
-        "__detachedHTMLDocumentPrototype"
-    } else if kind == "plain" {
-        "__detachedDocumentPrototype"
-    } else {
-        "__detachedXMLDocumentPrototype"
-    }
-}
-
 fn detached_document_constructor_name(kind: &str) -> &'static str {
     if kind == "html" {
         "HTMLDocument"
@@ -40,10 +30,9 @@ fn new_detached_document_object<'s>(
     kind: &str,
     to_string_tag: Option<&str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, detached_document_constructor_name(kind))
-        .or_else(|| {
-        bridge_prototype_object(scope, detached_document_bridge_prototype_name(kind))
-    })?;
+    // Detached documents already use the realm's intrinsic document
+    // prototypes. Their methods dispatch through the ordinary DOM bindings.
+    let prototype = global_constructor_prototype(scope, detached_document_constructor_name(kind))?;
     let declaration = DetachedDocumentObjectDeclaration::new(prototype, to_string_tag);
     let document = if kind == "html" {
         let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;

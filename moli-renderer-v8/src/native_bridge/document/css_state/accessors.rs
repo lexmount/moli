@@ -413,23 +413,6 @@ fn document_fonts_for_receiver<'s>(
     rv.set(fonts.into());
 }
 
-pub(in crate::native_bridge::document) fn detached_document_fonts_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let holder = args.this();
-    if let Some(existing) = get_private_value(scope, holder, FONTS_SLOT) {
-        rv.set(existing);
-        return;
-    }
-    let Some(fonts) = create_document_font_face_set(scope, holder) else {
-        rv.set_undefined();
-        return;
-    };
-    rv.set(fonts.into());
-}
-
 fn create_document_font_face_set<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     holder: v8::Local<'s, v8::Object>,

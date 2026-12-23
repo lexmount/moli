@@ -239,7 +239,7 @@ fn detached_element_proxy_bridge_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let bridge = bridge_prototype_object(scope, "__detachedElementPrototype")?;
+    let bridge = DetachedPrototype::Element.get(scope)?;
     let key = v8_string(scope, name)?;
     if !bridge.has_own_property(scope, key.into()).unwrap_or(false) {
         return None;
@@ -509,7 +509,7 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
             declaration.bind(scope).ok()?
         }
     } else {
-        new_detached_object_with_prototype(scope, "__detachedElementPrototype", to_string_tag)?
+        new_detached_object_with_prototype(scope, DetachedPrototype::Element, to_string_tag)?
     };
     let interface = to_string_tag.unwrap_or("Element");
     web_api_interfaces::initialize(scope, object, interface).ok()?;

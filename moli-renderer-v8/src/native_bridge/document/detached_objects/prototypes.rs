@@ -28,66 +28,40 @@ struct DetachedObjectTagDeclaration {
 
 pub(in crate::native_bridge::document) use crate::util::global_constructor_prototype;
 
-pub(in crate::native_bridge::document) fn bridge_prototype_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let bridge = global_bridge_object(scope)?;
-    object_property_as_object(scope, bridge, name)
+#[derive(Clone, Copy)]
+pub(in crate::native_bridge::document) enum DetachedPrototype {
+    Element,
+    DocumentType,
+    ShadowRoot,
 }
 
-pub(in crate::native_bridge::document) fn create_bridge_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    prototype: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    DetachedBridgePrototypeDeclaration::new(prototype)
-        .bind(scope)
-        .expect("detached bridge prototype declaration should bind")
-}
-
-pub(in crate::native_bridge::document) fn ensure_bridge_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bridge: v8::Local<'s, v8::Object>,
-    slot: &str,
-    prototype: v8::Local<'s, v8::Object>,
-) {
-    if object_property_as_object(scope, bridge, slot).is_some() {
-        return;
-    }
-    let object = create_bridge_prototype(scope, prototype);
-    let _ = bridge.define_own_property(
-        scope,
-        v8_string(scope, slot)
-            .map(Into::<v8::Local<'_, v8::Name>>::into)
-            .unwrap_or_else(|| v8::String::empty(scope).into()),
-        object.into(),
-        v8::PropertyAttribute::DONT_ENUM,
-    );
-}
-
-pub(in crate::native_bridge::document) fn ensure_detached_bridge_prototypes(
-    scope: &mut v8::PinScope<'_, '_>,
-) {
-    let Some(bridge) = global_bridge_object(scope) else {
-        return;
-    };
-    if let Some(prototype) = global_constructor_prototype(scope, "DocumentType") {
-        ensure_bridge_prototype(scope, bridge, "__detachedDocumentTypePrototype", prototype);
-    }
-    if let Some(prototype) = global_constructor_prototype(scope, "ShadowRoot") {
-        ensure_bridge_prototype(scope, bridge, "__detachedShadowRootPrototype", prototype);
-    }
-    if let Some(prototype) = global_constructor_prototype(scope, "Element") {
-        ensure_bridge_prototype(scope, bridge, "__detachedElementPrototype", prototype);
-    }
-    if let Some(prototype) = global_constructor_prototype(scope, "HTMLDocument") {
-        ensure_bridge_prototype(scope, bridge, "__detachedHTMLDocumentPrototype", prototype);
-    }
-    if let Some(prototype) = global_constructor_prototype(scope, "XMLDocument") {
-        ensure_bridge_prototype(scope, bridge, "__detachedXMLDocumentPrototype", prototype);
-    }
-    if let Some(prototype) = global_constructor_prototype(scope, "Document") {
-        ensure_bridge_prototype(scope, bridge, "__detachedDocumentPrototype", prototype);
+impl DetachedPrototype {
+    pub(in crate::native_bridge::document) fn get<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let (interface, slot) = match self {
+            Self::Element => ("Element", "__detachedElementPrototype"),
+            Self::DocumentType => ("DocumentType", "__detachedDocumentTypePrototype"),
+            Self::ShadowRoot => ("ShadowRoot", "__detachedShadowRootPrototype"),
+        };
+        // Cache on the current realm's bridge. Author code may have changed
+        // global bindings or Object.prototype before the first detached node.
+        let bridge = global_bridge_object(scope)?;
+        if let Some(prototype) = moli_v8_util::get_private_object(scope, bridge, slot) {
+            return Some(prototype);
+        }
+        let parent =
+            crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, interface)
+                .ok()?;
+        let prototype = DetachedBridgePrototypeDeclaration::new(parent)
+            .bind(scope)
+            .ok()?;
+        crate::native_bridge::document::detached_install::install_detached_node_methods(
+            scope, prototype, self,
+        );
+        set_private_value(scope, bridge, slot, prototype.into());
+        Some(prototype)
     }
 }
 
@@ -101,10 +75,10 @@ pub(in crate::native_bridge::document) fn set_string_tag<'s>(
 
 pub(in crate::native_bridge::document) fn new_detached_object_with_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    prototype_name: &str,
+    prototype: DetachedPrototype,
     to_string_tag: Option<&'static str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = bridge_prototype_object(scope, prototype_name)?;
+    let prototype = prototype.get(scope)?;
     let object = DetachedObjectWithPrototypeDeclaration::new(prototype, to_string_tag)
         .bind(scope)
         .ok()?;
