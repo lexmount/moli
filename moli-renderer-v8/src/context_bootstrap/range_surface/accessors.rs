@@ -21,6 +21,7 @@ const RANGE_ATTRIBUTES: &[RangeAttribute] = &[
 
 pub(super) fn range_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -29,7 +30,7 @@ pub(super) fn range_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    rv.set(range_attribute_value(scope, args.this(), attribute));
+    rv.set(range_attribute_value(scope, instance.target(), attribute));
 }
 
 fn range_attribute_value<'s>(
