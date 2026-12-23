@@ -11,10 +11,10 @@ use moli_webidl as webidl;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DOMRectList, enumerable)]
 struct DomRectListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = dom_rect_list_length_getter)]
+    #[webapi(accessor_property, resolved_getter = dom_rect_list_length_getter)]
     length: (),
 
-    #[webapi(method, length = 1, callback = dom_rect_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = dom_rect_list_item_callback)]
     item: (),
 
     #[webapi(
@@ -94,10 +94,11 @@ fn require_readonly_list_values<'s>(
 
 fn dom_rect_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_readonly_list_values(scope, args.this(), "get length") else {
+    let Some(values) = require_readonly_list_values(scope, instance.target(), "get length") else {
         return;
     };
     rv.set_uint32(values.length());
@@ -105,10 +106,11 @@ fn dom_rect_list_length_getter<'s>(
 
 fn dom_rect_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_readonly_list_values(scope, args.this(), "item") else {
+    let Some(values) = require_readonly_list_values(scope, instance.target(), "item") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<DomRectListItemArgs>(scope, &args) else {
