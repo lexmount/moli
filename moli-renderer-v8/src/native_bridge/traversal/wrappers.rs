@@ -25,19 +25,19 @@ use crate::webidl::WebIdlCallbackInterface;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::NodeIterator, enumerable)]
 struct NodeIteratorPrototypeDeclaration {
-    #[webapi(accessor_property, getter = node_iterator_root_getter)]
+    #[webapi(accessor_property, resolved_getter = node_iterator_root_getter)]
     root: (),
-    #[webapi(accessor_property, getter = node_iterator_what_to_show_getter)]
+    #[webapi(accessor_property, resolved_getter = node_iterator_what_to_show_getter)]
     what_to_show: (),
-    #[webapi(accessor_property, getter = node_iterator_filter_getter)]
+    #[webapi(accessor_property, resolved_getter = node_iterator_filter_getter)]
     filter: (),
-    #[webapi(accessor_property, getter = node_iterator_reference_node_getter)]
+    #[webapi(accessor_property, resolved_getter = node_iterator_reference_node_getter)]
     reference_node: (),
-    #[webapi(accessor_property, getter = node_iterator_pointer_before_reference_node_getter)]
+    #[webapi(accessor_property, resolved_getter = node_iterator_pointer_before_reference_node_getter)]
     pointer_before_reference_node: (),
-    #[webapi(method, length = 0, callback = node_iterator_next_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = node_iterator_next_node_callback)]
     next_node: (),
-    #[webapi(method, length = 0, callback = node_iterator_previous_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = node_iterator_previous_node_callback)]
     previous_node: (),
     #[webapi(method, length = 0, callback = node_iterator_detach_callback)]
     detach: (),
