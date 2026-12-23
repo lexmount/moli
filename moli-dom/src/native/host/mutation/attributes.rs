@@ -612,16 +612,9 @@ impl DomHost {
     }
 
     fn preserve_select_attribute_selection(&mut self, selected: Option<DomHandle>) {
-        let Some(option) = selected else {
-            return;
-        };
-        let Some(element) = self.node(option).and_then(Node::as_element) else {
-            return;
-        };
-        // Keep the previous single-row fallback when the new attributes
-        // would displace it.
-        if !element.selected() {
-            self.set_selected_state_with_dirty(option, true, element.selected_dirty());
+        // Keep the previous single-row fallback if the new attributes would displace it.
+        if let Some(option) = selected {
+            self.set_option_selectedness_preserving_dirty(option, true);
         }
     }
 
@@ -645,13 +638,8 @@ impl DomHost {
             .is_some_and(Element::selected)
         {
             for option in self.select_option_elements(select) {
-                // Preserve the dirtiness set by an earlier IDL selection.
-                if option != handle
-                    && let Some(element) = self.node(option).and_then(Node::as_element)
-                    && element.selected()
-                {
-                    let _ =
-                        self.set_selected_state_with_dirty(option, false, element.selected_dirty());
+                if option != handle {
+                    self.set_option_selectedness_preserving_dirty(option, false);
                 }
             }
             let _ = self.set_select_explicit_none_state(select, false);

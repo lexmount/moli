@@ -2598,3 +2598,36 @@ fn boolean_form_properties_ignore_foreign_attributes_before_and_after_insertion(
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn automatic_option_deselection_preserves_only_existing_dirty_flags() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const select = document.createElement('select');
+        select.size = 3;
+        const dirty = new Option('dirty');
+        const clean = document.createElement('option');
+        dirty.selected = true;
+        select.append(dirty, clean);
+        document.body.append(select);
+        clean.defaultSelected = true;
+        if (dirty.selected || !clean.selected) return 'peer';
+        dirty.defaultSelected = true;
+        if (dirty.selected || !clean.selected) return 'dirty';
+        const incoming = new Option('new', 'value', true, true);
+        select.append(incoming);
+        if (clean.selected || !incoming.selected) return 'insert';
+        clean.defaultSelected = false;
+        clean.defaultSelected = true;
+        if (!clean.selected || incoming.selected) return 'clean';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

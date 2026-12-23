@@ -652,11 +652,7 @@ impl DomHost {
                 continue;
             }
             for peer in self.select_option_elements(select) {
-                let Some(peer_element) = self.node(peer).and_then(Node::as_element) else {
-                    continue;
-                };
-                let dirty = peer_element.selected_dirty();
-                let _ = self.set_selected_state_with_dirty(peer, peer == option, dirty);
+                self.set_option_selectedness_preserving_dirty(peer, peer == option);
             }
             let _ = self.set_select_explicit_none_state(select, false);
         }
