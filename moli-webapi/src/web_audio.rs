@@ -111,20 +111,22 @@ struct AudioDestinationNodeObjectDeclaration {}
 
 fn audio_node_connect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(destination) = graph::connect(scope, &args) {
+    if let Some(destination) = graph::connect(scope, instance.target(), &args) {
         rv.set(destination.into());
     }
 }
 
 fn audio_node_disconnect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    graph::disconnect(scope, &args);
+    graph::disconnect(scope, instance.target(), &args);
 }
 
 fn audio_context_sample_rate<'s>(
