@@ -1233,8 +1233,8 @@ fn cue_is_active_at<'s>(
 #[derive(crate::webidl::WebIdlArgs)]
 #[webidl(prefix = "TextTrackCueList.getCueById")]
 struct GetCueByIdArgs {
-    #[webidl(required, converter = "dom_string")]
-    id: String,
+    #[webidl(required, converter = "dom_string16")]
+    id: Vec<u16>,
 }
 
 fn text_track_cue_list_get_cue_by_id_callback<'s>(
@@ -1257,7 +1257,7 @@ fn text_track_cue_list_get_cue_by_id_callback<'s>(
         let Ok(cue) = v8::Local::<v8::Object>::try_from(item) else {
             continue;
         };
-        if text_track_cue_id(scope, cue).as_deref() == Some(&id) {
+        if text_track_cue_id(scope, cue).as_deref() == Some(id.as_slice()) {
             rv.set(cue.into());
             return;
         }

@@ -51,11 +51,16 @@ pub(crate) fn text_track_cue_track<'s>(
 pub(crate) fn text_track_cue_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     cue: v8::Local<'s, v8::Object>,
-) -> Option<String> {
+) -> Option<Vec<u16>> {
     let cue = moli_webapi_declare::web_api_object_target(scope, cue)?;
-    get_private_value(scope, cue, TEXT_TRACK_CUE_ID_SLOT)
-        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
-        .map(|value| value.to_rust_string_lossy(scope))
+    let value = get_private_value(scope, cue, TEXT_TRACK_CUE_ID_SLOT)?;
+    webidl::convert::<webidl::DomString16>(
+        scope,
+        value,
+        webidl::Context::member("TextTrackCue", "id"),
+    )
+    .ok()
+    .map(|value| value.0)
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -591,11 +596,8 @@ fn text_track_cue_id_getter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let value = private_string(scope, receiver, TEXT_TRACK_CUE_ID_SLOT);
     rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8str(scope, ""))
-            .into(),
+        get_private_value(scope, receiver, TEXT_TRACK_CUE_ID_SLOT).expect("cue initialized string"),
     );
 }
 
@@ -607,7 +609,7 @@ fn text_track_cue_id_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let value = match webidl::convert::<webidl::DomString>(
+    let value = match webidl::convert::<webidl::DomString16>(
         scope,
         args.get(0),
         webidl::Context::member("TextTrackCue", "id"),
@@ -618,7 +620,9 @@ fn text_track_cue_id_setter<'s>(
             return;
         }
     };
-    set_private_string(scope, receiver, TEXT_TRACK_CUE_ID_SLOT, &value);
+    if let Some(value) = v8::String::new_from_two_byte(scope, &value, v8::NewStringType::Normal) {
+        set_private_value(scope, receiver, TEXT_TRACK_CUE_ID_SLOT, value.into());
+    }
 }
 
 #[derive(webidl::WebIdlArgs)]

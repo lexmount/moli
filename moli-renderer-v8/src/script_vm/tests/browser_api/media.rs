@@ -111,6 +111,31 @@ fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
 }
 
 #[test]
+fn cue_ids_match_exact_utf16_units_in_live_cue_lists() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const track = document.createElement('video').addTextTrack('subtitles');
+        track.mode = 'hidden';
+        const first = new VTTCue(0, 1, 'replacement');
+        first.id = '\ufffd';
+        const second = new VTTCue(1, 2, 'surrogate');
+        second.id = '\ud800';
+        track.addCue(first);
+        track.addCue(second);
+        const cues = track.cues;
+        if (second.id !== '\ud800' || cues.getCueById('\ud800') !== second) return 'high';
+        if (cues.getCueById('\ufffd') !== first || cues.getCueById('\udfff') !== null) return 'collision';
+        second.id = { toString() { return '\udfff'; } };
+        if (cues.getCueById('\ud800') !== null || cues.getCueById('\udfff') !== second) return 'live';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_cue_updates_use_the_receiver_across_frame_realms() {
     let mut vm = new_parsed_test_vm(
         "https://media-cue-realms.test/",
