@@ -36,19 +36,19 @@ struct PerformanceNavigationConstantsDeclaration {
 struct PerformanceNavigationPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = performance_navigation_attribute_getter_callback,
+        resolved_getter = performance_navigation_attribute_getter_callback,
         data = callback_data_index_value(scope, 0)
     )]
     r#type: (),
 
     #[webapi(
         accessor_property,
-        getter = performance_navigation_attribute_getter_callback,
+        resolved_getter = performance_navigation_attribute_getter_callback,
         data = callback_data_index_value(scope, 1)
     )]
     redirect_count: (),
 
-    #[webapi(method, name = "toJSON", length = 0, callback = performance_navigation_to_json_callback)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = performance_navigation_to_json_callback)]
     to_json: (),
 }
 
@@ -64,49 +64,49 @@ pub struct PerformanceTimingObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PerformanceTiming, enumerable)]
 struct PerformanceTimingPrototypeDeclaration {
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     navigation_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
     unload_event_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
     unload_event_end: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
     redirect_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
     redirect_end: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
     fetch_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 6))]
     domain_lookup_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 7))]
     domain_lookup_end: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 8))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 8))]
     connect_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 9))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 9))]
     connect_end: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 10))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 10))]
     secure_connection_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 11))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 11))]
     request_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 12))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 12))]
     response_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 13))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 13))]
     response_end: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 14))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 14))]
     dom_loading: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 15))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 15))]
     dom_interactive: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 16))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 16))]
     dom_content_loaded_event_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 17))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 17))]
     dom_content_loaded_event_end: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 18))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 18))]
     dom_complete: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 19))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 19))]
     load_event_start: (),
-    #[webapi(accessor_property, getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 20))]
+    #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 20))]
     load_event_end: (),
-    #[webapi(method, name = "toJSON", length = 0, callback = performance_timing_to_json_callback)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = performance_timing_to_json_callback)]
     to_json: (),
 }
 
@@ -313,6 +313,7 @@ pub fn performance_navigation_timing_attribute_getter_callback<'s>(
 
 pub fn performance_navigation_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -326,7 +327,8 @@ pub fn performance_navigation_attribute_getter_callback<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
@@ -372,6 +374,7 @@ pub fn set_performance_timing_value<'s>(
 
 fn performance_timing_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -383,17 +386,18 @@ fn performance_timing_attribute_getter_callback<'s>(
     ) else {
         return;
     };
-    rv.set(performance_timing_value(scope, args.this(), name));
+    rv.set(performance_timing_value(scope, instance.target(), name));
 }
 
 pub fn performance_timing_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let output = ObjectLiteralDeclaration::bind(scope);
     for name in PERFORMANCE_TIMING_ATTRIBUTE_NAMES {
-        let value = performance_timing_value(scope, args.this(), name);
+        let value = performance_timing_value(scope, instance.target(), name);
         output.set_string_property(scope, name, value);
     }
     rv.set(output.into_object().into());
@@ -401,7 +405,8 @@ pub fn performance_timing_to_json_callback<'s>(
 
 pub fn performance_navigation_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let output = ObjectLiteralDeclaration::bind(scope);
@@ -409,7 +414,7 @@ pub fn performance_navigation_to_json_callback<'s>(
         .iter()
         .zip(PERFORMANCE_NAVIGATION_ATTRIBUTE_SLOTS)
     {
-        let value = get_private_value(scope, args.this(), slot)
+        let value = get_private_value(scope, instance.target(), slot)
             .expect("native PerformanceNavigation should retain its attributes");
         output.set_string_property(scope, name, value);
     }
