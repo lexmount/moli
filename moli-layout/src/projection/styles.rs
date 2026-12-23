@@ -387,8 +387,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 if matches!(
                     item.kind,
                     LayoutBoxKind::AnonymousFlexItem | LayoutBoxKind::AnonymousGridItem
-                ) || item.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent)
-                {
+                ) || matches!(
+                    item.anonymous_reason,
+                    Some(
+                        LayoutAnonymousReason::MixedFlowInlineRun
+                            | LayoutAnonymousReason::FormControlContent
+                    )
+                ) {
                     let owner = old.source.or(old.owner).context("anonymous_owner")?;
                     let style = resolver
                         .as_deref_mut()
