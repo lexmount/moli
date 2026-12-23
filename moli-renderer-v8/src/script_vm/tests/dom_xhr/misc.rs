@@ -2048,6 +2048,38 @@ fn dom_rect_list_has_readonly_indexed_semantics_and_rejects_structured_clone() {
 }
 
 #[test]
+fn registered_rect_lists_retain_the_original_geometry_snapshot() {
+    let mut vm = new_rendered_test_vm(
+        "https://rectangles.test/",
+        "<!doctype html><body><div id=box>box</div>",
+    );
+    vm.eval(
+        r###"
+        globalThis.box = document.getElementById('box');
+        globalThis.rects = box.getClientRects();
+        globalThis.rectangle = rects.item(0);
+        void (globalThis.view = new Proxy(rects, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (!rectangle || view.length !== 1 || view.item(0) !== rectangle) return 'identity';
+        box.remove();
+        let conversions = 0;
+        const wrapped = { valueOf() { conversions++; return 2 ** 32; } };
+        if (view.item(wrapped) !== rectangle || conversions !== 1) return 'snapshot';
+        if (view.item(-1) !== null || view.item(1) !== null) return 'bounds';
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_rect_list_item_checks_bounds_before_reading_inherited_array_properties() {
     let mut vm = new_rendered_test_vm(
         "https://domrect-list-item-bounds.test/",
