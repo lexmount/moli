@@ -2673,3 +2673,67 @@ async fn realtime_shadow_animation_samples_follow_distributed_children() {
             }
         }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_script_animation_commands_refresh_both_targets_without_erasing_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    section {display:flow-root;overflow:hidden;width:200px;height:50px}
+                    div {width:80px;height:40px;transform:translateX(1px);background:red}
+                </style><section><div id=first></div></section><div id=other></div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            let session = RendererScreencastPaintSession::default();
+            let _sample = vm.enter_animation_task_time(false);
+            let initial = paint(&mut vm, &session);
+            let before = solves();
+            vm.eval(
+                r#"
+                const effect = first.animate({transform:['translateX(1px)','translateX(101px)']},
+                                             {duration:1000,fill:'both'});
+                effect.pause();
+                const positions = () => [first,other].map(e=>e.getBoundingClientRect().x).join(',');
+            "#,
+            )
+            .unwrap();
+            for (edit, expected) in [
+                ("effect.currentTime = 250", "26,1"),
+                ("effect.currentTime = 750", "76,1"),
+                ("effect.effect.target = other", "1,76"),
+                ("effect.effect.target = null", "1,1"),
+                ("effect.effect.target = first; effect.finish()", "101,1"),
+                ("effect.cancel()", "1,1"),
+                (
+                    "document.createElement('div').animate({width:['5px','7px']},1000)",
+                    "1,1",
+                ),
+            ] {
+                assert_eq!(vm.eval(&format!("{edit}; positions()")).unwrap(), expected);
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                assert_eq!(snapshot == initial, expected == "1,1");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            assert_eq!(
+                vm.eval(
+                    r#"
+                const resize = first.animate({width:['80px','160px']},1000);
+                resize.pause(); resize.currentTime=500;
+                first.getBoundingClientRect().width
+            "#
+                )
+                .unwrap(),
+                "120"
+            );
+            assert_eq!(solves(), before + 1);
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "resize");
+        })
+        .await;
+}

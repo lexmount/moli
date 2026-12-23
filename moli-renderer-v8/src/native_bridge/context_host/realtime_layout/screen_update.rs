@@ -95,7 +95,6 @@ impl PageScriptHost {
                 scrollbars_hidden: self.scrollbars_hidden,
             },
             source_dom_version: self.dom_host().dom_version(),
-            animation_revision: state.animation_revision.get(),
             animation_sample,
         })
     }
@@ -107,6 +106,8 @@ impl PageScriptHost {
         context: ScreenLayoutContext,
     ) -> DocumentLayoutInputs {
         let scope = frame.map_or(OwnerDispatchScope::Top, OwnerDispatchScope::Child);
+        let layout = self.document_layout_state.borrow();
+        let slot = layout.document_layout(document, context.document);
         DocumentLayoutInputs {
             document,
             frame,
@@ -120,13 +121,11 @@ impl PageScriptHost {
                 stylesheets: self
                     .style_engine
                     .source_set_generation_for_document(document),
-                resources: self
-                    .document_layout_state
-                    .borrow()
-                    .layout_resource_revision(document, self.document_handle()),
+                resources: slot.map_or(0, |slot| slot.resource_revision),
                 environment: context.environment,
-                animation_revision: context.animation_revision,
-                animation_sample: context.animation_sample,
+                animation_revision: slot.map_or(0, |slot| slot.animation_revision),
+                animation_sample: self
+                    .document_animation_sample(document, context.animation_sample),
             },
         }
     }
@@ -922,8 +921,9 @@ impl PageScriptHost {
                 && layout.has_reusable_layout();
             (old, can_project)
         };
-        let resample = old.animation_sample != input.revisions.animation_sample
-            || old.animation_revision != input.revisions.animation_revision;
+        let clock_changed = old.animation_sample != input.revisions.animation_sample;
+        let resample =
+            clock_changed || old.animation_revision != input.revisions.animation_revision;
         if !style_dirty && old == input.revisions {
             return Ok(ScreenReuse::Current);
         }
@@ -953,9 +953,11 @@ impl PageScriptHost {
                 "untracked_changes"
             );
         }
-        let action = self.refresh_screen_document_styles(document, can_project, resample)?;
+        let action =
+            self.refresh_screen_document_styles(document, can_project, resample, clock_changed)?;
         // Resolving a changed style can itself start or finish a transition.
-        let animation_sample = self.animation_layout_sample();
+        let animation_sample =
+            self.document_animation_sample(document, self.animation_layout_sample());
         if let Some(member) = self
             .document_layout_state
             .borrow_mut()
@@ -982,6 +984,7 @@ impl PageScriptHost {
         document: DomHandle,
         can_project: bool,
         resample: bool,
+        clock_changed: bool,
     ) -> anyhow::Result<ScreenReuse> {
         let supported_damage = if can_project {
             ServoRestyleDamage::RECALCULATE_OVERFLOW
@@ -1018,7 +1021,16 @@ impl PageScriptHost {
             let changes = host
                 .tracked_layout_targets(document)
                 .context("untracked_sample")?;
-            targets.extend(self.animation_service().ticking_targets());
+            // Commands at the current sample already identified their
+            // targets. Only advancing time requires looking at other effects.
+            if clock_changed {
+                targets.extend(
+                    self.animation_service()
+                        .ticking_targets()
+                        .into_iter()
+                        .filter(|&node| host.is_connected(node)),
+                );
+            }
             targets.extend(changes.into_iter().filter_map(|(node, change)| {
                 (change != super::LayoutTargetChange::Scroll).then_some(node)
             }));
