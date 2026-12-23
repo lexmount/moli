@@ -121,7 +121,7 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
 struct AudioContextTemplateDeclaration {
     #[webapi(method = "close", length = 0, callback = audio_context_close_callback)]
     close: (),
-    #[webapi(method = "createMediaElementSource", length = 1, callback = moli_webapi::web_audio::media_element_source::create)]
+    #[webapi(method = "createMediaElementSource", length = 1, resolved_callback = moli_webapi::web_audio::media_element_source::create)]
     create_media_element_source: (),
 }
 
