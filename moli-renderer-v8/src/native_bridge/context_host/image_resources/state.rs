@@ -642,11 +642,19 @@ impl ImageResourceStore {
         })
     }
 
-    pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
-        match &self.slots.get(&element)?.state {
-            ImageResourceState::Ready(resource) => Some(resource),
+    pub(super) fn ready_request(
+        &self,
+        element: DomHandle,
+    ) -> Option<(&ImageResourceRequestIdentity, &ReadyImageResource)> {
+        let slot = self.slots.get(&element)?;
+        match &slot.state {
+            ImageResourceState::Ready(resource) => Some((&slot.identity, resource)),
             _ => None,
         }
+    }
+
+    pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
+        self.ready_request(element).map(|(_, resource)| resource)
     }
 
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
@@ -1225,6 +1233,39 @@ mod tests {
     /// got the parent's decoded image with no request at all
     /// (`Cache-Control: no-store` included). Each Document has its own list
     /// of available images.
+    #[test]
+    fn ready_resource_and_identity_follow_the_same_slot() {
+        let mut store = ImageResourceStore::default();
+        let first = identity(11, 1, 10, 0, "https://image.test/first.png");
+        let next = identity(11, 2, 10, 0, "https://image.test/second.png");
+        store.begin(first.clone());
+        assert!(store.ready_request(first.element).is_none());
+        assert!(store.complete_ready(
+            &first,
+            ReadyImageResource::metadata_only(one_pixel_descriptor())
+        ));
+        assert_eq!(
+            store.ready_request(first.element).unwrap().0.sequence,
+            first.sequence
+        );
+        store.begin(next.clone());
+        assert!(store.ready_request(next.element).is_none());
+        assert!(store.complete_ready(
+            &next,
+            ReadyImageResource::metadata_only(one_pixel_descriptor())
+        ));
+        let shared = identity(12, 3, 10, 0, "https://image.test/second.png");
+        store.begin(shared.clone());
+        let (current_id, current) = store.ready_request(next.element).unwrap();
+        let (shared_id, reused) = store.ready_request(shared.element).unwrap();
+        assert_eq!(current_id.sequence, next.sequence);
+        assert_eq!(shared_id.sequence, shared.sequence);
+        assert!(std::ptr::eq(current, reused));
+        assert!(store.retire_request(next.element));
+        assert!(store.ready_request(next.element).is_none());
+        assert!(store.ready_request(shared.element).is_some());
+    }
+
     #[test]
     fn ready_image_is_reused_within_its_document_but_not_by_another_document() {
         let url = "http://localhost:8000/pixel?from=shared";

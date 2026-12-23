@@ -315,14 +315,13 @@ impl super::PageScriptHost {
         element: DomHandle,
         key: &ImageRequestKey,
     ) -> Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>> {
-        let identity = self.image_resources.identity(element)?;
+        let (identity, resource) = self.image_resources.ready_request(element)?;
         if &identity.request_key != key
             || !self.document_task_owner_is_current(identity.document_owner)
             || self.dom_host().owner_document_handle(element) != Some(identity.document_handle)
         {
             return None;
         }
-        let resource = self.image_resources.ready(element)?;
         resource.render_source()?;
         resource.descriptor.download.clone()
     }
@@ -475,16 +474,12 @@ impl super::PageScriptHost {
         super::ImageLoadEventId,
         std::sync::Arc<crate::resource::raster_cache::RasterSource>,
     )> {
-        let sequence = self.image_resources.identity(element)?.sequence;
-        let crate::resource::ImageSource::Raster(source) = self
-            .image_resources
-            .ready(element)?
-            .render_source()?
-            .as_ref()
+        let (identity, resource) = self.image_resources.ready_request(element)?;
+        let crate::resource::ImageSource::Raster(source) = resource.render_source()?.as_ref()
         else {
             return None;
         };
-        Some((sequence, source.clone()))
+        Some((identity.sequence, source.clone()))
     }
 
     pub(super) fn submit_decode_promise(
