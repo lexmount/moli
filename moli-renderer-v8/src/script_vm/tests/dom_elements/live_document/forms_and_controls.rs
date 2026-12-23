@@ -602,6 +602,39 @@ fn input_step_state_separates_the_live_editor_value_and_content_step_base() {
 }
 
 #[test]
+fn default_checked_follows_the_attribute_while_checkedness_is_dirty() {
+    let mut vm = new_parsed_test_vm("https://checked.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.setAttributeNS('urn:test', 'x:checked', '');
+        if (input.defaultChecked) return 'namespace';
+        input.defaultChecked = true;
+        if (!input.checked || input.getAttribute('checked') !== '') return 'initial';
+        const form = document.createElement('form');
+        form.appendChild(input);
+        document.body.appendChild(form);
+        input.checked = false;
+        input.defaultChecked = false;
+        input.defaultChecked = true;
+        if (!input.defaultChecked || input.checked) return 'dirty';
+        form.reset();
+        if (!input.checked) return 'reset';
+        input.removeAttribute('checked');
+        if (input.defaultChecked || input.checked) return 'removed';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_element_accessors_live_on_owner_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://input-accessor-owner-prototypes.test/base/page.html",
