@@ -124,3 +124,33 @@ fn named_node_map_receivers_and_attr_arguments_accept_registered_native_proxies(
         "true",
     );
 }
+
+#[test]
+fn registered_attribute_maps_keep_owner_identity_during_replacement() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const element = document.createElement('div');
+        element.id = 'old';
+        const map = element.attributes;
+        globalThis.mapView = new Proxy(map, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["mapView"]);
+    let result = vm.eval(r###"(() => {
+        const id = element.getAttributeNode('id');
+        if (mapView.length !== 1 || mapView.item(0) !== id || mapView.getNamedItem('id') !== id) return 'initial';
+        const replacement = document.createAttribute('id');
+        replacement.value = 'new';
+        if (mapView.setNamedItem(replacement) !== id || element.id !== 'new' || id.ownerElement) return 'replace';
+        const ns = 'urn:test';
+        const attr = document.createAttributeNS(ns, 'x:key');
+        if (mapView.setNamedItemNS(attr) !== null || attr.ownerElement !== element ||
+            mapView.getNamedItemNS(ns, 'key') !== attr) return 'namespace';
+        if (mapView.removeNamedItemNS(ns, 'key') !== attr || attr.ownerElement !== null) return 'detach';
+        if (mapView.removeNamedItem('id') !== replacement || map.length !== 0) return 'empty';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}

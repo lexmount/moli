@@ -20,51 +20,51 @@ pub(in crate::native_bridge::document) use methods::{
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::NamedNodeMap, enumerable)]
 struct NamedNodeMapPrototypeDeclaration {
-    #[webapi(accessor_property, getter = named_node_map_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = named_node_map_length_getter_callback)]
     length: (),
 
-    #[webapi(method, length = 1, callback = named_node_map_item_method_callback)]
+    #[webapi(method, length = 1, resolved_callback = named_node_map_item_method_callback)]
     item: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = named_node_map_get_named_item_method_callback
+        resolved_callback = named_node_map_get_named_item_method_callback
     )]
     get_named_item: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = named_node_map_set_named_item_method_callback
+        resolved_callback = named_node_map_set_named_item_method_callback
     )]
     set_named_item: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = named_node_map_remove_named_item_method_callback
+        resolved_callback = named_node_map_remove_named_item_method_callback
     )]
     remove_named_item: (),
 
     #[webapi(
         method = "getNamedItemNS",
         length = 2,
-        callback = named_node_map_get_named_item_ns_method_callback
+        resolved_callback = named_node_map_get_named_item_ns_method_callback
     )]
     get_named_item_ns: (),
 
     #[webapi(
         method = "setNamedItemNS",
         length = 1,
-        callback = named_node_map_set_named_item_ns_method_callback
+        resolved_callback = named_node_map_set_named_item_ns_method_callback
     )]
     set_named_item_ns: (),
 
     #[webapi(
         method = "removeNamedItemNS",
         length = 2,
-        callback = named_node_map_remove_named_item_ns_method_callback
+        resolved_callback = named_node_map_remove_named_item_ns_method_callback
     )]
     remove_named_item_ns: (),
 
