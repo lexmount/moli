@@ -90,6 +90,35 @@ fn scheduled_sources_have_native_interfaces_conversion_and_receiver_validation()
 }
 
 #[test]
+fn registered_oscillator_updates_the_native_periodic_wave_and_type() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const osc = ctx.createOscillator();
+        const wave = ctx.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0]));
+        globalThis.oscView = new Proxy(osc, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["oscView"]);
+    let result = vm.eval(r###"(() => {
+        oscView.type = 'square';
+        if (osc.type !== 'square' || oscView.frequency !== osc.frequency || oscView.detune !== osc.detune)
+            return 'properties';
+        oscView.setPeriodicWave(wave);
+        if (osc.type !== 'custom') return 'wave';
+        try { oscView.setPeriodicWave({}); return 'invalid'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        if (osc.type !== 'custom') return 'changed';
+        osc.type = 'sine';
+        if (oscView.type !== 'sine') return 'read';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn new_sources_do_not_reuse_the_oscillator_rendering_fingerprint() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-source-backend.test/");
     vm.eval(&format!("({}).then(value => globalThis.__audioSourceDone = value, error => globalThis.__audioSourceDone = String(error));", include_str!("audio_source_backend_guards.js"))).unwrap();
