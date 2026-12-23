@@ -898,13 +898,11 @@ pub(crate) fn find_css_keyframe_rule_index<'s>(
 
 pub(crate) fn css_import_rule_href_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "href") {
-        return;
-    }
-    let href = css_import_rule_view_from_object(scope, args.this())
+    let href = css_import_rule_view_from_object(scope, instance.target())
         .map(|view| view.href)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &href));
@@ -912,24 +910,27 @@ pub(crate) fn css_import_rule_href_getter_callback<'s>(
 
 pub(crate) fn css_import_rule_media_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "media") {
-        return;
-    }
-    if let Some(list) = get_private_value(scope, args.this(), CSS_IMPORT_RULE_MEDIA_LIST_SLOT) {
+    if let Some(list) = get_private_value(scope, instance.target(), CSS_IMPORT_RULE_MEDIA_LIST_SLOT)
+    {
         rv.set(list);
         return;
     }
-    let media = css_import_rule_view_from_object(scope, args.this())
+    let media = css_import_rule_view_from_object(scope, instance.target())
         .map(|view| view.media_text)
         .unwrap_or_default();
-    let list =
-        build_media_list_object(scope, args.this(), &media, CSS_MEDIA_LIST_OWNER_IMPORT_RULE);
+    let list = build_media_list_object(
+        scope,
+        instance.target(),
+        &media,
+        CSS_MEDIA_LIST_OWNER_IMPORT_RULE,
+    );
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         CSS_IMPORT_RULE_MEDIA_LIST_SLOT,
         list.into(),
     );
@@ -938,30 +939,26 @@ pub(crate) fn css_import_rule_media_getter_callback<'s>(
 
 pub(crate) fn css_import_rule_media_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "media") {
-        return;
-    }
     let Some(media_text) =
         cssom_dom_string_property_value(scope, args.get(0), "CSSImportRule", "media")
     else {
         return;
     };
-    sync_import_rule_media_text(scope, args.this(), &media_text);
+    sync_import_rule_media_text(scope, instance.target(), &media_text);
 }
 
 pub(crate) fn css_import_rule_layer_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "layerName") {
-        return;
-    }
     let Some(layer_name) =
-        css_import_rule_view_from_object(scope, args.this()).and_then(|view| view.layer_name)
+        css_import_rule_view_from_object(scope, instance.target()).and_then(|view| view.layer_name)
     else {
         rv.set(v8::null(scope).into());
         return;
@@ -971,13 +968,11 @@ pub(crate) fn css_import_rule_layer_name_getter_callback<'s>(
 
 pub(crate) fn css_import_rule_supports_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "supportsText") {
-        return;
-    }
-    let supports_text = css_import_rule_view_from_object(scope, args.this())
+    let supports_text = css_import_rule_view_from_object(scope, instance.target())
         .and_then(|view| view.supports_text)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &supports_text));
@@ -1327,13 +1322,11 @@ fn css_keyframe_rule_style_object_in_current_context<'s>(
 
 pub(crate) fn css_namespace_rule_namespace_uri_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSNamespaceRule", "namespaceURI") {
-        return;
-    }
-    let namespace_uri = css_namespace_rule_view_from_object(scope, args.this())
+    let namespace_uri = css_namespace_rule_view_from_object(scope, instance.target())
         .map(|view| view.namespace_uri)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &namespace_uri));
@@ -1341,13 +1334,11 @@ pub(crate) fn css_namespace_rule_namespace_uri_getter_callback<'s>(
 
 pub(crate) fn css_namespace_rule_prefix_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSNamespaceRule", "prefix") {
-        return;
-    }
-    let prefix = css_namespace_rule_view_from_object(scope, args.this())
+    let prefix = css_namespace_rule_view_from_object(scope, instance.target())
         .map(|view| view.prefix)
         .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &prefix));

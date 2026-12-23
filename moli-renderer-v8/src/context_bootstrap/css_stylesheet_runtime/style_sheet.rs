@@ -1079,19 +1079,19 @@ fn notify_css_style_sheet_runtime_state_change<'s>(
 
 pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "styleSheet") {
-        return;
-    }
-    if let Some(sheet) = get_private_value(scope, args.this(), CSS_IMPORT_RULE_STYLE_SHEET_SLOT) {
+    if let Some(sheet) =
+        get_private_value(scope, instance.target(), CSS_IMPORT_RULE_STYLE_SHEET_SLOT)
+    {
         rv.set(sheet);
         return;
     }
 
     let Some(parent_sheet) =
-        get_private_value(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
+        get_private_value(scope, instance.target(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
         rv.set(v8::null(scope).into());
@@ -1101,10 +1101,12 @@ pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
         rv.set(v8::null(scope).into());
         return;
     };
-    let Some(rule_lease_id) =
-        private_u64(scope, args.this(), CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
-            .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)
-    else {
+    let Some(rule_lease_id) = private_u64(
+        scope,
+        instance.target(),
+        CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT,
+    )
+    .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw) else {
         rv.set(v8::null(scope).into());
         return;
     };
@@ -1128,11 +1130,11 @@ pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
         scope,
         sheet,
         CSS_STYLE_SHEET_OWNER_RULE_SLOT,
-        args.this().into(),
+        instance.target().into(),
     );
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         CSS_IMPORT_RULE_STYLE_SHEET_SLOT,
         sheet.into(),
     );

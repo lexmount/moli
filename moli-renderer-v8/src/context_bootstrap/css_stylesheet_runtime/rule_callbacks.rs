@@ -255,22 +255,6 @@ pub(crate) fn css_rule_receiver<'s>(
         .expect("CSS rule receiver was validated by the binding")
 }
 
-pub(crate) fn ensure_css_rule_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &'static str,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::CSSRule::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on '{interface}': Illegal invocation."),
-    );
-    false
-}
-
 fn bind_css_at_rule_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     declaration: CssAtRuleDeclaration<'s>,
