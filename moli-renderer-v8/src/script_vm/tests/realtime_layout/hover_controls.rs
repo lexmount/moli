@@ -946,6 +946,78 @@ async fn realtime_hover_controls_reuse_settled_popover_styles_after_scrolling() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_positioned_tooltip_keeps_generated_text_inside_its_layout_scope() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:1500px }
+                    #tip { position:absolute; left:180px; top:100px }
+                    #tip.open::after { content:attr(data-text); position:absolute;
+                        right:50%; bottom:6px; transform:translateX(50%); white-space:pre;
+                        padding:4px; color:white; background:black }
+                </style><span id=tip data-text="Member"></span>
+                <main>Unrelated text outside the tooltip</main>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let closed = paint(&mut vm, &session);
+            for (edit, open) in [
+                ("tip.className='open'", true),
+                ("tip.dataset.text='Organization member'", true),
+                ("tip.className=''", false),
+            ] {
+                vm.eval(edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{edit} {metrics:?}");
+                check_fresh_paint(&vm, &snapshot, edit);
+                assert_eq!(snapshot != closed, open, "{edit}");
+            }
+        })
+        .await;
+}
+
+#[test]
+fn realtime_closing_an_animating_tooltip_reuses_the_settled_geometry() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #tip { position:absolute; left:100px; top:80px }
+            @keyframes appear { from { opacity:0 } to { opacity:1 } }
+            #tip.open::after { content:"Member"; position:absolute; bottom:4px;
+                right:0; padding:4px; animation:appear 1s linear }
+        </style><span id=tip></span><main>Other content</main>"#,
+    );
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let clock = host.borrow().common.clone();
+    let start = std::time::Instant::now();
+    let initial = clock.animation_clock.enter_script_time(start);
+    vm.eval("tip.getBoundingClientRect()").unwrap();
+    vm.eval("tip.className='open'; tip.getBoundingClientRect()")
+        .unwrap();
+    assert!(host.borrow().animation_service().has_ticking_effects());
+    let opened = vm.layout_pass_observability_for_test().1;
+    let visual = host.borrow().visual_state_generation();
+    drop(initial);
+
+    // Move off the badge between frames while its pseudo is still fading in.
+    let _sample = clock
+        .animation_clock
+        .enter_script_time(start + std::time::Duration::from_millis(50));
+    vm.eval("tip.getBoundingClientRect()").unwrap();
+    assert_eq!(vm.layout_pass_observability_for_test().1, opened);
+    assert_ne!(host.borrow().visual_state_generation(), visual);
+    vm.eval("tip.className=''; tip.getBoundingClientRect()")
+        .unwrap();
+    assert!(!host.borrow().animation_service().has_ticking_effects());
+    let (_, passes, _, metrics) = vm.layout_pass_observability_for_test();
+    assert_eq!(passes, opened + 1);
+    assert_eq!(metrics.unwrap().subtree_layout_root_count, 1);
+    vm.eval("document.elementFromPoint(100,80); tip.getBoundingClientRect()")
+        .unwrap();
+    assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_reposition_generated_content_without_rebuilding_the_document() {
     tokio::task::LocalSet::new()
         .run_until(async {

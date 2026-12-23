@@ -541,17 +541,18 @@ impl PageScriptHost {
                     retained_embedded_boxes += pass.metrics().retained_box_count;
                 }
                 update.images.extend(pass.take_css_image_references());
+                // Style resolution may start or cancel the last animation in
+                // this document. Both publication paths reflect the resulting
+                // sample. Keep the original inputs for source validation.
+                let mut input = input;
+                input.revisions.animation_sample =
+                    self.document_animation_sample(document, self.animation_layout_sample());
                 let mut pass = match pass.into_update() {
                     Ok(pass) => pass,
                     Err(patch) => {
                         // Only the main Document without embedded placements
                         // can defer ownership transfer until publication.
                         debug_assert!(frame.is_none());
-                        // Resolving styles in this pass can start or reverse a
-                        // transition. The patch already reflects this sample.
-                        // Leave the original inputs intact for source validation.
-                        let mut input = input;
-                        input.revisions.animation_sample = self.animation_layout_sample();
                         update.fragments = Some((input, patch));
                         continue;
                     }
@@ -775,12 +776,14 @@ impl PageScriptHost {
             let layout = self.document_layout_state.borrow();
             // The retention budget covers every retained tree, including
             // Documents whose inputs a scoped read does not inspect.
-            let mut retention = update
-                .documents
-                .values()
-                .fold(LayoutTreeRetentionMetrics::default(), |total, member| {
-                    total.combined(member.geometry.retention)
-                });
+            let mut retention = LayoutTreeRetentionMetrics::default();
+            for publication in update.documents.values() {
+                let member = &publication.geometry;
+                retention = retention.combined(member.retention);
+                sampled_animation |= member
+                    .revisions
+                    .is_some_and(|revisions| revisions.animation_sample.is_some());
+            }
             for (document, member) in layout.latest_layout.members() {
                 if is_retired(document) {
                     retired_geometry = true;
@@ -1014,6 +1017,13 @@ impl PageScriptHost {
             self.dom_host().track_layout_changes(Some(document));
         }
         if resample {
+            // A paint-only animation sample can change pixels without a DOM
+            // edit or a new projection. Publish it to screen consumers too.
+            if matches!(action, ScreenReuse::Paint) {
+                self.document_layout_state
+                    .borrow_mut()
+                    .mark_visual_state_dirty();
+            }
             self.note_realtime_animation_sample();
         }
         Ok(action)

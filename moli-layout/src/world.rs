@@ -1049,6 +1049,10 @@ where
         if let Some(boundaries) = &mut self.relayout_boundaries {
             boundaries.remove(id);
         }
+        self.clear_measurement_caches(id);
+    }
+
+    pub(crate) fn clear_measurement_caches(&mut self, id: LayoutBoxId) {
         self.note_retained_cache_access(id, false);
         let layout_box = &mut self.boxes[id];
         if let Some(slot) = layout_box.cache_slot {

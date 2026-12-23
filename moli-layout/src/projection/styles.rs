@@ -576,11 +576,12 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         };
         let world = &mut self.world;
         for (id, _previous) in replacements {
-            if reproject {
-                // Both local and full projection refreshed these overflow results.
-                world.invalidate_layout_output(id);
-            } else {
-                world.clear_layout_caches(id);
+            // These styles passed the numeric input checks above. Retain
+            // the boundary constraints across paint and placement updates
+            // so an animation tick cannot force the next edit up the tree.
+            world.clear_measurement_caches(id);
+            if !reproject && let Some(results) = &mut world.layout_results {
+                results.invalidate(id);
             }
             if let Some(numeric) = &mut world.inline_numeric_reuse {
                 numeric.discard_owner(id);
