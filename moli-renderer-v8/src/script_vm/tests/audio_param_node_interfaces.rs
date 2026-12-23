@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn registered_spatial_audio_writes_are_atomic_on_the_target() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const panner = ctx.createPanner();
+        const listener = ctx.listener;
+        globalThis.spatial = new Proxy(panner, {});
+        globalThis.ears = new Proxy(listener, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["spatial", "ears"]);
+    let result = vm.eval(r###"(() => {
+        for (const [view, original] of [[spatial, panner], [ears, listener]]) {
+            if (view.positionX !== original.positionX) return 'parameter';
+            view.setPosition(1, 2, 3);
+            try { view.setPosition(8, 9, NaN); return 'invalid'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+            if ([original.positionX.value, original.positionY.value, original.positionZ.value].join() !== '1,2,3')
+                return 'position';
+        }
+        spatial.distanceModel = 'linear';
+        spatial.setOrientation(0, 1, 0);
+        ears.setOrientation(1, 0, 0, 0, 1, 0);
+        if (panner.distanceModel !== 'linear' || panner.orientationY.value !== 1 ||
+            listener.forwardX.value !== 1) return 'orientation';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn spatial_position_setters_do_not_partly_apply_a_rejected_tuple() {
     let mut vm = new_storage_html_test_vm("https://atomic-spatial-audio.test/");
     let result = vm.eval(r##"
