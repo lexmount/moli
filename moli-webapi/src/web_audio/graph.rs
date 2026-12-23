@@ -211,10 +211,10 @@ struct DisconnectOutputArgs {
 
 pub fn connect<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let parsed = webidl::parse_args::<ConnectArgs>(scope, args)?;
-    let source = args.this();
     let destination = parsed.destination;
     let context = node_context(scope, source)?;
     let target_context = node_context(scope, destination)?;
@@ -259,12 +259,15 @@ pub fn connect<'s>(
     Some(destination)
 }
 
-pub fn disconnect<'s>(scope: &mut v8::PinScope<'s, '_>, args: &v8::FunctionCallbackArguments<'s>) {
+pub fn disconnect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) {
     // Finish all Web IDL conversions before reading graph state or removing edges.
     let Some(selection) = DisconnectSelection::parse(scope, args) else {
         return;
     };
-    let source = args.this();
     let Some(context) = node_context(scope, source) else {
         return;
     };

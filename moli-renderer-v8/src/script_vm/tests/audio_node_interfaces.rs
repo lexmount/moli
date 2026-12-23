@@ -48,6 +48,41 @@ fn borrowed_audio_node_options_apply_each_channel_member_once() {
 }
 
 #[test]
+fn registered_audio_nodes_use_target_channels_and_graph_edges() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const from = ctx.createGain();
+        const to = ctx.createGain();
+        globalThis.nodeView = new Proxy(from, {});
+        globalThis.sinkView = new Proxy(ctx.destination, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["nodeView", "sinkView"]);
+    let result = vm.eval(r###"(() => {
+        if (nodeView.context !== ctx || nodeView.numberOfInputs !== 1 || nodeView.numberOfOutputs !== 1 ||
+            sinkView.maxChannelCount !== ctx.destination.maxChannelCount) return 'metadata';
+        nodeView.channelCount = 1;
+        nodeView.channelCountMode = 'explicit';
+        nodeView.channelInterpretation = 'discrete';
+        if (from.channelCount !== 1 || from.channelCountMode !== 'explicit' ||
+            from.channelInterpretation !== 'discrete') return 'channels';
+        if (nodeView.connect(to) !== to) return 'return';
+        from.disconnect(to);
+        try { nodeView.disconnect(to); return 'duplicate'; }
+        catch (error) { if (error.name !== 'InvalidAccessError') throw error; }
+        from.connect(to);
+        nodeView.disconnect(to);
+        try { nodeView.connect(to, 1); return 'port'; }
+        catch (error) { if (error.name !== 'IndexSizeError') throw error; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn offline_destination_channels_come_from_native_context_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-node-channels.test/");
     assert_eq!(vm.eval(r#"(() => {
