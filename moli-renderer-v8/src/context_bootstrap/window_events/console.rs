@@ -1,160 +1,45 @@
 use super::*;
 use crate::util::v8str;
 
-pub(in crate::context_bootstrap) fn console_log_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "log");
-    rv.set_undefined();
-}
+pub(in crate::context_bootstrap) struct WindowConsole;
 
-pub(in crate::context_bootstrap) fn console_info_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "info");
-    rv.set_undefined();
-}
+impl crate::console_forwarding::ConsoleOverrides for WindowConsole {
+    const SLOT: &'static str = WINDOW_ORIGINAL_CONSOLE_SLOT;
+    const METHODS: &'static [&'static str] = &[
+        "log",
+        "info",
+        "warn",
+        "error",
+        "debug",
+        "trace",
+        "clear",
+        "assert",
+        "table",
+        "time",
+        "timeLog",
+        "timeEnd",
+        "count",
+        "countReset",
+        "group",
+        "groupCollapsed",
+        "groupEnd",
+        "profile",
+        "profileEnd",
+    ];
 
-pub(in crate::context_bootstrap) fn console_warn_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "warn");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_error_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "error");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_debug_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "debug");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_trace_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "trace");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_table_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "table");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_group_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "group");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_group_collapsed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    append_and_forward_console_message(scope, &args, "groupCollapsed");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_group_end_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_console_method(scope, &args, "groupEnd");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_count_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_console_method(scope, &args, "count");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_count_reset_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_console_method(scope, &args, "countReset");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_assert_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if args.get(0).boolean_value(scope) {
-        rv.set_undefined();
-        return;
+    fn invoke<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+        method: &'static str,
+    ) {
+        match method {
+            "clear" | "time" | "timeLog" | "timeEnd" => return,
+            "assert" if args.get(0).boolean_value(scope) => return,
+            "count" | "countReset" | "groupEnd" | "profile" | "profileEnd" => {}
+            _ => append_console_message(scope, args, method),
+        }
+        call_original_console_method(scope, args, method);
     }
-    append_and_forward_console_message(scope, &args, "assert");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_noop_callback(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_profile_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_console_method(scope, &args, "profile");
-    rv.set_undefined();
-}
-
-pub(in crate::context_bootstrap) fn console_profile_end_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_console_method(scope, &args, "profileEnd");
-    rv.set_undefined();
-}
-
-fn append_and_forward_console_message<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    method_name: &'static str,
-) {
-    append_console_message(scope, args, method_name);
-    call_original_console_method(scope, args, method_name);
 }
 
 fn call_original_console_method<'s>(

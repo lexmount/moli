@@ -1,55 +1,93 @@
 use crate::util::{get_private_value, set_private_value, v8str};
 use anyhow::{Context, Result, ensure};
 
-/// Keep V8's realm-local console namespace, including its prototype and
-/// members provided by the Inspector. Capture the native implementations of
-/// just the methods that have a renderer wrapper.
-pub(crate) fn install_console_overrides<'s>(
+pub(crate) trait ConsoleOverrides {
+    const SLOT: &'static str;
+    const METHODS: &'static [&'static str];
+
+    fn invoke<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+        method: &'static str,
+    );
+}
+
+/// Keep V8's realm-local namespace, prototype and Inspector members. Capture
+/// the originals before script can replace them, but build each renderer
+/// function only when its data property is first observed.
+pub(crate) fn install_console_overrides<'s, C: ConsoleOverrides>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
-    overrides: v8::Local<'s, v8::Object>,
-    console_slot: &'static str,
 ) -> Result<v8::Local<'s, v8::Object>> {
     let console = global
         .get_real_named_property(scope, v8str(scope, "console").into())
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .context("V8 console namespace is missing")?;
     let native_methods = v8::Object::new(scope);
-    let names = overrides
-        .get_own_property_names(
-            scope,
-            v8::GetPropertyNamesArgs {
-                property_filter: v8::PropertyFilter::ALL_PROPERTIES,
-                ..Default::default()
-            },
-        )
-        .context("cannot enumerate console overrides")?;
-    for index in 0..names.length() {
-        let key = names
-            .get_index(scope, index)
-            .and_then(|value| v8::Local::<v8::Name>::try_from(value).ok())
-            .context("console override name is missing")?;
+    for (index, &name) in C::METHODS.iter().enumerate() {
+        let key = v8str(scope, name);
         let native = console
             .get(scope, key.into())
             .filter(|value| value.is_function())
-            .context("native console method is missing")?;
-        let replacement = overrides
-            .get(scope, key.into())
-            .context("console override function is missing")?;
+            .with_context(|| format!("native console.{name} is missing"))?;
+        let data = crate::util::callback_data_index_value(scope, index);
         ensure!(
-            native_methods.create_data_property(scope, key, native) == Some(true)
-                && console.define_own_property(
+            native_methods.create_data_property(scope, key.into(), native) == Some(true)
+                && console.set_lazy_data_property_with_configuration(
                     scope,
-                    key,
-                    replacement,
-                    v8::PropertyAttribute::NONE,
+                    key.into(),
+                    v8::LazyDataPropertyConfiguration::new(console_method_getter::<C>)
+                        .data(data)
+                        .property_attribute(v8::PropertyAttribute::NONE),
                 ) == Some(true),
-            "failed to install a console method override"
+            "failed to install console.{name}"
         );
     }
-    set_private_value(scope, console, console_slot, native_methods.into());
-    set_private_value(scope, global, console_slot, console.into());
+    set_private_value(scope, console, C::SLOT, native_methods.into());
+    set_private_value(scope, global, C::SLOT, console.into());
     Ok(console)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONSOLE_METHOD_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn console_method_getter<'s, C: ConsoleOverrides>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // The first reader may be a parent frame or use a different receiver.
+    let Some(context) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(function) = v8::Function::builder(invoke_console_method::<C>)
+        .data(args.data())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    else {
+        return;
+    };
+    function.set_name(v8::Local::<v8::String>::try_from(name).expect("console method name"));
+    #[cfg(test)]
+    CONSOLE_METHOD_BUILDS.set(CONSOLE_METHOD_BUILDS.get() + 1);
+    rv.set(function.into());
+}
+
+fn invoke_console_method<'s, C: ConsoleOverrides>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(method) =
+        crate::util::callback_data_item(scope, &args, C::METHODS, "console method")
+    {
+        C::invoke(scope, &args, method);
+    }
+    rv.set_undefined();
 }
 
 pub(crate) fn captured_console_method<'s>(

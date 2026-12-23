@@ -152,14 +152,7 @@ pub(crate) fn is_window_event_handler_property(property: &str) -> bool {
 }
 
 pub(super) use accessors::{window_console_getter, window_event_getter, window_event_setter};
-pub(super) use console::{
-    console_assert_callback, console_count_callback, console_count_reset_callback,
-    console_debug_callback, console_error_callback, console_group_callback,
-    console_group_collapsed_callback, console_group_end_callback, console_info_callback,
-    console_log_callback, console_noop_callback, console_profile_callback,
-    console_profile_end_callback, console_table_callback, console_trace_callback,
-    console_warn_callback,
-};
+pub(super) use console::WindowConsole;
 pub(super) use error::window_report_error_callback;
 pub(crate) use error::{
     dispatch_window_callback_exception, dispatch_window_error_event,

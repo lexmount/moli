@@ -3,42 +3,39 @@
 use super::*;
 
 const WORKER_ORIGINAL_CONSOLE_SLOT: &str = "__moliWorkerOriginalConsole";
-const CONSOLE_LOG_LEVELS: &[&str] = &["log", "info", "warn", "error", "debug", "trace"];
 
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct WorkerConsoleOverridesDeclaration {
-    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 0))]
-    log: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 1))]
-    info: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 2))]
-    warn: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 3))]
-    error: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 4))]
-    debug: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 5))]
-    trace: (),
-    #[webapi(method, enumerable, callback = console_profile_callback)]
-    profile: (),
-    #[webapi(method, enumerable, callback = console_profile_end_callback)]
-    profile_end: (),
+struct WorkerConsole;
+
+impl crate::console_forwarding::ConsoleOverrides for WorkerConsole {
+    const SLOT: &'static str = WORKER_ORIGINAL_CONSOLE_SLOT;
+    const METHODS: &'static [&'static str] = &[
+        "log",
+        "info",
+        "warn",
+        "error",
+        "debug",
+        "trace",
+        "profile",
+        "profileEnd",
+    ];
+
+    fn invoke<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+        method: &'static str,
+    ) {
+        if !matches!(method, "profile" | "profileEnd") {
+            report_worker_console_message(scope, args, method);
+        }
+        call_original_worker_console_method(scope, args, method);
+    }
 }
 
 pub(super) fn install_console<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    let overrides = WorkerConsoleOverridesDeclaration::default()
-        .bind(scope)
-        .map_err(|error| anyhow!("failed to create Worker console overrides: {error}"))?;
-    crate::console_forwarding::install_console_overrides(
-        scope,
-        global,
-        overrides,
-        WORKER_ORIGINAL_CONSOLE_SLOT,
-    )?;
+    crate::console_forwarding::install_console_overrides::<WorkerConsole>(scope, global)?;
     Ok(())
 }
 
@@ -70,19 +67,14 @@ fn console_arg_snapshots_json(
     snapshots
 }
 
-fn console_log_callback<'s>(
+fn report_worker_console_message<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    level: &'static str,
 ) {
-    let Some(level) =
-        crate::util::callback_data_item(scope, &args, CONSOLE_LOG_LEVELS, "Worker console method")
-    else {
-        return;
-    };
-    let text = format_console_args(scope, &args);
+    let text = format_console_args(scope, args);
     let message = format!("{level}: {text}");
-    let arg_snapshots = console_arg_snapshots_json(scope, &args);
+    let arg_snapshots = console_arg_snapshots_json(scope, args);
     let stack = crate::context_bootstrap::current_console_stack(scope);
     tracing::trace!("{}", message);
     if let Some(state) = get_worker_state(scope) {
@@ -93,25 +85,6 @@ fn console_log_callback<'s>(
             stack,
         }));
     }
-    call_original_worker_console_method(scope, &args, level);
-}
-
-fn console_profile_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_worker_console_method(scope, &args, "profile");
-    rv.set_undefined();
-}
-
-fn console_profile_end_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    call_original_worker_console_method(scope, &args, "profileEnd");
-    rv.set_undefined();
 }
 
 fn call_original_worker_console_method<'s>(

@@ -426,49 +426,6 @@ struct WindowAdditionalReplaceableAccessorsDeclaration<'scope> {
     screen_y: (),
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct WindowConsoleOverridesDeclaration {
-    #[webapi(method, callback = console_log_callback)]
-    log: (),
-    #[webapi(method, callback = console_info_callback)]
-    info: (),
-    #[webapi(method, callback = console_warn_callback)]
-    warn: (),
-    #[webapi(method, callback = console_error_callback)]
-    error: (),
-    #[webapi(method, callback = console_debug_callback)]
-    debug: (),
-    #[webapi(method, callback = console_trace_callback)]
-    trace: (),
-    #[webapi(method, callback = console_noop_callback)]
-    clear: (),
-    #[webapi(method, callback = console_assert_callback)]
-    assert: (),
-    #[webapi(method, callback = console_table_callback)]
-    table: (),
-    #[webapi(method, callback = console_noop_callback)]
-    time: (),
-    #[webapi(method, callback = console_noop_callback)]
-    time_log: (),
-    #[webapi(method, callback = console_noop_callback)]
-    time_end: (),
-    #[webapi(method, callback = console_count_callback)]
-    count: (),
-    #[webapi(method, callback = console_count_reset_callback)]
-    count_reset: (),
-    #[webapi(method, callback = console_group_callback)]
-    group: (),
-    #[webapi(method, callback = console_group_collapsed_callback)]
-    group_collapsed: (),
-    #[webapi(method, callback = console_group_end_callback)]
-    group_end: (),
-    #[webapi(method, callback = console_profile_callback)]
-    profile: (),
-    #[webapi(method, callback = console_profile_end_callback)]
-    profile_end: (),
-}
-
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Window, prototype = "Object")]
 struct WindowBootstrapGlobalSlotsDeclaration<'scope> {
@@ -1863,15 +1820,8 @@ fn install_window_runtime_state<'s>(
     };
     set_window_origin_runtime_state(scope, global, &origin)?;
 
-    let console_overrides = WindowConsoleOverridesDeclaration::default()
-        .bind(scope)
-        .map_err(|error| anyhow!("failed to create Window console overrides: {error}"))?;
-    let console = crate::console_forwarding::install_console_overrides(
-        scope,
-        global,
-        console_overrides,
-        WINDOW_ORIGINAL_CONSOLE_SLOT,
-    )?;
+    let console =
+        crate::console_forwarding::install_console_overrides::<WindowConsole>(scope, global)?;
     prepare_window_console_memory(scope, console)?;
     let webkit_storage_info = build_legacy_storage_info_object(scope)?;
     WindowBootstrapGlobalSlotsDeclaration::new(
