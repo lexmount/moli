@@ -140,9 +140,12 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
     document.body.append(root);
     const nodes = root.querySelectorAll('span');
     const live = root.childNodes;
+    const first = root.firstChild;
+    const item = NodeList.prototype.item;
     check(!Object.hasOwn(nodes, 'length') && readLength(nodes) === size * 1000, 'static length');
     root.replaceChildren();
     check(getLength.call(nodes) === size && getLength.call(live) === 0, 'snapshot and live length');
+    check(nodes.item(0) === first && live.item(0) === null, 'snapshot and live item');
     check(rejects({}) && rejects(Object.create(nodes)), 'forged receiver');
     let traps = 0;
     check(rejects(new Proxy(nodes, {get() { ++traps; }})) && traps === 0, 'author proxy');
@@ -152,6 +155,7 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
     delete nodes.length;
     Object.setPrototypeOf(nodes, {get length() { return 7; }});
     check(readLength(nodes) === 7000 && getLength.call(nodes) === size, 'prototype override');
+    check(item.call(nodes, 0) === first, 'borrowed item after prototype override');
     root.remove();
   }
   const nodes = document.querySelectorAll('span');

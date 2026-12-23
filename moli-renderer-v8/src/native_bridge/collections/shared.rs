@@ -84,6 +84,10 @@ pub(in crate::native_bridge::collections) fn object_collection_id(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> std::result::Result<u32, String> {
+    // Snapshots store a Web IDL type ID where live queries store their ID.
+    if object.internal_field_count() != templates::LIVE_COLLECTION_FIELDS {
+        return Err("not a live collection".to_owned());
+    }
     let value = object
         .get_internal_field(scope, 1)
         .ok_or_else(|| "live collection missing descriptor field".to_owned())?;
