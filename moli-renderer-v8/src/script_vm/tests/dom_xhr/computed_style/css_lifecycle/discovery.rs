@@ -7,6 +7,30 @@ fn query(markup: &str, expression: &str) -> String {
 }
 
 #[test]
+fn animation_query_resolves_dirty_descendants_in_one_context() {
+    use crate::style_engine::take_style_resolution_context_count_for_test;
+
+    let mut vm = new_parsed_test_vm(
+        "https://animation-query.test/batch",
+        r#"<!doctype html><style>
+          @keyframes fade { to { opacity:.5 } }
+          .active i:last-child { animation:fade 60s paused }
+        </style><main id=group></main>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.eval("group.innerHTML = '<i></i>'.repeat(128); group.className = 'active'")
+        .unwrap();
+    let query = "group.getAnimations({subtree:true}).length";
+    take_style_resolution_context_count_for_test();
+    assert_eq!(vm.eval(query).unwrap(), "1");
+    assert_eq!(take_style_resolution_context_count_for_test(), 1);
+    assert_eq!(vm.eval(query).unwrap(), "1");
+    assert_eq!(take_style_resolution_context_count_for_test(), 0);
+    vm.eval("group.className = ''").unwrap();
+    assert_eq!(vm.eval(query).unwrap(), "0");
+}
+
+#[test]
 fn repeated_animation_queries_only_settle_pending_styles_in_the_requested_tree() {
     let mut vm = new_parsed_test_vm(
         "https://animation-query.test/",
