@@ -12,7 +12,6 @@ use super::selection_callbacks::{
     selection_get_range_at_callback, selection_modify_callback,
     selection_remove_all_ranges_callback, selection_remove_range_callback,
     selection_select_all_children_callback, selection_set_base_and_extent_callback,
-    selection_set_position_callback,
 };
 use super::*;
 use crate::native_bridge::SelectionBoundarySnapshot;
@@ -35,86 +34,86 @@ pub(crate) fn bind_isolated_window_selection_owner<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Selection, enumerable)]
 struct SelectionPrototypeDeclaration {
-    #[webapi(method, length = 1, callback = selection_get_range_at_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_get_range_at_callback)]
     get_range_at: (),
-    #[webapi(method, length = 1, callback = selection_add_range_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_add_range_callback)]
     add_range: (),
-    #[webapi(method, length = 1, callback = selection_remove_range_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_remove_range_callback)]
     remove_range: (),
-    #[webapi(method, length = 0, callback = selection_remove_all_ranges_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_remove_all_ranges_callback)]
     remove_all_ranges: (),
-    #[webapi(method, length = 0, callback = selection_remove_all_ranges_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_remove_all_ranges_callback)]
     empty: (),
-    #[webapi(method, length = 1, callback = selection_collapse_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_collapse_callback)]
     collapse: (),
-    #[webapi(method, length = 1, callback = selection_set_position_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_collapse_callback)]
     set_position: (),
-    #[webapi(method, length = 0, callback = selection_collapse_to_start_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_collapse_to_start_callback)]
     collapse_to_start: (),
-    #[webapi(method, length = 0, callback = selection_collapse_to_end_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_collapse_to_end_callback)]
     collapse_to_end: (),
-    #[webapi(method, length = 1, callback = selection_extend_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_extend_callback)]
     extend: (),
-    #[webapi(method, length = 1, callback = selection_select_all_children_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_select_all_children_callback)]
     select_all_children: (),
-    #[webapi(method, length = 4, callback = selection_set_base_and_extent_callback)]
+    #[webapi(method, length = 4, resolved_callback = selection_set_base_and_extent_callback)]
     set_base_and_extent: (),
-    #[webapi(method, length = 1, callback = selection_contains_node_callback)]
+    #[webapi(method, length = 1, resolved_callback = selection_contains_node_callback)]
     contains_node: (),
-    #[webapi(method, length = 0, callback = selection_delete_from_document_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_delete_from_document_callback)]
     delete_from_document: (),
-    #[webapi(method, length = 0, callback = selection_modify_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_modify_callback)]
     modify: (),
-    #[webapi(method, length = 0, callback = selection_get_composed_ranges_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_get_composed_ranges_callback)]
     get_composed_ranges: (),
-    #[webapi(method, length = 0, callback = selection_to_string_callback)]
+    #[webapi(method, length = 0, resolved_callback = selection_to_string_callback)]
     to_string: (),
 
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 0)
     )]
     anchor_node: (),
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 1)
     )]
     anchor_offset: (),
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 2)
     )]
     focus_node: (),
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 3)
     )]
     focus_offset: (),
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 4)
     )]
     is_collapsed: (),
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 5)
     )]
     range_count: (),
     #[webapi(
         accessor_property = "type",
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 6)
     )]
     type_: (),
     #[webapi(
         accessor_property,
-        getter = selection_attribute_getter_callback,
+        resolved_getter = selection_attribute_getter_callback,
         data = callback_data_index_value(scope, 7)
     )]
     direction: (),
@@ -134,10 +133,11 @@ pub(super) fn install_selection_template_bindings<'s>(
 
 fn selection_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(range) = selection_range(scope, args.this()) else {
+    let Some(range) = selection_range(scope, instance.target()) else {
         rv.set(v8str(scope, "").into());
         return;
     };

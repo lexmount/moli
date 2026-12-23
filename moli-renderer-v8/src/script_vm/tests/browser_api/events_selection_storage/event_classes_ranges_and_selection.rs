@@ -1667,6 +1667,37 @@ fn range_uses_native_record_storage_and_static_range_keeps_boundary_slots() {
 }
 
 #[test]
+fn registered_selections_share_range_identity_and_position_updates() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.line = document.createTextNode('abcd');
+        (document.body || document.documentElement).appendChild(line);
+        globalThis.sel = document.getSelection();
+        globalThis.range = document.createRange();
+        range.setStart(line, 1);
+        range.setEnd(line, 3);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        void (globalThis.view = new Proxy(sel, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        if (view.rangeCount !== 1 || view.getRangeAt(0) !== range || String(view) !== 'bc') return 'range';
+        view.setPosition(line, 0);
+        if (!sel.isCollapsed || sel.anchorNode !== line || sel.anchorOffset !== 0) return 'position';
+        view.extend(line, 2);
+        if (sel.focusOffset !== 2 || String(sel) !== 'ab') return 'extend';
+        view.removeAllRanges();
+        if (sel.rangeCount !== 0 || view.anchorNode !== null) return 'clear';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_record_handle_ignores_legacy_slot_name_property() {
     let mut vm = new_storage_test_vm("https://selection-record-internal-field.test/");
 
