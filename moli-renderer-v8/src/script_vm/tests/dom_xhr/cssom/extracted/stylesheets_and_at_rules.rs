@@ -2148,6 +2148,49 @@ fn preferred_stylesheet_title_filters_cascade_only() {
     assert_eq!(result, "rgb(0, 128, 0)|null,null,Preferred,Not preferred");
 }
 #[test]
+fn registered_css_lists_follow_target_mutations_and_skip_proxy_index_traps() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const style = document.createElement('style');
+        style.textContent = '.one {}';
+        document.head.append(style);
+        const sheet = style.sheet;
+        const list = document.styleSheets;
+        const rules = sheet.cssRules;
+        const guarded = { get(target, key, receiver) {
+            if (key === '0') throw new Error('indexed trap');
+            return Reflect.get(target, key, receiver);
+        }};
+        globalThis.sheetsProxy = new Proxy(list, { ...guarded });
+        globalThis.rulesProxy = new Proxy(rules, { ...guarded });
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["sheetsProxy", "rulesProxy"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        if (sheetsProxy.length !== 1 || sheetsProxy.item(0) !== sheet) return 'sheets';
+        if (rulesProxy.item(0) !== rules[0] || rulesProxy.item(1) !== null) return 'item';
+        sheet.insertRule('.two {}', 1);
+        if (rulesProxy.length !== 2 || rulesProxy.item(1) !== rules[1]) return 'insert';
+        style.remove();
+        if (sheetsProxy.length !== 0 || sheetsProxy.item(0) !== null) return 'remove';
+        try {
+            CSSRuleList.prototype.item.call(sheetsProxy, 0);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn stylesheet_list_intrinsic_iterator_ignores_item_tampering() {
     let mut vm = new_storage_test_vm("https://stylesheet-list-intrinsic-iterator.test/");
 

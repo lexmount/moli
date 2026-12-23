@@ -977,16 +977,14 @@ pub(crate) fn rejected_css_style_sheet_not_allowed_promise<'s>(
 
 pub(crate) fn style_sheet_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_style_sheet_list_object(scope, args.this(), "item") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<StyleSheetListItemArgs>(scope, &args) else {
         return;
     };
-    if let Some(value) = args.this().get_index(scope, parsed.index)
+    if let Some(value) = instance.target().get_index(scope, parsed.index)
         && !value.is_undefined()
     {
         rv.set(value);
@@ -997,29 +995,12 @@ pub(crate) fn style_sheet_list_item_callback<'s>(
 
 pub(crate) fn style_sheet_list_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_style_sheet_list_object(scope, args.this(), "length") {
-        return;
-    }
-    let length = style_sheet_list_length(scope, args.this());
+    let length = style_sheet_list_length(scope, instance.target());
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
-}
-
-pub(crate) fn ensure_style_sheet_list_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::StyleSheetList::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on 'StyleSheetList': Illegal invocation."),
-    );
-    false
 }
 
 pub(crate) fn style_sheet_list_length<'s>(

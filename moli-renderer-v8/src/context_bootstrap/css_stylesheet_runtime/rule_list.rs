@@ -1,5 +1,4 @@
 use super::*;
-use crate::web_api_interfaces;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 #[cfg(test)]
@@ -331,45 +330,26 @@ fn css_rule_list_item_in_current_context<'s>(
     Some(rule)
 }
 
-pub(crate) fn ensure_css_rule_list_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::CSSRuleList::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on 'CSSRuleList': Illegal invocation."),
-    );
-    false
-}
-
 pub(crate) fn css_rule_list_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_list_object(scope, args.this(), "length") {
-        return;
-    }
-    let length = css_rule_list_length(scope, args.this());
+    let length = css_rule_list_length(scope, instance.target());
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
 }
 
 pub(crate) fn css_rule_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_list_object(scope, args.this(), "item") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<CssRuleListItemArgs>(scope, &args) else {
         return;
     };
-    match css_rule_list_item(scope, args.this(), parsed.index) {
+    match css_rule_list_item(scope, instance.target(), parsed.index) {
         Some(rule) => rv.set(rule.into()),
         None => rv.set(v8::null(scope).into()),
     }
