@@ -75,14 +75,12 @@ pub(in crate::streams) fn writable_stream_default_writer_constructor_callback<'s
 
 pub(in crate::streams) fn writable_stream_writer_write_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_writer_is_branded(scope, args.this()) {
-        set_rejected_writer_lock_released_promise(scope, &mut rv);
-        return;
-    }
-    if let Some(stream) = stream_slot_object(scope, args.this(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
+    if let Some(stream) =
+        stream_slot_object(scope, instance.target(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
     {
         if let Some(error_promise) = writable_stream_writer_write_error_promise(scope, stream) {
             rv.set(error_promise);
@@ -94,7 +92,7 @@ pub(in crate::streams) fn writable_stream_writer_write_callback<'s>(
         };
         let chunk = parsed.chunk.unwrap_or_else(|| v8::undefined(scope).into());
         if let Some(write_result) =
-            writable_stream_writer_write_internal(scope, args.this(), stream, chunk)
+            writable_stream_writer_write_internal(scope, instance.target(), stream, chunk)
         {
             if write_result.is_promise() {
                 rv.set(write_result);
@@ -111,14 +109,12 @@ pub(in crate::streams) fn writable_stream_writer_write_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_writer_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_writer_is_branded(scope, args.this()) {
-        set_rejected_writer_lock_released_promise(scope, &mut rv);
-        return;
-    }
-    if let Some(stream) = stream_slot_object(scope, args.this(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
+    if let Some(stream) =
+        stream_slot_object(scope, instance.target(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
     {
         if let Some(close_result) = writable_stream_close_internal(scope, stream) {
             rv.set(close_result);
@@ -132,14 +128,12 @@ pub(in crate::streams) fn writable_stream_writer_close_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_writer_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_writer_is_branded(scope, args.this()) {
-        set_rejected_writer_lock_released_promise(scope, &mut rv);
-        return;
-    }
-    if let Some(stream) = stream_slot_object(scope, args.this(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
+    if let Some(stream) =
+        stream_slot_object(scope, instance.target(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
     {
         let Some(parsed) = webidl::parse_args::<WritableStreamWriterAbortArgs<'s>>(scope, &args)
         else {
@@ -158,17 +152,11 @@ pub(in crate::streams) fn writable_stream_writer_abort_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_writer_release_lock_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let writer = args.this();
-    if !writable_stream_writer_is_branded(scope, writer) {
-        throw_type_error(
-            scope,
-            "WritableStreamDefaultWriter.releaseLock called on incompatible receiver",
-        );
-        return;
-    }
+    let writer = instance.target();
     if let Some(stream) = stream_slot_object(scope, writer, WRITABLE_STREAM_WRITER_STREAM_SLOT) {
         let release_error = writer_lock_released_type_error(scope);
         release_writable_stream_writer(scope, writer, stream, release_error);
@@ -196,17 +184,12 @@ fn set_rejected_writer_lock_released_promise<'s>(
 
 pub(in crate::streams) fn writable_stream_writer_desired_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_writer_is_branded(scope, args.this()) {
-        throw_type_error(
-            scope,
-            "WritableStreamDefaultWriter.desiredSize called on incompatible receiver",
-        );
-        return;
-    }
-    let Some(stream) = stream_slot_object(scope, args.this(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
+    let Some(stream) =
+        stream_slot_object(scope, instance.target(), WRITABLE_STREAM_WRITER_STREAM_SLOT)
     else {
         let error = writer_lock_released_type_error(scope);
         scope.throw_exception(error);
@@ -223,28 +206,22 @@ pub(in crate::streams) fn writable_stream_writer_desired_size_getter<'s>(
 
 pub(in crate::streams) fn writable_stream_writer_ready_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_writer_is_branded(scope, args.this()) {
-        set_rejected_writer_lock_released_promise(scope, &mut rv);
-        return;
-    }
-    if let Some(promise) = writable_stream_writer_ready_promise_value(scope, args.this()) {
+    if let Some(promise) = writable_stream_writer_ready_promise_value(scope, instance.target()) {
         rv.set(promise);
     }
 }
 
 pub(in crate::streams) fn writable_stream_writer_closed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_writer_is_branded(scope, args.this()) {
-        set_rejected_writer_lock_released_promise(scope, &mut rv);
-        return;
-    }
-    if let Some(promise) = writable_stream_writer_closed_promise_value(scope, args.this()) {
+    if let Some(promise) = writable_stream_writer_closed_promise_value(scope, instance.target()) {
         rv.set(promise);
     }
 }
@@ -269,11 +246,4 @@ pub(in crate::streams) fn new_writable_stream_writer_object<'s>(
         .ok()?;
     acquire_writable_stream_writer(scope, writer, stream);
     Some(writer)
-}
-
-fn writable_stream_writer_is_branded<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    writer: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::WritableStreamDefaultWriter::is_instance(scope, writer)
 }
