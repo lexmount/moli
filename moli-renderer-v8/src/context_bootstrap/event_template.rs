@@ -126,7 +126,7 @@ struct EventBaseTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SubmitEvent, enumerable)]
 struct SubmitEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = submit_event_submitter_getter_function)]
+    #[webapi(accessor_property, resolved_getter = submit_event_submitter_getter_function)]
     submitter: (),
 }
 

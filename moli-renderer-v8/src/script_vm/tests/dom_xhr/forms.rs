@@ -7238,3 +7238,30 @@ fn listbox_mouse_click_replaces_the_selection_before_notifying_listeners() {
         r#"[["input","",""],["change","",""]]"#
     );
 }
+
+#[test]
+fn registered_submit_events_retain_the_button_after_it_leaves_the_form() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const form = document.createElement('form'), button = document.createElement('button');
+        form.append(button);
+        document.body.append(form);
+        const submitted = new SubmitEvent('submit',{submitter:button});
+        const implicit = new SubmitEvent('submit');
+        globalThis.eventView = new Proxy(submitted, {});
+        globalThis.implicitView = new Proxy(implicit, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["eventView", "implicitView"]);
+    let result = vm.eval(r###"(() => {
+        if (eventView.submitter !== button || implicitView.submitter !== null) return 'initial';
+        button.remove();
+        if (eventView.submitter !== button || eventView.submitter !== submitted.submitter) return 'removed';
+        const getter = Object.getOwnPropertyDescriptor(SubmitEvent.prototype,'submitter').get;
+        try { getter.call(new Event('submit')); return 'brand'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
