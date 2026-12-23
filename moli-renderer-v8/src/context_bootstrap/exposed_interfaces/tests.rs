@@ -154,7 +154,7 @@ fn object_lazy_data_property_deletion_before_read_skips_the_getter() {
 }
 
 #[test]
-fn insecure_window_filter_rejects_a_failed_interface_deletion() {
+fn insecure_window_filter_rejects_a_failed_member_deletion() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -171,26 +171,38 @@ fn insecure_window_filter_rejects_a_failed_interface_deletion() {
         super::metadata::TemplateBuildProfile::Window,
     )
     .expect("interface registry should install");
-    let global = v8::Object::new(scope);
-    let name = v8str(scope, "StorageManager");
-    assert_eq!(
-        global.define_own_property(
-            scope,
-            name.into(),
-            v8::Integer::new(scope, 1).into(),
-            v8::PropertyAttribute::DONT_DELETE,
+    for (property, message) in [
+        (
+            "StorageManager",
+            "failed to remove unexposed window interface `StorageManager`",
         ),
-        Some(true)
-    );
+        (
+            "ondevicemotion",
+            "failed to remove secure Window event handler `ondevicemotion`",
+        ),
+        (
+            "onpointerrawupdate",
+            "failed to remove secure Window event handler `onpointerrawupdate`",
+        ),
+    ] {
+        let global = v8::Object::new(scope);
+        let name = v8str(scope, property);
+        assert_eq!(
+            global.define_own_property(
+                scope,
+                name.into(),
+                v8::Integer::new(scope, 1).into(),
+                v8::PropertyAttribute::DONT_DELETE,
+            ),
+            Some(true)
+        );
 
-    let error = super::install::filter_window_exposed_interfaces(scope, global, false)
-        .expect_err("failed secure-context filtering must abort bootstrap");
+        let error = super::install::filter_window_exposed_interfaces(scope, global, false)
+            .expect_err("failed secure-context filtering must abort bootstrap");
 
-    assert_eq!(
-        error.to_string(),
-        "failed to remove unexposed window interface `StorageManager`"
-    );
-    assert_eq!(global.has_own_property(scope, name.into()), Some(true));
+        assert_eq!(error.to_string(), message);
+        assert_eq!(global.has_own_property(scope, name.into()), Some(true));
+    }
 }
 
 #[test]

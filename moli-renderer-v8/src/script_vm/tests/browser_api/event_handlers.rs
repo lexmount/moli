@@ -297,28 +297,33 @@ fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
             r#"
 (() => {
   const child = document.getElementById("child").contentWindow;
-  const descriptor = win => Object.getOwnPropertyDescriptor(win, "onclick");
-  const parentClick = descriptor(window);
-  const childClick = descriptor(child);
   for (const win of [window, child]) {
     const keys = Object.getOwnPropertyNames(win);
     if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
           keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
-    const {get, set, enumerable, configurable} = descriptor(win);
-    if (!enumerable || !configurable || get.name !== "get onclick" ||
-        set.name !== "set onclick" || get.length !== 0 || set.length !== 1 ||
-        "prototype" in get || "prototype" in set) return "descriptor";
-    if (get !== descriptor(win).get || set !== descriptor(win).set ||
-        Object.getPrototypeOf(get) !== win.Function.prototype ||
-        Object.getPrototypeOf(set) !== win.Function.prototype) return "realm";
   }
-  if (parentClick.get === childClick.get || parentClick.set === childClick.set)
-    return "shared function";
-  const handler = () => {};
-  childClick.set.call(child, handler);
-  if (childClick.get.call(child) !== handler || window.onclick !== null) return "target";
-  try { parentClick.get.call({}); return "receiver"; }
-  catch (error) { if (!(error instanceof TypeError)) return "exception"; }
+  for (const name of ["onclick", "ondevicemotion", "ondeviceorientation",
+                      "ondeviceorientationabsolute", "onpointerrawupdate"]) {
+    const descriptor = win => Object.getOwnPropertyDescriptor(win, name);
+    const parentDesc = descriptor(window);
+    const childDesc = descriptor(child);
+    for (const win of [window, child]) {
+      const {get, set, enumerable, configurable} = descriptor(win);
+      if (!enumerable || !configurable || get.name !== "get " + name ||
+          set.name !== "set " + name || get.length !== 0 || set.length !== 1 ||
+          "prototype" in get || "prototype" in set) return name + ": descriptor";
+      if (get !== descriptor(win).get || set !== descriptor(win).set ||
+          Object.getPrototypeOf(get) !== win.Function.prototype ||
+          Object.getPrototypeOf(set) !== win.Function.prototype) return name + ": realm";
+    }
+    if (parentDesc.get === childDesc.get || parentDesc.set === childDesc.set)
+      return name + ": shared function";
+    const handler = () => {};
+    childDesc.set.call(child, handler);
+    if (childDesc.get.call(child) !== handler || window[name] !== null) return name + ": target";
+    try { parentDesc.get.call({}); return name + ": receiver"; }
+    catch (error) { if (!(error instanceof TypeError)) return name + ": exception"; }
+  }
   return "ok";
 })()
 "#,

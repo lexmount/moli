@@ -166,6 +166,6 @@ pub(super) use install::{filter_touch_event_handlers, install_window_event_handl
 pub(crate) use promise::dispatch_window_promise_rejection_event;
 
 pub(in crate::context_bootstrap) use install::{
-    finalize_secure_global_event_handler_realm_bindings,
-    install_secure_window_event_handler_accessors, seed_realm_touch_events,
+    finalize_secure_global_event_handler_realm_bindings, remove_secure_window_event_handlers,
+    seed_realm_touch_events,
 };
