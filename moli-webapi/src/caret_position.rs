@@ -31,9 +31,9 @@ struct CaretPositionDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CaretPosition, enumerable)]
 struct CaretPositionPrototypeDeclaration {
-    #[webapi(accessor_property, getter = caret_position_offset_node_getter)]
+    #[webapi(accessor_property, resolved_getter = caret_position_offset_node_getter)]
     offset_node: (),
-    #[webapi(accessor_property, getter = caret_position_offset_getter)]
+    #[webapi(accessor_property, resolved_getter = caret_position_offset_getter)]
     offset: (),
     #[webapi(method, length = 0, callback = caret_position_get_client_rect_callback, receiver = false)]
     get_client_rect: (),
@@ -63,20 +63,22 @@ fn number_slot<'s>(
 
 fn caret_position_offset_node_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), CARET_POSITION_OFFSET_NODE_SLOT)
+    let value = get_private_value(scope, instance.target(), CARET_POSITION_OFFSET_NODE_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn caret_position_offset_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), CARET_POSITION_OFFSET_SLOT)
+    let value = get_private_value(scope, instance.target(), CARET_POSITION_OFFSET_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
@@ -86,7 +88,9 @@ fn caret_position_get_client_rect_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    // getClientRect also accepts plain objects and returns an empty slot snapshot for them.
+    let this =
+        moli_webapi_declare::web_api_object_target(scope, args.this()).unwrap_or(args.this());
     let x = number_slot(scope, this, CARET_POSITION_RECT_X_SLOT);
     let y = number_slot(scope, this, CARET_POSITION_RECT_Y_SLOT);
     let width = number_slot(scope, this, CARET_POSITION_RECT_WIDTH_SLOT);
