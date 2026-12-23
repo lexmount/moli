@@ -35,7 +35,6 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         ("Location", 1),
         ("Navigation", 1),
         ("NavigationHistoryEntry", 1),
-        ("NavigationActivation", 1),
         ("EventTarget", 1),
         ("Node", 1),
         ("Document", 1),
@@ -68,6 +67,38 @@ fn blank_window_only_materializes_bootstrap_required_interface_objects() {
         ready_templates, expected_ready_templates,
         "blank Window must retain only Window and templates required by materialized wrappers"
     );
+}
+
+#[test]
+fn lazy_activation_retains_the_original_entry_across_history_mutations() {
+    for method in ["pushState", "replaceState"] {
+        let mut vm = new_storage_test_vm("https://lazy-activation.test/");
+        vm.eval(&format!(
+            "globalThis.original = navigation.currentEntry; history.{method}(null, '', '#next');"
+        ))
+        .unwrap();
+        assert_eq!(
+            constructor_materialization_count(&mut vm, "NavigationActivation"),
+            0
+        );
+        assert_eq!(
+            vm.eval(
+                r#"(() => {
+            const activation = navigation.activation;
+            return activation === navigation.activation &&
+                activation.entry === original && original !== navigation.currentEntry &&
+                activation.navigationType === 'push' && activation.from === null;
+        })()"#
+            )
+            .unwrap(),
+            "true",
+            "{method}"
+        );
+        assert_eq!(
+            constructor_materialization_count(&mut vm, "NavigationActivation"),
+            1
+        );
+    }
 }
 
 #[test]

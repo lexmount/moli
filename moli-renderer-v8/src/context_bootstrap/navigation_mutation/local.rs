@@ -111,7 +111,7 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
                 install_navigation_activation_runtime_state(
                     scope,
                     navigation,
-                    current_entry,
+                    history,
                     Some(&reload_activation),
                 );
             }

@@ -162,7 +162,7 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
     install_navigation_activation_runtime_state(
         scope,
         navigation,
-        current_entry,
+        history,
         entry_seed.activation.as_ref(),
     );
 }

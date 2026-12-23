@@ -2,7 +2,7 @@ use super::history_runtime::native;
 use super::location_history_storage::{
     NAVIGATION_ACTIVATION_SLOT, NAVIGATION_CURRENT_ENTRY_SLOT, NAVIGATION_TRANSITION_SLOT,
 };
-use super::navigation_entry::{history_entries, navigation_entry_public_token};
+use super::navigation_entry::navigation_entry_public_token;
 use super::navigation_lifecycle::enqueue_navigation_lifecycle_microtask;
 use super::navigation_result::suppress_unhandled_rejection;
 use super::navigation_seed::history_entry_from_snapshot;
@@ -11,6 +11,7 @@ use super::*;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::{NavigationActivationSeed, NavigationHistorySerializedEntry};
 use crate::util::{get_private_value, set_private_value};
+use moli_history::{HistoryEntryRef, NavigationActivation, WindowHistory};
 pub(super) use moli_webapi::navigation_values::install_navigation_activation_template_bindings;
 use moli_webapi::navigation_values::{
     new_navigation_activation, new_navigation_transition, take_transition_committed_resolver,
@@ -30,115 +31,72 @@ struct NavigationTransitionSettleDataDeclaration<'scope> {
     error: Option<v8::Local<'scope, v8::Value>>,
 }
 
-pub(super) fn current_entry_matches_activation_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    current_entry: v8::Local<'s, v8::Object>,
+const ACTIVATION_REVISION_SLOT: &str = "__moliActivationRevision";
+
+fn activation_entry(
+    history: &WindowHistory,
     snapshot: &NavigationHistorySerializedEntry,
-) -> bool {
-    navigation_entry_matches_activation_snapshot(scope, current_entry, snapshot)
+) -> HistoryEntryRef {
+    let id = navigation_entry_public_token(&snapshot.id);
+    let key = navigation_entry_public_token(&snapshot.key);
+    history
+        .entries()
+        .iter()
+        .find(|record| {
+            let entry = record.borrow();
+            entry.id == id && entry.key.as_str() == key
+        })
+        .cloned()
+        .unwrap_or_else(|| history_entry_from_snapshot(snapshot))
 }
 
-fn navigation_entry_matches_activation_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    entry: v8::Local<'s, v8::Object>,
-    snapshot: &NavigationHistorySerializedEntry,
-) -> bool {
-    native::entry(scope, entry)
-        .is_some_and(|entry| native_entry_matches_activation_snapshot(&entry.borrow(), snapshot))
-}
-
-fn native_entry_matches_activation_snapshot(
-    entry: &moli_history::HistoryEntry,
-    snapshot: &NavigationHistorySerializedEntry,
-) -> bool {
-    entry.id == navigation_entry_public_token(&snapshot.id)
-        && entry.key.as_str() == navigation_entry_public_token(&snapshot.key)
-}
-
-pub(super) fn navigation_entry_object_from_snapshot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    current_entry: v8::Local<'s, v8::Object>,
-    snapshot: &NavigationHistorySerializedEntry,
-) -> v8::Local<'s, v8::Object> {
-    if current_entry_matches_activation_snapshot(scope, current_entry, snapshot) {
-        return current_entry;
-    }
-    let owner = runtime_window_owner(scope, current_entry);
-    if let Some(history) = window_history_for_holder(scope, owner)
-        && let Some(entries) = history_entries(scope, history)
-    {
-        for entry in entries {
-            if native_entry_matches_activation_snapshot(&entry.borrow(), snapshot) {
-                return entry_wrappers::for_window(scope, owner, entry);
-            }
+pub(super) fn set_history_activation(
+    history: &mut WindowHistory,
+    seed: Option<&NavigationActivationSeed>,
+) {
+    let activation = seed.map(|seed| {
+        let origin = seed
+            .entry
+            .inherited_origin
+            .as_deref()
+            .unwrap_or(&seed.entry.url);
+        let from = seed.from.as_ref().filter(|from| {
+            from.url == "about:blank"
+                || moli_url::parsed_same_origin(
+                    from.inherited_origin.as_deref().unwrap_or(&from.url),
+                    origin,
+                )
+        });
+        let entry = if from.is_none() && seed.navigation_type.as_deref() == Some("replace") {
+            history.current_entry().cloned()
+        } else {
+            None
+        };
+        NavigationActivation {
+            entry: entry.unwrap_or_else(|| activation_entry(history, &seed.entry)),
+            from: from.map(|snapshot| activation_entry(history, snapshot)),
+            navigation_type: seed.navigation_type.clone(),
         }
-    }
-    entry_wrappers::for_window(scope, owner, history_entry_from_snapshot(snapshot))
-}
-
-pub(super) fn create_navigation_activation_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Context>,
-    current_entry: v8::Local<'s, v8::Object>,
-    activation: Option<&NavigationActivationSeed>,
-) -> v8::Local<'s, v8::Value> {
-    let Some(activation) = activation else {
-        return v8::null(scope).into();
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let activated_origin_url = activation
-        .entry
-        .inherited_origin
-        .as_deref()
-        .unwrap_or(&activation.entry.url);
-    let from = activation.from.as_ref().filter(|from| {
-        from.url == "about:blank"
-            || moli_url::parsed_same_origin(
-                from.inherited_origin.as_deref().unwrap_or(&from.url),
-                activated_origin_url,
-            )
     });
-    let entry = if from.is_none() && activation.navigation_type.as_deref() == Some("replace") {
-        current_entry
-    } else {
-        navigation_entry_object_from_snapshot(scope, current_entry, &activation.entry)
-    };
-    let from = from
-        .map(|snapshot| navigation_entry_object_from_snapshot(scope, current_entry, snapshot))
-        .map(v8::Local::<v8::Value>::from)
-        .unwrap_or_else(|| v8::null(scope).into());
-    let navigation_type = activation
-        .navigation_type
-        .as_deref()
-        .and_then(|value| v8_string(scope, value))
-        .map(v8::Local::<v8::Value>::from)
-        .unwrap_or_else(|| v8::null(scope).into());
-    let entry = entry_wrappers::in_realm(scope, entry, context);
-    let from = if let Ok(from) = v8::Local::<v8::Object>::try_from(from) {
-        entry_wrappers::in_realm(scope, from, context).into()
-    } else {
-        from
-    };
-    new_navigation_activation(scope, entry, from, navigation_type).into()
+    history.set_activation(activation);
 }
 
 pub(super) fn install_navigation_activation_runtime_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
-    current_entry: v8::Local<'s, v8::Object>,
+    history: v8::Local<'s, v8::Object>,
     activation: Option<&NavigationActivationSeed>,
 ) {
-    let context = navigation
-        .get_creation_context(scope)
-        .unwrap_or_else(|| scope.get_current_context());
-    let activation_value =
-        create_navigation_activation_object(scope, context, current_entry, activation);
-    set_navigation_activation_value(scope, navigation, activation_value);
-    if super::shared_event_targets::shared_target_owner(scope, navigation)
-        .strict_equals(navigation.into())
-    {
-        set_navigation_transition_value(scope, navigation, v8::null(scope).into());
+    if let Some(record) = native::history(scope, history) {
+        set_history_activation(&mut record.borrow_mut(), activation);
     }
+    set_private_value(
+        scope,
+        navigation,
+        NAVIGATION_ACTIVATION_SLOT,
+        v8::undefined(scope).into(),
+    );
+    set_navigation_transition_value(scope, navigation, v8::null(scope).into());
 }
 
 pub(super) fn install_navigation_transition<'s>(
@@ -298,8 +256,51 @@ pub(super) fn navigation_activation_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    get_private_value(scope, navigation, NAVIGATION_ACTIVATION_SLOT)
-        .filter(|value| !value.is_undefined())
+    let owner = runtime_window_owner(scope, navigation);
+    let history = window_history_for_holder(scope, owner)?;
+    let record = native::history(scope, history)?;
+    let revision = record.borrow().activation_revision();
+    if let Some(cached) = get_private_value(scope, navigation, NAVIGATION_ACTIVATION_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        && get_private_value(scope, cached, ACTIVATION_REVISION_SLOT)
+            .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
+            .is_some_and(|value| value.u64_value().0 == revision)
+    {
+        return Some(cached.into());
+    }
+    let activation = record.borrow().activation()?.clone();
+    let context = navigation.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let mut wrap = |entry| {
+        let live = record
+            .borrow()
+            .entries()
+            .iter()
+            .any(|other| std::rc::Rc::ptr_eq(other, &entry));
+        let canonical = if live {
+            entry_wrappers::for_window(scope, owner, entry)
+        } else {
+            entry_wrappers::for_removed_entry(scope, owner, entry)
+        };
+        entry_wrappers::in_realm(scope, canonical, context)
+    };
+    let entry = wrap(activation.entry);
+    let from = activation
+        .from
+        .map(wrap)
+        .map(v8::Local::<v8::Value>::from)
+        .unwrap_or_else(|| v8::null(scope).into());
+    let navigation_type = activation
+        .navigation_type
+        .as_deref()
+        .and_then(|value| v8_string(scope, value))
+        .map(v8::Local::<v8::Value>::from)
+        .unwrap_or_else(|| v8::null(scope).into());
+    let value = new_navigation_activation(scope, entry, from, navigation_type);
+    let revision = v8::BigInt::new_from_u64(scope, revision);
+    set_private_value(scope, value, ACTIVATION_REVISION_SLOT, revision.into());
+    set_private_value(scope, navigation, NAVIGATION_ACTIVATION_SLOT, value.into());
+    Some(value.into())
 }
 
 pub(super) fn navigation_transition_value<'s>(
@@ -321,14 +322,6 @@ fn navigation_transition_object<'s>(
     let navigation = super::shared_event_targets::shared_target_owner(scope, navigation);
     get_private_value(scope, navigation, NAVIGATION_TRANSITION_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
-
-fn set_navigation_activation_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    navigation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-) {
-    set_private_value(scope, navigation, NAVIGATION_ACTIVATION_SLOT, value);
 }
 
 fn set_navigation_transition_value<'s>(

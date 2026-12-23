@@ -43,6 +43,23 @@ pub(in crate::context_bootstrap) fn for_window<'s>(
     wrapper
 }
 
+/// An activation can still refer to a removed entry. Reuse an observable
+/// wrapper after pruning without putting the removed entry back in the cache.
+pub(in crate::context_bootstrap) fn for_removed_entry<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    record: HistoryEntryRef,
+) -> v8::Local<'s, v8::Object> {
+    let context = owner
+        .get_creation_context(scope)
+        .expect("History Window realm");
+    if let Some(wrapper) = native::find_entry_wrapper(scope, &record, context) {
+        return wrapper;
+    }
+    let scope = &mut v8::ContextScope::new(scope, context);
+    allocate_in_current_realm(scope, owner, record)
+}
+
 /// Preserve the source's runtime owner and shared EventTarget, while using the
 /// requested realm's interface. Weak reuse never roots that realm in Window.
 pub(in crate::context_bootstrap) fn in_realm<'s>(
