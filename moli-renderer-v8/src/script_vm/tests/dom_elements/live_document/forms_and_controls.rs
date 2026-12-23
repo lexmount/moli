@@ -30,6 +30,33 @@ fn form_and_label_string_writes_preserve_attribute_on_conversion_failure() {
 }
 
 #[test]
+fn form_autocomplete_reads_the_current_keyword_with_an_on_default() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const form = doc.createElement('form');
+            if (form.autocomplete !== 'on') return 'missing';
+            for (const [raw, expected] of [['OfF', 'off'], [' off', 'on'], ['off ', 'on'],
+                                           ['email', 'on'], ['', 'on'], ['OFF', 'off']]) {
+                form.autocomplete = raw;
+                if (form.autocomplete !== expected || form.getAttribute('autocomplete') !== raw)
+                    return 'keyword: ' + raw;
+            }
+            form.removeAttribute('autocomplete');
+            if (form.autocomplete !== 'on') return 'removed';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_autocomplete_content_reflection() {
     let mut vm =
         new_storage_test_vm("https://reflected-form-autocomplete-content-reflection.test/");

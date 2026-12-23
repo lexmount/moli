@@ -71,25 +71,21 @@ pub(in crate::native_bridge) fn form_accept_charset_setter_function<'s>(
 pub(in crate::native_bridge) fn form_autocomplete_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_empty_string();
-        return;
-    };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "autocomplete")
-        .filter(|value| value.eq_ignore_ascii_case("off"))
-        .map(|_| "off")
-        .unwrap_or("on");
-    if let Some(value) = v8_string(scope, value) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    super::super::global_attributes::canonical_attribute_getter_from_object(
+        scope,
+        args.this(),
+        "autocomplete",
+        |raw| {
+            if raw.eq_ignore_ascii_case("off") {
+                "off"
+            } else {
+                "on"
+            }
+        },
+        rv,
+    );
 }
 
 pub(in crate::native_bridge) fn form_autocomplete_setter_function<'s>(
