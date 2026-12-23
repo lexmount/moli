@@ -14,6 +14,10 @@ pub(crate) fn detach_cached_attr_for_removal<'s>(
     namespace: Option<&str>,
     local_name: &str,
 ) {
+    unsafe { &mut *host_ptr }
+        .native_bridge_mut()
+        .identity
+        .forget_attribute_creation_realm(handle, namespace, local_name);
     let wrappers = unsafe { &*host_ptr }
         .native_bridge()
         .cached_handle_wrappers_in_worlds(scope, handle);

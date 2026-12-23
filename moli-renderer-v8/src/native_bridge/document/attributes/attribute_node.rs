@@ -508,7 +508,18 @@ fn live_native_attr_object_from_metadata<'s>(
     if let Some(attr) = object_property_as_object(scope, cache, &namespace_key) {
         return Some(attr);
     }
-    let context = crate::native_bridge::node_relevant_context(scope, element)?;
+    let context = TreeNodeReference::from_object(scope, element)
+        .and_then(|tree| {
+            let host = unsafe { &*tree.runtime_ptr };
+            host.native_bridge().identity.attribute_creation_realm(
+                scope,
+                host,
+                tree.handle,
+                metadata.namespace_uri.as_deref(),
+                &metadata.local_name,
+            )
+        })
+        .or_else(|| crate::native_bridge::node_relevant_context(scope, element))?;
     let attr = if let Some(state) = cached_attr_state_in_worlds(scope, element, &namespace_key) {
         attr_wrapper_in_world(scope, state, context)?
     } else {

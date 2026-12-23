@@ -4,12 +4,14 @@ use std::{
     rc::Rc,
 };
 
-use moli_dom::native::{DomAdoptionTarget, NativeDom};
+use html5ever::{LocalName, Namespace};
+use moli_dom::native::{DomAdoptionTarget, Element, NativeDom};
 
 use super::{BridgeIdentityStore, PageScriptHost, SharedWorldWrapperCache};
 use crate::{document_runtime::DomHandle, util};
 
 type WeakRealm = Rc<CreationRealm>;
+type AttributeRealms = HashMap<(Namespace, LocalName), WeakRealm>;
 const CREATION_REALMS_SLOT: &str = "__moliNativeNodeCreationRealms";
 
 #[derive(Debug)]
@@ -37,6 +39,7 @@ enum AdoptedNodeCreationRealm {
 pub(super) struct NodeCreationRealms {
     documents: HashMap<DomHandle, WeakRealm>,
     adopted: HashMap<DomHandle, AdoptedNodeCreationRealm>,
+    attributes: HashMap<DomHandle, AttributeRealms>,
     adoptions_to_trace: HashSet<DomHandle>,
     tree_references: HashMap<DomHandle, Vec<WeakRealm>>,
     references_version: Option<u64>,
@@ -85,6 +88,17 @@ impl BridgeIdentityStore {
                 let realms = self
                     .node_creation_realms
                     .get_or_insert_with(Default::default);
+                if let Some(source) = realms.document_realm(dom, target.old_document)
+                    && !realms
+                        .document_realm(dom, target.new_document)
+                        .is_some_and(|dest| Rc::ptr_eq(source, dest))
+                {
+                    realms.remember_attributes(
+                        target.handle,
+                        dom.element(target.handle),
+                        source.clone(),
+                    );
+                }
                 let source_document = match realms
                     .adopted
                     .entry(target.handle)
@@ -123,6 +137,51 @@ impl BridgeIdentityStore {
         realm?.to_local(scope)
     }
 
+    pub(in crate::native_bridge) fn attribute_creation_realm<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        host: &PageScriptHost,
+        element: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> Option<v8::Local<'s, v8::Context>> {
+        let realms = self.node_creation_realms.as_ref()?;
+        if !realms.adopted.contains_key(&element)
+            || !is_default_wrapper_world(scope.get_current_context())
+        {
+            return None;
+        }
+        let dom = host.dom_host();
+        let origin = realms.attributes.get(&element).and_then(|attrs| {
+            attrs.get(&(namespace.unwrap_or_default().into(), local_name.into()))
+        });
+        // An unrecorded attribute was added in the current node document.
+        origin
+            .or_else(|| realms.document_realm(dom.dom(), dom.owner_document_handle(element)?))?
+            .to_local(scope)
+    }
+
+    pub(in crate::native_bridge) fn forget_attribute_creation_realm(
+        &mut self,
+        element: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) {
+        let Some(realms) = self.node_creation_realms.as_mut() else {
+            return;
+        };
+        if let Some(attrs) = realms.attributes.get_mut(&element)
+            && attrs
+                .remove(&(namespace.unwrap_or_default().into(), local_name.into()))
+                .is_some()
+        {
+            if attrs.is_empty() {
+                realms.attributes.remove(&element);
+            }
+            realms.references_version = None;
+        }
+    }
+
     pub(super) fn transfer_node_creation_realm(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -131,11 +190,16 @@ impl BridgeIdentityStore {
         old: DomHandle,
         new: DomHandle,
         source_document: Option<DomHandle>,
+        element: Option<&Element>,
     ) {
         let Some(realms) = source.node_creation_realms.as_mut() else {
             return;
         };
         realms.adoptions_to_trace.remove(&old);
+        if let Some(source) = source_document.and_then(|doc| realms.document_realm(source_dom, doc))
+        {
+            realms.remember_attributes(old, element, source.clone());
+        }
         let realm = match realms.adopted.remove(&old) {
             Some(AdoptedNodeCreationRealm::Transferred(realm)) => Some(realm),
             Some(AdoptedNodeCreationRealm::Document(document)) => {
@@ -154,6 +218,9 @@ impl BridgeIdentityStore {
             target
                 .adopted
                 .insert(new, AdoptedNodeCreationRealm::Transferred(realm));
+            if let Some(attrs) = realms.attributes.remove(&old) {
+                target.attributes.insert(new, attrs);
+            }
             // A different Page owns this tree. A source teardown cannot update
             // its anchors, so install destination edges during transfer.
             target.adoptions_to_trace.insert(new);
@@ -203,16 +270,6 @@ impl BridgeIdentityStore {
         let mut references = HashMap::<DomHandle, Vec<WeakRealm>>::new();
         let mut redundant = Vec::new();
         for &node in &realms.adoptions_to_trace {
-            let Some(realm) = realms
-                .adopted
-                .get(&node)
-                .and_then(|provenance| realms.adopted_realm(dom, provenance))
-            else {
-                continue;
-            };
-            let Some(creation) = realm.to_local(scope) else {
-                continue;
-            };
             // Once the current Document's realm is recorded, ordinary
             // wrapping already resolves to that realm. Drop those entries
             // before later mutations have to scan them again.
@@ -221,15 +278,26 @@ impl BridgeIdentityStore {
                 .owner_document_handle(node)
                 .and_then(|document| realms.documents.get(&document))
                 .and_then(|realm| realm.to_local(scope));
-            if document_realm == Some(creation) {
-                redundant.push(node);
-            } else if creation != owner
-                && let Some(root) = associated_tree_root(dom, node)
-            {
-                let tree = references.entry(root).or_default();
-                if !tree.iter().any(|existing| Rc::ptr_eq(existing, realm)) {
-                    tree.push(realm.clone());
+            let mut all_local = true;
+            for realm in realms.creation_realms(dom, node) {
+                let Some(creation) = realm.to_local(scope) else {
+                    continue;
+                };
+                if document_realm == Some(creation) {
+                    continue;
                 }
+                all_local = false;
+                if creation != owner
+                    && let Some(root) = associated_tree_root(dom, node)
+                {
+                    let tree = references.entry(root).or_default();
+                    if !tree.iter().any(|existing| Rc::ptr_eq(existing, realm)) {
+                        tree.push(realm.clone());
+                    }
+                }
+            }
+            if all_local {
+                redundant.push(node);
             }
         }
         if !references.is_empty() || !realms.tree_references.is_empty() {
@@ -251,6 +319,7 @@ impl BridgeIdentityStore {
             .expect("creation realms remain indexed");
         for node in redundant {
             realms.adopted.remove(&node);
+            realms.attributes.remove(&node);
             realms.adoptions_to_trace.remove(&node);
         }
         realms.references_version = Some(version);
@@ -285,12 +354,49 @@ impl BridgeIdentityStore {
 }
 
 impl NodeCreationRealms {
+    // Attr wrappers are lazy. Only at a realm boundary do we need to remember
+    // the attributes already present, including ones on unwrapped descendants.
+    // The expanded name survives reordering, value changes and prefix changes.
+    fn remember_attributes(
+        &mut self,
+        node: DomHandle,
+        element: Option<&Element>,
+        source: WeakRealm,
+    ) {
+        let Some(element) = element.filter(|e| !e.attributes().is_empty()) else {
+            return;
+        };
+        let attrs = self.attributes.entry(node).or_default();
+        for attr in element.attributes() {
+            attrs
+                .entry((attr.namespace().into(), attr.local_name().into()))
+                .or_insert_with(|| source.clone());
+        }
+    }
+
+    fn creation_realms<'a>(
+        &'a self,
+        dom: &NativeDom,
+        node: DomHandle,
+    ) -> impl Iterator<Item = &'a WeakRealm> {
+        self.adopted
+            .get(&node)
+            .and_then(|origin| self.adopted_realm(dom, origin))
+            .into_iter()
+            .chain(
+                self.attributes
+                    .get(&node)
+                    .into_iter()
+                    .flat_map(HashMap::values),
+            )
+    }
+
     fn trace_retired_adoptions(&mut self, dom: &NativeDom, realm: &WeakRealm) {
         let previous = self.adoptions_to_trace.len();
-        for (&node, provenance) in &self.adopted {
+        for &node in self.adopted.keys() {
             if self
-                .adopted_realm(dom, provenance)
-                .is_some_and(|source| Rc::ptr_eq(source, realm))
+                .creation_realms(dom, node)
+                .any(|source| Rc::ptr_eq(source, realm))
             {
                 self.adoptions_to_trace.insert(node);
             }
