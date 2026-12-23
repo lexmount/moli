@@ -3,7 +3,7 @@ mod support;
 mod targets;
 
 use moli_v8_test_util::ensure_v8;
-use moli_v8_util::{set_private_value, v8str};
+use moli_v8_util::set_private_value;
 use moli_webapi::{interfaces, web_audio as audio};
 use std::pin::pin;
 use support::{eval, finish_template, illegal_constructor, install_errors, publish};
@@ -32,13 +32,6 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
     let context = v8::FunctionTemplate::new(scope, illegal_constructor);
     context.inherit(target);
     let prototype = context.prototype_template(scope);
-    let listener = v8::FunctionTemplate::new(scope, audio::listener::get);
-    prototype.set_accessor_property(
-        v8str(scope, "listener").into(),
-        Some(listener),
-        None,
-        Default::default(),
-    );
     audio::install(scope, context, "BaseAudioContext");
     audio::install_base_audio_context_node_factories(scope, prototype);
     finish_template(scope, interfaces::BaseAudioContext::DESCRIPTOR, context);

@@ -15,6 +15,8 @@ pub(super) struct BaseAudioContextMetadata {
     destination: (),
     #[webapi(accessor_property = "sampleRate", getter = sample_rate_getter)]
     sample_rate: (),
+    #[webapi(accessor_property, resolved_getter = listener::get)]
+    listener: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

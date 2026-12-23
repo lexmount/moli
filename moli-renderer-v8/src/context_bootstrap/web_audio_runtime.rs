@@ -9,8 +9,8 @@ use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 use moli_webapi::web_audio::{
-    context, graph, listener, set_web_audio_number_slot, web_audio_array_slot,
-    web_audio_number_slot, web_audio_object_slot,
+    context, graph, set_web_audio_number_slot, web_audio_array_slot, web_audio_number_slot,
+    web_audio_object_slot,
 };
 
 mod media_element_source;
@@ -151,8 +151,6 @@ struct BaseAudioContextPrototypeDeclaration {
     current_time: (),
     #[webapi(accessor_property, resolved_getter = audio_context_state_getter)]
     state: (),
-    #[webapi(accessor_property, getter = listener::get, enumerable)]
-    listener: (),
 
     #[webapi(
         accessor_property = "onstatechange",
