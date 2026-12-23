@@ -95,24 +95,24 @@ fn frozen_box_size<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ResizeObserverEntry, enumerable)]
 struct ResizeObserverEntryPrototypeDeclaration {
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 0))]
     target: (),
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 1))]
     content_rect: (),
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 2))]
     content_box_size: (),
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 3))]
     border_box_size: (),
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 4))]
     device_pixel_content_box_size: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ResizeObserverSize, enumerable)]
 struct ResizeObserverSizePrototypeDeclaration {
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 5))]
     inline_size: (),
-    #[webapi(accessor_property, getter = result_attribute_getter, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = result_attribute_getter, data = callback_data_index_value(scope, 6))]
     block_size: (),
 }
 
@@ -137,6 +137,7 @@ pub fn install_resize_observer_entry_template_bindings<'s>(
 
 fn result_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -146,7 +147,7 @@ fn result_attribute_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), slot)
+        get_private_value(scope, instance.target(), slot)
             .expect("branded ResizeObserver result should retain its attributes"),
     );
 }
