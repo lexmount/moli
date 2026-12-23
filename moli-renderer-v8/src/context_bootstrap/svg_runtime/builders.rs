@@ -1294,39 +1294,35 @@ pub(super) fn set_svg_value_list_items<'s>(
     {
         detach_svg_value_list_items(scope, current);
     }
-    if svg_value_list_is_read_only(scope, object) {
-        for index in 0..items.length() {
-            if let Some(item) = items
-                .get_index(scope, index)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            {
-                let slot = match kind {
-                    SvgListKind::Length => SVG_LENGTH_READ_ONLY_SLOT,
-                    SvgListKind::Number => SVG_NUMBER_READ_ONLY_SLOT,
-                    SvgListKind::Point => {
-                        set_svg_point_read_only(scope, item, true);
-                        continue;
-                    }
-                };
-                set_private_value(scope, item, slot, v8::Boolean::new(scope, true).into());
-            }
-        }
-    }
-    attach_svg_value_list_items(scope, object, items);
+    attach_svg_value_list_items(scope, object, items, kind);
     set_private_value(scope, object, slot, items.into());
 }
 
-pub(super) fn attach_svg_value_list_items<'s>(
+fn attach_svg_value_list_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
     items: v8::Local<'s, v8::Array>,
+    kind: SvgListKind,
 ) {
+    let read_only = svg_value_list_is_read_only(scope, list);
     for index in 0..items.length() {
-        if let Some(item) = items
+        let Some(item) = items
             .get_index(scope, index)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        {
-            set_svg_value_list_item_owner_list(scope, item, list);
+        else {
+            continue;
+        };
+        set_svg_value_list_item_owner_list(scope, item, list);
+        if read_only {
+            let slot = match kind {
+                SvgListKind::Length => SVG_LENGTH_READ_ONLY_SLOT,
+                SvgListKind::Number => SVG_NUMBER_READ_ONLY_SLOT,
+                SvgListKind::Point => {
+                    set_svg_point_read_only(scope, item, true);
+                    continue;
+                }
+            };
+            set_private_value(scope, item, slot, v8::Boolean::new(scope, true).into());
         }
     }
 }

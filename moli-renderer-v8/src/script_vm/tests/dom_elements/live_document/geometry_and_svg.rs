@@ -2695,6 +2695,34 @@ fn svg_view_box_rects_preserve_native_float_and_reentrant_setter_semantics() {
 }
 
 #[test]
+fn replaced_svg_lists_mark_every_animated_item_read_only() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const ns = 'http://www.w3.org/2000/svg';
+        const text = document.createElementNS(ns, 'text');
+        const polygon = document.createElementNS(ns, 'polygon');
+        for (const [node, name, animated, writable, field, raw] of [
+            [text, 'x', text.x.animVal, text.x.baseVal, 'value', '2 4'],
+            [text, 'rotate', text.rotate.animVal, text.rotate.baseVal, 'value', '2 4'],
+            [polygon, 'points', polygon.animatedPoints, polygon.points, 'x', '2,3 4,5']
+        ]) {
+            node.setAttribute(name, raw);
+            for (let i = 0; i < 2; ++i) {
+                try { animated.getItem(i)[field] = 9; return name + ': writable'; }
+                catch (error) { if (error.name !== 'NoModificationAllowedError') return name + ':' + error.name; }
+            }
+            writable.getItem(1)[field] = 8;
+            if (animated.getItem(1)[field] !== 8 || animated.getItem(0)[field] !== 2) return name + ': owner';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn retained_svg_animated_value_lists_track_edits_and_reject_item_writes() {
     let mut vm = new_storage_html_test_vm(
         "https://retained-svg-animated-value-lists-track-edits-and-reject-item-writes.test/",
