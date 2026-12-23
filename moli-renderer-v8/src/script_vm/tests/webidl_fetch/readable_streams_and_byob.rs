@@ -1717,3 +1717,40 @@ fn readable_byte_stream_release_hands_retained_descriptors_to_replacement_reader
         r#"{"remainder":["TypeError",true,[1,2,3],[6,7],[8],null,null],"partial":["TypeError",true,[17,34],"Uint16Array",null],"close":["TypeError",true,true,"Uint8Array",0,[],null,null],"auto":["TypeError",true,[11],4,null,null],"defaultAfterPartial":["TypeError",[17],[34],null,null],"defaultAfterRespond":["TypeError",[31,32],null,null]}"#
     );
 }
+
+#[test]
+fn registered_readers_preserve_closed_promises_and_release_both_kinds_of_lock() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const plain = new ReadableStream();
+        const bytes = new ReadableStream({type:'bytes'});
+        const reader = plain.getReader();
+        const byob = bytes.getReader({mode:'byob'});
+        globalThis.readerView = new Proxy(reader, {});
+        globalThis.byobView = new Proxy(byob, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["readerView", "byobView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        for (const [source, actual, view] of [[plain,reader,readerView],[bytes,byob,byobView]]) {
+            if (!source.locked || view.closed !== actual.closed) return 'closed';
+            actual.closed.catch(() => {});
+            view.releaseLock();
+            if (source.locked) return 'release';
+            actual.releaseLock();
+            const next = source.getReader();
+            next.closed.catch(() => {});
+            view.releaseLock();
+            if (!source.locked) return 'replacement';
+            next.releaseLock();
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

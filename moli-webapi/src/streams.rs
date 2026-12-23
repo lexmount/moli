@@ -319,26 +319,26 @@ struct WritableStreamPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReadableStreamDefaultReader, enumerable)]
 struct ReadableStreamDefaultReaderPrototypeDeclaration {
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_reader_read_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_read_callback)]
     read: (),
-    #[webapi(method, length = 0, callback = readable_stream_reader_release_lock_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_reader_release_lock_callback)]
     release_lock: (),
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_reader_cancel_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_cancel_callback)]
     cancel: (),
-    #[webapi(returns_promise, accessor_property, getter = readable_stream_reader_closed_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = readable_stream_reader_closed_getter)]
     closed: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReadableStreamBYOBReader, enumerable)]
 struct ReadableStreamByobReaderPrototypeDeclaration {
-    #[webapi(returns_promise, method, length = 1, callback = readable_stream_byob_reader_read_callback)]
+    #[webapi(returns_promise, method, length = 1, resolved_callback = readable_stream_byob_reader_read_callback)]
     read: (),
-    #[webapi(method, length = 0, callback = readable_stream_reader_release_lock_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_reader_release_lock_callback)]
     release_lock: (),
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_reader_cancel_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_cancel_callback)]
     cancel: (),
-    #[webapi(returns_promise, accessor_property, getter = readable_stream_reader_closed_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = readable_stream_reader_closed_getter)]
     closed: (),
 }
 
