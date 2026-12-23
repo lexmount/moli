@@ -106,8 +106,9 @@ pub use readable_state::{
 pub use readable_state::{begin_readable_stream_body_consumption, readable_stream_disturbed};
 pub use readable_state::{close_stream, enqueue_chunk, error_stream, readable_stream_error};
 pub(in crate::streams) use readable_state::{
-    disturb_readable_stream, finish_readable_stream_close_if_requested_and_queue_empty,
-    lock_readable_stream, readable_stream_is_byte_stream, unlock_readable_stream,
+    disturb_readable_stream, enqueue_chunk_with_transfer,
+    finish_readable_stream_close_if_requested_and_queue_empty, lock_readable_stream,
+    readable_stream_is_byte_stream, readable_stream_is_owning, unlock_readable_stream,
 };
 pub(super) use readable_state::{
     readable_stream_closed, reject_pending_read_requests, remove_pending_closed_promise,

@@ -11,9 +11,19 @@ pub fn enqueue_chunk<'s>(
     stream: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) -> Result<(), EnqueueChunkError<'s>> {
-    if readable_stream_snapshot(scope, stream).plan_enqueue()
-        == moli_streams::readable::EnqueuePlan::Reject
-    {
+    enqueue_chunk_with_transfer(scope, stream, value, None)
+}
+
+/// An owning controller takes a snapshot even when its transfer list is empty.
+/// A pending read bypasses the size algorithm, but never the clone.
+pub(in crate::streams) fn enqueue_chunk_with_transfer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    transfer: Option<Vec<v8::Local<'s, v8::Object>>>,
+) -> Result<(), EnqueueChunkError<'s>> {
+    let snapshot = readable_stream_snapshot(scope, stream);
+    if snapshot.plan_enqueue() == moli_streams::readable::EnqueuePlan::Reject {
         return Err(EnqueueChunkError::ClosedOrErrored);
     }
     let plan = super::pipe::pipe_owner_state_for_source(scope, stream).map_or(
@@ -36,6 +46,7 @@ pub fn enqueue_chunk<'s>(
                     readable_stream_enqueue_size(scope, stream, value)?
                 }
             };
+            let value = take_chunk_ownership(scope, stream, value, transfer)?;
             enqueue_readable_stream_queue_value(scope, stream, value, size)
                 .map_err(|_| EnqueueChunkError::ClosedOrErrored)?;
             super::pipe::schedule_pipe_drain_after_incoming_chunk(
@@ -47,13 +58,63 @@ pub fn enqueue_chunk<'s>(
             return Ok(());
         }
     }
-    if resolve_next_pending_read(scope, stream, value) {
+    // The strategy must observe the original value before its buffers detach.
+    let size = if snapshot.pending_read_count() == 0 {
+        Some(readable_stream_enqueue_size(scope, stream, value)?)
+    } else {
+        None
+    };
+    let owning = transfer.is_some();
+    let value = take_chunk_ownership(scope, stream, value, transfer)?;
+    // A getter during serialization can add or consume pending read requests.
+    if (size.is_none() || owning) && resolve_next_pending_read(scope, stream, value) {
         return Ok(());
     }
-    let size = readable_stream_enqueue_size(scope, stream, value)?;
+    let size = match size {
+        Some(size) => size,
+        None => readable_stream_enqueue_size(scope, stream, value)?,
+    };
     enqueue_readable_stream_queue_value(scope, stream, value, size)
         .map_err(|_| EnqueueChunkError::ClosedOrErrored)?;
     Ok(())
+}
+
+fn take_chunk_ownership<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    transfer: Option<Vec<v8::Local<'s, v8::Object>>>,
+) -> Result<v8::Local<'s, v8::Value>, EnqueueChunkError<'s>> {
+    let Some(transfer) = transfer else {
+        return Ok(value);
+    };
+    let cloned = {
+        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
+        let mut scope = try_catch.init();
+        crate::streams::runtime::structured_clone_with_transfer(&mut scope, value, transfer)
+            .ok_or_else(|| {
+                scope
+                    .exception()
+                    .unwrap_or_else(|| v8::undefined(&scope).into())
+            })
+    };
+    let cloned = cloned.map_err(|error| {
+        error_stream(scope, stream, error);
+        EnqueueChunkError::Strategy(error)
+    })?;
+    if readable_stream_snapshot(scope, stream).plan_enqueue()
+        == moli_streams::readable::EnqueuePlan::Reject
+    {
+        return Err(EnqueueChunkError::ClosedOrErrored);
+    }
+    Ok(cloned)
+}
+
+pub(in crate::streams) fn readable_stream_is_owning<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+) -> bool {
+    stream_slot_bool(scope, stream, READABLE_STREAM_OWNING_SLOT).unwrap_or(false)
 }
 
 pub(in crate::streams) fn readable_stream_is_byte_stream<'s>(

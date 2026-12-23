@@ -34,9 +34,11 @@ pub struct RealmRuntime {
             &mut v8::PinScope<'s, 'i>,
             v8::Local<'s, v8::Object>,
         ) -> Option<&'static crate::abort_signal::AbortSignalOwner>,
+    /// Structured clone after Web IDL has converted the transfer sequence.
     pub structured_clone_value: for<'s, 'i> fn(
         &mut v8::PinScope<'s, 'i>,
         v8::Local<'s, v8::Value>,
+        Vec<v8::Local<'s, v8::Object>>,
     ) -> Option<v8::Local<'s, v8::Value>>,
     pub owner_terminating: fn(&mut v8::PinScope<'_, '_>) -> bool,
     pub trace_callback: for<'s, 'i> fn(

@@ -136,19 +136,21 @@ fn image_bitmap_close_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    detach_image_bitmap(scope, instance.target());
+    rv.set_undefined();
+}
+
+pub(crate) fn detach_image_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+) {
     for slot in IMAGE_BITMAP_DIMENSION_SLOTS {
-        set_private_value(
-            scope,
-            instance.target(),
-            slot,
-            v8::Number::new(scope, 0.0).into(),
-        );
+        set_private_value(scope, bitmap, slot, v8::Number::new(scope, 0.0).into());
     }
     set_private_value(
         scope,
-        instance.target(),
+        bitmap,
         IMAGE_BITMAP_RGBA_SLOT,
         v8::undefined(scope).into(),
     );
-    rv.set_undefined();
 }

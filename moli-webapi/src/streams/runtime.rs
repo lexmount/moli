@@ -8,5 +8,13 @@ pub(super) fn structured_clone_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    (realm_runtime(scope)?.structured_clone_value)(scope, value)
+    structured_clone_with_transfer(scope, value, Vec::new())
+}
+
+pub(super) fn structured_clone_with_transfer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    transfer: Vec<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    (realm_runtime(scope)?.structured_clone_value)(scope, value, transfer)
 }
