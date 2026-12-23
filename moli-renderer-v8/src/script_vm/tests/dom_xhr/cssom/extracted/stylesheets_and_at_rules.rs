@@ -815,6 +815,43 @@ fn constructed_css_stylesheets_reject_or_ignore_import_rules() {
     assert_eq!(async_result, "true,1,.next { color: green; }");
 }
 #[test]
+fn registered_stylesheet_methods_and_metadata_reach_one_sheet() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync("div {}");
+        globalThis.wrappedSheet = new Proxy(sheet, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["wrappedSheet"]);
+    let result = vm.eval(r###"(() => {
+        const rules = sheet.cssRules;
+        if (wrappedSheet.cssRules !== rules || wrappedSheet.rules !== rules) return 'list';
+        wrappedSheet.disabled = true;
+        wrappedSheet.media = 'print';
+        if (!sheet.disabled || wrappedSheet.media !== sheet.media || sheet.media.mediaText !== 'print')
+            return 'metadata';
+        wrappedSheet.insertRule('p {}', 1);
+        if (rules.length !== 2 || rules[1].selectorText !== 'p') return 'insert';
+        wrappedSheet.deleteRule(0);
+        if (rules.length !== 1 || rules[0].selectorText !== 'p') return 'delete';
+        wrappedSheet.replaceSync('a {}');
+        if (sheet.cssRules[0].selectorText !== 'a') return 'replace';
+        let touched = false;
+        try {
+            CSSStyleSheet.prototype.insertRule.call({}, { toString() { touched = true; } });
+            return 'bad receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError) || touched) return 'argument order';
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_stylesheet_replace_rejects_binding_errors() {
     let mut vm = new_storage_test_vm("https://css-replace-binding-errors.test/");
 
