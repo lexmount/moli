@@ -1475,6 +1475,76 @@ fn handles_transparent_children_and_pseudos_without_retaining_old_mappings() {
 }
 
 #[test]
+fn document_relayout_keeps_clean_grid_tracks_and_replaces_changed_ones() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.styles.get_mut(&2).unwrap().1.position = Position::Relative;
+    before.children.insert(2, vec![7, 9]);
+    before.styles.insert(
+        9,
+        (
+            LayoutDisplay::Block,
+            Style {
+                position: Position::Absolute,
+                grid_column: taffy::Line {
+                    start: taffy::style_helpers::line(2),
+                    end: taffy::style_helpers::line(3),
+                },
+                size: size(7.0, 7.0),
+                ..Style::default()
+            },
+        ),
+    );
+    let mut pass = before.cold(&mut services, request);
+    // Change only the first sibling, then both, then only the first again.
+    for (width, grid_width) in [(170.0, None), (180.0, Some(210.0)), (160.0, None)] {
+        let mut after = before.clone();
+        after.set_size(1, width, 100.0);
+        let mut changes = vec![LayoutSourceChange::ElementStyle(1)];
+        if let Some(grid_width) = grid_width {
+            after.set_size(2, grid_width, 40.0);
+            changes.push(LayoutSourceChange::ElementStyle(2));
+        }
+        let retained = pass.take_retained_layout().unwrap();
+        let grid = retained.world.source_box(2).unwrap();
+        let tracks = retained.world.grid_layout_outputs[&grid]
+            .resolved_tracks
+            .clone()
+            .unwrap();
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            Some(retained),
+            Some(&changes),
+        )
+        .unwrap();
+        assert!(matches!(
+            prepared.numeric_plan,
+            NumericLayoutPlan::Document(DocumentLayoutMode::Retained { .. })
+        ));
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(measured.numeric_metrics.reused_tree);
+        let world = &measured.prepared.world;
+        let current = world.grid_layout_outputs[&grid]
+            .resolved_tracks
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&tracks, current),
+            grid_width.is_none()
+        );
+        assert_eq!(
+            world.native_grid_details.contains_key(&grid),
+            grid_width.is_some()
+        );
+        pass = finish_and_compare(measured, &after, request, &mut services);
+        before = after;
+    }
+}
+
+#[test]
 fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
     let request = request(true);
     let mut services = DocumentLayoutServices::default();

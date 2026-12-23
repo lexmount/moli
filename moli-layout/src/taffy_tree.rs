@@ -183,14 +183,15 @@ impl PreparedWorldLayout {
         N: Copy + Debug + Eq + Hash,
     {
         let tree = world.numeric_tree.as_ref().expect("prepared numeric tree");
-        if changed_boxes.is_empty() && tree.grid_roots.is_empty() && self.reused_tree {
+        if changed_boxes.is_empty() && self.reused_tree {
             return;
         }
-        // Native track details are solve-local, including for outside grids.
         let mut visited = vec![false; world.boxes.len()];
         let mut worklist = changed_boxes.to_vec();
-        worklist.extend_from_slice(&tree.grid_roots);
         if !self.reused_tree {
+            // A new owner graph can change grid item placement even if
+            // the grid container's style and constraint space are unchanged.
+            worklist.extend_from_slice(&tree.grid_roots);
             // Rebuilt block probes have no cached static position, even
             // when the formatting container that places them was untouched.
             worklist.extend(tree.positioned_static_placeholders());
@@ -236,6 +237,7 @@ where
     let tree = if let Some(tree) = retained_tree {
         tree
     } else {
+        world.grid_layout_outputs.clear();
         world.table_structures.clear();
         rebuild_numeric_tree(world, separate_fixed_viewport)?
     };
@@ -253,9 +255,12 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
         world.inline_static_positions.clear();
         world.inline_containing_edges.clear();
     }
-    world.grid_layout_outputs.clear();
+    // A cache hit also reuses the previous tracks and overflow bounds.
+    // Taffy produces native line positions when it solves the grid and
+    // consumes them in the same pass to place its positioned children.
     world.native_grid_details.clear();
     if !reuse_numeric_layout {
+        world.grid_layout_outputs.clear();
         world.clear_all_layout_caches();
     }
     for viewport in std::iter::once(&mut world.viewport_layout)
