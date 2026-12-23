@@ -8,16 +8,20 @@ use moli_html_input_temporal::{
 use moli_html_input_type::InputType;
 
 pub fn is_valid_number_input_value(value: &str) -> bool {
-    if value.is_empty() {
-        return true;
-    }
+    value.is_empty() || parse_number_input_value(value).is_some()
+}
+
+pub(super) fn parse_number_input_value(value: &str) -> Option<f64> {
     if value.starts_with('+')
         || value.ends_with('.')
-        || value.chars().any(|ch| ch.is_ascii_whitespace())
+        || value.bytes().any(|byte| byte.is_ascii_whitespace())
     {
-        return false;
+        return None;
     }
-    value.parse::<f64>().is_ok_and(f64::is_finite)
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
