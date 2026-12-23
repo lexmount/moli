@@ -1047,7 +1047,8 @@ impl PageScriptHost {
                 if resample
                     && (!host.is_connected(node)
                         || host.owner_document_handle(node) != Some(document)
-                        || self.style_engine.screen_uses_lazy_pseudo(document, node))
+                        || (self.style_engine.screen_uses_lazy_pseudo(document, node)
+                            && !host.is_html_element_named(node, "details")))
                 {
                     bail!("unsupported_sample");
                 }

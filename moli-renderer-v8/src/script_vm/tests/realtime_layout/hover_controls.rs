@@ -2105,6 +2105,66 @@ async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_details_samples_validate_the_content_pseudo_before_reusing_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader =
+                crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+                    .unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                    details { width:160px }
+                    details::details-content { background-color:inherit }
+                    summary { display:block }
+                </style><details id=panel open><summary>title</summary>body</details>
+                <details id=otherPanel><summary>second</summary>hidden</details>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            for ms in [0, 100, 400, 800, 900] {
+                let _sample = clock
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms));
+                if ms == 0 {
+                    vm.eval(
+                        r#"
+                        panel.animate([{backgroundColor:'red'}, {backgroundColor:'blue'}],1000);
+                        otherPanel.animate([{opacity:0.2},{opacity:0.9}],1000);
+                        void 0
+                    "#,
+                    )
+                    .unwrap();
+                }
+                let before = solves();
+                if ms == 900 {
+                    vm.eval("panel.open=false; otherPanel.open=true").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                if (100..=800).contains(&ms) {
+                    assert_eq!(solves(), before, "sample at {ms} ms");
+                }
+                if ms == 900 {
+                    assert!(solves() > before);
+                    assert_eq!(
+                        vm.eval("panel.offsetHeight < otherPanel.offsetHeight")
+                            .unwrap(),
+                        "true"
+                    );
+                }
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_background_samples_skip_an_unaffected_svg_and_respect_explicit_inheritance() {
     tokio::task::LocalSet::new().run_until(async {
         let loader = crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

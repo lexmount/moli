@@ -325,6 +325,20 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 next.retain_table_geometry(&old.style);
             }
             check_damage(id, &next, update.sampled_damage)?;
+            // The details content box gets its style lazily, outside the
+            // primary / before / after bundle. Re-sample it in the same
+            // batch so inherited values and the collapsed size are checked
+            // against the actual box before publishing either change.
+            if update.sampled_damage.is_some() && element.is_html_element("details") {
+                ensure!(!next.display().is_list_item(), "lazy_marker");
+                let content = resolver
+                    .as_deref_mut()
+                    .and_then(|resolver| resolver.details_slots(source))
+                    .context("missing_details_content")?
+                    .content
+                    .into_style();
+                pseudos.insert((source, LayoutPseudo::DetailsContent), content);
+            }
             replacements.insert(id, next);
             for (pseudo, style) in [(LayoutPseudo::Before, before), (LayoutPseudo::After, after)] {
                 if let Some(style) = style {
@@ -352,10 +366,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             for &id in replacements.keys() {
                 for child in dependencies.dependents(id) {
                     let item = &world.boxes[child];
-                    if matches!(
-                        item.kind,
-                        LayoutBoxKind::PseudoBefore | LayoutBoxKind::PseudoAfter
-                    ) && let (Some(owner), Some(pseudo)) = (item.owner, item.pseudo)
+                    if item.kind != LayoutBoxKind::Text
+                        && let (Some(owner), Some(pseudo)) = (item.owner, item.pseudo)
                         && let Some(next) = pseudos.remove(&(owner, pseudo))
                     {
                         check_damage(child, &next, None)?;
