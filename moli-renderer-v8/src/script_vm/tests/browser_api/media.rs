@@ -885,6 +885,45 @@ async fn media_dangling_markup_still_dispatches_report_only_csp() {
     );
 }
 
+#[tokio::test]
+async fn media_volume_events_ignore_signed_zero_and_duplicate_endpoints() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://volume.test/", &loader);
+    let initial = vm
+        .eval(
+            r#"
+        const audio = document.createElement('audio');
+        const video = document.createElement('video');
+        const changes = [];
+        for (const media of [audio, video]) {
+            media.addEventListener('volumechange', () => changes.push(media.localName));
+            media.volume = 1;
+            media.volume = 0;
+            media.volume = -0;
+            media.volume = 0;
+            media.volume = 1;
+            media.volume = 1;
+        }
+        changes.length
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "0");
+    for _ in 0..4 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "volumechange").await;
+    }
+    assert_eq!(
+        vm.eval("changes.join('|')").unwrap(),
+        "audio|audio|video|video"
+    );
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
+
 #[test]
 fn media_play_returns_a_fulfilled_promise() {
     let mut vm = new_storage_test_vm("https://media-play-promise.test/");
