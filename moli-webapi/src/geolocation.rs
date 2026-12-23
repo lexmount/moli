@@ -251,10 +251,10 @@ struct GeolocationPositionErrorObjectDeclaration {
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::GeolocationPositionError, enumerable)]
 struct GeolocationPositionErrorPrototypeDeclaration {
-    #[webapi(accessor_property, getter = geolocation_position_error_code_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = geolocation_position_error_code_getter_callback)]
     code: (),
 
-    #[webapi(accessor_property, getter = geolocation_position_error_message_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = geolocation_position_error_message_getter_callback)]
     message: (),
 }
 
@@ -271,26 +271,13 @@ struct GeolocationPositionErrorConstantsDeclaration {
     timeout: (),
 }
 
-fn geolocation_position_error_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::GeolocationPositionError::is_instance(scope, receiver) {
-        Some(receiver)
-    } else {
-        throw_type_error(scope, "Illegal invocation");
-        None
-    }
-}
-
 fn geolocation_position_error_code_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = geolocation_position_error_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let code = get_private_value(scope, receiver, GEOLOCATION_POSITION_ERROR_CODE_SLOT)
         .and_then(|value| value.uint32_value(scope))
         .unwrap_or_default();
@@ -299,12 +286,11 @@ fn geolocation_position_error_code_getter_callback<'s>(
 
 fn geolocation_position_error_message_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = geolocation_position_error_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let message = get_private_value(scope, receiver, GEOLOCATION_POSITION_ERROR_MESSAGE_SLOT)
         .unwrap_or_else(|| v8::String::empty(scope).into());
     rv.set(message);

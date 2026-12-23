@@ -252,6 +252,42 @@ fn navigator_geolocation_zero_timeout_reports_timeout_in_secure_context() {
     );
 }
 #[test]
+fn registered_position_errors_retain_code_and_message() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+        let value = moli_webapi::geolocation::build_error(scope, 3, "expired").unwrap();
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sample");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), value.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r###"
+
+        void (globalThis.view = new Proxy(sample, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        if (view.code !== view.TIMEOUT || view.message !== 'expired') return 'timeout';
+        for (const field of ['code', 'message']) {
+            const get = Object.getOwnPropertyDescriptor(GeolocationPositionError.prototype, field).get;
+            if (get.call(view) !== get.call(sample)) return field;
+            try { get.call(Object.create(sample)); return 'prototype'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn navigator_geolocation_error_uses_webidl_callback_function_semantics() {
     let mut vm = new_storage_test_vm("https://geolocation-callback-semantics.test/");
     vm.eval(
