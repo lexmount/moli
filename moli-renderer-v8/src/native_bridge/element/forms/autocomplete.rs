@@ -79,14 +79,6 @@ fn autofill_category(token: &str) -> AutofillCategory {
     }
 }
 
-fn is_html_ascii_whitespace(value: char) -> bool {
-    matches!(value, '\t' | '\n' | '\u{000C}' | '\r' | ' ')
-}
-
-fn prepend_autofill_token(token: &str, value: String) -> String {
-    format!("{token} {value}")
-}
-
 // HTML's autofill processing model defines the canonical value exposed by the
 // autocomplete IDL attribute; it is not a plain DOMString reflection.
 fn idl_exposed_autofill_value(raw: Option<&str>, wears_autofill_anchor_mantle: bool) -> String {
@@ -94,74 +86,49 @@ fn idl_exposed_autofill_value(raw: Option<&str>, wears_autofill_anchor_mantle: b
         return String::new();
     };
     let canonical = raw.to_ascii_lowercase();
-    let tokens: Vec<&str> = canonical
-        .split(is_html_ascii_whitespace)
-        .filter(|token| !token.is_empty())
-        .collect();
-    let Some(field) = tokens.last() else {
+    let tokens: Vec<_> = canonical.split_ascii_whitespace().collect();
+    let Some((&field, mut prefix)) = tokens.split_last() else {
         return String::new();
     };
-
-    let mut index = tokens.len() - 1;
     let mut category = autofill_category(field);
-    if category == AutofillCategory::None
-        || tokens.len() > category.maximum_token_count()
-        || (wears_autofill_anchor_mantle
-            && matches!(
-                category,
-                AutofillCategory::Off | AutofillCategory::Automatic
-            ))
-    {
+    if tokens.len() > category.maximum_token_count() {
         return String::new();
     }
-    if category == AutofillCategory::Off {
-        return "off".to_owned();
+    if matches!(
+        category,
+        AutofillCategory::Off | AutofillCategory::Automatic
+    ) {
+        return if wears_autofill_anchor_mantle {
+            String::new()
+        } else {
+            field.to_owned()
+        };
     }
-    if category == AutofillCategory::Automatic {
-        return "on".to_owned();
-    }
-
-    let mut idl_value = (*field).to_owned();
-    if category == AutofillCategory::Credential && index != 0 {
-        index -= 1;
-        category = autofill_category(tokens[index]);
+    if category == AutofillCategory::Credential
+        && let Some((&detail, rest)) = prefix.split_last()
+    {
+        category = autofill_category(detail);
         if !matches!(
             category,
             AutofillCategory::Normal | AutofillCategory::Contact
-        ) || index > category.maximum_token_count() - 1
-        {
+        ) {
             return String::new();
         }
-        idl_value = prepend_autofill_token(tokens[index], idl_value);
+        prefix = rest;
     }
-
-    if index != 0 {
-        index -= 1;
-        if category == AutofillCategory::Contact
-            && matches!(tokens[index], "home" | "work" | "mobile" | "fax" | "pager")
-        {
-            idl_value = prepend_autofill_token(tokens[index], idl_value);
-            if index == 0 {
-                return idl_value;
-            }
-            index -= 1;
-        }
-
-        if matches!(tokens[index], "shipping" | "billing") {
-            idl_value = prepend_autofill_token(tokens[index], idl_value);
-            if index == 0 {
-                return idl_value;
-            }
-            index -= 1;
-        }
-
-        if index != 0 || !tokens[index].starts_with("section-") {
-            return String::new();
-        }
-        idl_value = prepend_autofill_token(tokens[index], idl_value);
+    if category == AutofillCategory::Contact
+        && let [rest @ .., "home" | "work" | "mobile" | "fax" | "pager"] = prefix
+    {
+        prefix = rest;
     }
-
-    idl_value
+    if let [rest @ .., "shipping" | "billing"] = prefix {
+        prefix = rest;
+    }
+    match prefix {
+        [] => tokens.join(" "),
+        [section] if section.starts_with("section-") => tokens.join(" "),
+        _ => String::new(),
+    }
 }
 
 fn canonical_autocomplete(element: &Element) -> String {
