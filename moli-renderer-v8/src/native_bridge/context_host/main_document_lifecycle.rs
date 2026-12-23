@@ -137,7 +137,7 @@ impl PageScriptHost {
             );
         }
         crate::context_bootstrap::replace_navigation_unload_event_active(scope, window, previous);
-        unsafe { &mut *host_ptr }.retire_web_audio_in_current_realm(scope);
+        unsafe { &mut *host_ptr }.retire_document_in_current_realm(scope, Some(document));
         unsafe { &mut *host_ptr }
             .frame_owner_store
             .finish_current_main_document_unload(owner);

@@ -10,7 +10,7 @@ use moli_webapi_declare::WebApiObject;
 use crate::{
     context_bootstrap::{CompliantParserOptions, UnsafeHtmlStreamArgs, sanitizer::SetHtmlOptions},
     custom_elements,
-    document_runtime::HtmlInsertionAction,
+    document_runtime::{DomHandle, HtmlInsertionAction},
     native_bridge::{
         PageScriptHost, bridge::wrapped_handle_value,
         node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
@@ -30,6 +30,7 @@ use parser::{FragmentStreamOwner, FragmentStreamProgress};
 
 const STREAM_ID: &str = "moli.HtmlFragmentStream.id";
 const STREAM_TARGET: &str = "moli.HtmlFragmentStream.target";
+const STREAM_WRITE_ERROR: &str = "moli.HtmlFragmentStream.writeError";
 
 pub(crate) enum HtmlFragmentModuleTerminal {
     Main(Box<crate::module_script_continuation::MainParserModuleGraphTerminalWork>),
@@ -166,6 +167,31 @@ fn stream_state_by_id(scope: &mut v8::PinScope<'_, '_>, id: u64) -> Option<Strea
         .map(|entry| entry.stream.clone())
 }
 
+pub(crate) fn abort_html_streams_for_document(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+    document: DomHandle,
+) {
+    let Some(store) = scope.get_slot::<StreamStore>() else {
+        return;
+    };
+    // Snapshot in creation order before aborting any parser. Finishing
+    // element construction can cause more DOM work and mutate the store.
+    let mut streams: Vec<_> = store
+        .borrow()
+        .entries
+        .values()
+        .map(|entry| &entry.stream)
+        .filter(|stream| stream.owner.host == host && stream.owner.context_document == document)
+        .cloned()
+        .collect();
+    streams.sort_unstable_by_key(|stream| stream.id);
+    for stream in streams {
+        stream.document_destroyed(scope);
+        remove_finished_stream(scope, stream.id);
+    }
+}
+
 fn stream_target_is_current<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sink: v8::Local<'s, v8::Object>,
@@ -206,15 +232,18 @@ fn write_callback<'s>(
             return;
         }
     };
-    if !stream_target_is_current(scope, args.this(), &stream) || !stream.reference_is_valid() {
-        let error = stream.invalid_reference(scope);
-        if let Some(promise) = rejected_promise_value(scope, error) {
-            rv.set(promise);
-        }
-        return;
-    }
-    stream.progress.borrow_mut().append_chunk(chunk);
-    if let Err(error) = stream.run_fragment_parser(scope) {
+    // Both string conversion and parsing can synchronously destroy the
+    // context document. An in-flight write needs the same exception as closed.
+    let result = if stream.progress.borrow().is_aborted() {
+        Ok(())
+    } else if !stream_target_is_current(scope, args.this(), &stream) || !stream.reference_is_valid()
+    {
+        Err(stream.invalid_reference(scope))
+    } else {
+        stream.progress.borrow_mut().append_chunk(chunk);
+        stream.run_fragment_parser(scope)
+    };
+    if let Some(error) = result.err().or_else(|| stream.write_error(scope)) {
         if let Some(promise) = rejected_promise_value(scope, error) {
             rv.set(promise);
         }
@@ -444,6 +473,22 @@ fn create_html_stream<'s>(
         );
         return None;
     }
+    let realm = receiver.get_creation_context(scope)?;
+    let context_document = unsafe { &*host_ptr }.inner_html_document_handle(context)?;
+    if host
+        .node(context_document)
+        .and_then(|node| node.as_document())
+        .is_some_and(|document| document.is_destroyed())
+    {
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "The HTML stream's document has been destroyed.",
+        );
+        return None;
+    }
     let reference = match target.action {
         HtmlInsertionAction::ReplaceAll => None,
         HtmlInsertionAction::InsertBefore(reference) => reference,
@@ -453,13 +498,18 @@ fn create_html_stream<'s>(
         StreamOptions::Safe(options) => (Some(options.prepare(scope)?), false),
         StreamOptions::Unsafe(options) => options.into_parser_options(scope)?,
     };
-    let realm = receiver.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, realm);
     let target_object =
         v8::Local::<v8::Object>::try_from(wrapped_handle_value(scope, host_ptr, target.parent)?)
             .ok()?;
     let runtime = unsafe { &mut *host_ptr };
-    let owner = FragmentStreamOwner::new(runtime, host_ptr, target.parent, reference)?;
+    let owner = FragmentStreamOwner::new(
+        runtime,
+        host_ptr,
+        target.parent,
+        context_document,
+        reference,
+    )?;
     let parser = runtime.start_html_fragment_stream(
         scope,
         host_ptr,

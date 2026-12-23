@@ -37,9 +37,10 @@ mod focus;
 mod forms;
 mod html_streaming;
 pub(crate) use html_streaming::{
-    HtmlFragmentModuleTerminal, accept_html_fragment_module_terminal,
-    apply_html_fragment_script_task, finish_html_fragment_module_turn,
-    take_html_fragment_module_start, take_html_fragment_module_terminal,
+    HtmlFragmentModuleTerminal, abort_html_streams_for_document,
+    accept_html_fragment_module_terminal, apply_html_fragment_script_task,
+    finish_html_fragment_module_turn, take_html_fragment_module_start,
+    take_html_fragment_module_terminal,
 };
 
 #[cfg(test)]

@@ -1372,6 +1372,113 @@ async fn abort_at_streamed_script_checkpoint_also_prevents_clones_from_running()
     );
 }
 
+#[tokio::test]
+async fn html_stream_document_destruction_uses_the_original_context_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        "https://fragment-stream.test/",
+        &loader,
+    );
+    page.eval(
+        r#"
+        window.result = '';
+        (async () => {
+            const frame = document.createElement('iframe');
+            frame.srcdoc = '<div></div><template></template>';
+            await new Promise(resolve => {
+                frame.onload = resolve;
+                document.body.append(frame);
+            });
+            const child = frame.contentDocument;
+            const Exception = frame.contentWindow.DOMException;
+            const target = child.querySelector('div');
+            const template = child.querySelector('template');
+            const writer = target.streamHTML().getWriter();
+            const other = template.streamHTML().getWriter();
+            await writer.write('<b>first</b>');
+            await other.write('<i>template</i>');
+            document.body.append(target);
+            frame.remove();
+            const late = writer.write('<b>late</b>').catch(e => e);
+            const reason = await writer.closed.catch(e => e);
+            const otherReason = await other.closed.catch(e => e);
+            let thrown;
+            try { template.streamHTMLUnsafe(); } catch (e) { thrown = e; }
+            const fresh = target.streamAppendHTML().getWriter();
+            await fresh.write('<b>second</b>');
+            await fresh.close();
+            window.result = [
+                [reason, otherReason, thrown].every(e => e instanceof Exception && e.name === 'InvalidStateError'),
+                reason === await late,
+                template.content.textContent,
+                target.textContent,
+            ].join();
+        })().catch(error => window.result = String(error));
+    "#,
+    ).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "!!window.result",
+        "true",
+        "destroyed HTML stream context",
+    )
+    .await;
+    assert_eq!(
+        page.eval("window.result").unwrap(),
+        "true,true,template,firstsecond"
+    );
+}
+
+#[tokio::test]
+async fn html_stream_document_destruction_rejects_the_active_write() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        "https://fragment-stream.test/",
+        &loader,
+    );
+    page.eval(
+        r#"
+        window.result = '';
+        (async () => {
+            const checks = [];
+            for (const duringConversion of [false, true]) {
+                const frame = document.createElement('iframe');
+                frame.srcdoc = '<div></div>';
+                await new Promise(resolve => {
+                    frame.onload = resolve;
+                    document.body.append(frame);
+                });
+                const target = frame.contentDocument.querySelector('div');
+                const Exception = frame.contentWindow.DOMException;
+                const writer = target.streamHTMLUnsafe({runScripts: true}).getWriter();
+                const chunk = duringConversion
+                    ? { toString() { frame.remove(); return '<i>tail</i>'; } }
+                    : '<script>frameElement.remove()</script><i>tail</i>';
+                const closed = writer.closed.catch(e => e);
+                const reason = await writer.write(chunk).catch(e => e);
+                checks.push(reason instanceof Exception && reason.name === 'InvalidStateError',
+                            reason === await closed, target.querySelector('i') === null);
+            }
+            window.result = checks.join();
+        })().catch(error => window.result = String(error));
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "!!window.result",
+        "true",
+        "destroyed HTML stream write",
+    )
+    .await;
+    assert_eq!(
+        page.eval("window.result").unwrap(),
+        "true,true,true,true,true,true"
+    );
+}
+
 #[test]
 fn document_fragment_insert_runs_nested_scripts_in_tree_order() {
     let mut vm = new_storage_html_test_vm("https://document-fragment-script-order.test/");

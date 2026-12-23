@@ -54,6 +54,26 @@ impl PageScriptHost {
             .map(OwnerDispatchScope::Child)
     }
 
+    /// Finish teardown of the outgoing document, even if a lifecycle handler
+    /// has already installed a successor in the same browsing context.
+    pub(super) fn retire_document_in_current_realm(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        document: Option<DomHandle>,
+    ) {
+        if let Some(handle) = document
+            && let Some(document) = self
+                .dom_host_mut()
+                .node_mut(handle)
+                .and_then(|node| node.data_mut().as_document_mut())
+            && !document.is_destroyed()
+        {
+            document.mark_destroyed();
+            crate::native_bridge::element::abort_html_streams_for_document(scope, self, handle);
+        }
+        self.retire_web_audio_in_current_realm(scope);
+    }
+
     fn current_inert_document_creator_scope(
         &self,
         document: DomHandle,
