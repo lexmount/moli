@@ -249,6 +249,7 @@ struct DeclaredDecoration {
     lines: TextDecorationLine,
     important: bool,
     simple_shorthand: bool,
+    standalone_line: bool,
     appearance: String,
 }
 
@@ -288,10 +289,16 @@ impl DeclaredDecoration {
                 .select_properties(properties)
                 .map_or_else(String::new, |block| block.css_text())
         };
+        // A bare shorthand expands to the line and the initial appearance
+        // longhands. Extending a span must not carry other declarations along.
+        let standalone_line = !priority.important()
+            && (declaration.len() == 1
+                || simple_shorthand && declaration.len() == 1 + DECORATION_APPEARANCE.len());
         Some(Self {
             lines: *lines,
             important: priority.important(),
             simple_shorthand,
+            standalone_line,
             appearance,
         })
     }
@@ -3029,7 +3036,27 @@ impl InlineStyleEdit<'_, '_, '_> {
             .is_none()
             .then(|| change.legacy_tag(css))
             .flatten();
+        let mut observation = StyleObservation::new(self.runtime());
         let matches = match (legacy_tag, change) {
+            // styleWithCSS only chooses the markup for a new run. An adjacent
+            // span can already provide the line in either editing mode.
+            (_, InlineStyleChange::Toggle(style, true))
+                if declaration.is_none()
+                    && element.is_html_element("span")
+                    && let Some(line) = style.decoration_line() =>
+            {
+                element.attributes().len() == 1
+                    && DeclaredDecoration::read(self.runtime(), node)
+                        .is_some_and(|declared| declared.standalone_line && declared.lines == line)
+                    && is_inline_node(self.runtime(), node)
+                    && observation
+                        .read(node)
+                        .computed_values()
+                        .is_some_and(|computed| {
+                            computed.clone_text_decoration_line() == line
+                                && has_default_decoration_appearance(&computed)
+                        })
+            }
             (Some(tag), InlineStyleChange::Toggle(_, _)) => {
                 // styleWithCSS chooses the new wrapper. An existing simple
                 // span can already express the requested font style.
@@ -3061,7 +3088,7 @@ impl InlineStyleEdit<'_, '_, '_> {
             && self.is_editable(node)
             && self.subtree_is_editable(node)
             && (change.font_toggle().is_none() || is_inline_node(self.runtime(), node))
-            && change.matches(&mut StyleObservation::new(self.runtime()), node)
+            && change.matches(&mut observation, node)
     }
 
     fn merge_wrappers(&mut self, first: DomHandle, second: DomHandle) -> Option<()> {

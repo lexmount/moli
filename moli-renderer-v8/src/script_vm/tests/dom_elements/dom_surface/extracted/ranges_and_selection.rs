@@ -9231,6 +9231,96 @@ fn exec_command_inline_decorations_join_selected_runs() {
 }
 
 #[test]
+fn exec_command_decorations_extend_adjacent_css_lines() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-decoration.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const css of [false, true]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    for (const [command, line] of [["underline", "underline"], ["strikeThrough", "line-through"]]) {
+      for (const property of ["text-decoration", "text-decoration-line"]) {
+        for (const prepend of [false, true]) {
+          box.innerHTML = 'foo<span style="' + property + ':' + line + '">bar</span>baz';
+          const span = box.firstElementChild;
+          const original = box.innerHTML;
+          if (prepend)
+            selection.setBaseAndExtent(span.firstChild, 1, box.firstChild, 2);
+          else
+            selection.setBaseAndExtent(span.firstChild, 2, box.lastChild, 1);
+          const range = selection.getRangeAt(0);
+          const text = prepend ? "ob" : "rb";
+          if (!document.queryCommandIndeterm(command) || !document.execCommand(command) ||
+              box.childElementCount !== 1 || box.firstElementChild !== span ||
+              span.textContent !== (prepend ? "obar" : "barb") || box.textContent !== "foobarbaz" ||
+              selection.getRangeAt(0) !== range || selection.toString() !== text ||
+              selection.direction !== (prepend ? "backward" : "forward") ||
+              !document.queryCommandState(command) || document.queryCommandIndeterm(command))
+            failures.push([original, css, prepend, box.innerHTML, selection.toString()]);
+          const changed = box.innerHTML;
+          if (!document.execCommand("undo") || box.innerHTML !== original ||
+              !document.execCommand("redo") || box.innerHTML !== changed)
+            failures.push(["history", original, box.innerHTML]);
+        }
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
+fn exec_command_decorations_do_not_extend_attributed_or_styled_runs() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-decoration.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  for (const css of [false, true]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    for (const attributes of [
+      'id="kept" style="text-decoration:underline"',
+      'style="text-decoration:underline; color:red"',
+      'style="text-decoration-line:underline; font-weight:bold"',
+      'style="text-decoration:underline !important"',
+      'style="text-decoration:underline overline"',
+      'style="text-decoration:underline dotted blue"',
+      'style="text-decoration:underline; --other:1"',
+    ]) {
+      box.innerHTML = 'foo<span ' + attributes + '>bar</span>';
+      const span = box.firstElementChild;
+      selection.setBaseAndExtent(box.firstChild, 2, span.firstChild, 1);
+      if (!document.execCommand("underline") || span.parentNode !== box ||
+          span.textContent !== "bar" || box.childElementCount !== 2 ||
+          selection.toString() !== "ob" || !document.queryCommandState("underline"))
+        return [css, attributes, box.innerHTML].join("|");
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_inline_decorations_replace_only_the_selected_strike_alias() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-strike-alias.test/",
