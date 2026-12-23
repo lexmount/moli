@@ -631,6 +631,8 @@ fn cancel_events<'s>(
         .collect();
     let schedule = v8::Array::new_with_elements(scope, &entries);
     set_private_value(scope, param, SCHEDULE, schedule.into());
+    #[cfg(feature = "audio")]
+    graph::realtime::gain_changed(scope, param);
     Some(param)
 }
 
@@ -688,6 +690,8 @@ fn schedule_event<'s>(
             v8::Boolean::new(scope, true).into(),
         );
     }
+    #[cfg(feature = "audio")]
+    graph::realtime::gain_changed(scope, param);
     true
 }
 

@@ -8,6 +8,24 @@ const NORMALIZE: &str = "__moliConvolverNormalize";
 const ACQUIRED_CONTENT: &str = "__moliConvolverAcquiredContent";
 const ACQUIRED_NORMALIZE: &str = "__moliConvolverAcquiredNormalize";
 
+#[cfg(feature = "audio")]
+pub(super) fn realtime_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    rate: f64,
+) -> dsp::realtime::Processor {
+    // Bound the cost of partitioned convolution on the device thread.
+    let mut budget = (rate * 10.0) as usize;
+    let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_CONTENT)
+        .and_then(|content| buffer::render_channels(scope, content, &mut budget).ok())
+    else {
+        return dsp::realtime::Processor::Silent;
+    };
+    let normalize = get_private_value(scope, node, ACQUIRED_NORMALIZE)
+        .is_some_and(|value| value.boolean_value(scope));
+    dsp::realtime::Processor::convolver(channels, normalize, rate)
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ConvolverNode, enumerable)]
 struct PrototypeDeclaration {

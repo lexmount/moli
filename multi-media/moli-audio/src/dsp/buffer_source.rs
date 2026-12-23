@@ -47,6 +47,11 @@ pub struct BufferSource {
 }
 
 impl BufferSource {
+    #[cfg(feature = "audio")]
+    pub(super) fn set_stop(&mut self, when: f64, rate: f64) {
+        self.schedule.stop = sample_position(when, rate).ceil() as usize;
+    }
+
     pub fn new(
         samples: impl Into<Arc<[Vec<f32>]>>,
         parameters: [Param; 2],

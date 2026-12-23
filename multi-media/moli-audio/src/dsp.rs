@@ -1,5 +1,4 @@
-//! Offline signal processing. The host snapshots nodes and controls before
-//! rendering, and publishes output only after the graph has completed.
+//! Audio signal processing shared by offline and realtime contexts.
 
 mod biquad;
 mod buffer_source;
@@ -11,6 +10,8 @@ mod iir;
 mod oscillator;
 mod panner;
 mod param;
+#[cfg(feature = "audio")]
+pub mod realtime;
 mod render;
 mod script_processor;
 mod wave_shaper;

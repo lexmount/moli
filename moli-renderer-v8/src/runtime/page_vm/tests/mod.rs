@@ -2361,6 +2361,9 @@ mod blob_text;
 
 mod blob_reading;
 
+#[cfg(feature = "audio")]
+mod realtime_audio;
+
 mod blob_support;
 
 mod request_body_transfer;
