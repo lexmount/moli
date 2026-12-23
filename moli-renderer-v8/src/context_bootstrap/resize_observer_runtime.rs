@@ -143,17 +143,18 @@ pub(super) fn resize_observer_constructor_callback<'s>(
 
 pub(super) fn resize_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<ResizeObserverObserveArgs>(scope, &args) else {
         return;
     };
-    let Some(targets) = resize_observer_targets(scope, args.this()) else {
+    let Some(targets) = resize_observer_targets(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
-    let observer = args.this();
+    let observer = instance.target();
     let target = parsed.target;
     let observed_box = parsed.options.observed_box;
     rv.set_undefined();
@@ -191,6 +192,7 @@ pub(super) fn resize_observer_observe_callback<'s>(
 
 pub(super) fn resize_observer_unobserve_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -198,19 +200,19 @@ pub(super) fn resize_observer_unobserve_callback<'s>(
         return;
     };
     let target = parsed.target.into();
-    let Some(targets) = resize_observer_targets(scope, args.this()) else {
+    let Some(targets) = resize_observer_targets(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
     let next = without_target(scope, targets, target);
-    set_resize_observer_targets(scope, args.this(), next);
-    let next_pending = match resize_observer_pending_targets(scope, args.this()) {
+    set_resize_observer_targets(scope, instance.target(), next);
+    let next_pending = match resize_observer_pending_targets(scope, instance.target()) {
         Some(pending) => without_target(scope, pending, target),
         None => v8::Array::new(scope, 0),
     };
-    set_resize_observer_pending_targets(scope, args.this(), next_pending);
+    set_resize_observer_pending_targets(scope, instance.target(), next_pending);
     if next.length() == 0 {
-        remove_resize_observer_from_registry(scope, args.this());
+        remove_resize_observer_from_registry(scope, instance.target());
     }
     rv.set_undefined();
 }
@@ -233,20 +235,22 @@ fn without_target<'s>(
 
 pub(super) fn resize_observer_disconnect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let targets = v8::Array::new(scope, 0);
-    set_resize_observer_targets(scope, args.this(), targets);
+    set_resize_observer_targets(scope, instance.target(), targets);
     let pending_targets = v8::Array::new(scope, 0);
-    set_resize_observer_pending_targets(scope, args.this(), pending_targets);
-    remove_resize_observer_from_registry(scope, args.this());
+    set_resize_observer_pending_targets(scope, instance.target(), pending_targets);
+    remove_resize_observer_from_registry(scope, instance.target());
     rv.set_undefined();
 }
 
 pub(super) fn resize_observer_take_records_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if realtime::is_enabled(scope) {
@@ -256,7 +260,7 @@ pub(super) fn resize_observer_take_records_callback<'s>(
         rv.set(v8::Array::new(scope, 0).into());
         return;
     }
-    let Some(pending_targets) = resize_observer_pending_targets(scope, args.this()) else {
+    let Some(pending_targets) = resize_observer_pending_targets(scope, instance.target()) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
@@ -268,7 +272,7 @@ pub(super) fn resize_observer_take_records_callback<'s>(
         }
     };
     let pending_targets = v8::Array::new(scope, 0);
-    set_resize_observer_pending_targets(scope, args.this(), pending_targets);
+    set_resize_observer_pending_targets(scope, instance.target(), pending_targets);
     rv.set(entries.into());
 }
 

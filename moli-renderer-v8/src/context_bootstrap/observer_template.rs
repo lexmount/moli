@@ -79,16 +79,16 @@ struct MediaQueryListTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ResizeObserver, enumerable)]
 struct ResizeObserverTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = resize_observer_observe_callback)]
+    #[webapi(method, length = 1, resolved_callback = resize_observer_observe_callback)]
     observe: (),
 
-    #[webapi(method, length = 1, callback = resize_observer_unobserve_callback)]
+    #[webapi(method, length = 1, resolved_callback = resize_observer_unobserve_callback)]
     unobserve: (),
 
-    #[webapi(method, length = 0, callback = resize_observer_disconnect_callback)]
+    #[webapi(method, length = 0, resolved_callback = resize_observer_disconnect_callback)]
     disconnect: (),
 
-    #[webapi(method, length = 0, callback = resize_observer_take_records_callback)]
+    #[webapi(method, length = 0, resolved_callback = resize_observer_take_records_callback)]
     take_records: (),
 }
 

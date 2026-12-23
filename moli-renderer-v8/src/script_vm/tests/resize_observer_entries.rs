@@ -284,3 +284,39 @@ fn real_ro_css_box_projection_excludes_non_replaced_inline_fragments() {
     );
     assert_eq!(vm.layout_pass_observability_for_test().1, builds);
 }
+
+#[test]
+fn registered_resize_observer_uses_the_same_observed_and_pending_targets() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const item = document.body.appendChild(document.createElement('div'));
+        const observer = new ResizeObserver(() => {});
+        globalThis.resizeView = new Proxy(observer, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["resizeView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        resizeView.observe(item);
+        observer.observe(item, {box: 'border-box'});
+        resizeView.unobserve(item);
+        if (observer.takeRecords().length !== 0) return 'unobserve';
+        observer.observe(item);
+        resizeView.disconnect();
+        if (resizeView.takeRecords().length !== 0 || observer.takeRecords().length !== 0)
+            return 'disconnect';
+        try {
+            ResizeObserver.prototype.observe.call({}, item);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
