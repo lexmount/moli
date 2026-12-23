@@ -37,6 +37,31 @@ async fn navigation_timing_inherits_native_resource_bindings_across_realms() {
 }
 
 #[test]
+fn registered_navigation_entries_keep_their_lifecycle_in_json() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.entry = performance.getEntriesByType('navigation')[0];
+        void (globalThis.view = new Proxy(entry, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view"]);
+    let result = vm.eval(r###"(() => {
+        const snapshot = entry.toJSON();
+        if (view.type !== entry.type || view.type !== 'navigate') return 'type';
+        if (view.domComplete !== entry.domComplete || view.loadEventEnd !== entry.loadEventEnd) return 'lifecycle';
+        Object.defineProperty(entry, 'redirectCount', {value: 300});
+        Object.freeze(entry);
+        const actual = view.toJSON();
+        if (actual.redirectCount !== snapshot.redirectCount || actual.type !== snapshot.type) return 'shadow';
+        if (actual.name !== snapshot.name || actual.entryType !== 'navigation') return 'base';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecycle() {
     let mut vm = new_storage_test_vm("https://navigation-timing-native.test/");
     vm.eval(
