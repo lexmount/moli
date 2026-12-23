@@ -374,6 +374,13 @@ impl AnimationService {
         self.any_ticking_effect(|_, _| true)
     }
 
+    pub(in crate::native_bridge) fn has_ticking_target(
+        &self,
+        matches: impl Fn(DomHandle) -> bool,
+    ) -> bool {
+        self.any_ticking_effect(|target, _| matches(target))
+    }
+
     pub(in crate::native_bridge) fn ticking_targets(&self) -> HashSet<DomHandle> {
         let mut targets = HashSet::new();
         self.any_ticking_effect(|target, _| {

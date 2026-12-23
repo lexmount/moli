@@ -193,11 +193,6 @@ impl DocumentLayoutState {
         }
     }
 
-    pub(super) fn layout_resource_revision(&self, document: DomHandle, main: DomHandle) -> u64 {
-        self.document_layout(document, main)
-            .map_or(0, |slot| slot.resource_revision)
-    }
-
     pub(super) fn document_layout(
         &self,
         document: DomHandle,

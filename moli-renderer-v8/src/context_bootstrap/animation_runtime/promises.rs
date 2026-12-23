@@ -173,7 +173,7 @@ fn finish_notification_microtask(
             .then(|| playback.notification(PlaybackNotificationKind::Ready))
     };
     if let Some(ready) = ready {
-        runtime.invalidate_animation_layout();
+        runtime.invalidate_sampled_animations(instance.borrow().target());
         PlaybackNotificationPublication::prepare(scope, instance.clone(), ready)
             .publish(scope, runtime);
     }

@@ -81,15 +81,15 @@ pub(crate) fn commit_animation_update(
         events::queue_animation_updates(runtime, owner.owner(), updates);
         runtime.queue_animation_timeline_tick_for_owner(owner);
     }
-    runtime.invalidate_animation_layout();
-    // A command can change geometry while the effect is paused and has no
-    // advancing samples. Register the source change for the next frame.
-    if [old, target]
+    // A seek or cancellation can change the sample even on a paused
+    // timeline. Retargeting must also remove the old effect. CSS effects
+    // may not have been added to the script index before their first edit.
+    let previous = old.or_else(|| instance.borrow().css_owner());
+    let targets = previous
         .into_iter()
-        .flatten()
-        .any(|target| runtime.dom_host().is_connected(target))
-    {
-        runtime.note_realtime_layout_input_change();
+        .chain(target.filter(|&node| Some(node) != previous));
+    if runtime.invalidate_sampled_animations(targets) {
+        runtime.request_realtime_rendering_opportunity();
     }
 }
 
@@ -220,7 +220,7 @@ pub(super) fn advance_active_animations(
         runtime.invalidate_sampled_animations(
             batch
                 .iter()
-                .map(|update| update.animation.borrow().target()),
+                .filter_map(|update| update.animation.borrow().target()),
         );
     }
     let mut updates = AnimationUpdates::default();

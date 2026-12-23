@@ -237,19 +237,6 @@ impl PageScriptHost {
         changed
     }
 
-    pub(crate) fn invalidate_animation_layout(&self) {
-        self.clear_layout_rect_cache();
-        if let Ok(mut layout) = self.document_layout_state.try_borrow_mut() {
-            // Lazy geometry stays frozen until a screen publication. An
-            // animation still changes what the next capture should paint.
-            if self.layout_policy == LayoutPolicy::Lazy {
-                layout.mark_visual_state_dirty();
-            } else {
-                layout.clear_latest_layout();
-            }
-        }
-    }
-
     pub(crate) fn invalidate_layout_inputs(&self, change: LayoutInputChange) {
         self.note_realtime_layout_input_change();
         match change {
