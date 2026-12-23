@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn registered_compression_endpoints_share_locks_and_keep_distinct_brands() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.encoder = new CompressionStream('gzip');
+        globalThis.decoder = new DecompressionStream('gzip');
+        globalThis.encView = new Proxy(encoder, {});
+        void (globalThis.decView = new Proxy(decoder, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["encView", "decView"]);
+    let result = vm.eval(r###"(() => {
+        for (const [raw, view, other] of [[encoder, encView, decView], [decoder, decView, encView]]) {
+            if (view.readable !== raw.readable || view.writable !== raw.writable) return 'endpoints';
+            const reader = view.readable.getReader();
+            const writer = view.writable.getWriter();
+            if (!raw.readable.locked || !raw.writable.locked) return 'locks';
+            reader.releaseLock();
+            writer.releaseLock();
+            if (raw.readable.locked || raw.writable.locked) return 'release';
+            const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(raw), 'readable').get;
+            try { get.call(other); return 'brand'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn compression_streams_have_branded_endpoints_and_validate_formats() {
     let mut vm = stream_test_vm();
     let result = vm.eval(r#"
