@@ -2857,3 +2857,38 @@ async fn realtime_nested_animations_replay_their_own_layout_roots() {
             }
         }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_disjoint_roots_publish_one_fragment_update_or_retry_together() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    section {display:flow-root;overflow:hidden;width:140px;height:40px}
+                    div {height:20px;width:40px;background:blue}
+                    #b {position:relative;background:red}
+                </style><section id=left><div id=a></div></section>
+                <aside style="height:10px">untouched</aside>
+                <section id=right><div id=b></div></section>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (w, v, reorder) in [(210, 120, false), (100, 175, false), (85, 90, true), (180, 70, false)] {
+                let before = host.borrow().fragment_updates_for_test();
+                let edit = format!("a.style.width='{w}px'; b.style.width='{v}px';{}",
+                    if reorder {"b.style.zIndex='5'"} else {""});
+                vm.eval(&edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 2, "{edit}: {metrics:?}");
+                assert_eq!(host.borrow().fragment_updates_for_test(), before + usize::from(!reorder), "{edit}");
+                assert_eq!(
+                    vm.eval("[left.scrollWidth, right.scrollWidth, document.elementFromPoint(105, 10).id, document.elementFromPoint(105, 60).id].join(',')").unwrap(),
+                    format!("{},{},{},{}", w.max(140), v.max(140), if w>105 {"a"} else {"left"}, if v>105 {"b"} else {"right"})
+                );
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        }).await;
+}

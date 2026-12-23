@@ -253,17 +253,17 @@ impl OrderIndex {
 impl OrderEdit {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        roots: impl IntoIterator<Item = LayoutBoxId>,
     ) -> Self {
-        Self::snapshot(world, root).0
+        Self::snapshot(world, roots).0
     }
 
     fn snapshot<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        roots: impl IntoIterator<Item = LayoutBoxId>,
     ) -> (Self, InlineOrder) {
         let mut nodes = Vec::new();
-        if let Some(root) = root {
+        for root in roots {
             collect(world, root, &mut nodes);
         }
         let slots = nodes.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
@@ -308,12 +308,12 @@ impl OrderEdit {
     pub(crate) fn change<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        roots: &[LayoutBoxId],
         index: &mut OrderIndex,
         events: &[PaintOrderEvent],
         prefix: usize,
     ) -> Option<usize> {
-        let (updated, inline) = Self::snapshot(world, root);
+        let (updated, inline) = Self::snapshot(world, roots.iter().copied());
         if !self.closed || !updated.closed {
             return None;
         }
@@ -345,6 +345,12 @@ impl OrderEdit {
                 None
             };
         }
+        // A changed order needs a single contiguous insertion or removal.
+        // Disjoint roots share the index only while all their orders match.
+        if roots.len() > 1 {
+            return None;
+        }
+        let root = roots.first().copied();
         // A root edit can replace an entire top-layer context, even with
         // another of exactly the same size. Its paint order is independent
         // of both formatting parents. Other edits need a stable ancestor.
