@@ -32,6 +32,9 @@ pub(super) fn install_function_constructor_argument_conversion<'s>(
         .ok_or_else(|| {
             anyhow!("native Reflect.construct is unavailable during Function bootstrap")
         })?;
+    // Both traps receive the target from V8. The only captured value is
+    // this realm's Reflect.construct, shared by all four constructors.
+    let handler = FunctionConstructorHandlerDeclaration::new(reflect_construct).bind(scope)?;
     let mut function = None;
     for (index, expression) in [
         "Function.prototype",
@@ -55,7 +58,6 @@ pub(super) fn install_function_constructor_argument_conversion<'s>(
             .ok_or_else(|| {
                 anyhow!("native Function constructor is unavailable during bootstrap")
             })?;
-        let handler = FunctionConstructorHandlerDeclaration::new(reflect_construct).bind(scope)?;
         let proxy: v8::Local<v8::Value> = v8::Proxy::new(scope, constructor.into(), handler)
             .ok_or_else(|| anyhow!("failed to initialize native Function argument conversion"))?
             .into();

@@ -702,6 +702,46 @@ trustedTypes.createPolicy("default", {
 }
 
 #[test]
+fn function_constructor_proxies_share_their_handler_only_within_a_realm() {
+    let mut vm = new_storage_html_test_vm("https://function-handler.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const frame = document.createElement('iframe');
+            document.documentElement.appendChild(frame);
+            const constructors = [Function, (async function() {}).constructor,
+                (function*() {}).constructor, (async function*() {}).constructor];
+            window.proxies = [...constructors, frame.contentWindow.Function];
+            return new Set(proxies).size === 5 && constructors.every(C =>
+                Object.getPrototypeOf(C('')) === C.prototype &&
+                Object.getPrototypeOf(new C('')) === C.prototype);
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "proxies");
+        let proxies =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = |index| {
+            let value = proxies.get_index(scope, index).unwrap();
+            v8::Local::<v8::Proxy>::try_from(value)
+                .unwrap()
+                .get_handler(scope)
+        };
+        let first = handler(0);
+        for index in 1..4 {
+            assert!(first.strict_equals(handler(index)));
+        }
+        assert!(!first.strict_equals(handler(4)));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn trusted_script_code_like_brand_drives_function_constructors() {
     let mut vm = new_storage_test_vm("https://trusted-script-function-brand.test/");
     vm.set_response_content_security_policies(&["require-trusted-types-for 'script'".to_owned()]);
