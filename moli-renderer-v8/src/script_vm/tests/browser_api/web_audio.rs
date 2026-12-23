@@ -29,6 +29,34 @@ fn audio_param_cancellation_preserves_unscheduled_and_curve_state() {
 }
 
 #[test]
+fn registered_context_listeners_and_panners_share_only_the_owner_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        globalThis.audio = new OfflineAudioContext(2, 128, 48000);
+        globalThis.other = new OfflineAudioContext(2, 128, 48000);
+        globalThis.view = new Proxy(audio, {});
+        void (globalThis.otherView = new Proxy(other, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["view", "otherView"]);
+    let result = vm.eval(r###"(() => {
+        const listener = view.listener;
+        if (listener !== audio.listener || other.listener !== otherView.listener || listener === other.listener) return 'owner';
+        const panner = view.createPanner();
+        if (panner.context !== audio) return 'panner';
+        listener.setPosition(2, 3, 4);
+        panner.setPosition(9, 8, 7);
+        if (audio.listener.positionX.value !== 2 || other.listener.positionX.value !== 0) return 'listener';
+        if (panner.positionX.value !== 9) return 'source';
+        panner.connect(audio.destination);
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_listener_parameters_are_owned_by_the_context_and_follow_legacy_setters() {
     let mut vm = new_storage_html_test_vm("https://audio-listener.test/");
     let result = vm.eval(r#"
