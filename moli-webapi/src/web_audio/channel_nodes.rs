@@ -161,7 +161,7 @@ struct SplitterArgs {
 
 fn create<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    context: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'s>,
     kind: Kind,
     ports: u32,
@@ -172,11 +172,10 @@ fn create<'s>(
     // Factory results belong to the AudioContext's relevant realm, even when
     // the method is borrowed from another Window. Conversions and exceptions
     // above still use the callee realm.
-    let context = args
-        .this()
+    let realm = context
         .get_creation_context(scope)
         .expect("Audio context should have a creation realm");
-    let scope = &mut v8::ContextScope::new(scope, context);
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let Ok(node) = kind.interface().new_instance(scope) else {
         return;
     };
@@ -184,29 +183,43 @@ fn create<'s>(
         node: node::AudioNodeOptions::default(),
         ports,
     };
-    if initialize(scope, node, args.this(), kind, options) {
+    if initialize(scope, node, context, kind, options) {
         rv.set(node.into());
     }
 }
 
 pub fn create_channel_merger<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<MergerArgs>(scope, &args) else {
         return;
     };
-    create(scope, args, rv, Kind::Merger, parsed.number_of_inputs);
+    create(
+        scope,
+        instance.target(),
+        rv,
+        Kind::Merger,
+        parsed.number_of_inputs,
+    );
 }
 
 pub fn create_channel_splitter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<SplitterArgs>(scope, &args) else {
         return;
     };
-    create(scope, args, rv, Kind::Splitter, parsed.number_of_outputs);
+    create(
+        scope,
+        instance.target(),
+        rv,
+        Kind::Splitter,
+        parsed.number_of_outputs,
+    );
 }

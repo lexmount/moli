@@ -53,9 +53,9 @@ struct BaseAudioContextNodeFactoryDeclaration {
     create_iir_filter: (),
     #[webapi(method, length = 2, callback = periodic_wave::create)]
     create_periodic_wave: (),
-    #[webapi(method, length = 0, callback = channel_nodes::create_channel_merger)]
+    #[webapi(method, length = 0, resolved_callback = channel_nodes::create_channel_merger)]
     create_channel_merger: (),
-    #[webapi(method, length = 0, callback = channel_nodes::create_channel_splitter)]
+    #[webapi(method, length = 0, resolved_callback = channel_nodes::create_channel_splitter)]
     create_channel_splitter: (),
     #[webapi(method, length = 0, callback = param_nodes::create_delay)]
     create_delay: (),
