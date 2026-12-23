@@ -1,4 +1,7 @@
-use super::numeric::{is_valid_number_input_value, number_aligns_to_step};
+use super::numeric::{
+    is_valid_number_input_value, number_aligns_to_step,
+    parse_number_input_value as parse_valid_range_number,
+};
 use moli_html_input_temporal::{
     datetime_local_input_milliseconds, datetime_local_input_value_from_milliseconds,
     is_valid_date_input_value, is_valid_month_input_value, is_valid_time_input_value,
@@ -152,13 +155,6 @@ fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>)
 
     let value = parse_valid_range_number(value).unwrap_or(minimum / 2.0 + maximum / 2.0);
     serialize_range_number(clamp_range_value(value, minimum, maximum, step_base, step))
-}
-
-fn parse_valid_range_number(value: &str) -> Option<f64> {
-    if value.is_empty() || !is_valid_number_input_value(value) {
-        return None;
-    }
-    value.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
 fn clamp_range_value(
@@ -575,6 +571,31 @@ mod tests {
         ] {
             assert_eq!(sanitize_input_value_for_type(input_type, INITIAL), INITIAL);
         }
+    }
+
+    #[test]
+    fn number_and_range_share_strict_parsing_but_keep_different_empty_defaults() {
+        for token in ["", " +2", "+2", "2.", "3 ", "1e500", "NaN", "inf"] {
+            assert_eq!(
+                sanitize_input_value_for_type(InputType::Number, token),
+                "",
+                "{token}"
+            );
+            assert_eq!(
+                sanitize_input_value_for_type(InputType::Range, token),
+                "50",
+                "{token}"
+            );
+        }
+        assert_eq!(
+            sanitize_input_value_for_type(InputType::Number, "2.5e1"),
+            "2.5e1"
+        );
+        assert_eq!(
+            sanitize_input_value_for_type(InputType::Range, "2.5e1"),
+            "25"
+        );
+        assert!(super::is_valid_number_input_value(""));
     }
 
     #[test]
