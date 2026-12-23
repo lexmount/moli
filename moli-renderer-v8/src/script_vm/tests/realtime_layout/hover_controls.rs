@@ -1912,6 +1912,43 @@ async fn realtime_hover_controls_retain_paint_across_transition_samples() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_styled_paragraph_replays_inline_edits_until_wrapping_moves_its_sibling() {
+    tokio::task::LocalSet::new().run_until(async {
+        let mut vm = realtime_vm(
+            r#"<!doctype html><style>
+            body {margin:0;font:16px/20px monospace}
+            main {width:190px}
+            </style><main><div id=p><span><strong id=t>one</strong></span></div><div id=next>two</div></main>"#,
+        );
+        let session = RendererScreencastPaintSession::default();
+        paint(&mut vm, &session);
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        for (edit, roots, wraps, patch) in [
+            ("t.firstChild.data='three'", 1, false, true),
+            ("t.style.letterSpacing='2px'", 1, false, true),
+            ("t.textContent='six'", 1, false, false),
+            ("t.firstChild.data='a long line of words that wraps'", 0, true, false),
+            ("p.textContent='one'", 0, false, false),
+            ("p.textContent='two'", 1, false, false),
+        ] {
+            let before = host.borrow().fragment_updates_for_test();
+            let top = vm.eval(&format!("{edit}; next.getBoundingClientRect().top"))
+                .unwrap().parse::<i32>().unwrap();
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, roots, "{edit} {metrics:?}");
+            assert_eq!(top > 20, wraps, "{edit}");
+            let hit = vm.eval(&format!("document.elementFromPoint(5,{}).id", top + 2)).unwrap();
+            assert_eq!(hit, "next", "{edit}");
+            if patch {
+                assert_eq!(host.borrow().fragment_updates_for_test(), before + 1, "{edit}");
+            }
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, edit);
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_responsive_grid_keeps_an_unrelated_frame_outside_its_solve() {
     tokio::task::LocalSet::new()
         .run_until(async {

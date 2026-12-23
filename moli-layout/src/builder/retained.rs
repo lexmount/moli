@@ -731,7 +731,19 @@ where
         LayoutSourceChange::Node(node) | LayoutSourceChange::Subtree(node) => Some(*node),
         _ => None,
     })?;
-    let owner = source.flat_parent(target)?;
+    // A child-list edit (including textContent) reports the paragraph
+    // itself. Character data changes report its text node.
+    let owner = if world.source_box(target).is_some_and(|id| {
+        let item = &world.boxes[id];
+        item.kind == LayoutBoxKind::PrincipalBlock
+            && item.inline_formatting_context
+            && item.inline_context_owner.is_none()
+            && !item.style.is_out_of_flow()
+    }) {
+        target
+    } else {
+        source.flat_parent(target)?
+    };
     let root = world.source_box(owner)?;
     let item = &world.boxes[root];
     if !item.inline_formatting_context
@@ -763,7 +775,7 @@ where
             | LayoutSourceChange::Subtree(node) => node,
             _ => return None,
         };
-        if source.flat_parent(node) != Some(owner)
+        if (node != owner && source.flat_parent(node) != Some(owner))
             || world
                 .source_box(node)
                 .is_some_and(|id| !members.contains(&id))

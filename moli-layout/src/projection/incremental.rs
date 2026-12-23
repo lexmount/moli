@@ -45,6 +45,7 @@ pub(super) struct FragmentPatch {
     fragments: FragmentEdit,
     registrations: HashMap<usize, Vec<LayoutFragmentId>>,
     models: usize,
+    changed_models: Vec<(usize, LayoutFragmentBoxModel)>,
     geometry: local::PlacementEdit,
     rects: Vec<(LayoutFragmentId, LayoutRect)>,
 }
@@ -126,6 +127,27 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         }) {
             return None;
         }
+        // A rewrap can add or remove inline decorations. Their model slots
+        // must match before staging geometry for all the siblings that moved.
+        let changed_owners = output
+            .affected
+            .iter()
+            .map(|&id| world.boxes.index_of(id))
+            .filter(|&i| i < prefix);
+        for i in changed_owners.clone() {
+            let Some(context) = &world.boxes[i].inline_layout else {
+                continue;
+            };
+            // build_box_fragments emits inline boxes before text runs.
+            let inline = previous
+                .fragments
+                .slice(old.boxes[i].inline_fragments.clone());
+            if inline.partition_point(|f| f.inline_box_model.is_some())
+                != context.fragments.boxes.len()
+            {
+                return None;
+            }
+        }
         let mut projection = Self::allocate(world, viewport, true);
         let geometry = projection.stage_records(
             previous,
@@ -142,6 +164,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             fragments,
             registrations: HashMap::new(),
             models,
+            changed_models: Vec::new(),
             geometry,
             rects: Vec::new(),
         };
@@ -158,12 +181,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         {
             control.paint_order = old.paint_order;
         }
-        for i in output
-            .affected
-            .iter()
-            .map(|&id| world.boxes.index_of(id))
-            .filter(|&i| i < prefix)
-        {
+        for i in changed_owners {
             let mut metadata = std::mem::take(&mut projection.paint_metadata.boxes[i]);
             projection.paint_metadata.boxes[i].content_clip = metadata.content_clip;
             if !projection.matches_owner(previous, &mut metadata, i, &mut patch) {
@@ -272,8 +290,8 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         })
     }
 
-    /// A plain text IFC owns its line boxes and the registrations of its
-    /// flattened text children. A mixed IFC also owns interleaved paint
+    /// A paragraph owns its lines and the registrations of its flattened
+    /// text and inline children. A mixed IFC also owns interleaved paint
     /// events, which must be rebuilt together with the stacking context.
     fn replace_owner(
         &self,
@@ -299,22 +317,22 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         });
         let mut rank = text.next()?.get();
         let target = |f: &LayoutFragment| match f.kind {
-            LayoutFragmentKind::Box { box_id } | LayoutFragmentKind::Text { box_id, .. } => {
-                Some(box_id.index())
-            }
-            LayoutFragmentKind::Line { owner, .. } => Some(owner.index()),
-            LayoutFragmentKind::InlineBox { .. } => None,
+            LayoutFragmentKind::Box { box_id }
+            | LayoutFragmentKind::Text { box_id, .. }
+            | LayoutFragmentKind::InlineBox { box_id, .. } => box_id.index(),
+            LayoutFragmentKind::Line { owner, .. } => owner.index(),
         };
+        let mut edges = base.iter().filter(|f| f.inline_box_model.is_some());
         let mut registrations = HashMap::<usize, Vec<LayoutFragmentId>>::new();
         for old in base {
-            registrations.entry(target(old)?).or_default();
+            registrations.entry(target(old)).or_default();
         }
         let mut items = self.fragments[local..].to_vec();
         let start = patch.fragments.allocate(items.len())?;
         for (offset, fragment) in items.iter_mut().enumerate() {
             fragment.id = LayoutFragmentId::from_index(start + offset);
             registrations
-                .entry(target(fragment)?)
+                .entry(target(fragment))
                 .or_default()
                 .push(fragment.id);
             match fragment.kind {
@@ -325,6 +343,26 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                     fragment.clip_chain = direct.clip_chain;
                 }
                 LayoutFragmentKind::Line { .. } => {}
+                LayoutFragmentKind::InlineBox { line_index, .. } => {
+                    // The glyph count can change independently of inline
+                    // decorations. Reuse a model slot only for the same
+                    // visible edge, line and owner in the same order.
+                    let old = edges.next()?;
+                    if old.kind != fragment.kind
+                        || old.coordinate_space != fragment.coordinate_space
+                        || old.paint_order.is_some() != (line_index < visible)
+                    {
+                        return None;
+                    }
+                    let model =
+                        self.inline_box_models[fragment.inline_box_model?.get() as usize - 1];
+                    patch
+                        .changed_models
+                        .push((old.inline_box_model?.get() as usize - 1, model));
+                    fragment.inline_box_model = old.inline_box_model;
+                    fragment.paint_order = old.paint_order;
+                    fragment.clip_chain = old.clip_chain;
+                }
                 LayoutFragmentKind::Text { line_index, .. } => {
                     fragment.clip_chain = metadata.content_clip;
                     if line_index < visible {
@@ -334,6 +372,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 }
                 _ => return None,
             }
+        }
+        if edges.next().is_some() {
+            return None;
         }
         for (slot, refs) in registrations {
             if slot >= patch.boxes
@@ -595,6 +636,9 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             patch.models,
             &mut tree.inline_box_models,
         );
+        for (index, model) in patch.changed_models {
+            tree.inline_box_models[index] = model;
+        }
         tree.fragments.set_rects(&patch.rects);
         #[cfg(debug_assertions)]
         debug_assert_eq!(expected, Some(tree.retention_metrics()));
