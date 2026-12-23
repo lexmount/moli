@@ -35,6 +35,47 @@ fn scheduled_buffer_loops_wrap_at_the_exclusive_end_until_stop() {
 }
 
 #[test]
+fn registered_scheduled_sources_share_one_start_and_ended_handler() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const source = ctx.createBufferSource();
+        const constant = ctx.createConstantSource();
+        globalThis.sourceView = new Proxy(source, {});
+        globalThis.constantView = new Proxy(constant, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["sourceView", "constantView"]);
+    let result = vm
+        .eval(
+            r###"(() => {
+        const buffer = ctx.createBuffer(1, 32, 48000);
+        sourceView.buffer = buffer;
+        sourceView.loop = true;
+        sourceView.loopStart = 0.125;
+        sourceView.loopEnd = 0.25;
+        if (source.buffer !== buffer || !source.loop || source.loopStart !== 0.125 ||
+            source.loopEnd !== 0.25 || sourceView.playbackRate !== source.playbackRate ||
+            constantView.offset !== constant.offset) return 'properties';
+        for (const [view, node] of [[sourceView, source], [constantView, constant]]) {
+            const ended = () => {};
+            view.onended = ended;
+            if (node.onended !== ended) return 'handler';
+            view.start();
+            try { node.start(); return 'double start'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+            view.stop(1);
+        }
+        return 'ok';
+    })()"###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn scheduled_sources_have_native_interfaces_conversion_and_receiver_validation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-source-interfaces.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")

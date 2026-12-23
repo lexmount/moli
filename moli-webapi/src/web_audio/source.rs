@@ -32,37 +32,37 @@ struct ConstantSourceObjectDeclaration {}
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioScheduledSourceNode, enumerable)]
 struct ScheduledSourcePrototypeDeclaration {
-    #[webapi(method, length = 0, callback = start)]
+    #[webapi(method, length = 0, resolved_callback = start)]
     start: (),
-    #[webapi(method, length = 0, callback = stop)]
+    #[webapi(method, length = 0, resolved_callback = stop)]
     stop: (),
-    #[webapi(accessor_property, getter = onended_getter, setter = onended_setter)]
+    #[webapi(accessor_property, resolved_getter = onended_getter, resolved_setter = onended_setter)]
     onended: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioBufferSourceNode, enumerable)]
 struct BufferSourcePrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, setter = buffer_setter, data = v8str(scope, BUFFER))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = buffer_setter, data = v8str(scope, BUFFER))]
     buffer: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, PLAYBACK_RATE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, PLAYBACK_RATE))]
     playback_rate: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, DETUNE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, DETUNE))]
     detune: (),
-    #[webapi(accessor_property = "loop", getter = slot_getter, setter = loop_setter, data = v8str(scope, LOOP))]
+    #[webapi(accessor_property = "loop", resolved_getter = slot_getter, resolved_setter = loop_setter, data = v8str(scope, LOOP))]
     looping: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = loop_time_setter, data = v8str(scope, LOOP_START))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = loop_time_setter, data = v8str(scope, LOOP_START))]
     loop_start: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = loop_time_setter, data = v8str(scope, LOOP_END))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = loop_time_setter, data = v8str(scope, LOOP_END))]
     loop_end: (),
-    #[webapi(method, length = 0, callback = buffer_start)]
+    #[webapi(method, length = 0, resolved_callback = buffer_start)]
     start: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ConstantSourceNode, enumerable)]
 struct ConstantSourcePrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, OFFSET))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, OFFSET))]
     offset: (),
 }
 
@@ -334,17 +334,19 @@ pub fn create_constant_source<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
 
 fn buffer_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -359,7 +361,7 @@ fn buffer_setter<'s>(
             return;
         }
     };
-    let node = args.this();
+    let node = instance.target();
     if value.is_some()
         && get_private_value(scope, node, BUFFER_SET)
             .is_some_and(|value| value.boolean_value(scope))
@@ -404,6 +406,7 @@ struct LoopArgs {
 
 fn loop_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -412,7 +415,7 @@ fn loop_setter<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         LOOP,
         v8::Boolean::new(scope, parsed.value).into(),
     );
@@ -427,6 +430,7 @@ struct LoopTimeArgs {
 
 fn loop_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -435,7 +439,7 @@ fn loop_time_setter<'s>(
     };
     let slot = args.data().to_rust_string_lossy(scope);
     let value = v8::Number::new(scope, parsed.value);
-    set_private_value(scope, args.this(), &slot, value.into());
+    set_private_value(scope, instance.target(), &slot, value.into());
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -447,28 +451,30 @@ struct WhenArgs {
 
 fn start<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<WhenArgs>(scope, &args) else {
         return;
     };
-    if graph::start_source(scope, args.this(), parsed.when, &[])
-        && web_api_interfaces::AudioBufferSourceNode::is_instance(scope, args.this())
+    if graph::start_source(scope, instance.target(), parsed.when, &[])
+        && web_api_interfaces::AudioBufferSourceNode::is_instance(scope, instance.target())
     {
-        record_buffer_start(scope, args.this(), 0.0, f64::INFINITY);
+        record_buffer_start(scope, instance.target(), 0.0, f64::INFINITY);
     }
 }
 
 fn stop<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<WhenArgs>(scope, &args) else {
         return;
     };
-    graph::stop_source(scope, args.this(), parsed.when);
+    graph::stop_source(scope, instance.target(), parsed.when);
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -484,13 +490,14 @@ struct BufferStartArgs {
 
 fn buffer_start<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<BufferStartArgs>(scope, &args) else {
         return;
     };
-    let node = args.this();
+    let node = instance.target();
     let offset = parsed.offset.unwrap_or(0.0);
     if !graph::start_source(
         scope,
@@ -534,20 +541,23 @@ fn acquire_buffer<'s>(
 
 fn onended_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), ONENDED).unwrap_or_else(|| v8::null(scope).into()),
+        get_private_value(scope, instance.target(), ONENDED)
+            .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn onended_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    simple_object_event_set_handler(scope, args.this(), "ended", ONENDED, args.get(0));
+    simple_object_event_set_handler(scope, instance.target(), "ended", ONENDED, args.get(0));
 }
 
 pub fn needs_rendering_backend<'s>(
