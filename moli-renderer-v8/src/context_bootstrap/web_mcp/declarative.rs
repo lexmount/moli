@@ -126,17 +126,12 @@ pub(crate) fn note_mutation(
         };
         // A protected removal already retired that registration. Later unrelated
         // mutations must not invalidate its captured response a second time.
-        if !invalidated_forms.contains(&form.handle) {
-            continue;
-        }
-        let protected = match &form.state {
-            FormInvocationState::Submitting => true,
-            FormInvocationState::Responding(response) => {
-                v8::Local::new(scope, response).state() == v8::PromiseState::Pending
-            }
-            _ => false,
-        };
-        if !protected {
+        if invalidated_forms.contains(&form.handle)
+            && !matches!(
+                form.state,
+                FormInvocationState::Submitting | FormInvocationState::Responding
+            )
+        {
             form.state = FormInvocationState::Invalidated;
         }
     }

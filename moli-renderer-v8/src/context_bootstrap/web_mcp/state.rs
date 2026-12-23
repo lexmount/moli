@@ -112,12 +112,17 @@ pub(super) enum FormInvocationState {
     Filling,
     Ready,
     Submitting,
-    Responding(v8::Global<v8::Promise>),
+    ResponseQueued,
+    Responding,
     Invalidated,
     Navigating,
 }
 
 impl ModelContextStore {
+    pub(super) fn form_state_mut(&mut self, id: u64) -> Option<&mut FormInvocationState> {
+        Some(&mut self.pending.get_mut(&id)?.form.as_mut()?.state)
+    }
+
     // Declarative start allows at most one pending execution per form.
     pub(super) fn pending_form_id(&self, form: DomHandle) -> Option<u64> {
         self.pending

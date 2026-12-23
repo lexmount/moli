@@ -1,6 +1,7 @@
 //! Declarative execution uses native control state and the normal submit path.
 use super::super::bindings::document_owner;
 use super::super::state::{FormInvocation, FormInvocationState, PendingInvocation, ToolExecutor};
+use super::super::tasks::invocation_context;
 use super::super::{execution, navigation};
 use super::schema;
 use crate::{
@@ -127,18 +128,14 @@ pub(in crate::context_bootstrap::web_mcp) fn start(
             return;
         }
     }
-    let Some(pending) = unsafe { &mut *host_ptr }
-        .native_bridge_mut()
-        .web_mcp
-        .pending
-        .get_mut(&id)
-    else {
+    let host = unsafe { &mut *host_ptr };
+    let Some(state) = host.native_bridge_mut().web_mcp.form_state_mut(id) else {
         return;
     };
-    pending.form.as_mut().expect("form invocation").state = FormInvocationState::Ready;
-    unsafe { &mut *host_ptr }.set_web_mcp_activity(form, true, false);
+    *state = FormInvocationState::Ready;
+    host.set_web_mcp_activity(form, true, false);
     if let Some(submitter) = submitter {
-        unsafe { &mut *host_ptr }.set_web_mcp_activity(submitter, false, true);
+        host.set_web_mcp_activity(submitter, false, true);
     }
     if autosubmit {
         let _ = submit_form_with_submit_event(scope, host_ptr, form, submitter, false);
@@ -183,12 +180,39 @@ fn form_is_current(host: &PageScriptHost, id: u64, form: DomHandle) -> bool {
 pub(crate) fn begin_form_submit(host: &mut PageScriptHost, form: DomHandle) -> Option<u64> {
     let store = &mut host.native_bridge_mut().web_mcp;
     let id = store.pending_form_id(form)?;
-    let active = store.pending.get_mut(&id)?.form.as_mut()?;
-    if !matches!(active.state, FormInvocationState::Ready) {
+    let state @ FormInvocationState::Ready = store.form_state_mut(id)? else {
         return None;
-    }
-    active.state = FormInvocationState::Submitting;
+    };
+    *state = FormInvocationState::Submitting;
     Some(id)
+}
+
+pub(crate) fn prepare_submit_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: u64,
+    event: v8::Local<'s, v8::Object>,
+) {
+    crate::context_bootstrap::mark_agent_submit_event(scope, event);
+    // Queue before dispatch so listeners can await submission and then remove
+    // the form. Synchronous removal just after requestSubmit() still cancels.
+    let id = v8::BigInt::new_from_u64(scope, id);
+    crate::context_bootstrap::schedule_scope_callback(scope, start_response, Some(id.into()));
+}
+
+fn start_response(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some((host_ptr, id)) = invocation_context(scope, &args) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
+    if let Some(state @ FormInvocationState::ResponseQueued) =
+        host.native_bridge_mut().web_mcp.form_state_mut(id)
+    {
+        *state = FormInvocationState::Responding;
+    }
 }
 
 pub(crate) fn finish_form_submit<'s>(
@@ -198,19 +222,15 @@ pub(crate) fn finish_form_submit<'s>(
     event: v8::Local<'s, v8::Object>,
     allows_default: bool,
 ) {
-    let Some(pending) = unsafe { &mut *host_ptr }
-        .native_bridge_mut()
-        .web_mcp
-        .pending
-        .get_mut(&id)
+    let response = crate::context_bootstrap::events::take_submit_event_response(scope, event);
+    let host = unsafe { &mut *host_ptr };
+    let Some(state @ FormInvocationState::Submitting) =
+        host.native_bridge_mut().web_mcp.form_state_mut(id)
     else {
         return;
     };
-    let form = pending.form.as_mut().expect("form invocation");
-    if let Some(response) =
-        crate::context_bootstrap::events::take_submit_event_response(scope, event)
-    {
-        form.state = FormInvocationState::Responding(v8::Global::new(scope, response));
+    if let Some(response) = response {
+        *state = FormInvocationState::ResponseQueued;
         execution::await_response(scope, host_ptr, id, response);
     } else if !allows_default {
         execution::finish_error(
@@ -220,7 +240,7 @@ pub(crate) fn finish_form_submit<'s>(
             "Submit was prevented without respondWith()",
         );
     } else {
-        form.state = FormInvocationState::Ready;
+        *state = FormInvocationState::Ready;
     }
 }
 
