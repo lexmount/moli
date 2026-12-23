@@ -288,6 +288,26 @@ impl ListenerDispatch {
         (host, EventTargetHandle::Node(node))
     }
 
+    // Check each phase as it is reached. A listener earlier on the path
+    // can adopt a node or change a later target's registrations.
+    fn has_listeners(
+        &self,
+        path_target: EventTargetHandle,
+        event_type: &str,
+        filter: Option<ListenerFilter>,
+    ) -> bool {
+        let (host_ptr, target) = self.location(path_target);
+        if filter != Some(ListenerFilter::Capturing) {
+            unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
+        }
+        let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
+        match filter {
+            Some(ListenerFilter::Capturing) => entries.iter().any(|entry| entry.capture),
+            Some(ListenerFilter::Bubbling) => entries.iter().any(|entry| !entry.capture),
+            None => !entries.is_empty(),
+        }
+    }
+
     // Both invocations report AT_TARGET. Take a new snapshot for bubbling
     // so a capture listener can add or remove a later listener.
     pub(crate) fn invoke_at_target<'s>(
@@ -781,6 +801,49 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         .filter(|target| invocation_target_is_in_shadow_tree(host_ptr, *target))
         .collect::<Vec<_>>();
 
+    // Materialize the path at the first phase with listeners. In light DOM
+    // the same private array serves every phase. composedPath() returns a
+    // fresh copy to script. Shadow visibility still depends on currentTarget.
+    let mut path_installed = false;
+    let mut prepare_invocation = |scope: &mut v8::PinScope<'s, 'i>,
+                                  current: EventTargetHandle,
+                                  phase: u32|
+     -> std::result::Result<(), String> {
+        let object = if current == dispatch_target {
+            target_object
+        } else {
+            event_target_object(scope, host_ptr, current)?
+        };
+        set_event_current_target(scope, event, object.into());
+        set_event_target_for_current_target(scope, host_ptr, event, original_target, current)?;
+        set_event_related_target_for_current_target(
+            scope,
+            host_ptr,
+            event,
+            original_related_target,
+            current,
+        )?;
+        set_event_source_for_current_target(
+            scope,
+            host_ptr,
+            event,
+            original_source_target,
+            current,
+        )?;
+        if !path_installed || !invocation_targets_in_shadow_tree.is_empty() {
+            set_event_composed_path_for_current_target(
+                scope,
+                host_ptr,
+                event,
+                propagation_path,
+                current,
+            )?;
+            path_installed = true;
+        }
+        set_event_phase(scope, event, phase);
+        Ok(())
+    };
+
     set_event_internal_flag(scope, event, EVENT_DISPATCHING_SLOT, true);
     // Per DOM spec § "event dispatch": each invocation of the inner-invoke
     // algorithm bails out when the stop-propagation (or stop-immediate-
@@ -797,42 +860,14 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 stopped = true;
                 break;
             }
-            let ancestor_obj = event_target_object(scope, host_ptr, *ancestor)?;
-            set_event_current_target(scope, event, ancestor_obj.into());
-            set_event_target_for_current_target(
+            if !dispatch.has_listeners(*ancestor, &event_type, Some(ListenerFilter::Capturing)) {
+                continue;
+            }
+            prepare_invocation(
                 scope,
-                host_ptr,
-                event,
-                original_target,
                 *ancestor,
-            )?;
-            set_event_related_target_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                original_related_target,
-                *ancestor,
-            )?;
-            set_event_source_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                original_source_target,
-                *ancestor,
-            )?;
-            set_event_composed_path_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                propagation_path,
-                *ancestor,
-            )?;
-            set_event_phase(
-                scope,
-                event,
                 event_phase_for_current_target(host_ptr, original_target, *ancestor, 1),
-            );
-
+            )?;
             let status = invoke_listener_phase(
                 scope,
                 &dispatch,
@@ -850,38 +885,11 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         }
     }
 
-    if !stopped && !propagation_path.is_empty() {
-        set_event_current_target(scope, event, target_object.into());
-        set_event_target_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_target,
-            dispatch_target,
-        )?;
-        set_event_related_target_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_related_target,
-            dispatch_target,
-        )?;
-        set_event_source_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_source_target,
-            dispatch_target,
-        )?;
-        set_event_composed_path_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            propagation_path,
-            dispatch_target,
-        )?;
-        set_event_phase(scope, event, 2);
-
+    if !stopped
+        && !propagation_path.is_empty()
+        && dispatch.has_listeners(dispatch_target, &event_type, None)
+    {
+        prepare_invocation(scope, dispatch_target, 2)?;
         stopped = dispatch.invoke_at_target(
             scope,
             dispatch_target,
@@ -914,38 +922,10 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             {
                 break;
             }
-            let ancestor_obj = event_target_object(scope, host_ptr, *ancestor)?;
-            set_event_current_target(scope, event, ancestor_obj.into());
-            set_event_target_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                original_target,
-                *ancestor,
-            )?;
-            set_event_related_target_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                original_related_target,
-                *ancestor,
-            )?;
-            set_event_source_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                original_source_target,
-                *ancestor,
-            )?;
-            set_event_composed_path_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                propagation_path,
-                *ancestor,
-            )?;
-            set_event_phase(scope, event, phase);
-
+            if !dispatch.has_listeners(*ancestor, &event_type, Some(ListenerFilter::Bubbling)) {
+                continue;
+            }
+            prepare_invocation(scope, *ancestor, phase)?;
             let status = invoke_listener_phase(
                 scope,
                 &dispatch,

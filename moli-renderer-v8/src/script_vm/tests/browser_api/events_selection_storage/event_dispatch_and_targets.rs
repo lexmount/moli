@@ -1910,3 +1910,68 @@ fn standalone_event_targets_invoke_capture_before_bubble() {
         .unwrap();
     assert_eq!(result, "capture:2,capture2:2,bubble,capture:2,capture2:2");
 }
+
+#[test]
+fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
+    let mut vm = new_storage_test_vm("https://sparse-dispatch.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const root = document.createElement('main');
+          const parent = root.appendChild(document.createElement('section'));
+          const target = parent.appendChild(document.createElement('button'));
+          const record = [];
+          function log(e) {
+            const path = e.composedPath();
+            record.push([e.currentTarget.localName, e.eventPhase, e.target === target,
+                         path.length, path[0] === target, path[2] === root].join(':'));
+            path.length = 0;
+          }
+          root.addEventListener('probe', e => {
+            log(e);
+            target.addEventListener('probe', e => {
+              log(e);
+              parent.addEventListener('probe', log, {once:true});
+            }, {once:true});
+          }, {capture:true, once:true});
+          const event = new Event('probe', {bubbles:true});
+          target.dispatchEvent(event);
+          target.dispatchEvent(event);
+          record.push(event.currentTarget === null, event.composedPath().length);
+          return record.join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "main:1:true:3:true:true|button:2:true:3:true:true|section:3:true:3:true:true|true|0"
+    );
+}
+
+#[test]
+fn sparse_dispatch_recomputes_visibility_across_a_closed_shadow_root() {
+    let mut vm = new_storage_test_vm("https://sparse-shadow-path.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const host = document.createElement('main');
+          const shadow = host.attachShadow({mode:'closed'});
+          const target = shadow.appendChild(document.createElement('button'));
+          const log = [];
+          function observe(e) {
+            log.push([e.eventPhase, e.target.localName, e.composedPath()[0].localName].join(':'));
+          }
+          host.addEventListener('probe', observe, true);
+          target.addEventListener('probe', observe);
+          host.addEventListener('probe', observe);
+          target.dispatchEvent(new Event('probe', {composed:true}));
+          return log.join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "2:main:main|2:button:button|2:main:main");
+}
