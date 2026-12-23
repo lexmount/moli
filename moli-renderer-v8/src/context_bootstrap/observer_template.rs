@@ -16,20 +16,20 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MutationObserver, enumerable)]
 struct MutationObserverTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = observer_runtime::mutation_observer_observe_callback)]
+    #[webapi(method, length = 1, resolved_callback = observer_runtime::mutation_observer_observe_callback)]
     observe: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::mutation_observer_disconnect_callback
+        resolved_callback = observer_runtime::mutation_observer_disconnect_callback
     )]
     disconnect: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::mutation_observer_take_records_callback
+        resolved_callback = observer_runtime::mutation_observer_take_records_callback
     )]
     take_records: (),
 }

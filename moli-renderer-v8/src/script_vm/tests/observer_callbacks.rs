@@ -1098,3 +1098,35 @@ fn registered_intersection_observer_reads_options_and_updates_original_targets()
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_mutation_observer_drains_and_disconnects_only_its_own_queue() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(
+        r###"
+        const observer = new MutationObserver(() => {});
+        const peer = new MutationObserver(() => {});
+        const target = document.createElement('section');
+        globalThis.observerView = new Proxy(observer, {});
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["observerView"]);
+    let result = vm.eval(r###"(() => {
+        observerView.observe(target, {attributes:true, attributeOldValue:true});
+        peer.observe(target, {attributes:true});
+        target.id = 'one';
+        const first = observer.takeRecords();
+        if (first.length !== 1 || first[0].target !== target || first[0].attributeName !== 'id') return 'register';
+        target.id = 'two';
+        const second = observerView.takeRecords();
+        if (second.length !== 1 || second[0].oldValue !== 'one' || observer.takeRecords().length) return 'queue';
+        target.id = 'three';
+        observerView.disconnect();
+        target.id = 'four';
+        if (observer.takeRecords().length || peer.takeRecords().length !== 4) return 'disconnect';
+        peer.disconnect();
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
