@@ -648,6 +648,9 @@ pub(super) fn install_constructor_template_bindings<'s>(
             let proto = template.prototype_template(scope);
             AnimationTemplateAccessorsDeclaration::initialize_prototype_template(scope, proto);
         }
+        "Storage" => {
+            super::super::web_storage::install_storage_template_bindings(scope, template);
+        }
         "StorageManager" => {
             install_storage_manager_constructor_template_bindings(scope, template, true);
         }

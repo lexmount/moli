@@ -29,6 +29,47 @@ fn navigator_storage_diagnostics(vm: &mut ScriptVm) -> (bool, bool) {
 }
 
 #[test]
+fn web_storage_uses_lazy_intrinsics_in_each_window() {
+    let mut vm = new_storage_html_test_vm("https://lazy-web-storage.test/");
+    assert_eq!(
+        vm.eval("'Storage' in window && Object.hasOwn(window, 'Storage')")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(constructor_materialization_count(&mut vm, "Storage"), 0);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const fake = function Storage() {};
+            window.Storage = fake;
+            const proto = Object.getPrototypeOf(localStorage);
+            return proto !== fake.prototype && Storage === fake &&
+                proto.constructor.name === 'Storage' && proto.constructor.prototype === proto &&
+                Object.getPrototypeOf(sessionStorage) === proto &&
+                Object.prototype.toString.call(localStorage) === '[object Storage]' &&
+                localStorage === window.localStorage && sessionStorage !== localStorage;
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(constructor_materialization_count(&mut vm, "Storage"), 1);
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const frame = document.createElement('iframe');
+            document.documentElement.appendChild(frame);
+            const child = frame.contentWindow;
+            const storage = child.localStorage;
+            return Object.getPrototypeOf(storage) === child.Storage.prototype &&
+                Object.getPrototypeOf(storage) !== Object.getPrototypeOf(localStorage) &&
+                Object.getPrototypeOf(child.Storage.prototype.getItem) === child.Function.prototype &&
+                child.sessionStorage instanceof child.Storage && storage !== localStorage;
+        })()"#).unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn blank_window_only_materializes_bootstrap_required_interface_objects() {
     let mut vm = new_storage_test_vm("https://lazy-blank-window.test/");
     let (materialized, ready_templates) = vm
