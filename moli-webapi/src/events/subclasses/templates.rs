@@ -28,13 +28,13 @@ fn install_declaration<'s, D: WebApiFunctionTemplateDeclaration>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CloseEvent, enumerable)]
 struct CloseEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "wasClean", getter = close_event_was_clean_getter_function)]
+    #[webapi(accessor_property = "wasClean", resolved_getter = close_event_was_clean_getter_function)]
     was_clean: (),
 
-    #[webapi(accessor_property, getter = close_event_code_getter_function)]
+    #[webapi(accessor_property, resolved_getter = close_event_code_getter_function)]
     code: (),
 
-    #[webapi(accessor_property, getter = close_event_reason_getter_function)]
+    #[webapi(accessor_property, resolved_getter = close_event_reason_getter_function)]
     reason: (),
 }
 
