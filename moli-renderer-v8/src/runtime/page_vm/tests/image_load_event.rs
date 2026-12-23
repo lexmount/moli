@@ -17,7 +17,7 @@ fn take_next_image_load_event_task_for_test(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn image_event_body_cleans_up_callbacks_and_decode_reactions() {
+async fn image_event_cleans_up_callbacks_before_the_decode_task() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
@@ -56,15 +56,30 @@ image.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABA
         );
         assert_eq!(
             page_vm.vm_mut().eval("__imageTaskBoundary.join('|')")?,
-            "callback|microtask|runtime-script|decode",
+            "callback|microtask|runtime-script",
             "listener cleanup must drain reactions before the selected task completes"
         );
 
         page_vm.finish_selected_page_callback_task(&loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__imageTaskBoundary.join('|')")?,
+            "callback|microtask|runtime-script",
+            "finishing the load task must not run the queued decode task"
+        );
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::DomManipulation(
+                        PageDomManipulationTestFamily::ImageDecode
+                    ),
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval("__imageTaskBoundary.join('|')")?,
             "callback|microtask|runtime-script|decode",
-            "selected task completion must not repeat callback reactions or their inline scripts"
+            "the decode task must settle the promise exactly once"
         );
         Ok::<_, anyhow::Error>(())
     })

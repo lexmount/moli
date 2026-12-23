@@ -99,6 +99,7 @@ async fn picture_source_type_hints_match_real_codec_capabilities() {
             )
             .unwrap();
             run_next_image_event_task(&mut vm, &loader, "picture source type").await;
+            finish_image_decodes(&mut vm, &loader).await;
             assert_eq!(vm.eval("[loads, errors, image.complete, image.naturalWidth, image.naturalHeight, decodes.join(':')].join('|')").unwrap(), "1|0|true|1|1|fulfilled", "{windowless}/{hint:?}");
             assert_eq!(vm.eval("image.currentSrc").unwrap(), expected);
             if windowless {
@@ -144,7 +145,14 @@ async fn picture_source_type_changes_reselect_requests_and_preserve_matching_loa
             one_by_one_gif_response_body(),
         )
         .unwrap();
-        run_next_image_event_task(&mut vm, &loader, "picture type fallback").await;
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "loads + errors === 1 && decodes.length === 2",
+            "true",
+            "picture type fallback",
+        )
+        .await;
         assert_eq!(
             vm.eval("[loads, errors, decodes.join(':')].join('|')")
                 .unwrap(),
@@ -239,6 +247,7 @@ async fn picture_source_icon_types_decode_real_resources() {
             )
             .unwrap();
             run_next_image_event_task(&mut vm, &loader, "decoded ICO picture source").await;
+            finish_image_decodes(&mut vm, &loader).await;
             assert_eq!(vm.eval("[loads, errors, image.complete, image.naturalWidth, image.naturalHeight, decodes.join(':')].join('|')").unwrap(), "1|0|true|2|1|fulfilled", "{windowless}/{hint}");
         }
     }

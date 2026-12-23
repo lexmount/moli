@@ -6572,6 +6572,14 @@ async fn html_image_decode_uses_owned_resource_state_and_tracks_source_changes()
         "image decode DOM-manipulation tasks should run"
     );
 
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__lmImageDecode.values.length",
+        "14",
+        "all image decode promises",
+    )
+    .await;
     let result = vm
         .eval("JSON.stringify(globalThis.__lmImageDecode)")
         .expect("image decode outcomes should be readable");

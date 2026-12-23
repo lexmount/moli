@@ -34,6 +34,7 @@ async fn responsive_image_natural_dimensions_truncate_fractional_raster_css_pixe
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "fractional natural dimensions").await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(
             vm.eval("[loads, errors, image.complete, decoded].join('|')")
                 .unwrap(),
