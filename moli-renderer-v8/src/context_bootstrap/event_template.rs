@@ -133,7 +133,7 @@ struct SubmitEventTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TouchEvent, enumerable)]
 struct TouchEventTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = event_get_modifier_state_callback)]
+    #[webapi(method, length = 1, resolved_callback = event_get_modifier_state_callback)]
     get_modifier_state: (),
 }
 
@@ -281,7 +281,7 @@ struct KeyboardEventTemplateMethodsDeclaration {
     #[webapi(
         method = "getModifierState",
         length = 1,
-        callback = event_get_modifier_state_callback
+        resolved_callback = event_get_modifier_state_callback
     )]
     get_modifier_state: (),
 }
@@ -322,7 +322,7 @@ struct MouseEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "y", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "y"))]
     y: (),
 
-    #[webapi(method = "getModifierState", length = 1, callback = event_get_modifier_state_callback)]
+    #[webapi(method = "getModifierState", length = 1, resolved_callback = event_get_modifier_state_callback)]
     get_modifier_state: (),
 
     #[webapi(
