@@ -21,6 +21,7 @@ pub enum RasterImageFormat {
     Jpeg,
     Gif,
     WebP,
+    Avif,
     Bmp,
     Ico,
 }
@@ -31,6 +32,7 @@ impl RasterImageFormat {
             ImageFormat::Png => Some(Self::Png),
             ImageFormat::Jpeg => Some(Self::Jpeg),
             ImageFormat::Gif => Some(Self::Gif),
+            ImageFormat::Avif => Some(Self::Avif),
             ImageFormat::WebP => Some(Self::WebP),
             ImageFormat::Ico => Some(Self::Ico),
             ImageFormat::Bmp => Some(Self::Bmp),
@@ -113,6 +115,8 @@ pub enum RasterDecodeError {
     Png(#[from] PngDecodeError),
     #[error("JPEG image could not be decoded: {0}")]
     Jpeg(#[from] JpegDecodeError),
+    #[error("AVIF image could not be decoded: {0}")]
+    Avif(#[from] heifer::Error),
     #[error("WebP image could not be decoded: {0}")]
     WebP(&'static str),
     #[error("{format:?} image could not be decoded: {source}")]
@@ -142,6 +146,11 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
     let metadata = match admitted {
         RasterImageFormat::Png => png_metadata(bytes)?,
         RasterImageFormat::Jpeg => jpeg_metadata(bytes)?,
+        RasterImageFormat::Avif => {
+            // Container transforms also apply to the decoded primary image.
+            let info = heifer::read_info(bytes)?;
+            RasterImageMetadata::from_codec(admitted, (info.width, info.height), None)
+        }
         RasterImageFormat::WebP => crate::webp::metadata(bytes)?,
         RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => {
             icon.metadata()?
@@ -181,6 +190,15 @@ pub fn decode_raster_image_with_metadata(
     let image = match metadata.format {
         RasterImageFormat::Png => decode_png(bytes)?,
         RasterImageFormat::Jpeg => decode_jpeg(bytes)?,
+        RasterImageFormat::Avif => {
+            // Image jobs are already scheduled by the resource owner. Limit
+            // each job independently, including coded tiles before cropping.
+            let options = heifer::Options::new()
+                .with_max_threads(1)
+                .with_max_pixels((MAX_DECODED_RGBA_BYTES / 4) as u64);
+            let image = heifer::decode_srgb_rgba8(bytes, &options)?;
+            RgbaImage::try_new(image.width, image.height, image.data)?
+        }
         RasterImageFormat::WebP => {
             crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
                 .expect("full WebP canvas needs no fallback")
@@ -242,6 +260,43 @@ fn decode_with_image(bytes: &[u8], format: RasterImageFormat) -> image::ImageRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Encoded with ravif 0.13 from three red pixels with decreasing alpha.
+    const AVIF: &[u8] = include_bytes!("../tests/fixtures/red-alpha.avif");
+
+    #[test]
+    fn avif_uses_the_bounded_raster_pipeline_and_preserves_straight_alpha() {
+        assert!(supports_image_mime_essence("image/avif"));
+        let metadata = probe_raster_image(AVIF).unwrap();
+        assert_eq!(metadata.format, RasterImageFormat::Avif);
+        assert_eq!(metadata.presentation_dimensions(), (3, 1));
+        assert_eq!(metadata.decoded_byte_len(), 12);
+        let decoded = decode_raster_image_with_metadata(AVIF, metadata).unwrap();
+        let pixels = &decoded.image.rgba;
+        for (pixel, alpha) in pixels.as_chunks::<4>().0.iter().zip([255, 128, 0]) {
+            assert_eq!(pixel[3], alpha);
+            if alpha != 0 {
+                assert!(pixel[0] > 200 && pixel[1] < 30 && pixel[2] < 60);
+            }
+        }
+        let wrong = RasterImageMetadata {
+            width: 4,
+            ..metadata
+        };
+        assert!(matches!(
+            decode_raster_image_with_metadata(AVIF, wrong),
+            Err(RasterDecodeError::MetadataMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn avif_rejects_truncation_and_oversized_presentation_before_decode() {
+        assert!(decode_raster_image(&AVIF[..AVIF.len() - 10]).is_err());
+        let mut bytes = AVIF.to_vec();
+        let ispe = bytes.windows(4).position(|bytes| bytes == b"ispe").unwrap();
+        bytes[ispe + 8..ispe + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(probe_raster_image(&bytes).is_err());
+    }
 
     fn density_exif() -> Vec<u8> {
         let mut exif = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
