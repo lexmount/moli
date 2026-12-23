@@ -35,27 +35,27 @@ struct RangePrototypeDeclaration {
     )]
     common_ancestor_container: (),
 
-    #[webapi(method, length = 2, callback = range_set_start_callback)]
+    #[webapi(method, length = 2, resolved_callback = range_set_start_callback)]
     set_start: (),
-    #[webapi(method, length = 2, callback = range_set_end_callback)]
+    #[webapi(method, length = 2, resolved_callback = range_set_end_callback)]
     set_end: (),
-    #[webapi(method, length = 1, callback = range_select_node_contents_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_select_node_contents_callback)]
     select_node_contents: (),
     #[webapi(method, length = 0, callback = range_clone_contents_callback)]
     clone_contents: (),
-    #[webapi(method, length = 0, callback = range_collapse_callback)]
+    #[webapi(method, length = 0, resolved_callback = range_collapse_callback)]
     collapse: (),
-    #[webapi(method, length = 1, callback = range_select_node_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_select_node_callback)]
     select_node: (),
-    #[webapi(method, length = 1, callback = range_set_start_before_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_set_start_before_callback)]
     set_start_before: (),
-    #[webapi(method, length = 1, callback = range_set_start_after_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_set_start_after_callback)]
     set_start_after: (),
-    #[webapi(method, length = 1, callback = range_set_end_before_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_set_end_before_callback)]
     set_end_before: (),
-    #[webapi(method, length = 1, callback = range_set_end_after_callback)]
+    #[webapi(method, length = 1, resolved_callback = range_set_end_after_callback)]
     set_end_after: (),
-    #[webapi(method, length = 0, callback = range_clone_range_callback)]
+    #[webapi(method, length = 0, resolved_callback = range_clone_range_callback)]
     clone_range: (),
     #[webapi(method, length = 0, callback = range_to_string_callback)]
     to_string: (),
