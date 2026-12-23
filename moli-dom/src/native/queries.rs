@@ -44,7 +44,11 @@ impl NativeDom {
         if !option.is_html_option() {
             return false;
         }
-        if let Some(select_id) = self.option_nearest_ancestor_select(option_id) {
+        if let Some(select_id) = self.option_nearest_ancestor_select(option_id)
+            && !self
+                .element(select_id)
+                .is_some_and(|select| select.has_attribute("multiple"))
+        {
             return self
                 .select_selected_option_elements(select_id)
                 .contains(&option_id);

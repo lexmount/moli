@@ -1763,6 +1763,28 @@ fn object_param_and_data_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn multiple_select_selectedness_tracks_flags_and_the_current_owner() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        const list = document.createElement('select');
+        list.multiple = true;
+        list.innerHTML = '<option selected>a</option><optgroup disabled><option selected>b</option></optgroup><option>c</option>';
+        const [a,b,c] = list.options;
+        if (!a.selected || !b.selected || c.selected || list.selectedOptions.length !== 2) return 'initial';
+        a.selected = false;
+        c.selected = true;
+        if (a.selected || !b.selected || !c.selected) return 'update';
+        const single = document.createElement('select');
+        single.append(a);
+        if (!a.selected || single.selectedIndex !== 0) return 'fallback';
+        return list.selectedOptions.length === 2 ? 'ok' : 'owner';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn select_option_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-select-option-reflection.test/");
     let result = vm
