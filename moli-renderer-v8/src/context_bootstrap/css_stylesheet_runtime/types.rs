@@ -337,19 +337,19 @@ pub struct CssScopeRulePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSImportRule, enumerable)]
 pub struct CssImportRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_import_rule_href_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_href_getter_callback)]
     pub href: (),
     #[webapi(
         accessor_property,
-        getter = css_import_rule_media_getter_callback,
-        setter = css_import_rule_media_setter_callback
+        resolved_getter = css_import_rule_media_getter_callback,
+        resolved_setter = css_import_rule_media_setter_callback
     )]
     pub media: (),
-    #[webapi(accessor_property, getter = css_import_rule_style_sheet_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_style_sheet_getter_callback)]
     pub style_sheet: (),
-    #[webapi(accessor_property, getter = css_import_rule_layer_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_layer_name_getter_callback)]
     pub layer_name: (),
-    #[webapi(accessor_property, getter = css_import_rule_supports_text_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_supports_text_getter_callback)]
     pub supports_text: (),
 }
 
@@ -484,10 +484,10 @@ pub struct CssKeyframeRulePrototypeDeclaration {
 pub struct CssNamespaceRulePrototypeDeclaration {
     #[webapi(
         accessor_property = "namespaceURI",
-        getter = css_namespace_rule_namespace_uri_getter_callback
+        resolved_getter = css_namespace_rule_namespace_uri_getter_callback
     )]
     pub namespace_uri: (),
-    #[webapi(accessor_property, getter = css_namespace_rule_prefix_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_namespace_rule_prefix_getter_callback)]
     pub prefix: (),
 }
 

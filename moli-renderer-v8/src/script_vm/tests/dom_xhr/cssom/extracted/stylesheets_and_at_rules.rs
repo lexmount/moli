@@ -3666,3 +3666,27 @@ fn stylesheet_link_disabled_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn registered_stylesheet_header_rules_keep_import_media_and_namespace_values() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    vm.eval(r###"
+        const style = document.createElement('style');
+        style.textContent = '@import url("https://bindings.test/theme.css") screen; @namespace svg url("urn:svg");';
+        document.head.append(style);
+        const imp = style.sheet.cssRules[0], ns = style.sheet.cssRules[1];
+        globalThis.importView = new Proxy(imp, {});
+        globalThis.namespaceView = new Proxy(ns, {});
+    "###).unwrap();
+    register_test_web_api_proxies(&mut vm, &["importView", "namespaceView"]);
+    let result = vm.eval(r###"(() => {
+        if (importView.href !== imp.href || importView.media !== imp.media || importView.styleSheet !== imp.styleSheet) return 'import';
+        importView.media = 'print';
+        if (imp.media.mediaText !== 'print') return 'media';
+        if (namespaceView.namespaceURI !== 'urn:svg' || namespaceView.prefix !== 'svg') return 'namespace';
+        const href = Object.getOwnPropertyDescriptor(CSSImportRule.prototype,'href').get;
+        try { href.call(namespaceView); return 'wrong rule'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
