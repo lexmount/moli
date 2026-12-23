@@ -414,8 +414,12 @@ fn measure_document_layout_pass<'host, R>(
             environment_override,
             document_coverage.as_mut(),
             |styles| {
-                let updates = if retained.is_some() && !source.has_text_selection() {
-                    runtime.retained_box_tree_updates(document, root)
+                let updates = if let Some(work) = &retained
+                    && !source.has_text_selection()
+                {
+                    runtime.retained_box_tree_updates(document, root, |samples| {
+                        styles.screen_layout_style_targets(work, samples)
+                    })
                 } else {
                     None
                 };

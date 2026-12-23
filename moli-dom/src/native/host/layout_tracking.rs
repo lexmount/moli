@@ -245,10 +245,8 @@ impl DomHost {
     }
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
-        self.note_tracked_target(
-            target,
-            LayoutInputChange::Style(LayoutTargetChange::Subtree),
-        );
+        // Style resolution adds dependent descendants before layout consumes the paths.
+        self.note_tracked_target(target, LayoutInputChange::Style(LayoutTargetChange::Node));
     }
 
     pub fn note_tracked_resource_target(&self, target: DomHandle) {
@@ -314,6 +312,10 @@ mod tests {
         host.track_layout_changes(Some(document));
         host.note_tracked_scroll_target(root);
         host.note_tracked_inline_style_target(root);
+        assert_eq!(
+            host.tracked_layout_updates(document, root).unwrap()[&root],
+            LayoutUpdateScope::Node
+        );
         assert!(host.tracked_layout_changes_allow_projection(document));
         host.note_tracked_resource_target(root);
         assert!(!host.tracked_layout_changes_allow_projection(document));

@@ -376,9 +376,13 @@ fn source_update_paths<S: LayoutSource>(
     let mut paths = HashMap::<_, LayoutSourceUpdate>::new();
     for &change in changes {
         let mut node = change.node();
+        // Synthetic paths (e.g. an embedded SVG) lack the cascade's
+        // descendant invalidation. Keep those style edits conservative.
         let mut scope = match change {
-            LayoutSourceChange::Subtree(_) => LayoutSourceUpdate::Subtree,
-            _ => LayoutSourceUpdate::Node,
+            LayoutSourceChange::ElementStyle(_) | LayoutSourceChange::Subtree(_) => {
+                LayoutSourceUpdate::Subtree
+            }
+            LayoutSourceChange::Node(_) | LayoutSourceChange::Scroll(_) => LayoutSourceUpdate::Node,
         };
         for depth in 0.. {
             crate::error::check_layout_depth(depth).ok()?;

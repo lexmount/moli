@@ -1,4 +1,7 @@
 use anyhow::{Context as _, bail, ensure};
+use indexmap::IndexMap;
+
+use crate::style_engine::StyleInvalidationScope;
 use moli_selector::{
     StyloDomHostBinding, StyloElement, StyloLayoutThreadGuard, layout_style_context,
 };
@@ -312,6 +315,78 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             .child_hint_after(after))
     }
 
+    /// Settle the cascade before freezing the flat-tree paths consumed by layout.
+    /// A failed projection may have resolved only a prefix of the targets.
+    pub(crate) fn screen_layout_style_targets<'a>(
+        &mut self,
+        samples: impl IntoIterator<Item = (DomHandle, Option<ServoArc<ComputedValues>>)>,
+        published: impl Fn(DomHandle) -> Option<&'a ComputedValues>,
+    ) -> Option<IndexMap<DomHandle, StyleInvalidationScope>> {
+        use StyleInvalidationScope::{Element, Subtree};
+        let state = &self.context.world.document_state;
+        let document = self.document();
+        if !state.screen_style_dependencies_are_current() {
+            return None;
+        }
+        let pending = state.screen_restyle_targets(self.host, document)?;
+        let mut targets: IndexMap<_, _> = pending.targets.into_iter().collect();
+        for (&node, scope) in &mut targets {
+            if *scope == Element && self.prepare(node).is_none() {
+                *scope = Subtree;
+            }
+        }
+        // Resolution can itself dirty ancestors or expire comparison evidence.
+        state.finish_screen_style_invalidation();
+        if state.screen_restyle_is_full() {
+            return None;
+        }
+        for (&node, &scope) in state.screen_damage_scopes.borrow().iter() {
+            if self.host.is_connected(node)
+                && self.host.owner_document_handle(node) == Some(document)
+            {
+                let entry = targets.entry(node).or_insert(scope);
+                *entry = (*entry).max(scope);
+            }
+        }
+
+        // A sampled animation can change inheritance without changing the cascade.
+        for (node, current) in samples {
+            let scope = targets.entry(node).or_insert(Element);
+            if *scope == Subtree {
+                continue;
+            }
+            let Some((old, new)) = published(node).zip(current.as_deref()) else {
+                *scope = Subtree;
+                continue;
+            };
+            let diff = super::published_style_difference(old, new);
+            if old.clone_display() != new.clone_display()
+                || self.restyles_children(node, diff.child_restyle_hint(old, new, false))
+            {
+                *scope = Subtree;
+            }
+        }
+        for (&node, scope) in &mut targets {
+            if state.screen_uses_lazy_pseudo(node) {
+                *scope = Subtree;
+            }
+        }
+        Some(targets)
+    }
+
+    fn restyles_children(&self, handle: DomHandle, hint: RestyleHint) -> bool {
+        // Reset properties only propagate to explicit inheritors. Slot
+        // distribution can cross DOM boundaries, so keep the full branch.
+        if hint.bits() == RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.bits() {
+            return self.host.shadow_root_handle(handle).is_some()
+                || self.host.is_html_element_named(handle, "slot")
+                || self.host.child_handles(handle).any(|child| {
+                    self.host.element(child).is_some() && self.may_inherit_reset_style(child)
+                });
+        }
+        !hint.is_empty()
+    }
+
     pub(crate) fn may_inherit_reset_style(&self, handle: DomHandle) -> bool {
         self.context
             .adapter
@@ -569,36 +644,25 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 } else {
                     RestyleHint::recascade_subtree()
                 };
+                let displays = previous
+                    .get_primary()
+                    .zip(data.styles.get_primary())
+                    .map(|(old, new)| (old.clone_display(), new.clone_display()));
+                let descendants =
+                    std::cell::LazyCell::new(|| self.restyles_children(handle, child_hint));
                 world
                     .document_state
                     .animation_restyles
                     .include_descendants(handle, || {
-                        // Changing display may start or cancel descendant effects
-                        // without changing their computed values.
-                        if previous
-                            .get_primary()
-                            .zip(data.styles.get_primary())
-                            .is_none_or(|(old, new)| {
-                                old.clone_display().is_none() != new.clone_display().is_none()
-                            })
-                        {
-                            return true;
-                        }
-                        // Ordinary reset properties only propagate to explicit
-                        // inheritors. Slot distribution may cross DOM boundaries.
-                        if child_hint.bits()
-                            == RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.bits()
-                        {
-                            return self.host.shadow_root_handle(handle).is_some()
-                                || self.host.is_html_element_named(handle, "slot")
-                                || self.host.child_handles(handle).any(|child| {
-                                    self.host.element(child).is_some()
-                                        && self.may_inherit_reset_style(child)
-                                });
-                        }
-                        !child_hint.is_empty()
+                        displays.is_none_or(|(old, new)| old.is_none() != new.is_none())
+                            || *descendants
                     });
-                let damage = record_screen_restyle(world, element, &previous, &data, child_hint);
+                // A change of formatting context can change used child displays
+                // even when none of the inherited properties changed.
+                let damage =
+                    record_screen_restyle(world, element, &previous, &data, child_hint, || {
+                        displays.is_none_or(|(old, new)| old != new) || *descendants
+                    });
                 data.flags.remove(ElementDataFlags::WAS_RESTYLED);
                 data.damage = pending_damage | damage;
                 if previous.get_primary().is_some() {

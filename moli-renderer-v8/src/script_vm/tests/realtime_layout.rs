@@ -1637,6 +1637,40 @@ fn realtime_rebuilds_only_the_changed_box_branch() {
 }
 
 #[test]
+fn realtime_parent_style_reuses_clean_children_but_recascades_inheritance() {
+    let mut vm = realtime_vm(&format!(
+        "<!doctype html><style>
+          #panel {{width:120px;font-size:10px}}
+          #leaf {{width:50%;height:2em}}
+          #inheritor {{width:inherit}}
+        </style>
+        <div id=panel><div id=leaf></div><section>{}</section></div>
+        <div id=other style='width:80px'><div id=inheritor></div></div>",
+        "<div><div></div></div>".repeat(128)
+    ));
+    let read = "[leaf.offsetWidth,leaf.offsetHeight,inheritor.offsetWidth].join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "60,20,80");
+    // A computed style read records damage before the layout pass.
+    vm.eval("panel.style.width='140px'; getComputedStyle(panel).color")
+        .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "70,20,80");
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.pruned_source_count >= 256, "{metrics:?}");
+
+    // Earlier subtree damage must win over the later local observation.
+    vm.eval(
+        "panel.style.fontSize='20px'; getComputedStyle(panel).color;
+             panel.style.width='160px'; getComputedStyle(panel).color;
+             other.style.width='100px'",
+    )
+    .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "80,40,100");
+    vm.eval("panel.style.width='180px'; leaf.style.width='25%'")
+        .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "45,40,100");
+}
+
+#[test]
 fn realtime_dirty_box_tree_skips_clean_sources_and_matches_fresh_layout() {
     let markup = format!(
         "<!doctype html><style>

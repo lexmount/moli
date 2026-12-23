@@ -1207,12 +1207,17 @@ where
         let restyled = refreshed.is_some();
         let retained = self.retained.as_ref().expect("retained container");
         let split_stream = retained.split_inline_sources.contains(&node);
+        // Only a settled node update can keep clean children after restyling.
+        // A forced visit without a target carries no such guarantee.
         let prune = prune
-            && !restyled
             && retained
                 .hints
                 .as_ref()
-                .is_some_and(|hints| (hints.updates)(node) != Some(LayoutSourceUpdate::Subtree));
+                .is_some_and(|hints| match (hints.updates)(node) {
+                    Some(LayoutSourceUpdate::Subtree) => false,
+                    Some(LayoutSourceUpdate::Node) => true,
+                    _ => !restyled,
+                });
         let layout_box = &mut world.boxes[id];
         layout_box.source_label = self.source.label(node);
         if !restyled && retained.css_image_sources.contains(&node) {
