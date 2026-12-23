@@ -3556,6 +3556,61 @@ fn media_source_constructor_preserves_prototype_chain_and_static_surface() {
         r#"{"ctorType":"function","staticType":"function","staticName":"isTypeSupported","staticLength":1,"staticDescriptor":[true,true,true,true],"keysContainStatic":true,"instanceOf":true,"prototypeMatches":true,"constructorName":"MediaSource","ownKeys":[]}"#
     );
 }
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[tokio::test]
+async fn registered_source_buffers_apply_offsets_to_the_attached_buffer() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://buffer.test/", &loader);
+    vm.eval(
+        r#"
+        globalThis.video = document.createElement('video');
+        globalThis.source = new MediaSource();
+        (document.body || document.documentElement).appendChild(video);
+        video.src = URL.createObjectURL(source);
+    "#,
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while vm.eval("source.readyState").unwrap() != "open" {
+            if !vm
+                .run_one_media_element_event_executor_turn(&loader)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    vm.eval(
+        r#"
+        globalThis.buffer = source.addSourceBuffer('video/mp4; codecs="avc1.64000a"');
+        globalThis.bufferView = new Proxy(buffer, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["bufferView"]);
+    let result = vm
+        .eval(
+            r#"(() => {
+        if (bufferView.updating || bufferView.buffered.length !== 0) return 'state';
+        bufferView.timestampOffset = -1.25;
+        if (buffer.timestampOffset !== -1.25) return 'write';
+        try { bufferView.timestampOffset = Infinity; return 'infinity'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return bufferView.timestampOffset;
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "-1.25");
+}
+
 #[test]
 fn media_source_is_type_supported_applies_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://media-source-webidl.test/");

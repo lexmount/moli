@@ -53,11 +53,11 @@ struct SourcePrototype {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SourceBuffer, enumerable)]
 struct BufferPrototype {
-    #[webapi(accessor_property, getter = updating)]
+    #[webapi(accessor_property, resolved_getter = updating)]
     updating: (),
-    #[webapi(accessor_property, getter = buffered)]
+    #[webapi(accessor_property, resolved_getter = buffered)]
     buffered: (),
-    #[webapi(accessor_property, getter = timestamp_offset, setter = set_timestamp_offset)]
+    #[webapi(accessor_property, resolved_getter = timestamp_offset, resolved_setter = set_timestamp_offset)]
     timestamp_offset: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onupdatestart"))]
     onupdatestart: (),
@@ -67,7 +67,7 @@ struct BufferPrototype {
     onupdateend: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onerror"))]
     onerror: (),
-    #[webapi(method, length = 1, callback = append_buffer)]
+    #[webapi(method, length = 1, resolved_callback = append_buffer)]
     append_buffer: (),
 }
 
@@ -486,10 +486,11 @@ fn query_index<'s>(
 
 fn updating<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     rv.set_bool(flag(scope, buffer, UPDATING));
 }
 
@@ -522,10 +523,11 @@ fn buffer_tracks<'s>(
 
 fn buffered<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     let Some((host, media, _)) = buffer_attachment(scope, buffer) else {
         return;
     };
@@ -541,15 +543,17 @@ fn offset<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::Object
 
 fn timestamp_offset<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     rv.set_double(offset(scope, buffer));
 }
 
 fn set_timestamp_offset<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -561,7 +565,7 @@ fn set_timestamp_offset<'s>(
         Ok(value) => value.0,
         Err(error) => return webidl::throw_error(scope, &error),
     };
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     if buffer_attachment(scope, buffer).is_none() {
         return;
     }
@@ -574,6 +578,7 @@ fn set_timestamp_offset<'s>(
 
 fn append_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -588,7 +593,7 @@ fn append_buffer<'s>(
         Ok(data) => data,
         Err(error) => return webidl::throw_error(scope, &error),
     };
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     let Some((host, media, source)) = buffer_attachment(scope, buffer) else {
         return;
     };
