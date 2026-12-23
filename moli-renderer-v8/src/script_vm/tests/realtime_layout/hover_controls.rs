@@ -1912,6 +1912,39 @@ async fn realtime_hover_controls_retain_paint_across_transition_samples() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_responsive_grid_keeps_an_unrelated_frame_outside_its_solve() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+              body { margin:0 }
+              main { width:400px }
+              section { display:grid; width:50% }
+              #item { width:60px;height:20px;background:red }
+              iframe { display:block;width:128px;height:48px;border:0 }
+            </style><main><section><div id=item></div></section><iframe id=frame></iframe></main>"#,
+            );
+            vm.eval("frame.contentDocument.body.textContent='external'")
+                .unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for width in [95, 140, 50] {
+                let edit = format!(
+                "item.style.width='{width}px'; [item.offsetWidth, item.parentElement.offsetWidth,
+                 frame.getBoundingClientRect().top, document.elementFromPoint({},10).id].join(',')",
+                width - 1
+            );
+                assert_eq!(vm.eval(&edit).unwrap(), format!("{width},200,20,item"));
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{edit} {metrics:?}");
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
     tokio::task::LocalSet::new()
         .run_until(async {

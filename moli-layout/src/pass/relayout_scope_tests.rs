@@ -935,12 +935,13 @@ fn in_flow_scrollbar_boundaries_keep_document_reuse() {
 }
 
 #[test]
-fn in_flow_boundaries_require_fixed_sizes_on_both_axes() {
+fn in_flow_boundaries_replay_resolved_block_sizes() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
     let fixed = size(160.0, 80.0);
     for display in [
         LayoutDisplay::Block,
+        LayoutDisplay::FlowRoot,
         LayoutDisplay::Flex,
         LayoutDisplay::Grid,
     ] {
@@ -957,10 +958,7 @@ fn in_flow_boundaries_require_fixed_sizes_on_both_axes() {
                 width: Dimension::percent(0.5),
                 ..fixed
             },
-            Size {
-                width: Dimension::min_content(),
-                ..fixed
-            },
+            Size::auto(),
         ] {
             let mut before = Fixture::in_flow_panel(display);
             before.styles.get_mut(&3).unwrap().1.size = panel_size;
@@ -974,9 +972,86 @@ fn in_flow_boundaries_require_fixed_sizes_on_both_axes() {
                 &[LayoutSourceChange::ElementStyle(4)],
                 request,
                 &mut services,
-                ExpectedLayout::Document,
+                ExpectedLayout::Subtree(3),
             );
         }
+    }
+}
+
+#[test]
+fn inner_auto_height_growth_stays_inside_an_existing_fixed_boundary() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::in_flow_panel(LayoutDisplay::FlowRoot);
+    before.children.insert(3, vec![5]);
+    before.children.insert(5, vec![4]);
+    before
+        .styles
+        .insert(5, (LayoutDisplay::FlowRoot, Style::default()));
+    let mut retained = before.cold(&mut services, request);
+    let mut after = before.clone();
+    after.set_size(4, 35.0, 40.0);
+    relayout(
+        &before,
+        &after,
+        &mut retained,
+        &[LayoutSourceChange::ElementStyle(4)],
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(3),
+    );
+}
+
+#[test]
+fn intrinsic_width_dependencies_still_require_the_parent_solve() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    for node in [1, 3] {
+        let mut before = Fixture::in_flow_panel(LayoutDisplay::Flex);
+        before.styles.get_mut(&3).unwrap().1.size = Size::auto();
+        before.styles.get_mut(&node).unwrap().1.size.width = Dimension::min_content();
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.set_size(4, 32.0, 20.0);
+        relayout(
+            &before,
+            &after,
+            &mut initial,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+    }
+}
+
+#[test]
+fn changing_an_auto_height_reflows_siblings_then_resumes_local_layout() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::in_flow_panel(LayoutDisplay::Grid);
+    before.styles.get_mut(&3).unwrap().1.size = Size::auto();
+    before.children.get_mut(&1).unwrap().push(5);
+    before.set_size(5, 24.0, 14.0);
+    let mut retained = before.cold(&mut services, request);
+    for (width, height, expected) in [
+        (32.0, 20.0, ExpectedLayout::Subtree(3)),
+        (32.0, 42.0, ExpectedLayout::SubtreeFallback(3)),
+        (45.0, 42.0, ExpectedLayout::Subtree(3)),
+        (45.0, 20.0, ExpectedLayout::SubtreeFallback(3)),
+    ] {
+        let mut after = before.clone();
+        after.set_size(4, width, height);
+        retained = relayout(
+            &before,
+            &after,
+            &mut retained,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            expected,
+        );
+        before = after;
     }
 }
 
@@ -1889,7 +1964,13 @@ fn in_flow_boundaries_do_not_replay_as_flex_grid_or_inline_items() {
                 &[LayoutSourceChange::ElementStyle(4)],
                 request,
                 &mut services,
-                ExpectedLayout::Document,
+                // A flex or grid item cannot replay its own constraints,
+                // but the containing formatting context can be closed.
+                if parent_display == LayoutDisplay::Inline {
+                    ExpectedLayout::Document
+                } else {
+                    ExpectedLayout::Subtree(1)
+                },
             );
         }
     }

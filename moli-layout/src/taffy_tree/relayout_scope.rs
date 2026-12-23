@@ -61,6 +61,11 @@ impl<N> BoundarySnapshot<N> {
         }
     }
 
+    pub(crate) fn needs_block_constraints(&self, item: &LayoutBox<N>) -> bool {
+        matches!(self.inputs, BoundaryInputs::InFlow { .. })
+            && (boundary_candidate(item).is_none() || !has_fixed_size(&item.style.numeric()))
+    }
+
     pub(crate) fn permits_root_style_change(&self) -> bool {
         matches!(self.inputs, BoundaryInputs::Positioned(_))
     }
@@ -142,7 +147,6 @@ pub(crate) enum RelayoutRejection {
     OpenDependencies,
     UnsupportedMember,
     TableDependency,
-    DocumentHasFrame,
     IncompatibleStructure,
     OuterLayoutChanged,
 }
@@ -297,11 +301,48 @@ impl BoundaryKind {
                             && original_parent_uses_block_layout(world, parent)
                     })
                     && (has_fixed_size(&item.style.numeric())
-                        || (item.kind == LayoutBoxKind::PrincipalBlock && item.inline_formatting_context
-                            && item.size_containment_axes().is_none()))
+                        || item.size_containment_axes().is_none())
             }
         }
     }
+}
+
+// Block layout supplies the used inline size. A shrink-to-fit ancestor
+// could consume intrinsic contributions that the final output doesn't expose.
+fn has_stable_block_chain<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    parent: Option<LayoutBoxId>,
+) -> bool {
+    std::iter::successors(parent, |&id| world.boxes[id].layout_parent).all(|id| {
+        let item = &world.boxes[id];
+        is_block_owner(item)
+            && !item.style.is_out_of_flow()
+            && !item.style.is_floated()
+            && item.style.uses_horizontal_writing_mode()
+            && !item.style.has_deferred_intrinsic_sizing()
+            && item.inline_context_owner.is_none()
+            && has_simple_sizes(&item.style.numeric())
+    })
+}
+
+fn has_simple_sizes(style: &impl CoreStyle) -> bool {
+    let size = style.size();
+    let min = style.min_size();
+    let max = style.max_size();
+    [
+        size.width,
+        size.height,
+        min.width.into(),
+        min.height.into(),
+        max.width.into(),
+        max.height.into(),
+    ]
+    .into_iter()
+    .all(|d| match d.expand() {
+        ExpandedDimension::Auto => true,
+        ExpandedDimension::Length(x) | ExpandedDimension::Percent(x) => x.is_finite(),
+        _ => false,
+    })
 }
 
 fn has_fixed_size(style: &impl CoreStyle) -> bool {
@@ -447,47 +488,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         Ok(tree)
     }
 
-    /// The inline selection already checked the unchanged owner style,
-    /// parent, float context and every edit. Only replay on a horizontal
-    /// block chain where an intrinsic width change cannot resize an ancestor.
-    /// Require the final Taffy cache entry for the exact accepted constraints.
+    /// Pure text keeps its accepted constraints in the inline cache.
+    /// Require the corresponding final Taffy output before replay.
     pub(crate) fn for_inline(
         world: &mut LayoutWorld<N>,
         root: LayoutBoxId,
         members: &HashSet<LayoutBoxId>,
     ) -> Option<Self> {
         let inputs = world.inline_numeric_reuse.as_ref()?.final_input(root)?;
-        if !can_replay_in_flow(inputs)
-            || !matches!(inputs.available_space.width,
-                taffy::AvailableSpace::Definite(value) if value.is_finite())
-        {
-            return None;
-        }
         let output = world.numeric_cache(root)?.get(&inputs)?;
-        if !output.oof_candidates.is_empty()
-            || output.size != world.boxes[root].unrounded_layout.size
-        {
+        if !can_replay_in_flow(inputs) || !output.oof_candidates.is_empty() {
             return None;
         }
         let tree = Self::validate_document(world).ok()?;
-        for id in std::iter::successors(Some(root), |&id| world.boxes[id].layout_parent) {
-            let item = &world.boxes[id];
-            if !is_block_owner(item)
-                || item.style.is_out_of_flow()
-                || item.style.is_floated()
-                || !item.style.uses_horizontal_writing_mode()
-                || item.style.has_deferred_intrinsic_sizing()
-                || item.inline_context_owner.is_some()
-                || !matches!(
-                    item.style.numeric().size().width.expand(),
-                    ExpandedDimension::Auto
-                        | ExpandedDimension::Length(_)
-                        | ExpandedDimension::Percent(_)
-                )
-            {
-                return None;
-            }
-        }
         let snapshot = BoundarySnapshot {
             source_parent: None,
             inputs: BoundaryInputs::InFlow { inputs, output },
@@ -505,7 +518,9 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if boundary_kind(world, root) != Some(snapshot.kind()) {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
-        // The entire old and new scope is checked by validate_scope_member.
+        // validate_scope_member excludes embedded frames in both the
+        // old and new subtree. Frames elsewhere keep their viewport, and
+        // still go through normal frame publication.
         // A table above the boundary could consume intrinsic cell measurements.
         // A sibling table has no such dependency and keeps its accepted geometry.
         let item = &world.boxes[root];
@@ -516,9 +531,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             return Err(RelayoutRejection::TableDependency);
         }
         let probe_style = match snapshot.inputs {
-            BoundaryInputs::InFlow { .. } if tree.has_frames => {
-                return Err(RelayoutRejection::DocumentHasFrame);
-            }
             BoundaryInputs::Positioned(constraint) => {
                 if constraint.owner != item.layout_parent {
                     return Err(RelayoutRejection::ExternalInputsChanged);
@@ -529,7 +541,20 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                     None
                 }
             }
-            BoundaryInputs::InFlow { .. } => None,
+            BoundaryInputs::InFlow { inputs, ref output } => {
+                if snapshot.needs_block_constraints(item)
+                    && (!matches!(inputs.available_space.width, taffy::AvailableSpace::Definite(x) if x.is_finite())
+                        || output.size != item.unrounded_layout.size
+                        || !has_simple_sizes(&item.style.numeric())
+                        || !has_stable_block_chain(world, item.layout_parent))
+                {
+                    return Err(RelayoutRejection::ExternalInputsChanged);
+                }
+                if boundary_candidate(item).is_none() && !tree.allows_inline_edit(world, root) {
+                    return Err(RelayoutRejection::OpenDependencies);
+                }
+                None
+            }
         };
         for &id in &members {
             validate_scope_member(&world.boxes[id])?;
@@ -1052,9 +1077,7 @@ fn record_in_flow_layout<N: Copy + Debug + Eq + Hash>(
     inputs: LayoutInput,
     output: &LayoutOutput,
 ) {
-    if !has_fixed_size(&world.boxes[id].style.numeric())
-        || !BoundaryKind::InFlow.accepts_box(world, id)
-    {
+    if !BoundaryKind::InFlow.accepts_box(world, id) {
         return;
     }
     let layouts = world
@@ -1062,6 +1085,8 @@ fn record_in_flow_layout<N: Copy + Debug + Eq + Hash>(
         .as_mut()
         .expect("boundary tracking is enabled");
     if can_replay_in_flow(inputs)
+        && (inputs.known_dimensions.width.is_some()
+            || has_fixed_size(&world.boxes[id].style.numeric()))
         && output.oof_candidates.is_empty()
         && output.size.width.is_finite()
         && output.size.height.is_finite()

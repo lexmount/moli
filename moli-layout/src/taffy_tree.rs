@@ -66,7 +66,6 @@ pub(crate) struct NumericTree {
     grid_roots: Vec<LayoutBoxId>,
     outside_list_markers: Vec<LayoutBoxId>,
     control_contents: Vec<LayoutBoxId>,
-    has_frames: bool,
 }
 
 impl NumericTree {
@@ -129,8 +128,21 @@ impl NumericTree {
 
     // Local edits admit only horizontal, non-floating members. The
     // external floats and writing modes stay valid until a full rebuild.
-    pub(crate) fn allows_inline_edit(&self, isolated: impl FnMut(LayoutBoxId) -> bool) -> bool {
-        !self.has_vertical && self.floats.iter().copied().all(isolated)
+    pub(crate) fn allows_inline_edit<N: Copy + Debug + Eq + Hash>(
+        &self,
+        world: &LayoutWorld<N>,
+        root: LayoutBoxId,
+    ) -> bool {
+        // Only a float in a separate flow root is known to have no
+        // influence on this paragraph's line widths.
+        !self.has_vertical
+            && self.floats.iter().all(|&id| {
+                world.boxes[id].layout_parent.is_some_and(|owner| {
+                    world.boxes[owner].style.numeric().display() == taffy::Display::FlowRoot
+                        && !std::iter::successors(Some(root), |&id| world.boxes[id].parent)
+                            .any(|id| id == owner)
+                })
+            })
     }
 
     pub(crate) fn covers(&self, box_count: usize) -> bool {
@@ -280,14 +292,10 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     separate_fixed_viewport: bool,
 ) -> Result<NumericTree, LayoutError> {
-    let mut has_frames = false;
     for layout_box in world.boxes.values_mut() {
         layout_box.layout_parent = None;
         layout_box.layout_children.clear();
         layout_box.positioned_containing_block = None;
-        has_frames |= layout_box
-            .element_semantics()
-            .is_some_and(|item| item.replaced == Some(crate::LayoutReplacedKind::Frame));
     }
     world.viewport_layout.children.clear();
     world.fixed_viewport_layout = None;
@@ -308,7 +316,6 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
         grid_roots: Vec::new(),
         outside_list_markers: Vec::new(),
         control_contents: Vec::new(),
-        has_frames,
     };
     prepare_layout_tree(world, &mut tree);
     for (&child, &source) in tree.static_sources.iter() {

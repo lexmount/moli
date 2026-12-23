@@ -527,6 +527,13 @@ where
     {
         return Some(edit);
     }
+    // A content-sized inner box can grow. Prefer an existing fixed or
+    // positioned boundary that can absorb the change without a document retry.
+    common.sort_by_key(|&id| {
+        layouts
+            .get(id)
+            .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
+    });
     let mut rejection = None;
     for root in common {
         match prepare_relayout_candidate(source, styles, world, tree, root, damage.iter().copied())
@@ -675,6 +682,7 @@ where
     {
         return Err(RelayoutRejection::ExternalInputsChanged);
     }
+    let needs_block_constraints = snapshot.needs_block_constraints(item);
     let members = scope_members(world, root);
     // Moves can leave an old contribution elsewhere in the formatting
     // tree even if all the current paths meet at this boundary.
@@ -684,10 +692,17 @@ where
             && item.pseudo.is_some()
             && !(snapshot.permits_root_style_change() && item.style.is_absolute_positioned())
     }) || damage.any(|node| {
-        world
-            .source_boxes(node)
-            .iter()
-            .any(|id| !members.contains(id))
+        let previous = world.source_boxes(node);
+        // Prefer the existing containing-block or inline update for an
+        // opening or retiring out-of-flow box. Its owner can be outside
+        // an otherwise replayable, content-sized ancestor.
+        (needs_block_constraints
+            && previous.is_empty()
+            && source.node_kind(node) != LayoutSourceKind::Text)
+            || previous.iter().any(|id| {
+                !members.contains(id)
+                    || (needs_block_constraints && world.boxes[*id].style.is_out_of_flow())
+            })
     }) {
         return Err(RelayoutRejection::ExternalInputsChanged);
     }
@@ -697,21 +712,6 @@ where
 pub(crate) struct InlineScope {
     pub(crate) root: LayoutBoxId,
     pub(crate) members: HashSet<LayoutBoxId>,
-}
-
-/// A float in another flow root cannot affect the line widths in this
-/// stream. Only accept a direct numeric owner so we never infer isolation
-/// across a flattened inline or a shared block formatting context.
-fn float_is_isolated<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
-    world: &LayoutWorld<N>,
-    float: &crate::LayoutBox<N>,
-    root: LayoutBoxId,
-) -> bool {
-    let Some(owner) = float.layout_parent else {
-        return false;
-    };
-    world.boxes[owner].style.numeric().display() == taffy::Display::FlowRoot
-        && !std::iter::successors(Some(root), |&id| world.boxes[id].parent).any(|id| id == owner)
 }
 
 /// Refresh a single inline formatting context, including animated children
@@ -779,10 +779,7 @@ where
                 && (validate_scope_member(b).is_err()
                     || b.layout_parent
                         .is_some_and(|parent| !members.contains(&parent))))
-    }) || !world
-        .numeric_tree
-        .as_ref()?
-        .allows_inline_edit(|id| float_is_isolated(world, &world.boxes[id], root))
+    }) || !world.numeric_tree.as_ref()?.allows_inline_edit(world, root)
     {
         return None;
     }
