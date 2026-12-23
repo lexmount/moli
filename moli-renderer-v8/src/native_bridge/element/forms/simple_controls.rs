@@ -757,18 +757,13 @@ pub(in crate::native_bridge) fn button_form_enctype_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("formenctype"))
-        .map(normalized_form_enctype)
-        .unwrap_or("");
-    if let Some(value) = v8_string(scope, value) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    let value = submitter_keyword(
+        unsafe { &*runtime_ptr },
+        handle,
+        "formenctype",
+        normalized_form_enctype,
+    );
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(in crate::native_bridge) fn button_form_enctype_setter_function<'s>(
@@ -796,18 +791,13 @@ pub(in crate::native_bridge) fn button_form_method_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let method = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("formmethod"))
-        .map(normalized_form_method)
-        .unwrap_or("");
-    if let Some(value) = v8_string(scope, method) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    let value = submitter_keyword(
+        unsafe { &*runtime_ptr },
+        handle,
+        "formmethod",
+        normalized_form_method,
+    );
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(in crate::native_bridge) fn button_form_method_setter_function<'s>(

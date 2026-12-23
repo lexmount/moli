@@ -860,6 +860,33 @@ fn submitter_validation_override_uses_unqualified_attribute_presence() {
 }
 
 #[test]
+fn submitter_keywords_distinguish_absent_invalid_and_known_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        for (const tag of ['input', 'button']) {
+            const control = document.createElement(tag);
+            if (control.formMethod || control.formEnctype) return tag + ' defaults';
+            control.formMethod = 'PUT';
+            control.formEnctype = 'text/html';
+            if (control.formMethod !== 'get' || control.formEnctype !== 'application/x-www-form-urlencoded')
+                return tag + ' invalid';
+            control.formMethod = 'DIALOG';
+            control.formEnctype = 'TEXT/PLAIN';
+            if (control.formMethod !== (tag === 'input' ? 'get' : 'dialog') ||
+                control.formEnctype !== 'text/plain' || control.getAttribute('formenctype') !== 'TEXT/PLAIN')
+                return tag + ' known';
+            control.removeAttribute('formmethod');
+            control.removeAttribute('formenctype');
+            if (control.formMethod !== '' || control.formEnctype !== '') return tag + ' removed';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_submitter_override_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://input-submit-overrides-brand.test/base/page.html",
