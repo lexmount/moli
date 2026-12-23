@@ -65,30 +65,33 @@ pub(super) fn before_unload_event_return_value_setter<'s>(
 
 pub(super) fn close_event_was_clean_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = event_private_value(scope, args.this(), CLOSE_EVENT_WAS_CLEAN_SLOT)
+    let value = event_private_value(scope, instance.target(), CLOSE_EVENT_WAS_CLEAN_SLOT)
         .unwrap_or_else(|| v8::Boolean::new(scope, false).into());
     rv.set(value);
 }
 
 pub(super) fn close_event_code_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = event_private_value(scope, args.this(), CLOSE_EVENT_CODE_SLOT)
+    let value = event_private_value(scope, instance.target(), CLOSE_EVENT_CODE_SLOT)
         .unwrap_or_else(|| v8::Number::new(scope, 0.0).into());
     rv.set(value);
 }
 
 pub(super) fn close_event_reason_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = event_private_value(scope, args.this(), CLOSE_EVENT_REASON_SLOT)
+    let value = event_private_value(scope, instance.target(), CLOSE_EVENT_REASON_SLOT)
         .unwrap_or_else(|| v8str(scope, "").into());
     rv.set(value);
 }
