@@ -1063,9 +1063,27 @@ pub(super) fn observe_boundary_layout<N: Copy + Debug + Eq + Hash>(
     inputs: &LayoutInput,
     output: &LayoutOutput,
 ) {
-    if world.relayout_boundaries.is_some()
-        && boundary_candidate(&world.boxes[id]) == Some(BoundaryKind::InFlow)
-    {
+    if world.relayout_boundaries.is_none() {
+        return;
+    }
+    let item = &world.boxes[id];
+    // Pure text already saves the exact constraints in InlineNumericReuse.
+    // Styled runs include inline edges and must rebuild their line geometry.
+    let styled_paragraph = || {
+        use crate::inline::InlineObjectRole;
+        item.kind == LayoutBoxKind::PrincipalBlock
+            && item.inline_formatting_context
+            && item.inline_layout.as_ref().is_some_and(|context| {
+                !context.objects.is_empty()
+                    && context.objects.iter().all(|object| {
+                        matches!(
+                            object.role,
+                            InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
+                        )
+                    })
+            })
+    };
+    if boundary_candidate(item) == Some(BoundaryKind::InFlow) || styled_paragraph() {
         record_in_flow_layout(world, id, *inputs, output);
     }
 }
