@@ -2,10 +2,11 @@ use super::*;
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let cursor = args.this();
+    let cursor = instance.target();
     let Some(target) = prepare_cursor_mutation(scope, cursor) else {
         return;
     };

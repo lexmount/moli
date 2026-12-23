@@ -9,13 +9,14 @@ struct IdbCursorUpdateArgs<'s> {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_update_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbCursorUpdateArgs<'s>>(scope, &args) else {
         return;
     };
-    let cursor = args.this();
+    let cursor = instance.target();
     let Some(target) = prepare_cursor_mutation(scope, cursor) else {
         return;
     };
