@@ -53,10 +53,12 @@ fn mathml_anchor_reflects_metadata_and_keeps_a_live_rel_list() {
         const a = document.getElementById('link');
         if (a.hreflang !== 'en' || a.type !== '' || a.target !== '') return 'initial';
         for (const name of ['target', 'type', 'hreflang', 'rel']) {
-            a[name] = 'a🟠';
-            if (a.getAttribute(name) !== 'a🟠') return 'set ' + name;
-            a.setAttribute(name, 'b🟢');
-            if (a[name] !== 'b🟢') return 'get ' + name;
+            for (const [initial, replacement] of [['a🟠', 'b🟢'], ['a\uD800', 'b\uDC00']]) {
+                a[name] = initial;
+                if (a.getAttribute(name) !== initial) return 'set ' + name;
+                a.setAttribute(name, replacement);
+                if (a[name] !== replacement) return 'get ' + name;
+            }
         }
         const list = a.relList;
         a.relList = 'noopener  external noopener';
