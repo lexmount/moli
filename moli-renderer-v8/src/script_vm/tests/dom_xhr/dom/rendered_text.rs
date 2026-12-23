@@ -490,6 +490,7 @@ fn inner_text_filters_select_wrappers_but_visits_nested_options_in_order() {
   const group = document.createElement('optgroup');
   const wrapper = document.createElement('div');
   const option = document.createElement('option');
+  wrapper.lang = 'tr';
   option.innerHTML = '<span style="text-transform:uppercase">i</span><div>two</div>';
   wrapper.append('ignored', option);
   group.append('ignored', wrapper);
@@ -499,7 +500,7 @@ fn inner_text_filters_select_wrappers_but_visits_nested_options_in_order() {
 "#,
         )
         .unwrap();
-    assert_eq!(result, "one\nI\ntwo\nthree");
+    assert_eq!(result, "one\nİ\ntwo\nthree");
 }
 
 #[test]

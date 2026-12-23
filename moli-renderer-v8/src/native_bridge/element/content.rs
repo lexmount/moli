@@ -450,8 +450,9 @@ fn computed_inner_text_transform(
     }
 }
 
-// Select wrappers contribute only options and groups. Inside an option,
-// descend normally so that child styles and line breaks are preserved.
+// Native selects can omit their author children's text boxes. For innerText,
+// only options and groups participate under the select, but each option
+// contributes its ordinary block contents, including the styles of its children.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InnerTextContext {
     Normal,
@@ -593,31 +594,42 @@ fn append_inner_text<'a>(
         {
             continue;
         }
-        let context =
-            if element.is_html_option() {
-                style.display = ComputedDisplayKind::Block;
-                InnerTextContext::Option
-            } else if task.context == InnerTextContext::Select
-                && element.is_html_element("optgroup")
-            {
-                style.display = ComputedDisplayKind::Block;
-                InnerTextContext::OptGroup
-            } else if matches!(
-                task.context,
-                InnerTextContext::Select | InnerTextContext::OptGroup
-            ) {
-                // Look through intermediate elements without emitting their text
-                // or block boundaries. Nested optgroups don't form a second group.
-                pending.extend(runtime.dom_host().child_handles_reversed(task.handle).map(
-                    |handle| PendingInnerTextTask::Node(PendingInnerTextNode { handle, ..task }),
-                ));
-                continue;
-            } else if element.is_html_select() {
-                style.display = ComputedDisplayKind::Inline;
-                InnerTextContext::Select
-            } else {
-                task.context
-            };
+        // An empty lang explicitly resets the language to unknown.
+        let language = element
+            .language_attribute()
+            .map(casing_language)
+            .or(task.language);
+        let context = if element.is_html_option() {
+            style.display = ComputedDisplayKind::Block;
+            InnerTextContext::Option
+        } else if task.context == InnerTextContext::Select && element.is_html_element("optgroup") {
+            style.display = ComputedDisplayKind::Block;
+            InnerTextContext::OptGroup
+        } else if matches!(
+            task.context,
+            InnerTextContext::Select | InnerTextContext::OptGroup
+        ) {
+            // Look through intermediate elements without emitting their text
+            // or block boundaries. Nested optgroups don't form a second group.
+            pending.extend(
+                runtime
+                    .dom_host()
+                    .child_handles_reversed(task.handle)
+                    .map(|handle| {
+                        PendingInnerTextTask::Node(PendingInnerTextNode {
+                            handle,
+                            language,
+                            ..task
+                        })
+                    }),
+            );
+            continue;
+        } else if element.is_html_select() {
+            style.display = ComputedDisplayKind::Inline;
+            InnerTextContext::Select
+        } else {
+            task.context
+        };
         let visible = style.visibility_visible;
         if !task.include_root_text && element.is_html_element("br") {
             if visible {
@@ -703,11 +715,6 @@ fn append_inner_text<'a>(
                 | ComputedDisplayKind::TableRow
         );
         if !ignores_dom_children {
-            // An empty lang explicitly resets the language to unknown.
-            let language = element
-                .language_attribute()
-                .map(casing_language)
-                .or(task.language);
             pending.extend(
                 runtime
                     .dom_host()
