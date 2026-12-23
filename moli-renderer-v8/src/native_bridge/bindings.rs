@@ -406,7 +406,23 @@ impl NativeBridgeTemplates {
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
                     });
-                return template.instantiate(scope, reflector_id);
+                let wrapper = template.instantiate(scope, reflector_id);
+                // The first reference may come from ownerDocument, without
+                // ever reading Window.document. Detached documents keep null.
+                if matches!(prototype_name, "HTMLDocument" | "Document" | "XMLDocument")
+                    && let BridgeHandle::Node(handle) = handle
+                {
+                    let document = super::WindowEnvironmentSettings::for_current_realm(scope)
+                        .map(|settings| settings.document_handle())
+                        .unwrap_or_else(|| unsafe { &*host_ptr }.document_handle());
+                    if handle == document {
+                        let window = scope.get_current_context().global(scope);
+                        crate::context_bootstrap::sync_document_location_runtime_state_from_window(
+                            scope, wrapper, window,
+                        );
+                    }
+                }
+                return wrapper;
             }
             WrapperKind::Window => window::window_wrapper_template(scope).new_instance(scope),
             WrapperKind::ClassList => self.dom_token_list_wrapper_template().new_instance(scope),

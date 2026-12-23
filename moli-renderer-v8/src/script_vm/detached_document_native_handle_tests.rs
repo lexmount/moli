@@ -224,7 +224,15 @@ fn create_html_document_keeps_initial_child_wrappers_lazy() {
             Ok(crate::native_bridge::identity::retain_context_wrapper_cache_for_test(scope))
         })
         .expect("wrapper cache should be retainable for regression testing");
+    let before_document = retained_cache.wrapper_entry_count();
+    vm.eval("void document")
+        .expect("reading the active document should create its wrapper");
     let baseline = retained_cache.wrapper_entry_count();
+    assert_eq!(
+        baseline,
+        before_document + 1,
+        "first access should materialize only the active Document wrapper"
+    );
 
     let status = vm
         .eval(
