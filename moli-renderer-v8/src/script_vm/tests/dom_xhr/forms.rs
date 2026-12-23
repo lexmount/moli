@@ -6878,6 +6878,38 @@ fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
 }
 
 #[test]
+fn radio_peer_deselection_preserves_its_own_checked_dirty_flag() {
+    let mut vm = new_storage_html_test_vm("https://radio-peer.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const dirty of [false, true]) {
+            const form = document.createElement("form");
+            form.innerHTML = '<input type=radio name=g checked><input type=radio name=g>';
+            document.body.appendChild(form);
+            const [first, second] = form.querySelectorAll("input");
+            if (dirty) first.checked = true;
+            second.checked = true;
+            if (first.checked || !first.defaultChecked) return "peer not deselected";
+            second.checked = false;
+            first.defaultChecked = false;
+            first.defaultChecked = true;
+            if (first.checked !== !dirty) return dirty ? "dirty peer reset" : "clean peer dirtied";
+            form.reset();
+            if (!first.checked || second.checked) return "reset";
+            form.remove();
+        }
+        return "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn checked_radio_reconciles_peers_when_its_form_attribute_changes() {
     let mut vm = new_storage_html_test_vm("https://radio-form-attribute.test/");
     let result = vm

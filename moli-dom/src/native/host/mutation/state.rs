@@ -827,9 +827,9 @@ impl DomHost {
             let changed = self
                 .node_mut(radio_handle)
                 .and_then(|node| node.data_mut().as_element_mut())
-                .is_some_and(|element| match dirty {
-                    Some(dirty) => element.set_checked_with_dirty(false, dirty),
-                    None => element.set_checked(false),
+                .is_some_and(|element| {
+                    let dirty = dirty.unwrap_or_else(|| element.checked_dirty());
+                    element.set_checked_with_dirty(false, dirty)
                 });
             if changed {
                 changed_handles.push(radio_handle);
