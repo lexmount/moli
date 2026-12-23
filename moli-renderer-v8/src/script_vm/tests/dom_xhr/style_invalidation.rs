@@ -2789,6 +2789,37 @@ fn live_input_validity_state_preserves_expected_shape() {
 }
 
 #[test]
+fn edited_length_constraints_use_the_same_utf16_value_for_both_limits() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        for (const tag of ['input', 'textarea']) {
+            const control = document.body.appendChild(document.createElement(tag));
+            control.focus();
+            document.execCommand('insertText', false, '😄');
+            control.minLength = 2;
+            control.maxLength = 2;
+            if (control.validity.tooLong || control.validity.tooShort) return tag + ' exact';
+            control.removeAttribute('maxlength');
+            control.minLength = 3;
+            if (!control.validity.tooShort) return tag + ' short';
+            control.removeAttribute('minlength');
+            control.maxLength = 1;
+            if (!control.validity.tooLong) return tag + ' long';
+            control.value = 'scripted';
+            if (control.validity.tooLong || control.validity.tooShort) return tag + ' scripted';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn cloned_text_controls_preserve_user_edited_length_validity() {
     let mut vm = new_parsed_test_vm(
         "https://clone-user-edited-validity.test/",
