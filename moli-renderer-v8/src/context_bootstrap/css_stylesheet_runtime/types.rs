@@ -265,11 +265,11 @@ pub struct CssRulePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSGroupingRule, enumerable)]
 pub struct CssGroupingRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_grouping_rule_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_grouping_rule_css_rules_getter_callback)]
     pub css_rules: (),
-    #[webapi(method, length = 1, callback = css_grouping_rule_insert_rule_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_grouping_rule_insert_rule_callback)]
     pub insert_rule: (),
-    #[webapi(method, length = 1, callback = css_grouping_rule_delete_rule_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_grouping_rule_delete_rule_callback)]
     pub delete_rule: (),
 }
 
