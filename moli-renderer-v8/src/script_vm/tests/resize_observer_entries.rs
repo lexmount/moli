@@ -39,6 +39,33 @@ fn observe_in_current_turn<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s
 }
 
 #[test]
+fn registered_resize_snapshots_preserve_box_arrays_and_dimensions() {
+    let mut vm = measurement_vm();
+    vm.eval(
+        r###"
+        globalThis.node = document.getElementById('content');
+        const observer = new ResizeObserver(() => {});
+        observer.observe(node);
+        globalThis.record = observer.takeRecords()[0];
+        globalThis.box = record.contentBoxSize[0];
+        globalThis.entryView = new Proxy(record, {});
+        void (globalThis.boxView = new Proxy(box, {}));
+    "###,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["entryView", "boxView"]);
+    let result = vm.eval(r###"(() => {
+        node.style.width = '120px';
+        if (entryView.target !== node || entryView.contentRect !== record.contentRect) return 'entry';
+        if (entryView.contentBoxSize !== record.contentBoxSize || entryView.contentBoxSize[0] !== box) return 'identity';
+        if (boxView.inlineSize !== 80 || boxView.blockSize !== 30) return 'size';
+        if (entryView.borderBoxSize[0].inlineSize !== 94) return 'border';
+        return 'ok';
+    })()"###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn resize_observer_replaces_changed_boxes_at_the_end_and_ignores_duplicates() {
     let mut vm = measurement_vm();
     vm.eval(r#"
