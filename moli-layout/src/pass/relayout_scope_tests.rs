@@ -10,6 +10,8 @@ use taffy::{Dimension, LengthPercentageAuto, Overflow, Position, Rect, Size, Sty
 
 #[derive(Clone, Default)]
 struct Fixture {
+    tags: BTreeMap<u8, &'static str>,
+    value: &'static str,
     children: BTreeMap<u8, Vec<u8>>,
     styles: BTreeMap<u8, (LayoutDisplay, Style<style::Atom>)>,
     text: BTreeMap<u8, &'static str>,
@@ -172,12 +174,34 @@ impl LayoutSource for Fixture {
 
     fn element_semantics(&self, node: u8) -> Option<LayoutElementSemantics> {
         (self.node_kind(node) == LayoutSourceKind::Element).then(|| {
-            LayoutElementSemantics::new(
-                LayoutNamespace::Html,
-                "div",
-                LayoutElementCategory::Generic,
-                None,
-            )
+            let tag = self.tags.get(&node).copied().unwrap_or("div");
+            if tag == "input" {
+                let mut control = LayoutElementSemantics::new(
+                    LayoutNamespace::Html,
+                    tag,
+                    LayoutElementCategory::FormControl(crate::LayoutFormControlKind::Input(
+                        crate::LayoutInputControlKind::Text,
+                    )),
+                    Some(crate::LayoutReplacedKind::FormControl),
+                );
+                let data = control.metadata.form_control.as_mut().unwrap();
+                data.placeholder = "Search".into();
+                data.value = self.value.into();
+                return control;
+            }
+            let category = match tag {
+                "button" => {
+                    LayoutElementCategory::FormControl(crate::LayoutFormControlKind::Button)
+                }
+                "legend" => {
+                    LayoutElementCategory::FormControl(crate::LayoutFormControlKind::Legend)
+                }
+                "fieldset" => {
+                    LayoutElementCategory::FormControl(crate::LayoutFormControlKind::FieldSet)
+                }
+                _ => LayoutElementCategory::Generic,
+            };
+            LayoutElementSemantics::new(LayoutNamespace::Html, tag, category, None)
         })
     }
 
@@ -223,6 +247,17 @@ impl LayoutStyleResolver<u8> for FixtureStyles<'_> {
             pseudo,
             None,
         )))
+    }
+
+    fn details_slots(&mut self, node: u8) -> Option<crate::LayoutDetailsSlots<u8>> {
+        (self.current.tags.get(&node) == Some(&"details")).then(|| crate::LayoutDetailsSlots {
+            summary: Some(2),
+            content: crate::ResolvedLayoutPseudoStyle::new(ResolvedLayoutStyle::synthetic(
+                LayoutDisplay::Block,
+                Style::default(),
+                PaintColor::TRANSPARENT,
+            )),
+        })
     }
 
     fn can_reuse_element_style(&mut self, node: u8, _: &ResolvedLayoutStyle) -> bool {
@@ -1786,6 +1821,154 @@ fn rejected_trial_with_unchanged_topology_keeps_outside_caches() {
 #[test]
 fn outside_block_static_positions_survive_subtree_relayout() {
     check_outside_static_positions(LayoutDisplay::Block);
+}
+
+#[test]
+fn refresh_keeps_unchanged_control_rows_and_rebuilds_placeholder_transitions() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture {
+        tags: BTreeMap::from([(1, "input")]),
+        children: BTreeMap::from([(0, vec![1, 2, 3]), (3, vec![4])]),
+        text: BTreeMap::from([(2, "mixed"), (4, "block")]),
+        ..Fixture::default()
+    };
+    before.set_size(1, 150., 30.);
+    let mut layout = before.cold(&mut services, request);
+    for (value, width) in [("", 100.), ("query", 120.), ("query", 140.), ("", 150.)] {
+        let mut after = before.clone();
+        after.set_size(1, width, 30.);
+        after.value = value;
+        layout = relayout(
+            &before,
+            &after,
+            &mut layout,
+            &[LayoutSourceChange::Subtree(0)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+        assert_eq!(
+            layout.metrics.retained_numeric_tree,
+            value == before.value,
+            "{value} {width}"
+        );
+        before = after;
+    }
+}
+
+#[test]
+fn refresh_resamples_special_containers_without_replacing_their_children() {
+    for tag in ["header", "button", "fieldset", "legend", "details"] {
+        let request = request(false);
+        let mut services = DocumentLayoutServices::default();
+        let mut before = Fixture {
+            tags: BTreeMap::from([(1, tag)]),
+            children: BTreeMap::from([(0, vec![1]), (1, vec![2, 3]), (3, vec![4])]),
+            text: BTreeMap::from([(4, "initial")]),
+            ..Fixture::default()
+        };
+        before.set_size(1, 150., 60.);
+        if tag == "header" {
+            before.styles.get_mut(&1).unwrap().1.position = Position::Fixed;
+        }
+        let mut layout = before.cold(&mut services, request);
+        for (text, width) in [("new", 180.), ("changed again", 130.)] {
+            let mut after = before.clone();
+            after.set_size(1, width, 60.);
+            after.text.insert(4, text);
+            layout = relayout(
+                &before,
+                &after,
+                &mut layout,
+                &[LayoutSourceChange::Subtree(0)],
+                request,
+                &mut services,
+                ExpectedLayout::Document,
+            );
+            assert!(layout.metrics.retained_numeric_tree, "{tag}");
+            before = after;
+        }
+        let mut moved = before.clone();
+        moved.children.insert(1, vec![3, 2, 5]);
+        let updated = relayout(
+            &before,
+            &moved,
+            &mut layout,
+            &[LayoutSourceChange::Subtree(0)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+        assert!(!updated.metrics.retained_numeric_tree, "{tag}");
+    }
+}
+
+#[test]
+fn document_refresh_keeps_the_graph_when_only_whitespace_boxes_are_discarded() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture {
+        children: BTreeMap::from([(0, vec![1, 2]), (1, vec![3, 4, 5]), (2, vec![6, 7])]),
+        text: BTreeMap::from([(4, " \n  ")]),
+        ..Fixture::default()
+    };
+    before.set_size(1, 130.0, 60.0);
+    before.styles.get_mut(&1).unwrap().0 = LayoutDisplay::Flex;
+    before.set_size(2, 100.0, 40.0);
+    before.styles.get_mut(&2).unwrap().1.position = Position::Static;
+    before.set_size(3, 10.0, 20.0);
+    before.set_size(6, 32.0, 14.0);
+    before.set_size(7, 24.0, 12.0);
+    before.styles.get_mut(&7).unwrap().1.position = Position::Absolute;
+    let mut layout = before.cold(&mut services, request);
+
+    for text in ["  \t ", " \n", "real text", " "] {
+        let mut after = before.clone();
+        after.text.insert(4, text);
+        after.set_size(3, if text == " " { 30.0 } else { 20.0 }, 20.0);
+        layout = relayout(
+            &before,
+            &after,
+            &mut layout,
+            &[LayoutSourceChange::Subtree(0)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+        assert_eq!(
+            layout.metrics.retained_numeric_tree,
+            text.trim().is_empty() && before.text[&4].trim().is_empty()
+        );
+        before = after;
+    }
+
+    let mut mobile = request;
+    mobile.viewport = request.viewport.with_mobile_frame_size(200, 150);
+    let mut updated = relayout(
+        &before,
+        &before,
+        &mut layout,
+        &[],
+        mobile,
+        &mut services,
+        ExpectedLayout::Document,
+    );
+    let retained = updated.take_retained_layout().unwrap();
+    let exact = before
+        .cold(&mut services, mobile)
+        .take_retained_layout()
+        .unwrap();
+    assert_eq!(
+        retained
+            .world
+            .numeric_tree
+            .as_ref()
+            .unwrap()
+            .static_placeholder_count(),
+        1
+    );
+    assert_eq!(retained.world.len(), exact.world.len());
 }
 
 #[test]
