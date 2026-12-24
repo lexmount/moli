@@ -113,7 +113,8 @@ fn image_is_near_live_viewport(
     let Some(geometry) = output.intersection_geometry(handle, None) else {
         return false;
     };
-    if !geometry.target_has_layout || !geometry.target_visible {
+    // Visibility affects painting. A hidden box still intersects the load margin.
+    if !geometry.target_has_layout {
         return false;
     }
 
