@@ -40,7 +40,6 @@ jobs:
   linux:
     name: molio Linux
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/rust:1.100.0-bookworm
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -51,8 +50,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust components
-        run: rustup component add rustfmt clippy
+      - name: Install pinned Rust toolchain with rustfmt and Clippy
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component rustfmt,clippy --no-self-update
 
       - name: Check formatting
         run: cargo fmt -p molio -p molio-ios -p molio-ohos --check
@@ -60,8 +59,8 @@ jobs:
       - name: Install desktop build dependencies
         run: |
           set -eu
-          apt-get update
-          apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
             libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
 
