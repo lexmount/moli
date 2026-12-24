@@ -725,6 +725,36 @@ async fn window_timer_uses_webidl_callback_function_semantics() {
 }
 
 #[tokio::test]
+async fn animation_frame_document_open_preserves_the_current_batch_and_handle_counter() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://animation-frame-document-open.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.frameTimes = [];
+const firstHandle = requestAnimationFrame(timestamp => {
+  frameTimes.push(timestamp);
+  document.open();
+  document.write('<!doctype html><body>replacement');
+  document.close();
+});
+const secondHandle = requestAnimationFrame(timestamp => {
+  frameTimes.push(timestamp);
+  globalThis.thirdHandle = requestAnimationFrame(next => frameTimes.push(next));
+});
+"queued"
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("frameTimes.length === 3 && frameTimes[0] === frameTimes[1] && frameTimes[2] > frameTimes[1] && thirdHandle > secondHandle").unwrap(), "true");
+}
+
+#[tokio::test]
 async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
     let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
