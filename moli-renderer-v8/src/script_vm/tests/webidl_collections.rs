@@ -38,6 +38,37 @@ fn registered_setlike_iterators_observe_live_state_mutations() {
 }
 
 #[test]
+fn dom_token_list_noop_toggle_and_replacement_serialize_differently() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom-token-list-noop-toggle-and.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const element = document.createElement("div");
+                const list = element.classList;
+                const raw = "  alpha\talpha   ";
+                element.className = raw;
+                check(list.length === 1 && list.item(0) === "alpha", "ordered set");
+                check(list.toggle("alpha", true) && element.className === raw, "no-op preserves spacing");
+                check(list.replace("alpha", "alpha") && element.className === "alpha", "replace serializes");
+                element.className = "first middle last";
+                check(list.replace("first", "middle"), "merge");
+                check(element.className === "middle last" && [...list].join() === "middle,last",
+                      "merge preserves token order");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn generated_maplike_and_setlike_for_each_use_typed_callback_semantics() {
     let mut vm = new_storage_test_vm("https://generated-collection-callback.test/");
 
