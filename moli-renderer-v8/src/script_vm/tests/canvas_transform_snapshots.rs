@@ -133,6 +133,35 @@ fn canvas_transform_snapshots_accept_registered_native_proxies_and_share_paint_s
 }
 
 #[test]
+fn resizing_during_a_hit_query_only_clears_the_default_path() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-hit-resize-path.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const external = new Path2D();
+  external.rect(0, 0, 10, 10);
+  ctx.rect(0, 0, 10, 10);
+  const reset = { valueOf() { canvas.width = canvas.width; return 2; } };
+  const before = ctx.isPointInPath(2, 2);
+  const after = ctx.isPointInPath(2, reset);
+  ctx.translate(20, 0);
+  const moved = ctx.isPointInPath(external, 2, 2);
+  const restored = ctx.isPointInPath(external, 2, reset);
+  return [before, after, moved, restored, ctx.isPointInPath(2, 2)].join('|');
+})()
+"#,
+        )
+        .expect("read canvas paths after reentrant dimension changes");
+    assert_eq!(result, "true|false|false|true|false");
+}
+
+#[test]
 fn round_rect_records_the_transform_after_radius_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://round-rect-records-the-transform.test/base.html",
