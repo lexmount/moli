@@ -461,6 +461,40 @@ JSON.stringify([transfer.getData('text/plain'), transfer.items[0] === item, item
 }
 
 #[test]
+fn custom_event_cancellation_survives_redispatch_until_legacy_reinitialization() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-event-cancel-reinit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const event = new CustomEvent('step', { cancelable: true, detail: { count: 0 } });
+  const seen = [];
+  target.addEventListener('step', e => {
+    e.detail.count++;
+    e.preventDefault();
+    try { target.dispatchEvent(e); }
+    catch (error) { seen.push(error.name); }
+  }, { once: true });
+  seen.push(target.dispatchEvent(event), event.currentTarget === null, event.eventPhase);
+  seen.push(event.detail.count, target.dispatchEvent(event));
+  event.initCustomEvent('other', false, false, 'done');
+  seen.push(event.defaultPrevented, event.detail, target.dispatchEvent(event));
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("track CustomEvent cancellation through redispatch and reinitialization");
+    assert_eq!(
+        result,
+        "InvalidStateError|false|true|0|1|false|false|done|true"
+    );
+}
+
+#[test]
 fn create_event_legacy_aliases_create_uninitialized_events() {
     let mut vm = new_storage_test_vm("https://event-create-legacy-aliases.test/");
 
