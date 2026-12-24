@@ -3763,6 +3763,20 @@ fn constructed_documents_share_legacy_unforgeable_location_accessors() {
                 }
               };
 
+              const original = window.location.href;
+              let conversions = 0;
+              const value = { toString() { conversions++; return '#wrong'; } };
+              for (const descriptor of [firstDescriptor, secondDescriptor]) {
+                const getError = throwsName(() => descriptor.get.call(window));
+                const setError = throwsName(() => descriptor.set.call(window, value));
+                if (getError !== "TypeError" || setError !== "TypeError") {
+                  throw new Error("Document.location accessors must reject a Window");
+                }
+              }
+              if (conversions !== 0 || window.location.href !== original) {
+                throw new Error("receiver validation must precede location conversion");
+              }
+
               return JSON.stringify({
                 firstValue: first.location,
                 secondValue: second.location,
