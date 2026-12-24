@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn failed_child_node_conversion_does_not_adopt_earlier_arguments() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-node-throwing-tail.test/base.html",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const foreign = document.querySelector('iframe').contentDocument;
+  const parent = document.createElement('div');
+  const target = parent.appendChild(document.createElement('i'));
+  const moved = foreign.body.appendChild(foreign.createElement('b'));
+  const marker = {};
+  const observer = new MutationObserver(() => {});
+  observer.observe(parent, {childList: true});
+  observer.observe(foreign.body, {childList: true});
+  for (const method of ['before', 'after', 'replaceWith']) {
+    try {
+      target[method](moved, {toString() { throw marker; }});
+      return 'accepted ' + method;
+    } catch (error) {
+      if (error !== marker) return 'exception';
+    }
+    if (moved.ownerDocument !== foreign || moved.parentNode !== foreign.body ||
+        target.parentNode !== parent || parent.childNodes.length !== 1 ||
+        observer.takeRecords().length) return method;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("keep earlier node arguments attached when a later conversion throws");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn child_node_empty_variadic_operations_only_remove_for_replace_with() {
     let mut vm = new_parsed_test_vm(
         "https://child-node-empty-variadic-operations.test/base.html",
