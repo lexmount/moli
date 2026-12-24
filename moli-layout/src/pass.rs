@@ -857,6 +857,7 @@ where
                 )
             });
         if let Some(edits) = edits {
+            retained.world.ordinary_blocks = false;
             let selection_us = selection_started.map(|t| t.elapsed().as_micros());
             let mut output =
                 retained.take_scoped_output(edits.iter().filter_map(|edit| edit.previous_root()));
@@ -921,20 +922,26 @@ where
             } else {
                 updates.or(local_updates)
             };
-            crate::builder::update_layout_world(source, styles, &mut world, updates)?.map(
-                |(count, pruned, mut mode)| {
-                    if viewport_changed {
-                        mode = DocumentLayoutMode::Fresh;
-                    }
-                    if world.numeric_tree.is_some()
-                        && !world.changed_paint_order
-                        && previous_policy == world.viewport_scroll_policy
-                    {
-                        document_output = prior;
-                    }
-                    (world, count, pruned, NumericLayoutPlan::Document(mode))
-                },
-            )
+            let refreshed =
+                crate::builder::refresh_block_styles(source, styles, &mut world, changes, updates)?;
+            let updated = if let Some(stats) = refreshed {
+                Some(stats)
+            } else {
+                world.ordinary_blocks = false;
+                crate::builder::update_layout_world(source, styles, &mut world, updates)?
+            };
+            updated.map(|(count, pruned, mut mode)| {
+                if viewport_changed {
+                    mode = DocumentLayoutMode::Fresh;
+                }
+                if world.numeric_tree.is_some()
+                    && !world.changed_paint_order
+                    && previous_policy == world.viewport_scroll_policy
+                {
+                    document_output = prior;
+                }
+                (world, count, pruned, NumericLayoutPlan::Document(mode))
+            })
         }
     } else {
         None
@@ -967,12 +974,14 @@ where
         "viewport policy must retain only a live pass-local body box identity"
     );
     let phase_started = Instant::now();
-    if matches!(numeric_plan, NumericLayoutPlan::Document(_)) && prepare_list_markers(&mut world)? {
+    let prepare_special =
+        !world.ordinary_blocks && matches!(numeric_plan, NumericLayoutPlan::Document(_));
+    if prepare_special && prepare_list_markers(&mut world)? {
         numeric_plan = NumericLayoutPlan::Document(DocumentLayoutMode::Fresh);
     }
     let list_marker_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    if matches!(numeric_plan, NumericLayoutPlan::Document(_)) {
+    if prepare_special {
         prepare_form_controls(&mut world, styles)?;
     }
     let form_control_elapsed = phase_started.elapsed();
@@ -1051,7 +1060,11 @@ where
             world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
         }
     }
-    if matches!(plan, NumericLayoutPlan::Document(_)) || world.numeric_tree.is_none() {
+    // A settled block edit cannot change source ownership or any parent
+    // link. Both the construction and numeric trees were validated earlier.
+    if (matches!(plan, NumericLayoutPlan::Document(_)) && !world.ordinary_blocks)
+        || world.numeric_tree.is_none()
+    {
         world.validate_invariants()?;
     }
     match plan {
@@ -1448,6 +1461,11 @@ fn prepare_numeric_styles<N>(
 ) where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    // Establish eligibility during the existing preparation, after anonymous
+    // boxes, controls, and generated content have all been constructed.
+    world.ordinary_blocks = world.source_mapping.len() == world.len()
+        && world.display_contents_mapping.is_empty()
+        && world.css_image_references.is_empty();
     let root_id = world.root;
     let defining_body = world.viewport_scroll_policy.defining_body();
     if reuse_numeric_layout {
@@ -1479,6 +1497,7 @@ fn prepare_numeric_styles<N>(
         }
     }
     for (id, layout_box) in world.boxes.keyed_mut() {
+        world.ordinary_blocks = world.ordinary_blocks && crate::builder::ordinary_block(layout_box);
         if id == root_id {
             layout_box.style.prepare_viewport_root_layout();
         } else if defining_body == Some(id) {

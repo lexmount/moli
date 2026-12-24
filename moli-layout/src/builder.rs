@@ -28,8 +28,8 @@ use crate::{
 mod listbox;
 mod retained;
 pub(crate) use retained::{
-    BoxScope, InlineScope, can_retain_root, inline_update_scope, refresh_box_scopes,
-    select_relayout_scopes, update_layout_world,
+    BoxScope, InlineScope, can_retain_root, inline_update_scope, ordinary_block,
+    refresh_block_styles, refresh_box_scopes, select_relayout_scopes, update_layout_world,
 };
 use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 
