@@ -302,6 +302,13 @@ impl DocumentRuntime {
         new_value: Option<&str>,
         options: AttributeChangeOptions,
     ) {
+        #[cfg(feature = "devtools")]
+        if namespace.is_none_or(str::is_empty)
+            && (local_name.eq_ignore_ascii_case("type")
+                || local_name.eq_ignore_ascii_case("disabled"))
+        {
+            crate::native_bridge::element::range_input::recheck_drag(scope, host_ptr);
+        }
         if namespace.is_none_or(str::is_empty) && local_name == "blocking" {
             self.remove_explicit_render_blocker_if_token_removed(handle);
         }

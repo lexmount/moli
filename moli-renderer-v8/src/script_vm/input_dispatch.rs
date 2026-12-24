@@ -167,6 +167,7 @@ impl InputPosition {
 pub(super) enum PrimaryMouseGesture {
     DragCandidate(PendingDragGesture),
     ControlSelection(TextControlMouseSelection),
+    RangeInput,
     DocumentSelection(DocumentMouseSelection),
 }
 
@@ -2187,7 +2188,8 @@ impl ScriptVm {
                 })
             })
             .flatten();
-        use PrimaryMouseGesture::{ControlSelection, DocumentSelection, DragCandidate};
+        use crate::native_bridge::element::range_input;
+        use PrimaryMouseGesture::{ControlSelection, DocumentSelection, DragCandidate, RangeInput};
         let position = InputPosition::headless(x, y);
         let mut gesture = self.primary_mouse_gesture.take();
         let mut drag_start = None;
@@ -2588,7 +2590,17 @@ impl ScriptVm {
                         let untouched_range =
                             unsafe { &mut *runtime_ptr }.take_untouched_control_range();
                         if button == 0 {
-                            if let Some(selection) = TextControlMouseSelection::begin(
+                            if unsafe { &mut *runtime_ptr }.begin_range_drag(focus_target) {
+                                gesture = Some(RangeInput);
+                                let point = position.for_target(runtime(), focus_target, None);
+                                range_input::drag_to(
+                                    scope,
+                                    runtime_ptr,
+                                    focus_target,
+                                    point.client_x,
+                                    point.client_y,
+                                );
+                            } else if let Some(selection) = TextControlMouseSelection::begin(
                                 scope,
                                 runtime_ptr,
                                 focus_target,
@@ -2650,6 +2662,22 @@ impl ScriptVm {
                     } else if event_name == "mousemove" && buttons & 1 != 0 && !may_extend_selection
                     {
                         let active = match &mut gesture {
+                            Some(RangeInput) => {
+                                let host = unsafe { &*runtime_ptr };
+                                if let Some(target) = host.range_drag_target() {
+                                    let point = position.for_target(host, target, None);
+                                    range_input::drag_to(
+                                        scope,
+                                        runtime_ptr,
+                                        target,
+                                        point.client_x,
+                                        point.client_y,
+                                    );
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             Some(ControlSelection(selection)) => {
                                 selection.extend(scope, runtime_ptr, position)?
                             }
@@ -2675,6 +2703,9 @@ impl ScriptVm {
                         );
                     }
                 }
+            }
+            if event_name == "mouseup" && button == 0 {
+                range_input::finish_drag(scope, runtime_ptr);
             }
             let captured_click_target = if event_name == "mouseup" {
                 unsafe { &*runtime_ptr }.pointer_capture_target_for_click(pointer_id)

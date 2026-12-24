@@ -546,3 +546,90 @@ fn label_click_keeps_the_pointer_source_and_click_count() {
         ]),
     );
 }
+
+fn range_drag_vm() -> StandaloneScriptVmHarness {
+    let mut vm = new_rendered_test_vm(
+        "https://range-drag.test/",
+        r#"<!doctype html><style>
+        input { position:absolute; top:0; left:0; margin:0; width:200px; height:20px }
+        </style><body><rangegroup><input type=range min=10 max=110 step=10 value=10>
+        <fieldset disabled></fieldset></rangegroup>"#,
+    );
+    vm.eval(
+        r#"
+        const group = document.querySelector('rangegroup');
+        const range = document.querySelector('input');
+        const events = [];
+        for (const type of ['input', 'change']) {
+          group.addEventListener(type, e => {
+            events.push([e.type, range.value, group.matches(':disabled')].join(':'));
+          });
+        }
+        "#,
+    )
+    .unwrap();
+    vm
+}
+
+fn range_pointer(vm: &mut StandaloneScriptVmHarness, kind: &str, x: f64) {
+    let button = if kind == "mousemove" { -1 } else { 0 };
+    let buttons = i32::from(kind != "mouseup");
+    vm.dispatch_mouse_event_at_point(x, 10.0, kind, button, Some(buttons), 0.0, 0.0)
+        .unwrap();
+}
+
+#[test]
+fn range_drag_reports_step_changes_and_commits_once_on_release() {
+    let mut vm = range_drag_vm();
+    range_pointer(&mut vm, "mousedown", 20.0);
+    range_pointer(&mut vm, "mousemove", 22.0);
+    range_pointer(&mut vm, "mousemove", 180.0);
+    assert_eq!(
+        vm.eval("events.join('|')").unwrap(),
+        "input:20:false|input:100:false"
+    );
+    range_pointer(&mut vm, "mouseup", 180.0);
+    assert_eq!(
+        vm.eval("range.blur(); events.join('|')").unwrap(),
+        "input:20:false|input:100:false|change:100:false"
+    );
+}
+
+#[test]
+fn range_drag_disable_commits_synchronously_but_a_move_cancels_the_drag() {
+    let mut vm = range_drag_vm();
+    range_pointer(&mut vm, "mousedown", 100.0);
+    assert_eq!(
+        vm.eval("range.disabled = true; events.join('|')").unwrap(),
+        "input:60:false|change:60:true"
+    );
+    range_pointer(&mut vm, "mouseup", 100.0);
+    assert_eq!(
+        vm.eval("range.disabled = false; events.splice(0).length")
+            .unwrap(),
+        "2"
+    );
+
+    range_pointer(&mut vm, "mousedown", 180.0);
+    vm.eval("const field = group.lastElementChild; field.moveBefore(range, null); group.moveBefore(range, field);").unwrap();
+    range_pointer(&mut vm, "mousemove", 20.0);
+    range_pointer(&mut vm, "mouseup", 20.0);
+    assert_eq!(vm.eval("events.join('|')").unwrap(), "input:100:false");
+}
+
+#[test]
+fn range_drag_honors_cancellation_and_inline_direction() {
+    let mut vm = range_drag_vm();
+    vm.eval("range.addEventListener('mousedown', e => e.preventDefault(), {once:true})")
+        .unwrap();
+    range_pointer(&mut vm, "mousedown", 20.0);
+    range_pointer(&mut vm, "mouseup", 20.0);
+    assert_eq!(vm.eval("events.length").unwrap(), "0");
+    vm.eval("range.dir = 'rtl'").unwrap();
+    range_pointer(&mut vm, "mousedown", 20.0);
+    range_pointer(&mut vm, "mouseup", 20.0);
+    assert_eq!(
+        vm.eval("events.join('|')").unwrap(),
+        "input:100:false|change:100:false"
+    );
+}

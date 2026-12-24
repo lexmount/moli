@@ -16,6 +16,8 @@ pub(super) struct MousePress {
     pub(super) target: DomHandle,
     #[cfg(feature = "devtools")]
     selection_host: Option<DomHandle>,
+    #[cfg(feature = "devtools")]
+    range_start: Option<String>,
 }
 
 #[derive(Default)]
@@ -80,6 +82,8 @@ impl PageScriptHost {
                 target: handle,
                 #[cfg(feature = "devtools")]
                 selection_host: None,
+                #[cfg(feature = "devtools")]
+                range_start: None,
             },
         );
         if button == 0 {
@@ -99,6 +103,44 @@ impl PageScriptHost {
     #[cfg(feature = "devtools")]
     pub(crate) fn mouse_selection_host(&self) -> Option<DomHandle> {
         self.mouse_input.presses.get(&0)?.selection_host
+    }
+
+    // A removal (including an atomic move) retires the press. The range edit
+    // must then end without committing a change on a subsequent mouseup.
+    #[cfg(feature = "devtools")]
+    pub(crate) fn begin_range_drag(&mut self, target: DomHandle) -> bool {
+        let Some(element) = self.dom_host().element(target) else {
+            return false;
+        };
+        if !element.is_html_input()
+            || element.input_type() != crate::dom::forms::InputType::Range
+            || self.dom_host().dom().is_disabled_form_control(target)
+        {
+            return false;
+        }
+        let start = element.input_value();
+        if let Some(press) = self
+            .mouse_input
+            .presses
+            .get_mut(&0)
+            .filter(|press| press.target == target)
+        {
+            press.range_start = Some(start);
+            return true;
+        }
+        false
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn range_drag_target(&self) -> Option<DomHandle> {
+        let press = self.mouse_input.presses.get(&0)?;
+        press.range_start.as_ref().map(|_| press.target)
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn take_range_drag(&mut self) -> Option<(DomHandle, String)> {
+        let press = self.mouse_input.presses.get_mut(&0)?;
+        Some((press.target, press.range_start.take()?))
     }
 
     pub(crate) fn clear_mouse_button_press(&mut self, button: i32) {
