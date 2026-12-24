@@ -14,6 +14,41 @@ fn unsupported_css_properties_are_not_exposed_as_declarations() {
 }
 
 #[test]
+fn font_width_accessors_and_property_methods_share_the_stretch_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-font-width-alias.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.body.appendChild(document.createElement('p'));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p {}');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    style.setProperty('FONT-WIDTH', 'condensed', 'important');
+    if (style.fontWidth !== 'condensed' || style.fontStretch !== style.fontWidth ||
+        style['font-width'] !== style.fontWidth) return 'read ' + style.cssText;
+    if (style.getPropertyPriority('font-stretch') !== 'important' ||
+        style.getPropertyPriority('font-width') !== 'important') return 'priority';
+    style.fontWidth = '90%';
+    style.fontStretch = '-1%';
+    if (style.length !== 1 || style.getPropertyValue('font-width') !== '90%') return 'write';
+    if (style.removeProperty('font-width') !== '90%' || style.length) return 'remove';
+    style.fontStretch = 'expanded';
+    if (style.fontWidth !== 'expanded') return 'reverse';
+  }
+  const computed = getComputedStyle(element);
+  return [computed.fontWidth, computed.fontStretch, computed.getPropertyValue('font-width')].join('|');
+})()
+"#,
+        )
+        .expect("share font width and stretch across CSSOM property accessors");
+    assert_eq!(result, "125%|125%|125%");
+}
+
+#[test]
 fn authored_declarations_share_the_public_property_name_boundary() {
     let mut vm = new_storage_test_vm("https://cssom-public-property-names.test/");
     let result = vm
