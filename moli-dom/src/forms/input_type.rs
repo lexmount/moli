@@ -135,11 +135,7 @@ fn strip_input_value_line_breaks(value: &str) -> String {
 fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>) -> String {
     let parsed_min = context.min.and_then(parse_valid_range_number);
     let minimum = parsed_min.unwrap_or(0.0);
-    let maximum = context
-        .max
-        .and_then(parse_valid_range_number)
-        .unwrap_or(100.0)
-        .max(minimum);
+    let maximum = super::numeric::range_maximum(minimum, context.max);
     let step_base = parsed_min
         .or_else(|| context.value_attribute.and_then(parse_valid_range_number))
         .unwrap_or(0.0);
