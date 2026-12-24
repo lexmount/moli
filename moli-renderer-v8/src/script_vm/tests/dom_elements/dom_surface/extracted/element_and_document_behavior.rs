@@ -59,6 +59,32 @@ fn svg_text_counts_addressable_utf16_units_after_whitespace_processing() {
 }
 
 #[test]
+fn replacing_a_node_by_itself_preserves_the_document_element() {
+    let mut vm = new_parsed_test_vm(
+        "https://replacing-a-node-by-itself.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const type = document.implementation.createDocumentType('root', '', '');
+  const doc = document.implementation.createDocument('urn:root', 'root', type);
+  const root = doc.documentElement;
+  const children = doc.childNodes;
+  const trailing = doc.appendChild(doc.createComment('tail'));
+  const returned = Node.prototype.replaceChild.call(doc, root, root);
+  return [returned === root, doc.documentElement === root, root.parentNode === doc,
+          children.length, children[0] === type, children[1] === root,
+          children[2] === trailing, root.ownerDocument === doc].join('|');
+})()
+"#,
+        )
+        .expect("replace an XML document element with itself");
+    assert_eq!(result, "true|true|true|3|true|true|true|true");
+}
+
+#[test]
 fn document_wrapper_does_not_expose_element_only_accessors() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
