@@ -3231,3 +3231,32 @@ fn popup_live_document_custom_element_callback_can_replace_the_active_parser() {
         .unwrap();
     assert_eq!(result, r#"["replacement","complete"]"#);
 }
+
+#[tokio::test]
+async fn popup_navigation_parser_uses_the_live_base_for_relative_requests() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://popup-navigation-base.test/",
+        "<!doctype html><body>opener",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.__popupParseBase = [];
+const html = '<!doctype html><head><base href="https://popup-navigation-base.test/resources/">' +
+  '<script>opener.__popupParseBase.push(document.baseURI,new Request("asset").url);</script>';
+globalThis.__basePopup = open(URL.createObjectURL(new Blob([html], {type:'text/html'})));
+__basePopup.onload = () => __popupParseBase.push('load');
+"#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "JSON.stringify(__popupParseBase)",
+        r#"["https://popup-navigation-base.test/resources/","https://popup-navigation-base.test/resources/asset","load"]"#,
+        "popup navigation parser base URL",
+    )
+    .await;
+    vm.eval("__basePopup.close()").unwrap();
+}
