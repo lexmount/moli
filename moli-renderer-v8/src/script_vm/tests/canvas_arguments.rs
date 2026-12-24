@@ -65,6 +65,39 @@ fn canvas_line_width_and_miter_limit_ignore_nonpositive_or_nonfinite_values() {
 }
 
 #[test]
+fn round_rect_prefers_iterable_radii_over_a_point_dictionary() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-roundrect-iterable.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const path = new Path2D();
+  let count = 0;
+  path.roundRect(0, 0, 20, 20, {
+    get x() { throw Error('point conversion'); },
+    get y() { throw Error('point conversion'); },
+    *[Symbol.iterator]() {
+      ++count;
+      yield 10;
+      yield 0;
+      yield 0;
+      yield 0;
+    }
+  });
+  const corners = [[1, 1], [19, 1], [19, 19], [1, 19]];
+  return [count, ...corners.map(([x, y]) => ctx.isPointInPath(path, x, y))].join('|');
+})()
+"#,
+        )
+        .expect("choose iterable roundRect radii before point dictionary conversion");
+    assert_eq!(result, "1|false|true|true|true");
+}
+
+#[test]
 fn canvas_transform_dictionary_and_dommatrix_overloads_record_the_same_geometry() {
     for init in [
         "{e:20}",
