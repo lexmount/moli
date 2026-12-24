@@ -90,8 +90,7 @@ async function cancelClosedPrCi({ github, context, core }) {
       cancelled.push(run.id);
       core.info(`Requested cancellation of CI run ${run.id} for closed PR #${number}.`);
     } catch (error) {
-      // The run may finish between listing and cancellation. Other conflicts
-      // and API failures must fail this workflow rather than report success.
+      // Recheck conflicts without counting an unconfirmed cancellation.
       let failure = error;
       if (error.status === 409) {
         try {
@@ -102,6 +101,15 @@ async function cancelClosedPrCi({ github, context, core }) {
           });
           if (latest.status === 'completed') {
             core.info(`CI run ${run.id} already completed.`);
+            continue;
+          }
+          // GitHub can list a run as queued before it accepts cancellation.
+          // The scheduled sweep will pick it up again if it is still active.
+          if (
+            latest.status === 'queued' &&
+            error.message === 'Cannot cancel a workflow run that has not been queued yet.'
+          ) {
+            core.notice(`Deferring CI run ${run.id} for closed PR #${number} until the next sweep.`);
             continue;
           }
         } catch (lookupError) {
