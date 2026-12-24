@@ -2,7 +2,7 @@
 
 use super::{PaintFragment, PaintSnapshot, RasterBufferLayout, Rect, device_transform};
 use crate::geometry::to_backend_rect;
-use moli_layout::{PaintBrush, PaintShape, PaintTransform2D};
+use moli_layout::{PaintPixelGrid, PaintShape, PaintTransform2D};
 use std::ops::Range;
 
 #[cfg(test)]
@@ -64,6 +64,10 @@ fn local_damage(
         scale: current.surface.device_scale.into(),
         rows: Vec::new(),
     };
+    let grid = current.pixel_grid();
+    // The two streams advance across matching scope boundaries together.
+    // Retain the innermost known clip, never a guessed text or path bound.
+    let mut clips = Vec::new();
     let mut nonlocal = false;
     let mut changed = !same_images;
     while !old.is_empty() || !new.is_empty() {
@@ -72,7 +76,22 @@ fn local_damage(
         {
             match b {
                 PaintFragment::Backdrop { .. } => nonlocal = true,
-                PaintFragment::PushLayer { filters, .. } if !filters.is_empty() => nonlocal = true,
+                PaintFragment::PushLayer { filters, .. } => {
+                    nonlocal |= !filters.is_empty();
+                    clips.push(clips.last().copied().flatten());
+                }
+                PaintFragment::PushClip { shape, transform } => {
+                    let clip = match shape {
+                        PaintShape::Rect(rect) | PaintShape::RoundedRect { rect, .. } => {
+                            Some((*rect, *transform))
+                        }
+                        PaintShape::Path(_) => clips.last().copied().flatten(),
+                    };
+                    clips.push(clip);
+                }
+                PaintFragment::PopLayer => {
+                    clips.pop()?;
+                }
                 _ if !same_images => damage.image(previous, current, b)?,
                 _ => {}
             }
@@ -81,61 +100,62 @@ fn local_damage(
             continue;
         }
 
-        // Between two matching commands, only solid fills may be inserted,
-        // removed or moved. A change in the clip/layer stack always fails
-        // this comparison, even when it follows a long run of fills.
-        let (before, rest_a) = fill_run(old);
-        let (after, rest_b) = fill_run(new);
-        if before.is_empty() && after.is_empty() {
-            return None;
-        }
+        // A stable glyph run between two independently edited backgrounds
+        // still aligns even when the insertion and removal counts cancel.
         changed = true;
-        if before.len() == after.len() {
-            for (a, b) in before.iter().zip(after) {
+        let clip = clips.last().copied().flatten();
+        let a = draw_count(old);
+        let b = draw_count(new);
+        if a == b {
+            // With no directly bounded draw on either side, try a single
+            // clipped change. Scope changes are never local records.
+            let count = a.max(1);
+            for (a, b) in old.get(..count)?.iter().zip(new.get(..count)?) {
                 if a != b {
-                    damage.fill(a)?;
-                    damage.fill(b)?;
+                    damage.record(a, grid, clip)?;
+                    damage.record(b, grid, clip)?;
+                } else if !same_images {
+                    damage.image(previous, current, b)?;
                 }
             }
+            old = &old[count..];
+            new = &new[count..];
         } else {
-            // The prefix already matched. Preserve the unmodified suffix
-            // even if an insertion shifted every remaining fragment index.
-            let suffix = before
+            // Revisit the stable suffix to account for image source changes.
+            let suffix = old[..a]
                 .iter()
                 .rev()
-                .zip(after.iter().rev())
+                .zip(new[..b].iter().rev())
                 .take_while(|(a, b)| a == b)
                 .count();
-            for run in [before, after] {
-                for fill in &run[..run.len() - suffix] {
-                    damage.fill(fill)?;
-                }
+            for item in old[..a - suffix].iter().chain(&new[..b - suffix]) {
+                damage.record(item, grid, clip)?;
             }
+            old = &old[a - suffix..];
+            new = &new[b - suffix..];
         }
-        old = rest_a;
-        new = rest_b;
     }
     // An offscreen source may cast a filtered shadow into the viewport.
-    if nonlocal && changed {
+    if !clips.is_empty() || nonlocal && changed {
         return None;
     }
     Some(damage.rows)
 }
 
-fn fill_run(fragments: &[PaintFragment]) -> (&[PaintFragment], &[PaintFragment]) {
-    let count = fragments
+fn draw_count(fragments: &[PaintFragment]) -> usize {
+    fragments
         .iter()
         .take_while(|fragment| {
             matches!(
                 fragment,
                 PaintFragment::Fill {
-                    brush: PaintBrush::Solid(_),
+                    shape: PaintShape::Rect(_) | PaintShape::RoundedRect { .. },
                     ..
-                }
+                } | PaintFragment::Border { .. }
+                    | PaintFragment::Image(_)
             )
         })
-        .count();
-    fragments.split_at(count)
+        .count()
 }
 
 // Bound the number of raster submissions. Image budget pressure can also
@@ -149,18 +169,31 @@ struct Damage {
 }
 
 impl Damage {
-    fn fill(&mut self, fragment: &PaintFragment) -> Option<()> {
-        // Fill geometry is already snapped by paint. Only rectangular and
-        // rounded backgrounds have bounds independent of path metadata.
-        let PaintFragment::Fill {
-            shape: PaintShape::Rect(rect) | PaintShape::RoundedRect { rect, .. },
-            transform,
-            ..
-        } = fragment
-        else {
-            return None;
+    fn record(
+        &mut self,
+        fragment: &PaintFragment,
+        grid: PaintPixelGrid,
+        clip: Option<(moli_layout::PaintRect, PaintTransform2D)>,
+    ) -> Option<()> {
+        let (rect, transform) = match fragment {
+            PaintFragment::Fill {
+                shape: PaintShape::Rect(rect) | PaintShape::RoundedRect { rect, .. },
+                transform,
+                ..
+            } => (*rect, *transform),
+            PaintFragment::Border {
+                rect, transform, ..
+            } => (grid.snap_rect(*rect)?, *transform),
+            PaintFragment::Image(image) => (grid.snap_rect(image.destination)?, image.transform),
+            PaintFragment::GlyphRun(_)
+            | PaintFragment::TextDecoration(_)
+            | PaintFragment::TextShadow(_)
+            | PaintFragment::Stroke(_)
+            | PaintFragment::Fill { .. }
+            | PaintFragment::BoxShadow(_) => clip?,
+            _ => return None,
         };
-        self.add(to_backend_rect(*rect)?, *transform)
+        self.add(to_backend_rect(rect)?, transform)
     }
 
     fn image(

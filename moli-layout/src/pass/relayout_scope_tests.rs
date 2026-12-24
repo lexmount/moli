@@ -2533,3 +2533,66 @@ fn a_resumed_measurement_rechecks_frame_coverage_and_eager_svg_demand() {
         );
     }
 }
+
+#[test]
+fn retained_paint_keys_positioned_glyphs_by_accepted_line_and_item() {
+    let mut fixture = Fixture {
+        children: BTreeMap::from([(0, vec![1]), (1, vec![2])]),
+        text: BTreeMap::from([(2, "first second third fourth fifth sixth seventh")]),
+        ..Fixture::default()
+    };
+    fixture.set_size(1, 100., 196.);
+    let request = request(true)
+        .with_scroll_projection(true)
+        .with_screen_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut pass = fixture.cold(&mut services, request);
+    let retained = pass.take_retained_layout().unwrap();
+    let paint = || {
+        retained
+            .paint(
+                &pass.tree,
+                PaintCaptureRequest::viewport(),
+                None,
+                &|_, _| crate::LayoutCssImageState::Unrequested,
+                &|_, _| None,
+                &|_, _, _, _, _, _| None,
+                &|_, _, _| None,
+                &mut |_, _, _| Ok(None),
+            )
+            .unwrap()
+    };
+    let runs = |snapshot: &PaintSnapshot| {
+        snapshot
+            .fragments
+            .iter()
+            .filter_map(|fragment| match fragment {
+                crate::PaintFragment::GlyphRun(run) => Some(run.glyphs.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = paint();
+    let mut a = runs(&first);
+    assert!(a.len() > 1);
+    let b = runs(&paint());
+    assert_eq!(a, b);
+    assert!(
+        a.iter()
+            .zip(&b)
+            .all(|(a, b)| std::sync::Arc::ptr_eq(&a.0, &b.0))
+    );
+    assert!(!std::sync::Arc::ptr_eq(&a[0].0, &a[1].0));
+    a[0][0].x += 7.;
+    assert_ne!(a, b);
+    assert_eq!(first, paint());
+    let cold = fixture.cold(
+        &mut services,
+        LayoutPassRequest::with_paint(pass.viewport, LayoutFlushReason::Test).with_environment(
+            crate::LayoutEnvironment {
+                scrollbars_hidden: true,
+            },
+        ),
+    );
+    assert_eq!(first, *cold.paint_snapshot().unwrap());
+}

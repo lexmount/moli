@@ -812,9 +812,48 @@ impl InlineFormattingContext {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InlineFragments {
+    /// A line/item pair belongs to this exact accepted Parley layout. Reflow
+    /// replaces InlineFragments along with the lines, even at the same width.
+    glyph_records: std::cell::OnceCell<Box<GlyphRecords>>,
     pub(crate) lines: Vec<InlineLineFragment>,
     pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
+}
+
+type GlyphRecords = std::cell::RefCell<HashMap<(usize, usize), GlyphRecord>>;
+
+#[derive(Clone, Debug)]
+struct GlyphRecord {
+    offset: [f32; 3],
+    positions: std::sync::Weak<Vec<crate::PaintGlyph>>,
+}
+
+impl InlineFragments {
+    pub(crate) fn positioned_glyphs(
+        &self,
+        key: (usize, usize),
+        offset: [f32; 3],
+        build: impl FnOnce() -> Vec<crate::PaintGlyph>,
+    ) -> crate::PaintGlyphs {
+        // Hold only the version handle. Scrolling past a paragraph does not
+        // pin its glyph buffer once no snapshot references it.
+        let mut records = self.glyph_records.get_or_init(Box::default).borrow_mut();
+        if let Some(record) = records.get(&key)
+            && record.offset == offset
+            && let Some(positions) = record.positions.upgrade()
+        {
+            return crate::PaintGlyphs(positions);
+        }
+        let positions = std::sync::Arc::new(build());
+        records.insert(
+            key,
+            GlyphRecord {
+                offset,
+                positions: std::sync::Arc::downgrade(&positions),
+            },
+        );
+        crate::PaintGlyphs(positions)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

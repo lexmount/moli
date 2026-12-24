@@ -3,8 +3,8 @@ use crate::{
     RasterPixelFormat, raster_buffer_layout, raster_snapshot_into, raster_snapshot_rows_into,
 };
 use moli_layout::{
-    PaintBlendMode, PaintColor, PaintCompositeMode, PaintCornerRadii, PaintCornerRadius,
-    PaintFilter, PaintImage, PaintImageSampling, PaintRect, PaintViewport,
+    PaintBlendMode, PaintBrush, PaintColor, PaintCompositeMode, PaintCornerRadii,
+    PaintCornerRadius, PaintFilter, PaintImage, PaintImageSampling, PaintRect, PaintViewport,
 };
 use std::sync::Arc;
 
@@ -198,4 +198,80 @@ fn sheared_edges_use_the_same_device_coordinates_as_full_rendering() {
     raster_snapshot_into(&new, &mut expected, RasterPixelFormat::Bgra8).unwrap();
     raster_snapshot_rows_into(&new, &mut actual, RasterPixelFormat::Bgra8, 256..512).unwrap();
     assert!(actual == expected);
+}
+
+#[test]
+fn shared_glyph_positions_do_not_hide_brush_edits_or_writes_inside_a_clip() {
+    let mut old = frame();
+    let run = crate::raster::tests::ahem_run(&mut old, None, 0.);
+    old.push_fragment(PaintFragment::push_clip(PaintRect::new(1., 16., 59., 21.)));
+    old.push_fragment(PaintFragment::GlyphRun(run));
+    old.push_fragment(PaintFragment::PopLayer);
+    let mut new = old.clone();
+    let PaintFragment::GlyphRun(changed) = &mut new.fragments[1] else {
+        unreachable!()
+    };
+    changed.color = RED;
+    assert_eq!(assert_repaint(&old, &new), vec_range(14..39));
+    let PaintFragment::GlyphRun(changed) = &mut new.fragments[1] else {
+        unreachable!()
+    };
+    changed.color = PaintColor::BLACK;
+    changed.glyphs[0].x -= 10.;
+    assert_eq!(assert_repaint(&old, &new), vec_range(14..39));
+    for frame in [&mut old, &mut new] {
+        frame.fragments.remove(0);
+        frame.fragments.pop();
+    }
+    assert_eq!(assert_repaint(&old, &new), vec_range(0..256));
+}
+
+#[test]
+fn moving_a_border_and_an_image_tracks_both_snapped_extents() {
+    let mut old = frame();
+    old.surface.device_scale = 1.5;
+    old.viewport.device_pixel_ratio = 1.25;
+    let border = |y| {
+        PaintFragment::border(
+            PaintRect::new(4., y, 36., 8.),
+            moli_layout::PaintEdgeSizes::new(2., 2., 2., 2.),
+            moli_layout::PaintBorderColors::all(RED),
+        )
+    };
+    let image = old.add_image(Arc::new(
+        moli_image::RgbaImage::try_new(1, 1, vec![0, 0, 255, 255]).unwrap(),
+    ));
+    let draw = |y| {
+        PaintFragment::Image(PaintImage {
+            image,
+            destination: PaintRect::new(3., y, 12., 16.),
+            sampling: PaintImageSampling::Linear,
+            transform: PaintTransform2D::IDENTITY,
+        })
+    };
+    old.push_fragment(border(8.1));
+    old.push_fragment(draw(84.1));
+    let mut new = old.clone();
+    new.fragments[0] = border(156.1);
+    new.fragments[1] = draw(228.1);
+    let ranges = assert_repaint(&old, &new);
+    assert_eq!(ranges.len(), 4);
+    assert_eq!(assert_repaint(&new, &old), ranges);
+}
+
+#[test]
+fn edits_on_both_sides_of_unchanged_text_keep_the_text_out_of_damage() {
+    let mut old = frame();
+    let run = crate::raster::tests::ahem_run(&mut old, None, 0.);
+    old.push_fragment(fill(160., BLUE));
+    old.push_fragment(PaintFragment::GlyphRun(run));
+    old.push_fragment(fill(204., BLUE));
+    let mut new = old.clone();
+    new.fragments.insert(0, fill(12., RED));
+    new.fragments[3] = fill(204., RED);
+    for _ in 0..2 {
+        assert_eq!(assert_repaint(&old, &new), [10..26, 202..218]);
+        assert_eq!(assert_repaint(&new, &old), [10..26, 202..218]);
+        new.fragments.pop();
+    }
 }

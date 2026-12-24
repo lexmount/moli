@@ -960,7 +960,7 @@ impl SvgTextLayout {
                         color: run.color,
                         glyph_skew_radians: run.glyph_skew,
                         glyph_embolden: run.glyph_embolden,
-                        glyphs: run.glyphs[start..end].to_vec(),
+                        glyphs: run.glyphs[start..end].to_vec().into(),
                         text: Some(PaintTextSemantics {
                             text: self.text.clone(),
                             clusters: run.clusters[start..end].to_vec(),

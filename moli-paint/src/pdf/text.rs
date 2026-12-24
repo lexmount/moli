@@ -90,7 +90,7 @@ impl<'a> GlyphGeometry<'a> {
             let bitmaps = face.bitmap_strikes();
             if bitmaps.format().is_some() {
                 let colors = face.color_glyphs();
-                for (ink, glyph) in ink.iter_mut().zip(&run.glyphs) {
+                for (ink, glyph) in ink.iter_mut().zip(run.glyphs.iter()) {
                     let id = skrifa::GlyphId::new(glyph.id);
                     if colors.get(id).is_none()
                         && bitmaps.glyph_for_size(Size::unscaled(), id).is_some()
