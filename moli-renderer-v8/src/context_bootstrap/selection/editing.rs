@@ -153,8 +153,9 @@ pub(crate) fn replace_editable_selection_text(
         [start, end]
     };
     let [start, end] = if let Some(host) = typing_host.filter(|_| !replacement.is_empty()) {
-        let [start, end] = if order.is_eq() {
-            let point = typing_point(runtime, host, start, &insertion_point_is_editable)?;
+        let ([start, end], preparation) = if order.is_eq() {
+            let (point, preparation) =
+                typing_point(runtime, host, start, &insertion_point_is_editable)?;
             let point = if matches!(insertion, TextInsertion::Typing(_)) {
                 link::keyboard_typing_point(
                     scope,
@@ -168,9 +169,11 @@ pub(crate) fn replace_editable_selection_text(
                 point
             };
             let runtime = unsafe { &*runtime_ptr };
-            line_break::padding_newline(runtime, host, point).unwrap_or([point, point])
+            let bounds =
+                line_break::padding_newline(runtime, host, point).unwrap_or([point, point]);
+            (bounds, preparation)
         } else {
-            [start, end]
+            ([start, end], whitespace::Preparation::Trim)
         };
         whitespace::prepare_boundaries(
             scope,
@@ -178,7 +181,7 @@ pub(crate) fn replace_editable_selection_text(
             document,
             host,
             [start, end],
-            whitespace::Preparation::Trim,
+            preparation,
             &insertion_point_is_editable,
         )?
         .0
@@ -441,28 +444,105 @@ fn outside_void_element(
     (point.container != host && is_editable(runtime, before.container)).then_some(before)
 }
 
+// A word break opportunity and an embed with no resource or type
+// provide no content to keep a line open. They stay in the DOM.
+fn is_empty_inline_marker(node: &Node) -> bool {
+    node.is_html_element_named("wbr")
+        || node.as_element().is_some_and(|element| {
+            element.is_html_element("embed")
+                && element.attribute("src").is_none()
+                && element.attribute("type").is_none()
+        })
+}
+
 fn typing_point(
     runtime: &PageScriptHost,
     host: DomHandle,
     point: SelectionBoundarySnapshot,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
-) -> Option<SelectionBoundarySnapshot> {
+) -> Option<(SelectionBoundarySnapshot, whitespace::Preparation)> {
     let before = outside_void_element(runtime, host, point, is_editable)?;
     if before == point {
-        return Some(typing_point_after_break(runtime, host, point, is_editable).unwrap_or(point));
+        let caret = typing_point_after_break(runtime, host, point, is_editable).unwrap_or(point);
+        return Some((caret, whitespace::Preparation::Trim));
     }
 
     let dom = runtime.dom_host();
-    // Prefer the end of the preceding inline run at an equivalent caret.
-    // Block separators such as HR have their own distinct boundary.
-    if !is_prohibited_paragraph_child(dom.node(point.container)?)
-        && let Some((container, offset)) =
-            text_boundary(dom, before.container, before.offset, RangeBoundarySide::End)
-        && is_editable(runtime, container)
+    let element = point.container;
+    let target = dom.node(element)?;
+    let marker = is_empty_inline_marker(target);
+    let trailing_marker =
+        marker && !super::editing_caret::adjacent_inline_content(runtime, element, true);
+    let preparation = whitespace::Preparation::BeforeVoid { trailing_marker };
+    // A block separator has its own boundary. Never insert into the
+    // formatting of a previous paragraph just because it ends in text.
+    if is_prohibited_paragraph_child(target)
+        || ComputedStyleRead::new(runtime, element)
+            .rendered_style_facts()
+            .is_some_and(|style| deletion::is_editing_block_display(style.display))
     {
-        return Some(SelectionBoundarySnapshot { container, offset });
+        return Some((before, preparation));
     }
-    Some(before)
+
+    let upstream = marker || target.is_html_element_named("img");
+    let skip_spaces = target.is_html_element_named("br")
+        || trailing_marker
+        || (upstream && line_break::starts_line(runtime, host, element));
+    let unboxed = |handle| {
+        let style = ComputedStyleRead::new(runtime, handle);
+        dom.node(handle).is_some_and(is_inline_formatting)
+            && style.rendered_style_facts().is_some_and(|facts| {
+                facts.visibility_visible
+                    && !facts.hides_contents
+                    && line_break::inline_has_no_box_content(style, facts.display)
+            })
+    };
+
+    // Walk equivalent inline positions backwards. A space before an image
+    // or input can separate visible content. At a line end it collapses.
+    let mut parent = before.container;
+    let mut previous = target.prev_sibling();
+    let mut fallback = before;
+    loop {
+        let edge = if let Some(child) = previous {
+            let node = dom.node(child)?;
+            if !is_editable(runtime, child) {
+                break;
+            }
+            if is_text(runtime, child) {
+                let data = node.character_data_value()?;
+                if !data.is_empty()
+                    && (!skip_spaces || !whitespace::is_collapsed_whitespace(runtime, parent, node))
+                {
+                    let point = SelectionBoundarySnapshot {
+                        container: child,
+                        offset: data.utf16_units().len() as u32,
+                    };
+                    return Some((point, preparation));
+                }
+            } else if unboxed(child) {
+                parent = child;
+                previous = dom.last_child(child);
+                continue;
+            } else {
+                break;
+            }
+            child
+        } else if parent != host && unboxed(parent) {
+            let wrapper = parent;
+            parent = dom.parent_node(wrapper)?;
+            wrapper
+        } else {
+            break;
+        };
+        // At the beginning of a run an image or empty inline marker has
+        // an upstream caret even if there is no Text node to reuse.
+        if parent == before.container && upstream {
+            fallback.offset -= 1;
+        }
+        previous = dom.node(edge)?.prev_sibling();
+    }
+    Some((fallback, preparation))
 }
 
 fn typing_point_after_break(

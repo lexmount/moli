@@ -7968,6 +7968,97 @@ fn exec_command_insert_text_places_the_caret_outside_html_void_elements() {
 }
 
 #[test]
+fn exec_command_insert_text_resolves_whitespace_before_void_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  for (const tag of ["br", "wbr", "embed", "input", "img", "hr"]) {
+    host.innerHTML = "<b>😀</b><span></span>\n\t<" + tag + ">";
+    const [bold, empty, spaces, target] = host.childNodes;
+    const text = bold.firstChild;
+    const tracked = document.createRange();
+    tracked.selectNodeContents(spaces);
+    selection.collapse(target, 0);
+    if (!document.execCommand("insertText", false, "Z") ||
+        !selection.isCollapsed || target.hasChildNodes() ||
+        empty.previousSibling !== bold || empty.nextSibling !== spaces ||
+        tracked.startContainer !== spaces || tracked.endContainer !== spaces)
+      return tag + " nodes: " + host.innerHTML;
+    if (tag === "br" || tag === "wbr" || tag === "embed") {
+      if (text.data !== "😀Z" || selection.anchorNode !== text ||
+          selection.anchorOffset !== 3 || tracked.toString() !== (tag === "br" ? "" : "\n\t"))
+        return tag + " end: " + host.innerHTML;
+    } else {
+      const prefix = tag === "hr" ? "" : "\u00a0";
+      if (spaces.data !== prefix + "Z" || text.data !== "😀" ||
+          selection.anchorNode !== spaces || selection.anchorOffset !== prefix.length + 1 ||
+          tracked.toString() !== prefix) return tag + " separator: " + host.innerHTML;
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn exec_command_insert_text_respects_inline_boundaries_before_void_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const sel = getSelection();
+  host.focus();
+  function insert(before, tag, after = "") {
+    host.innerHTML = before + "<" + tag + ">" + after;
+    const node = host.querySelector(tag);
+    sel.collapse(node, 0);
+    if (!document.execCommand("insertText", false, "X") || node.hasChildNodes())
+      throw new Error(tag + " insertion failed");
+    return host.innerHTML;
+  }
+  for (const tag of ["img", "wbr", "embed"]) {
+    const empty = "<span><b></b></span>";
+    if (insert(empty, tag) !== "X" + empty + "<" + tag + ">") return tag;
+  }
+  for (const attr of ['style="display:block"', 'style="padding:2px"', 'contenteditable="false"']) {
+    const prefix = "a<span " + attr + "></span>";
+    if (insert(prefix, "img") !== prefix + "X<img>") return attr + " " + host.innerHTML;
+  }
+  for (const whiteSpace of ["pre", "pre-line", "pre-wrap"]) {
+    host.style.whiteSpace = whiteSpace;
+    if (insert("a<b></b>\n", "wbr") !== "a<b></b>\nX<wbr>") return whiteSpace;
+  }
+  host.style.whiteSpace = "";
+  if (insert("a<span></span>\n", "wbr", "b") !== "a<span></span>&nbsp;X<wbr>b")
+    return "separator: " + host.innerHTML;
+  if (insert("a\n", "embed") !== "aX<embed>") return "marker: " + host.innerHTML;
+  if (insert("<span></span>\n", "img") !== "X<span></span><img>") return "start: " + host.innerHTML;
+  if (insert("a&nbsp;", "br") !== "a X<br>") return "nbsp: " + host.innerHTML;
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_text_preserves_inline_formatting_at_text_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-text.test/",
