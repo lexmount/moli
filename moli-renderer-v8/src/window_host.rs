@@ -545,7 +545,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     } else {
         None
     };
-    let legacy_click_activation = click_activation.and_then(|(activation, _)| {
+    let legacy_click_activation = click_activation.as_ref().and_then(|(activation, _)| {
         prepare_legacy_activation_for_dispatched_click(scope, host_ptr, activation)
     });
     let mut dispatch = |scope: &mut v8::PinScope<'s, '_>| {
@@ -563,20 +563,23 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     match result {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
+            let preactivated = legacy_click_activation.is_some();
             if let Some(activation) = legacy_click_activation {
                 finish_legacy_activation_for_dispatched_click(
                     scope,
                     host_ptr,
                     activation,
                     return_value,
+                    false,
                 );
             }
-            if return_value && let Some((handle, event_target)) = click_activation {
+            if return_value && let Some((activation, event_target)) = click_activation {
                 perform_click_default_action_for_dispatched_event(
                     scope,
                     host_ptr,
-                    handle,
+                    activation,
                     event_target,
+                    preactivated,
                     event,
                 );
             }

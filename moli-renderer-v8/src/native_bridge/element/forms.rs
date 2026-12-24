@@ -187,8 +187,7 @@ pub(in crate::native_bridge) use self::input::{
 };
 pub(crate) use self::labels::{control_label_handles, label_control_handle};
 pub(in crate::native_bridge) use self::labels::{
-    control_labels_getter_function, label_activation_control_handle, label_activation_label_handle,
-    label_control_getter_function, label_form_getter_function,
+    control_labels_getter_function, label_control_getter_function, label_form_getter_function,
     label_html_for_getter_function, label_html_for_setter_function,
     label_receives_programmatic_focus,
 };
