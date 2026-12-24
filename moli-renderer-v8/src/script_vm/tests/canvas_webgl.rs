@@ -65,6 +65,48 @@ fn canvas_font_stretch_and_variant_caps_round_trip_with_drawing_state() {
 }
 
 #[test]
+fn canvas_text_style_enum_setters_validate_and_restore_drawing_state() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-fontenum.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const settings = [
+    ['fontKerning', 'auto', 'none'],
+    ['fontStretch', 'normal', 'ultra-expanded'],
+    ['fontVariantCaps', 'normal', 'all-petite-caps'],
+    ['textRendering', 'auto', 'optimizeLegibility'],
+  ];
+  for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 24)]) {
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    for (const [key, initial, token] of settings) {
+      const {get, set} = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), key);
+      if (get.call(ctx) !== initial) throw Error(key + ' initial');
+      let conversions = 0;
+      const value = {toString() { ++conversions; return token; }};
+      try { set.call({}, value); throw Error('bad receiver ' + key); }
+      catch (e) { if (!(e instanceof TypeError) || conversions) throw e; }
+      set.call(ctx, value);
+      if (conversions !== 1 || get.call(ctx) !== token) throw Error(key);
+      for (const invalid of [token.toUpperCase(), ' ' + token, null, undefined]) ctx[key] = invalid;
+      const marker = {};
+      try { ctx[key] = {toString() {throw marker;}}; throw Error(key); }
+      catch (e) { if (e !== marker) throw e; }
+      if (ctx[key] !== token) throw Error(key + ' invalid assignment');
+    }
+    ctx.restore();
+    for (const [key, initial] of settings) if (ctx[key] !== initial) throw Error(key + ' restore');
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("canvas text style enum setters validate and restore drawing state");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn create_image_bitmap_matches_chromium_offscreen_canvas_and_close_contract() {
     let mut vm = new_storage_test_vm("https://image-bitmap-surface.test/");
 
