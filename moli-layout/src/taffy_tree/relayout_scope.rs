@@ -341,7 +341,7 @@ fn has_simple_sizes(style: &impl CoreStyle) -> bool {
     })
 }
 
-fn has_fixed_size(style: &impl CoreStyle) -> bool {
+pub(super) fn has_fixed_size(style: &impl CoreStyle) -> bool {
     let size = style.size();
     let min_size = style.min_size();
     let max_size = style.max_size();
