@@ -3,7 +3,14 @@
 #[cfg(feature = "audio-ext")]
 pub mod decode;
 pub mod dsp;
-#[cfg(feature = "audio-ext")]
+#[cfg(any(
+    feature = "audio-ext",
+    all(
+        feature = "media-ext",
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )
+))]
 pub mod output;
 pub mod pcm;
 

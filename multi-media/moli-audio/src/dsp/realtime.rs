@@ -198,6 +198,10 @@ impl Context {
 }
 
 impl output::Source for Mutex<Context> {
+    fn is_web_audio(&self) -> bool {
+        true
+    }
+
     fn mix(&self, frames: &mut [[f32; 2]], rate: u32, _start: Instant) {
         let Some(mut context) = self.try_lock() else {
             return;
@@ -359,6 +363,13 @@ mod tests {
     use super::*;
     use crate::dsp::{BufferSourceOptions, BufferSourceSchedule};
     use crate::output::Source;
+
+    #[test]
+    fn media_only_output_rejects_web_audio_streams() {
+        output::install_output(output::OutputMode::MediaOnly, |_| Some(Box::new(())));
+        let player = Player::new(48_000.0);
+        assert!(output::Stream::connect(player.context).is_none());
+    }
 
     #[test]
     fn realtime_resampling_carries_fractional_positions_across_quanta_and_callbacks() {

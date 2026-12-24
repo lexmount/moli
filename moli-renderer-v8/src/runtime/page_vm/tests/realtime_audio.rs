@@ -1,5 +1,5 @@
 use super::*;
-use moli_audio::output::{Output, install_output};
+use moli_audio::output::{Output, OutputMode, install_output};
 use std::cell::RefCell;
 
 thread_local! {
@@ -34,7 +34,7 @@ async fn install_test_output() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let guard = LOCK.lock().await;
     // Pull real output blocks deterministically without opening the CI machine's speakers.
-    install_output(|output| {
+    install_output(OutputMode::MediaAndWebAudio, |output| {
         STREAM.with(|stream| assert!(stream.replace(Some(output)).is_none()));
         Some(Box::new(TestDevice))
     });

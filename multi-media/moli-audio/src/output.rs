@@ -1,5 +1,5 @@
 //! Shared stereo output for media tracks and realtime AudioContexts.
-//! The embedder owns the platform backend. Producers can register from the
+//! The embedder selects the platform backend. Producers can register from the
 //! media worker or the renderer without moving any JS handles between them.
 
 use parking_lot::Mutex;
@@ -8,12 +8,28 @@ use std::{
     time::Instant,
 };
 
+#[cfg(feature = "system-output")]
+#[cfg_attr(target_os = "macos", path = "output/coreaudio.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "output/miniaudio.rs")]
+mod device;
+
 /// A running device. Dropping the last stream releases the device on the
 /// control thread, never from its own callback.
 pub type DeviceHandle = Box<dyn Send>;
 type OpenDevice = fn(Output) -> Option<DeviceHandle>;
 
+/// Select inputs at startup even when Cargo has unified the two clients' features.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    MediaOnly,
+    MediaAndWebAudio,
+}
+
 pub(crate) trait Source: Send + Sync {
+    fn is_web_audio(&self) -> bool {
+        false
+    }
+
     /// Add this source's contribution at the output rate. A busy source skips
     /// the callback without silencing other sources.
     fn mix(&self, frames: &mut [[f32; 2]], rate: u32, start: Instant);
@@ -22,6 +38,7 @@ pub(crate) trait Source: Send + Sync {
 type Inputs = Arc<Mutex<Vec<Arc<dyn Source>>>>;
 
 struct Mixer {
+    mode: OutputMode,
     open: OpenDevice,
     device: Mutex<Option<DeviceHandle>>,
     inputs: Inputs,
@@ -29,9 +46,16 @@ struct Mixer {
 
 static MIXER: OnceLock<Mixer> = OnceLock::new();
 
+/// Select the system playback device. It opens lazily on the first active stream.
+#[cfg(feature = "system-output")]
+pub fn install_system_output(mode: OutputMode) {
+    install_output(mode, device::open);
+}
+
 /// Register once during desktop startup. Decoding alone never opens a device.
-pub fn install_output(open: OpenDevice) {
+pub fn install_output(mode: OutputMode, open: OpenDevice) {
     let _ = MIXER.set(Mixer {
+        mode,
         open,
         device: Mutex::default(),
         inputs: Inputs::default(),
@@ -45,6 +69,9 @@ pub(crate) struct Stream(Arc<dyn Source>);
 impl Stream {
     pub(crate) fn connect(source: Arc<dyn Source>) -> Option<Self> {
         let mixer = MIXER.get()?;
+        if mixer.mode == OutputMode::MediaOnly && source.is_web_audio() {
+            return None;
+        }
         let mut device = mixer.device.lock();
         if device.is_none() {
             let output = Output {
