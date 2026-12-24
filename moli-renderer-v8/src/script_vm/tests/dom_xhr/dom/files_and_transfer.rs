@@ -458,6 +458,32 @@ fn drop_default_actions_do_not_expose_private_views_to_author_readers() {
 }
 
 #[test]
+fn file_constructor_reads_last_modified_after_type_getter_side_effects() {
+    let mut vm = new_parsed_test_vm(
+        "https://file-late-metadata-read.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const options = {
+    lastModified: 1,
+    get type() {
+      this.lastModified = -9.75;
+      return 'TeXT/PLAIN';
+    },
+  };
+  const file = new File(['q'], 'q\ud800', options);
+  return [file.lastModified, file.name.charCodeAt(1) === 0xfffd, file.type].join('|');
+})()
+"#,
+        )
+        .expect("read File timestamps after earlier option getters");
+    assert_eq!(result, "-9|true|text/plain");
+}
+
+#[test]
 fn file_constructor_preserves_declared_metadata_slots() {
     let mut vm = new_storage_test_vm("https://file-metadata-declaration.test/");
 
@@ -837,6 +863,32 @@ fn data_transfer_item_removals_disable_existing_wrappers() {
         result,
         r#"{"removed":["","",true,true,0],"cleared":["","",false,0],"clearData":["","",false,0]}"#
     );
+}
+
+#[test]
+fn blob_slices_use_the_combined_byte_extents_of_offset_views() {
+    let mut vm = new_parsed_test_vm(
+        "https://blob-view-slice-extents.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const bytes = new Uint8Array([0, 1, 2, 3, 4, 5]);
+  const view = new DataView(bytes.buffer, 1, 2);
+  const tail = new Uint8Array(bytes.buffer, 3, 2);
+  const blob = new Blob([view, tail], { type: 'TEXT/PLAIN' });
+  const slice = blob.slice(-3, 99, 'IMAGE/PNG');
+  return [
+    blob.size, blob.type, slice.size, slice.type,
+    blob.slice(3, 1).size, blob.slice(0, 1, 'a\u007f').type, blob.slice().type,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("slice across Blob parts with nonzero view offsets");
+    assert_eq!(result, "4|text/plain|3|image/png|0||");
 }
 
 #[test]
@@ -1516,6 +1568,33 @@ fn file_list_uses_illegal_constructor_and_native_file_sources() {
         )
         .unwrap();
     assert_eq!(result, "[true,0,true,1,true,true]");
+}
+
+#[test]
+fn blob_converts_each_string_part_to_scalar_values_before_concatenation() {
+    let mut vm = new_parsed_test_vm(
+        "https://blob-scalar-part-boundaries.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const high = '\ud83d';
+  const low = '\ude00';
+  const scalar = new Blob([high + low]);
+  const split = new Blob([high, low]);
+  const file = new File([split, scalar], 'smile');
+  const suffix = file.slice(split.size);
+  return [
+    scalar.size, split.size, file.size, suffix.size,
+    suffix instanceof Blob, suffix instanceof File,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("keep Unicode replacement local to each Blob part");
+    assert_eq!(result, "4|6|10|4|true|false");
 }
 
 #[test]
