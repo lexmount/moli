@@ -6400,6 +6400,39 @@ document.getElementById('editor').focus();
 }
 
 #[test]
+fn required_select_distinguishes_a_placeholder_from_other_empty_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://required-select-empty-options.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.body.appendChild(document.createElement('select'));
+  select.required = true;
+  select.innerHTML = '<option value="">Pick</option><option value="">Empty</option>' +
+    '<optgroup label="group"><option value="">Grouped</option></optgroup>';
+  const missing = [];
+  for (let index = 0; index < 3; ++index) {
+    select.selectedIndex = index;
+    missing.push(select.validity.valueMissing);
+  }
+  select.selectedIndex = 0;
+  select.multiple = true;
+  missing.push(select.validity.valueMissing);
+  select.multiple = false;
+  select.size = 2;
+  missing.push(select.validity.valueMissing);
+  return missing.join();
+})()
+"#,
+        )
+        .expect("distinguish empty option values from placeholder label options");
+    assert_eq!(result, "true,false,false,false,false");
+}
+
+#[test]
 fn submitter_action_distinguishes_empty_override_from_missing_override() {
     for (action, expected) in [
         ("", "/submit"),
