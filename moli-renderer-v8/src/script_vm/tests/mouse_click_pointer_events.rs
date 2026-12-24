@@ -225,6 +225,33 @@ fn consecutive_touch_clicks_restart_after_a_triple_tap_or_distant_press() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn native_clicks_do_not_reuse_presses_after_a_move_reports_no_held_buttons() {
+    let mut vm = new_storage_html_test_vm("https://chorded-reset.test/audit.html");
+    vm.eval(
+        r#"
+        document.body.innerHTML='<div style="position:fixed;left:0;top:0;width:200px;height:200px"></div>';
+        globalThis.activations=[];
+        for(const type of ['click','auxclick']) window.addEventListener(type,event=>activations.push(event.type));
+        'ready'
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for (event, button, buttons) in [
+        ("mousedown", 0, 1),
+        ("mousedown", 1, 5),
+        ("mousemove", -1, 0),
+        ("mouseup", 1, 0),
+        ("mouseup", 0, 0),
+    ] {
+        vm.dispatch_mouse_event_at_point(80.0, 80.0, event, button, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("JSON.stringify(activations)").unwrap(), "[]");
+}
+
 #[test]
 fn label_click_keeps_the_pointer_source_and_click_count() {
     let mut vm = new_rendered_test_vm(
