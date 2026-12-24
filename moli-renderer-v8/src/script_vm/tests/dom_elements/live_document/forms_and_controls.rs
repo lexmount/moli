@@ -487,6 +487,41 @@ fn select_element_members_reject_incompatible_receivers() {
 }
 
 #[test]
+fn option_text_normalizes_ascii_whitespace_without_changing_child_data() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-text-normalizes-ascii-whitespace-without.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const text = Object.getOwnPropertyDescriptor(child.HTMLOptionElement.prototype, "text");
+                for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+                    const option = doc.createElement("option");
+                    const raw = " \talpha\r\n beta\u00a0 \f";
+                    let calls = 0;
+                    text.set.call(option, {toString() { calls++; return raw; }});
+                    check(calls === 1 && option.textContent === raw, "raw child data");
+                    const normalized = "alpha beta\u00a0";
+                    check(text.get.call(option) === normalized && option.value === normalized, "fallback");
+                    option.value = "explicit";
+                    const copy = option.cloneNode(true);
+                    check(copy.textContent === raw && copy.text === normalized && copy.value === "explicit",
+                          "cloned option");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn option_value_reflection_preserves_text_fallback_and_conversion_errors() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm
