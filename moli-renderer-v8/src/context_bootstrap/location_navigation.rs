@@ -853,6 +853,15 @@ fn navigate_top_level_cross_document_location<'s>(
         }
     }
 
+    // Let the outgoing document run its beforeunload steps while its Location
+    // still describes it. A javascript: URL can run without replacing it.
+    if matches!(
+        resolved.scheme(),
+        "http" | "https" | "file" | "blob" | "data"
+    ) || moli_url::is_about_blank(&resolved)
+    {
+        super::navigation_events::dispatch_beforeunload_for_runtime_owner(scope, owner);
+    }
     if let Some(location) = location
         && resolved.scheme() != "javascript"
     {

@@ -1728,6 +1728,9 @@ impl PageVm {
         // Chromium suppresses a string completion when the script synchronously
         // starts a normal navigation or submits a form. That newer navigation
         // owns the target Document and must win over javascript: replacement.
+        if self.vm_mut().queue_javascript_url_followup() {
+            return Ok(PageVmFollowNavigationTurnOutcome::Completed);
+        }
         if self.vm().has_pending_location_navigation() {
             return Ok(PageVmFollowNavigationTurnOutcome::TriggeredNavigation { stage });
         }

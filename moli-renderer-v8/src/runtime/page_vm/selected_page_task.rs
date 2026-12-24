@@ -253,6 +253,10 @@ impl PageVm {
                             .await?;
                         None
                     }
+                    crate::page_task_queue::PageMainDocumentRuntimeTurnAction::LocationNavigation(result) => {
+                        tracing::trace!(effect = ?result.target_effect(), "settled location navigation handoff");
+                        None
+                    }
                     crate::page_task_queue::PageMainDocumentRuntimeTurnAction::PostParseWork(
                         action,
                     ) => {

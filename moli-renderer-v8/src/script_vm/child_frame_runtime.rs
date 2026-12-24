@@ -457,6 +457,43 @@ impl ScriptVm {
         )
     }
 
+    // A document navigation initiated by a javascript: URL must not overtake
+    // work posted by that script and its microtask checkpoint. Queue one exact
+    // handoff on the same FIFO, so later callbacks cannot prolong the wait.
+    pub(crate) fn queue_javascript_url_followup(&mut self) -> bool {
+        if !self.document_runtime.dom_content_loaded_dispatched()
+            || self.pending_location_navigation_kind()
+                != Some(crate::native_bridge::PendingLocationNavigationKind::Document)
+        {
+            return false;
+        }
+        let Some(owner) = self.current_main_document_task_owner() else {
+            return false;
+        };
+        let Some(handoff) = self.pending_location_navigation_handoff() else {
+            return false;
+        };
+        let producer = self
+            .post_domcontentloaded_page_task_tx
+            .bind_main_document_runtime_producer(owner);
+        if producer.send_location_navigation(handoff).is_err() {
+            return false;
+        }
+        self._context_host
+            .borrow_mut()
+            .queue_location_handoff(handoff);
+        true
+    }
+
+    pub(crate) fn resume_location_handoff(
+        &mut self,
+        handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
+    ) -> bool {
+        self._context_host
+            .borrow_mut()
+            .resume_location_handoff(handoff)
+    }
+
     pub(crate) fn take_pending_location_navigation_with_seed(
         &mut self,
     ) -> Option<crate::native_bridge::PendingLocationNavigation> {

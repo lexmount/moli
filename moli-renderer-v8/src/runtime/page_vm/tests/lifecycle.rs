@@ -1185,6 +1185,92 @@ location.href = "javascript:globalThis.__disabledJavascriptUrlRan = true";
 }
 
 #[tokio::test]
+async fn javascript_url_followup_preserves_outgoing_document_events_and_newer_requests() {
+    run_page_vm_async_test(async move {
+        use crate::page_task_queue::PageMainDocumentRuntimeActionKind::{
+            LocationNavigation, PostParseWork,
+        };
+
+        for supersede in [false, true] {
+            let loader =
+                crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+            let page_vm = test_page_vm_with_document_url(
+                Url::parse("https://javascript-location.test/start").unwrap(),
+            );
+            let local_executor = page_vm.local_executor.clone();
+            local_executor
+                .run(async move {
+                    let mut page_vm = page_vm;
+                    let vm = page_vm.vm_mut();
+                    vm.document_runtime.note_dom_content_loaded_dispatched();
+                    vm.set_response_content_security_report_only_policies(&[
+                        "require-trusted-types-for 'script'".to_owned(),
+                    ]);
+                    vm.set_response_content_security_policies(&["connect-src 'none'".to_owned()]);
+                    vm.eval(
+                        r#"
+                           globalThis.events = [];
+                           addEventListener("securitypolicyviolation", e => {
+                               Promise.resolve().then(() => events.push(e.effectiveDirective));
+                           });
+                           location.href = "javascript:location.href='/next'";
+                           new Promise(resolve => addEventListener('beforeunload', () => {
+                               events.push(location.pathname);
+                               resolve();
+                           }, {once:true})).then(() => {
+                               try { new WebSocket("wss://javascript-location.test/"); } catch {}
+                           });
+                           "queued"
+                       "#,
+                    )?;
+                    assert_eq!(vm.eval("events.join(',')")?, "");
+                    follow_pending_javascript_url_for_test(&mut page_vm).await?;
+                    for kind in [PostParseWork, PostParseWork] {
+                        assert!(!page_vm.vm().has_pending_location_navigation());
+                        assert!(
+                            page_vm
+                                .run_exact_selected_page_task_for_test(
+                                    PageSelectedTaskTestSelector::MainDocumentRuntime(kind),
+                                    &loader
+                                )
+                                .await?
+                        );
+                    }
+                    assert_eq!(
+                        page_vm.vm_mut().eval("events.join(',')")?,
+                        "/start,require-trusted-types-for,connect-src"
+                    );
+                    if supersede {
+                        page_vm.vm_mut().eval("location.href='/winner'")?;
+                    }
+                    assert!(
+                        page_vm
+                            .run_exact_selected_page_task_for_test(
+                                PageSelectedTaskTestSelector::MainDocumentRuntime(
+                                    LocationNavigation
+                                ),
+                                &loader
+                            )
+                            .await?
+                    );
+                    let pending = page_vm
+                        .vm_mut()
+                        .take_pending_location_navigation_with_seed()
+                        .unwrap();
+                    assert_eq!(
+                        pending.url.path(),
+                        if supersede { "/winner" } else { "/next" }
+                    );
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await
+                .unwrap();
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn javascript_string_completion_does_not_replace_after_new_navigation_is_triggered() {
     run_page_vm_async_test(async move {
         let page_vm = test_page_vm_with_document_url(

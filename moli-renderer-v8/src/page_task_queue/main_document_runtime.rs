@@ -39,6 +39,7 @@ pub(crate) enum RendererPageMainDocumentRuntimeAction {
     ContinueRuntimeOwnedModule,
     ContinueParserOwnedModule,
     ContinueNativeModuleOwnerEvent,
+    ResumeLocationNavigation(super::RendererTopLevelNavigationHandoff),
     ExecuteReadyPostParseWork(RendererPageReadyMainDocumentRuntimeWork),
 }
 
@@ -51,6 +52,7 @@ pub(crate) enum PageMainDocumentRuntimeActionKind {
     RuntimeOwnedModuleContinuation,
     ParserOwnedModuleContinuation,
     NativeModuleOwnerEvent,
+    LocationNavigation,
     PostParseWork,
 }
 
@@ -75,6 +77,9 @@ impl RendererPageMainDocumentRuntimeAction {
             }
             Self::ContinueNativeModuleOwnerEvent => {
                 PageMainDocumentRuntimeActionKind::NativeModuleOwnerEvent
+            }
+            Self::ResumeLocationNavigation(_) => {
+                PageMainDocumentRuntimeActionKind::LocationNavigation
             }
             Self::ExecuteReadyPostParseWork(_) => PageMainDocumentRuntimeActionKind::PostParseWork,
         }
@@ -283,6 +288,13 @@ impl RendererPageMainDocumentRuntimeProducer {
         &self,
     ) -> Result<(), RendererPageMainDocumentRuntimeRouteClosed> {
         self.send_action(RendererPageMainDocumentRuntimeAction::ContinueNativeModuleOwnerEvent)
+    }
+
+    pub(crate) fn send_location_navigation(
+        &self,
+        handoff: super::RendererTopLevelNavigationHandoff,
+    ) -> Result<(), RendererPageMainDocumentRuntimeRouteClosed> {
+        self.send_action(RendererPageMainDocumentRuntimeAction::ResumeLocationNavigation(handoff))
     }
 
     fn send_ready_post_parse_work(
@@ -592,6 +604,7 @@ pub(crate) enum PageMainDocumentRuntimeTurnAction {
     RuntimeOwnedModuleContinuation(PageRuntimeOwnedModuleContinuationTurnAction),
     ParserOwnedModuleContinuation(PageParserOwnedModuleContinuationTurnAction),
     NativeModuleOwnerEvent(PageNativeModuleOwnerEventTurnAction),
+    LocationNavigation(PageMainDocumentRuntimeActionResult),
     PostParseWork(PageMainDocumentPostParseTurnAction),
 }
 
@@ -758,6 +771,9 @@ impl PageMainDocumentRuntimeTurnAction {
                     PageRuntimeOwnedModuleContinuationTurnAction::new(result),
                 )
             }
+            PageMainDocumentRuntimeActionKind::LocationNavigation => {
+                Self::LocationNavigation(result)
+            }
             PageMainDocumentRuntimeActionKind::PostParseWork => Self::PostParseWork(
                 PageMainDocumentPostParseTurnAction::completed_by_family(result),
             ),
@@ -786,6 +802,7 @@ impl PageMainDocumentRuntimeTurnAction {
             Self::NativeModuleOwnerEvent(_) => {
                 PageMainDocumentRuntimeActionKind::NativeModuleOwnerEvent
             }
+            Self::LocationNavigation(_) => PageMainDocumentRuntimeActionKind::LocationNavigation,
             Self::PostParseWork(_) => PageMainDocumentRuntimeActionKind::PostParseWork,
         }
     }
@@ -798,6 +815,7 @@ impl PageMainDocumentRuntimeTurnAction {
             Self::RuntimeScriptContinuation(action) => action.owner,
             Self::DynamicModuleJob(action) => action.owner(),
             Self::NativeModuleOwnerEvent(action) => action.owner(),
+            Self::LocationNavigation(action) => action.owner(),
             Self::PostParseWork(action) => action.owner(),
             Self::RuntimeOwnedModuleContinuation(action) => action.0.owner(),
             Self::ParserOwnedModuleContinuation(action) => action.owner(),
@@ -851,6 +869,7 @@ impl PageMainDocumentRuntimeTurnAction {
             Self::NativeModuleOwnerEvent(action) => {
                 Self::compatibility_native_module_target_effect(action.target_effect())
             }
+            Self::LocationNavigation(action) => action.target_effect(),
             Self::PostParseWork(action) => action.target_effect(),
             Self::RuntimeOwnedModuleContinuation(action) => action.0.target_effect(),
         }
