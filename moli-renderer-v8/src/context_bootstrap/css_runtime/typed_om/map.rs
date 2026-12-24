@@ -369,11 +369,14 @@ fn style_values_for_property<'s>(
     let Some(text) = style_property_text(scope, style, property) else {
         return Vec::new();
     };
-    // A comma can separate layers within one opaque shorthand value.
-    let is_shorthand = text.contains(',')
-        && style::properties::PropertyId::parse_enabled_for_all_content(property)
-            .is_ok_and(|id| id.as_shorthand().is_ok());
-    let components = if property.starts_with("--") || is_shorthand {
+    // A shorthand stays opaque even when all its longhands serialize
+    // to the same token (for example, margin: 5px).
+    if style::properties::PropertyId::parse_enabled_for_all_content(property)
+        .is_ok_and(|id| id.as_shorthand().is_ok())
+    {
+        return vec![values::opaque_style_value(scope, text.trim())];
+    }
+    let components = if property.starts_with("--") {
         vec![text]
     } else {
         top_level_comma_separated_component_values(&text).unwrap_or_else(|| vec![text])

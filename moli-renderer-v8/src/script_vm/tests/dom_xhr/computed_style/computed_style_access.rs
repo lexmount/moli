@@ -157,6 +157,33 @@ fn inspector_default_runtime_evaluate_masks_ambient_child_owner_scope() {
 }
 
 #[test]
+fn single_token_computed_shorthands_keep_the_base_style_value_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-opaque-single-token.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  const map = el.computedStyleMap();
+  el.style.cssText = 'margin: 5px; overflow: hidden; border-style: solid';
+  const opaque = name => Object.getPrototypeOf(map.get(name)) === CSSStyleValue.prototype;
+  return [
+    opaque('margin'), opaque('overflow'), opaque('border-style'),
+    map.get('margin-left') instanceof CSSUnitValue,
+    map.get('overflow-x') instanceof CSSKeywordValue,
+    String(map.get('margin')), map.getAll('overflow').length,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("keep single-token shorthands opaque in computed style maps");
+    assert_eq!(result, "true|true|true|true|true|5px|1");
+}
+
+#[test]
 fn computed_margin_recompresses_after_a_single_longhand_changes() {
     let mut vm = new_parsed_test_vm(
         "https://computed-margin-recompression.test/base.html",

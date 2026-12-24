@@ -197,6 +197,15 @@ pub fn style_value_from_text<'s>(
             .bind(scope)
             .expect("CSSKeywordValue declaration should bind");
     }
+    opaque_style_value(scope, text)
+}
+
+/// Bind text that represents a whole CSS value, even if it looks like a
+/// single numeric or keyword token.
+pub fn opaque_style_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    text: &str,
+) -> v8::Local<'s, v8::Object> {
     CssStyleValueObjectDeclaration::new(text.to_owned())
         .bind(scope)
         .expect("CSSStyleValue declaration should bind")
