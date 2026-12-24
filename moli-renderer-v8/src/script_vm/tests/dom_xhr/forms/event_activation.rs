@@ -1178,6 +1178,132 @@ fn space_activates_a_focused_editable_control_but_types_in_a_nested_editor() {
 }
 
 #[test]
+fn click_uses_the_original_link_path_and_resolves_href_after_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-click.test/",
+        r##"<!doctype html><a id="outer" href="#outer"></a><a id="other" href="#other"></a>"##,
+    );
+    let result = vm.eval(r##"
+(() => {
+  const outer = document.getElementById('outer');
+  const other = document.getElementById('other');
+  const results = [];
+  for (const mode of ['click', 'dispatch', 'nonbubbling']) {
+    for (const change of ['gain', 'lose', 'cancel']) {
+      history.replaceState(null, '', location.pathname);
+      const inner = document.createElement('a');
+      const button = document.createElement('button');
+      inner.append(button);
+      outer.replaceChildren(inner);
+      if (change === 'lose') inner.href = '#inner';
+      button.onclick = e => {
+        other.append(button);
+        if (change === 'gain') inner.href = '#inner';
+        if (change === 'lose') inner.removeAttribute('href');
+        if (change === 'cancel') e.preventDefault();
+      };
+      if (mode === 'click') button.click();
+      else button.dispatchEvent(new MouseEvent('click', {bubbles: mode === 'dispatch', cancelable: true}));
+      results.push(location.hash);
+    }
+  }
+  return JSON.stringify(results);
+})()
+"##).unwrap();
+    assert_eq!(
+        result,
+        r##"["#inner","#outer","","#inner","#outer","","","",""]"##
+    );
+}
+
+#[test]
+fn control_activation_only_consumes_the_link_click_when_it_handles_it() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-control.test/",
+        r##"<!doctype html><form><a id="link" href="#link"></a></form><input type="checkbox" id="box"><div id="target"></div>"##,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.getElementById('link');
+  const box = document.getElementById('box');
+  const events = [];
+  document.forms[0].onsubmit = e => { e.preventDefault(); events.push('submit'); };
+  document.getElementById('target').addEventListener('command', () => events.push('command'));
+  for (const dispatch of [false, true]) {
+    for (const [markup, change] of [
+      ['<button type=button>go</button>', b => b.type = 'submit'],
+      ['<button type=submit>go</button>', b => b.type = 'button'],
+      ['<input type=checkbox>', () => {}],
+      ['<input type=checkbox>', b => b.type = 'button'],
+      ['<button commandfor=target command=--run>go</button>', () => {}],
+      ['<label>check</label>', l => l.htmlFor = 'box'],
+      ['<label for=box>check</label>', l => l.htmlFor = ''],
+      ['<label for=box><a href="#inner">check</a></label>', a => a.removeAttribute('href')],
+      ['<button type=button commandfor=target command=--run>go</button>', () => {}],
+    ]) {
+      history.replaceState(null, '', location.pathname);
+      link.innerHTML = markup;
+      box.checked = false;
+      const control = link.querySelector('a') || link.firstChild;
+      control.onclick = () => change(control);
+      if (dispatch) control.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+      else control.click();
+      events.push(location.hash || (box.checked || control.checked ? 'checked' : 'none'));
+    }
+  }
+  return events.join(',');
+})()
+"##,
+        )
+        .unwrap();
+    let expected = "submit,none,#link,checked,#link,#link,checked,#link,checked,command,#link";
+    assert_eq!(result, format!("{expected},{expected}"));
+}
+
+#[test]
+fn click_on_a_labels_own_button_does_not_also_activate_a_link() {
+    let mut vm = new_parsed_test_vm(
+        "https://label-link.test/",
+        r#"<!doctype html><input id="other" type="checkbox">"#,
+    );
+    let result = vm.eval(r##"
+(() => {
+  const other = document.getElementById('other');
+  const results = [];
+  for (const tag of ['a', 'area']) {
+    const link = document.body.appendChild(document.createElement(tag));
+    link.href = '#link';
+    const label = link.appendChild(document.createElement('label'));
+    const button = label.appendChild(document.createElement('button'));
+    button.type = 'button';
+    const child = button.appendChild(document.createElement('span'));
+    for (const target of [button, child]) {
+      for (const dispatch of [false, true]) {
+        for (const association of ['implicit', 'other']) {
+          history.replaceState(null, '', location.pathname);
+          label.removeAttribute('for');
+          let clicks = 0;
+          button.onclick = () => {
+            ++clicks;
+            if (association === 'other') label.htmlFor = 'other';
+          };
+          if (dispatch) target.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+          else target.click();
+          results.push([clicks, other.checked, location.hash].join(':'));
+        }
+      }
+    }
+    link.remove();
+  }
+  return results.join(',');
+})()
+"##).unwrap();
+    assert_eq!(result, ["1:false:,1:false:#link"; 8].join(","));
+}
+
+#[test]
 fn click_activation_target_survives_listener_tree_mutations() {
     for dispatch in [false, true] {
         for (mutation, expected) in [

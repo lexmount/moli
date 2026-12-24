@@ -41,8 +41,7 @@ use super::super::{
     construct_click_event, construct_command_event, construct_input_event, construct_simple_event,
     construct_simple_event_for_target, contenteditable_editing_host, dispatch_beforeinput,
     dispatch_public_event, form_associated_form_owner, has_reflected_attribute,
-    is_disabled_form_control, is_focusable, is_valid_submit_button,
-    label_activation_control_handle, label_activation_label_handle, label_control_handle,
+    is_disabled_form_control, is_focusable, is_valid_submit_button, label_control_handle,
     perform_popover_invoker_default_action, perform_summary_click_default_action,
     reflected_attribute, remove_reflected_attribute, resolved_reflected_element_attribute_handle,
     scroll_node_into_view_at_start, set_reflected_boolean_attribute, submit_form_with_submit_event,
@@ -708,143 +707,12 @@ fn click_handle_internal(
     let had_pending_top_level_navigation_before_click =
         unsafe { &*runtime_ptr }.has_pending_location_navigation();
 
-    if is_checkbox_input(runtime, handle) {
-        let (previous, previous_indeterminate) = runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .map(|element| (element.checked(), element.indeterminate()))
-            .unwrap_or_default();
-        let runtime = unsafe { &mut *runtime_ptr };
-        let _ = runtime.set_checked_state(scope, runtime_ptr, handle, !previous);
-        let _ = runtime.set_indeterminate_state(scope, runtime_ptr, handle, false);
-        if let Some(outcome) = dispatch_click_event(
-            scope,
-            runtime_ptr,
-            handle,
-            "click",
-            coordinates,
-            click_detail,
-            button,
-            buttons,
-            modifiers,
-            source,
-        ) && !outcome.allows_default()
-        {
-            let runtime = unsafe { &mut *runtime_ptr };
-            let _ = runtime.set_checked_state(scope, runtime_ptr, handle, previous);
-            let _ =
-                runtime.set_indeterminate_state(scope, runtime_ptr, handle, previous_indeterminate);
-            return input_dispatch_outcome_after_click(
-                runtime_ptr,
-                false,
-                had_pending_top_level_navigation_before_click,
-                None,
-                None,
-            );
-        }
-        dispatch_input_and_change_events(scope, runtime_ptr, handle, user_initiated);
-        let pending_child_navigations_before_default =
-            unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
-        let pending_download = perform_click_default_action(
-            scope,
-            runtime_ptr,
-            handle,
-            handle,
-            coordinates.client_x,
-            coordinates.client_y,
-            button,
-            modifiers,
-            source,
-            &pending_child_navigations_before_default,
-        );
-        return input_dispatch_outcome_after_click(
-            runtime_ptr,
-            true,
-            had_pending_top_level_navigation_before_click,
-            pending_download,
-            None,
-        );
-    }
-
-    if is_radio_input(runtime, handle) {
-        let snapshot = radio_group_checked_snapshot(runtime, handle);
-        let already_checked = runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(Element::checked);
-        if !already_checked {
-            let runtime = unsafe { &mut *runtime_ptr };
-            let _ = runtime.set_checked_state(scope, runtime_ptr, handle, true);
-        }
-        if let Some(outcome) = dispatch_click_event(
-            scope,
-            runtime_ptr,
-            handle,
-            "click",
-            coordinates,
-            click_detail,
-            button,
-            buttons,
-            modifiers,
-            source,
-        ) && !outcome.allows_default()
-        {
-            let runtime = unsafe { &mut *runtime_ptr };
-            for (radio, checked) in snapshot {
-                let _ = runtime.set_checked_state(scope, runtime_ptr, radio, checked);
-            }
-            return input_dispatch_outcome_after_click(
-                runtime_ptr,
-                false,
-                had_pending_top_level_navigation_before_click,
-                None,
-                None,
-            );
-        }
-        if !already_checked {
-            dispatch_input_and_change_events(scope, runtime_ptr, handle, user_initiated);
-        }
-        let pending_child_navigations_before_default =
-            unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
-        let pending_download = perform_click_default_action(
-            scope,
-            runtime_ptr,
-            handle,
-            handle,
-            coordinates.client_x,
-            coordinates.client_y,
-            button,
-            modifiers,
-            source,
-            &pending_child_navigations_before_default,
-        );
-        return input_dispatch_outcome_after_click(
-            runtime_ptr,
-            true,
-            had_pending_top_level_navigation_before_click,
-            pending_download,
-            None,
-        );
-    }
-
+    let activation = ClickActivation::for_click(runtime, handle, source);
+    let legacy = prepare_legacy_activation_for_dispatched_click(scope, runtime_ptr, &activation);
+    let preactivated = legacy.is_some();
     let pending_child_navigations_before_click =
         unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
-    // Dispatch chooses the activation target from the original event path.
-    // Listeners can detach or reparent the clicked descendant, but must not
-    // redirect the default action to a different ancestor afterwards.
-    // The UA summary's keyboard click is exposed on its details host.
-    // A direct click on the host does not activate that summary.
-    let runtime = unsafe { &*runtime_ptr };
-    let default_action = if matches!(source, ClickEventSource::UserAgent)
-        && runtime.dom_host().default_summary_is_focused(handle)
-    {
-        Some(ClickActivationDefaultAction::DetailsSummary(handle))
-    } else {
-        click_activation_default_action_handle(runtime, handle)
-    };
-    if let Some(outcome) = dispatch_click_event(
+    let outcome = dispatch_click_event(
         scope,
         runtime_ptr,
         handle,
@@ -855,88 +723,57 @@ fn click_handle_internal(
         buttons,
         modifiers,
         source,
-    ) {
+    );
+    let allowed = outcome.is_some_and(|outcome| {
         let _listener_threw = outcome.had_exception();
-        if !outcome.allows_default() {
-            return input_dispatch_outcome_after_click(
-                runtime_ptr,
-                false,
-                had_pending_top_level_navigation_before_click,
-                None,
-                None,
-            );
-        }
-        let mut pending_file_chooser = None;
-        let pending_download = default_action.and_then(|default_action| match default_action {
-            ClickActivationDefaultAction::DetailsSummary(details) => {
-                if unsafe { &*runtime_ptr }
-                    .dom_host()
-                    .dom()
-                    .has_default_summary(details)
-                {
-                    super::super::details_dialog::toggle_details(scope, runtime_ptr, details);
-                }
-                None
-            }
-            ClickActivationDefaultAction::Element(activation_target) => {
-                if is_disabled_form_control(unsafe { &*runtime_ptr }, activation_target) {
-                    return None;
-                }
-                perform_click_default_action(
-                    scope,
-                    runtime_ptr,
-                    activation_target,
-                    handle,
-                    coordinates.client_x,
-                    coordinates.client_y,
-                    button,
-                    modifiers,
-                    source,
-                    &pending_child_navigations_before_click,
-                )
-            }
-            ClickActivationDefaultAction::Label(label) => {
-                // Only the label's identity is fixed before dispatch.
-                // Its associated control can change in a listener.
-                let control = label_control_handle(unsafe { &*runtime_ptr }, label)
-                    .filter(|control| *control != handle)?;
-                let control_outcome = click_handle_internal(
-                    scope,
-                    runtime_ptr,
-                    control,
-                    coordinates,
-                    button,
-                    buttons,
-                    click_detail,
-                    modifiers,
-                    source,
-                    // Label activation focuses its associated control,
-                    // even when the initiating script click does not.
-                    ClickFocusBehavior::Apply,
-                );
-                pending_file_chooser = control_outcome.pending_file_chooser;
-                control_outcome.pending_download
-            }
-        });
-        return input_dispatch_outcome_after_click(
+        outcome.allows_default()
+    });
+    if let Some(legacy) = legacy {
+        finish_legacy_activation_for_dispatched_click(
+            scope,
             runtime_ptr,
-            true,
-            had_pending_top_level_navigation_before_click,
-            pending_download,
-            pending_file_chooser.or_else(|| {
-                perform_file_chooser_default_action_with_source(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    file_chooser_source,
-                )
-            }),
+            legacy,
+            allowed,
+            user_initiated,
         );
     }
-    RendererInputDispatchOutcome {
-        handled: true,
-        ..Default::default()
+    if !allowed {
+        return input_dispatch_outcome_after_click(
+            runtime_ptr,
+            false,
+            had_pending_top_level_navigation_before_click,
+            None,
+            None,
+        );
     }
+    let (pending_download, pending_file_chooser) = perform_click_default_action(
+        scope,
+        runtime_ptr,
+        activation,
+        handle,
+        preactivated,
+        coordinates,
+        button,
+        buttons,
+        click_detail,
+        modifiers,
+        source,
+        &pending_child_navigations_before_click,
+    );
+    input_dispatch_outcome_after_click(
+        runtime_ptr,
+        true,
+        had_pending_top_level_navigation_before_click,
+        pending_download,
+        pending_file_chooser.or_else(|| {
+            perform_file_chooser_default_action_with_source(
+                scope,
+                runtime_ptr,
+                handle,
+                file_chooser_source,
+            )
+        }),
+    )
 }
 
 fn input_dispatch_outcome_after_click(
@@ -957,32 +794,108 @@ fn input_dispatch_outcome_after_click(
     }
 }
 
-fn click_activation_default_action_handle(
-    runtime: &PageScriptHost,
-    target: DomHandle,
-) -> Option<ClickActivationDefaultAction> {
-    if let Some(label) = label_activation_label_handle(runtime, target) {
-        return Some(ClickActivationDefaultAction::Label(label));
-    }
-
-    let mut current = Some(target);
-    while let Some(handle) = current {
-        if is_disabled_form_control(runtime, handle) {
-            return None;
-        }
-        if element_has_click_activation_behavior(runtime, handle) {
-            return (!summary_activation_blocked(runtime, target, handle))
-                .then_some(ClickActivationDefaultAction::Element(handle));
-        }
-        current = runtime.dom_host().parent_node(handle);
-    }
-    None
+// Freeze the identities on the click path. A control has one activation
+// target, but a link on the same path can still handle an unconsumed click.
+// Its href, like a label's control, is resolved after event listeners run.
+#[derive(Default)]
+pub(crate) struct ClickActivation {
+    actions: smallvec::SmallVec<[ClickAction; 2]>,
 }
 
-enum ClickActivationDefaultAction {
+#[derive(Clone, Copy)]
+enum ClickAction {
     DetailsSummary(DomHandle),
     Element(DomHandle),
-    Label(DomHandle),
+    Label {
+        handle: DomHandle,
+        descendant: Option<DomHandle>,
+    },
+    Link(DomHandle),
+}
+
+impl ClickActivation {
+    fn capture(
+        runtime: &PageScriptHost,
+        target: DomHandle,
+        path: impl Iterator<Item = DomHandle>,
+        extra_element: impl Fn(DomHandle, &Element) -> bool,
+    ) -> Self {
+        let mut activation = Self::default();
+        let mut control = None;
+        let mut label_blocked = false;
+        for handle in path {
+            let Some(element) = runtime.dom_host().element(handle) else {
+                continue;
+            };
+            if element.is_html_element("a")
+                || element.is_html_element("area")
+                || element.is_svg_element("a")
+            {
+                activation.actions.push(ClickAction::Link(handle));
+                continue;
+            }
+            let action = if element.is_html_label() && !label_blocked {
+                label_blocked = true;
+                ClickAction::Label {
+                    handle,
+                    descendant: control,
+                }
+            } else if control.is_some() {
+                continue;
+            } else if (element.is_html_input() && element.input_type() != InputType::Hidden)
+                || element.is_html_button()
+                || element.is_checkable_menu_item()
+                || element.is_html_element("summary")
+                || extra_element(handle, element)
+            {
+                ClickAction::Element(handle)
+            } else {
+                // Interactive descendants block a label. Links are handled in path
+                // order above because listeners may remove their href.
+                label_blocked |= is_interactive_content(element);
+                continue;
+            };
+            if summary_activation_blocked(runtime, target, handle) {
+                break;
+            }
+            activation.actions.push(action);
+            control = Some(handle);
+        }
+        activation
+    }
+
+    fn for_click(
+        runtime: &PageScriptHost,
+        target: DomHandle,
+        source: ClickEventSource<'_>,
+    ) -> Self {
+        // Only a UA keyboard click on the default summary targets its details host.
+        if matches!(source, ClickEventSource::UserAgent)
+            && runtime.dom_host().default_summary_is_focused(target)
+        {
+            return Self {
+                actions: smallvec::smallvec![ClickAction::DetailsSummary(target)],
+            };
+        }
+
+        let path =
+            std::iter::successors(Some(target), |node| runtime.dom_host().parent_node(*node))
+                .take_while(|&node| !is_disabled_form_control(runtime, node));
+        Self::capture(runtime, target, path, |_, element| element.is_html_option())
+    }
+
+    fn legacy_target(&self, runtime: &PageScriptHost) -> Option<DomHandle> {
+        for &action in &self.actions {
+            match action {
+                ClickAction::Link(handle) if !element_is_anchor_with_href(runtime, handle) => {
+                    continue;
+                }
+                ClickAction::Element(handle) => return Some(handle),
+                _ => return None,
+            }
+        }
+        None
+    }
 }
 
 // Choose the activation target before listeners can change the target's ancestry
@@ -1002,55 +915,25 @@ fn summary_activation_blocked(
         .any(is_interactive_content)
 }
 
-fn element_has_click_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    element_is_anchor_with_href(runtime, handle)
-        || runtime.dom_host().is_html_element_named(handle, "input")
-        || is_html_option_element(runtime, handle)
-        || is_valid_submit_button(runtime, handle)
-        || is_valid_reset_button(runtime, handle)
-        || is_button_input(runtime, handle)
-        || runtime.dom_host().is_html_element_named(handle, "button")
-        || runtime
-            .dom_host()
-            .element(handle)
-            .is_some_and(Element::is_checkable_menu_item)
-        || runtime.dom_host().is_html_element_named(handle, "summary")
-}
-
-fn element_has_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return false;
-    };
-    element.is_html_input()
-        || element.is_html_button()
-        || element.is_checkable_menu_item()
-        || element.is_html_label()
-        || element.is_html_element("summary")
-        || element_is_anchor_with_href(runtime, handle)
-        || (element.is_html_element("link") && has_reflected_attribute(runtime, handle, "href"))
-}
-
 pub(crate) fn dispatched_click_activation_target(
     runtime: &PageScriptHost,
     target: DomHandle,
     bubbles: bool,
     composed: bool,
-) -> Option<DomHandle> {
-    runtime
+) -> Option<ClickActivation> {
+    let path = runtime
         .build_propagation_path(EventTargetHandle::Node(target), composed)
         .into_iter()
         .enumerate()
         .take_while(|(index, _)| *index == 0 || bubbles)
-        .find_map(|(_, candidate)| match candidate {
-            EventTargetHandle::Node(handle) if element_has_activation_behavior(runtime, handle) => {
-                Some(handle)
-            }
-            EventTargetHandle::Window
-            | EventTargetHandle::ChildWindow(_)
-            | EventTargetHandle::PopupWindow(_)
-            | EventTargetHandle::Node(_) => None,
-        })
-        .filter(|handle| !summary_activation_blocked(runtime, target, *handle))
+        .filter_map(|(_, candidate)| match candidate {
+            EventTargetHandle::Node(handle) => Some(handle),
+            _ => None,
+        });
+    let activation = ClickActivation::capture(runtime, target, path, |handle, element| {
+        element.is_html_element("link") && has_reflected_attribute(runtime, handle, "href")
+    });
+    (!activation.actions.is_empty()).then_some(activation)
 }
 
 fn synthetic_click_focuses_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1201,14 +1084,11 @@ pub(crate) fn activate_handle_via_synthetic_click(
 pub(crate) fn perform_click_default_action_for_dispatched_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
+    activation: ClickActivation,
     event_target: DomHandle,
+    preactivated: bool,
     event: v8::Local<'_, v8::Object>,
 ) {
-    let runtime = unsafe { &*runtime_ptr };
-    if is_disabled_form_control(runtime, handle) {
-        return;
-    }
     let x = crate::context_bootstrap::event_attribute(scope, event, "clientX")
         .and_then(|value| value.number_value(scope))
         .unwrap_or(0.0);
@@ -1222,11 +1102,13 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
     let _ = perform_click_default_action(
         scope,
         runtime_ptr,
-        handle,
+        activation,
         event_target,
-        x,
-        y,
+        preactivated,
+        InputEventCoordinates::from_root(x, y),
         button,
+        0,
+        0,
         modifiers,
         ClickEventSource::Script,
         &[],
@@ -1249,9 +1131,10 @@ pub(crate) enum DispatchedClickLegacyActivation {
 pub(crate) fn prepare_legacy_activation_for_dispatched_click(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
+    activation: &ClickActivation,
 ) -> Option<DispatchedClickLegacyActivation> {
     let runtime = unsafe { &*runtime_ptr };
+    let handle = activation.legacy_target(runtime)?;
     if is_checkbox_input(runtime, handle) {
         let (previous, previous_indeterminate) = runtime
             .dom_host()
@@ -1293,6 +1176,7 @@ pub(crate) fn finish_legacy_activation_for_dispatched_click(
     runtime_ptr: *mut PageScriptHost,
     activation: DispatchedClickLegacyActivation,
     allows_default: bool,
+    user_initiated: bool,
 ) {
     match activation {
         DispatchedClickLegacyActivation::Checkbox {
@@ -1311,7 +1195,7 @@ pub(crate) fn finish_legacy_activation_for_dispatched_click(
                 );
                 return;
             }
-            dispatch_input_and_change_events(scope, runtime_ptr, handle, false);
+            dispatch_input_and_change_events(scope, runtime_ptr, handle, user_initiated);
         }
         DispatchedClickLegacyActivation::Radio {
             handle,
@@ -1326,7 +1210,7 @@ pub(crate) fn finish_legacy_activation_for_dispatched_click(
                 return;
             }
             if !already_checked {
-                dispatch_input_and_change_events(scope, runtime_ptr, handle, false);
+                dispatch_input_and_change_events(scope, runtime_ptr, handle, user_initiated);
             }
         }
     }
@@ -1385,6 +1269,102 @@ fn mouse_event_modifier_bits(
 fn perform_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    activation: ClickActivation,
+    event_target: DomHandle,
+    preactivated: bool,
+    coordinates: InputEventCoordinates,
+    button: i32,
+    buttons: i32,
+    click_detail: i32,
+    modifiers: u8,
+    source: ClickEventSource<'_>,
+    pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
+) -> (
+    Option<RendererPendingDownloadActivation>,
+    Option<RendererPendingFileChooserActivation>,
+) {
+    for action in activation.actions {
+        let runtime = unsafe { &*runtime_ptr };
+        match action {
+            ClickAction::Link(link) => {
+                if element_is_anchor_with_href(runtime, link) {
+                    let download = anchor_click_default_action(
+                        scope,
+                        runtime_ptr,
+                        link,
+                        button,
+                        modifiers,
+                        source.is_trusted(),
+                        pending_child_navigations_before_default,
+                    );
+                    return (download, None);
+                }
+            }
+            ClickAction::DetailsSummary(details) => {
+                if runtime.dom_host().dom().has_default_summary(details) {
+                    super::super::details_dialog::toggle_details(scope, runtime_ptr, details);
+                }
+                break;
+            }
+            ClickAction::Label { handle, descendant } => {
+                let Some(control) = label_control_handle(runtime, handle) else {
+                    continue;
+                };
+                // A click on the label's own control is already its activation.
+                // Do not forward it to the same control or an enclosing link.
+                if control == event_target || descendant == Some(control) {
+                    break;
+                }
+                if descendant.is_some() {
+                    // An unrelated interactive descendant cannot activate this label.
+                    continue;
+                }
+                let outcome = click_handle_internal(
+                    scope,
+                    runtime_ptr,
+                    control,
+                    coordinates,
+                    button,
+                    buttons,
+                    click_detail,
+                    modifiers,
+                    source,
+                    ClickFocusBehavior::Apply,
+                );
+                return (outcome.pending_download, outcome.pending_file_chooser);
+            }
+            ClickAction::Element(handle) => {
+                if preactivated
+                    && (is_checkbox_input(runtime, handle) || is_radio_input(runtime, handle))
+                {
+                    break;
+                }
+                if !is_disabled_form_control(runtime, handle)
+                    && perform_element_click_default_action(
+                        scope,
+                        runtime_ptr,
+                        handle,
+                        event_target,
+                        coordinates.client_x,
+                        coordinates.client_y,
+                        button,
+                        modifiers,
+                        source,
+                    )
+                {
+                    break;
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+// Return whether this action consumes the click. Commands and popover
+// invokers run independently of the enclosing link's navigation.
+fn perform_element_click_default_action(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     event_target: DomHandle,
     x: f64,
@@ -1392,45 +1372,12 @@ fn perform_click_default_action(
     button: i32,
     modifiers: u8,
     source: ClickEventSource<'_>,
-    pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
-) -> Option<RendererPendingDownloadActivation> {
-    let user_initiated = source.is_trusted();
+) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if element_is_anchor_with_href(runtime, handle) {
-        return anchor_click_default_action(
-            scope,
-            runtime_ptr,
-            handle,
-            button,
-            modifiers,
-            user_initiated,
-            pending_child_navigations_before_default,
-        );
-    }
-    if perform_option_click_default_action(scope, runtime_ptr, handle, button, modifiers, source) {
-        return None;
-    }
-    if perform_summary_click_default_action(scope, runtime_ptr, handle) {
-        return None;
-    }
-    if let Some(control) = label_activation_control_handle(runtime, handle) {
-        let _ = click_handle_internal(
-            scope,
-            runtime_ptr,
-            control,
-            InputEventCoordinates::default(),
-            0,
-            0,
-            0,
-            modifiers,
-            if user_initiated {
-                ClickEventSource::UserAgent
-            } else {
-                ClickEventSource::Script
-            },
-            ClickFocusBehavior::Apply,
-        );
-        return None;
+    if perform_option_click_default_action(scope, runtime_ptr, handle, button, modifiers, source)
+        || perform_summary_click_default_action(scope, runtime_ptr, handle)
+    {
+        return true;
     }
     let form_handle = form_associated_form_owner(runtime, handle);
     if is_valid_submit_button(runtime, handle)
@@ -1445,7 +1392,7 @@ fn perform_click_default_action(
                         "resolving image submit coordinates",
                         error,
                     );
-                    return None;
+                    return true;
                 }
             };
             let runtime = unsafe { &mut *runtime_ptr };
@@ -1458,7 +1405,7 @@ fn perform_click_default_action(
             let runtime = unsafe { &mut *runtime_ptr };
             let _ = runtime.replace_active_image_submitter_coordinate(previous);
         }
-        return None;
+        return true;
     }
     if is_valid_reset_button(runtime, handle)
         && let Some(form_handle) = form_handle
@@ -1466,7 +1413,7 @@ fn perform_click_default_action(
         if dispatch_form_reset_event(scope, runtime_ptr, form_handle).allows_default() {
             let _ = reset_form_default_action(scope, runtime_ptr, form_handle);
         }
-        return None;
+        return true;
     }
     if form_handle.is_some()
         && runtime
@@ -1477,7 +1424,8 @@ fn perform_click_default_action(
                 element.is_html_button() && element.button_type_state() == ButtonTypeState::Auto
             })
     {
-        return None;
+        // An auto button with a command in a form does not submit or invoke it.
+        return false;
     }
     if let Some(item) = runtime
         .dom_host()
@@ -1493,20 +1441,17 @@ fn perform_click_default_action(
             handle,
         );
         super::super::popover::dismiss_menu_for_checked_item(scope, runtime_ptr, handle);
-        return None;
+        return true;
     }
-    if perform_button_command_default_action(scope, runtime_ptr, handle) {
-        return None;
-    }
-    if (runtime.dom_host().is_html_element_named(handle, "button")
-        || is_button_input(runtime, handle)
-        || is_valid_submit_button(runtime, handle)
-        || is_valid_reset_button(runtime, handle))
-        && perform_popover_invoker_default_action(scope, runtime_ptr, handle, event_target)
+    if !perform_button_command_default_action(scope, runtime_ptr, handle)
+        && (runtime.dom_host().is_html_element_named(handle, "button")
+            || is_button_input(runtime, handle)
+            || is_valid_submit_button(runtime, handle)
+            || is_valid_reset_button(runtime, handle))
     {
-        return None;
+        perform_popover_invoker_default_action(scope, runtime_ptr, handle, event_target);
     }
-    None
+    false
 }
 
 fn perform_option_click_default_action(
@@ -1579,14 +1524,6 @@ fn perform_option_click_default_action(
         }
     }
     true
-}
-
-fn is_html_option_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(Element::is_html_option)
 }
 
 fn element_is_anchor_with_href(runtime: &PageScriptHost, handle: DomHandle) -> bool {
