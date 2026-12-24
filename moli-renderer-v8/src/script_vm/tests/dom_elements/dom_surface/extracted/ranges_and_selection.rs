@@ -5146,6 +5146,56 @@ fn beforeinput_includes_the_trailing_break_removed_between_paragraphs() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn beforeinput_starts_at_the_break_removed_when_delete_joins_nested_lines() {
+    let mut vm = new_parsed_test_vm(
+        "https://nested-line-join.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection();
+        let text, incoming, reported;
+        function prepare(html) {
+          host.innerHTML = html;
+          const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+          text = walker.nextNode();
+          incoming = walker.nextNode();
+          sel.collapse(text, text.length);
+          reported = "";
+        }
+        host.onbeforeinput = event => {
+          const [range] = event.getTargetRanges();
+          const br = host.querySelector("br");
+          reported = [range.startContainer === (br ? br.parentNode : text),
+            range.startOffset, range.endContainer === incoming, range.endOffset].join("/");
+          event.preventDefault();
+        };
+        "#,
+    )
+    .unwrap();
+    for (html, expected) in [
+        ("<div>abc<br><p>def<br>ghi</p></div>", "true/1/true/0"),
+        ("<div><p>abc<br></p>def</div>", "true/1/true/0"),
+        ("<div>abc<p>def</p></div>", "true/3/true/0"),
+        ("<div><p>abc</p>def</div>", "true/3/true/0"),
+    ] {
+        vm.eval(&format!("prepare('{html}')")).unwrap();
+        vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), expected, "{html}");
+        assert_eq!(vm.eval("host.innerHTML").unwrap(), html);
+        assert_eq!(
+            vm.eval("sel.isCollapsed && sel.focusNode === text && sel.focusOffset === 3")
+                .unwrap(),
+            "true"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_reports_padding_and_spaces_when_joining_an_empty_paragraph() {
     let mut vm = new_parsed_test_vm(
         "https://join-blank-line.test/",

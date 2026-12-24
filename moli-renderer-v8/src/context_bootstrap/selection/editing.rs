@@ -1563,6 +1563,12 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
             } else {
                 edge
             }
+        } else if order.is_eq()
+            && matches!(input_type, TextEditInputType::DeleteContentForward)
+            && let Some(edge) =
+                deletion::nested_join_break_start(runtime, host, [start, end], &is_editable)
+        {
+            edge
         } else {
             normalize(start, first)
         };
