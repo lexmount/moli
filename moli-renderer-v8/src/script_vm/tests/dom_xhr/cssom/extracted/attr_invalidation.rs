@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn custom_property_priority_survives_css_text_reparse_and_substitution() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-property-priority-survives-css.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.body.appendChild(document.createElement('div'));
+  const style = node.style;
+  style.cssText = '--tone: red !important; --tone: green; --Tone: blue; color: var(--tone, var(--Tone))';
+  const computed = getComputedStyle(node);
+  style.cssText = style.cssText;
+  const log = [computed.color, style.getPropertyPriority('--tone'), style.getPropertyPriority('--Tone')];
+  style.removeProperty('--tone');
+  return [...log, computed.color, style.getPropertyValue('--Tone')].join('|');
+})()
+"#,
+        )
+        .expect("reparse case-sensitive custom properties without losing priority");
+    assert_eq!(result, "rgb(255, 0, 0)|important||rgb(0, 0, 255)|blue");
+}
+
+#[test]
 fn style_attribute_value_is_shared_by_dom_readers() {
     let mut vm = new_storage_html_test_vm("https://style-attribute-readers.test/");
     assert_eq!(
