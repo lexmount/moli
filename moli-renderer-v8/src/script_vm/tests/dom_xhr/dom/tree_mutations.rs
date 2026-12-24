@@ -437,6 +437,76 @@ fn adjacent_node_insertion_checks_parent_before_moving_the_argument() {
 }
 
 #[test]
+fn adjacent_insertion_preserves_element_identity_and_text_code_units_across_realms() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://adjacent-adj.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const rows = [];
+  const check = (name, body) => {
+    traps = 0;
+    try { if (!body()) throw Error(name); }
+    catch(error) { rows.push({name, error: String(error)}); }
+  };
+  const other = document.querySelector('#child').contentWindow;
+  const realms = [globalThis, other];
+  const element = doc => doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  let traps = 0;
+  const handler = {get() {traps++; throw Error('author get');}, getPrototypeOf() {traps++; throw Error('author prototype');}};
+  for (const [ci, callee] of realms.entries()) for (const [oi, owner] of realms.entries())
+  for (const flavor of ['live', 'html', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ?
+      owner.document.implementation.createHTMLDocument('attributes') : owner.document.implementation.createDocument(null, 'root');
+    const prefix = `${ci}/${oi}/${flavor}`;
+    const root = element(doc);
+    (doc.body || doc.documentElement).appendChild(root);
+    const proto = callee.Element.prototype;
+    const typeError = body => {try {body(); return false;} catch(error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}};
+    for (const position of ['beforebegin','afterbegin','beforeend','afterend','wrong']) {
+      for (const attached of [false, true]) for (const [vi, value] of [null, doc.createTextNode(''), new Proxy(root, handler)].entries()) {
+        check(`${prefix}/adjacent/type/${position}/${attached}/${vi}`, () => {
+          const target = element(doc); if (attached) root.appendChild(target);
+          try {return typeError(() => proto.insertAdjacentElement.call(target, position, value)) && traps === 0;}
+          finally {target.remove();}
+        });
+      }
+    }
+    check(`${prefix}/adjacent/position-conversion-first`, () => {
+      const sentinel = {};
+      try {proto.insertAdjacentElement.call(root, {toString() {throw sentinel;}}, null); return false;}
+      catch(error) {return error === sentinel;}
+    });
+    for (const position of ['beforebegin','afterbegin','beforeend','afterend']) {
+      check(`${prefix}/adjacent/insert/${position}`, () => {
+        const parent = element(doc), target = element(doc), node = element(doc);
+        parent.appendChild(target); root.appendChild(parent);
+        const value = proto.insertAdjacentElement.call(target, position, node);
+        const expectedParent = position === 'afterbegin' || position === 'beforeend' ? target : parent;
+        const ok = value === node && node.parentNode === expectedParent;
+        parent.remove(); return ok;
+      });
+      for (const [vi, value] of ['\ud800', '\udfff', '\ud800a\udfff', '𝌆', '', null, 0].entries())
+      check(`${prefix}/adjacent/text/${position}/${vi}`, () => {
+        const parent = element(doc), target = element(doc); parent.appendChild(target); root.appendChild(parent);
+        const result = proto.insertAdjacentText.call(target, position, value);
+        const node = position === 'beforebegin' ? target.previousSibling : position === 'afterend' ? target.nextSibling : target.firstChild;
+        const ok = result === undefined && node.nodeType === 3 && node.data === String(value) && node.ownerDocument === doc;
+        parent.remove(); return ok;
+      });
+    }
+    root.remove();
+  }
+  return JSON.stringify(rows);
+})()
+"#,
+        )
+        .expect("adjacent insertion preserves element identity and text code units across realms");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn element_insert_adjacent_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://insert-adjacent-webidl.test/");
 
