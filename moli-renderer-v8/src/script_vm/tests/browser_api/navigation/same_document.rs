@@ -970,3 +970,65 @@ events, settled})"#,
         }
     }
 }
+
+#[tokio::test]
+async fn window_stop_preserves_child_cross_document_history_traversal() {
+    let server = StaticHttpServer::spawn(3).await;
+    let parent_url = server.url_for_host("window-stop-traversal.test", "/page.html");
+    let loader = static_http_loader([server.resolve_entry("window-stop-traversal.test")]);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(parent_url.as_str(), &loader);
+    vm.eval(
+        r#"
+globalThis.__stopFrame = document.createElement('iframe');
+globalThis.__stopLoads = 0;
+__stopFrame.onload = () => ++__stopLoads;
+__stopFrame.src = '/one.html';
+(document.body || document.documentElement || document).appendChild(__stopFrame);
+"#,
+    )
+    .expect("traversal child setup should evaluate");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__stopLoads)",
+        "1",
+        "first child document should load",
+    )
+    .await;
+    vm.eval("__stopFrame.contentWindow.location.assign('/two.html')")
+        .expect("second child navigation should schedule");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__stopLoads)",
+        "2",
+        "second child document should load",
+    )
+    .await;
+    vm.eval("__stopFrame.contentWindow.history.back()")
+        .expect("child history traversal should schedule");
+    assert!(
+        vm.run_one_history_traversal_executor_turn(&loader)
+            .await
+            .expect("the history task should prepare the cross-document traversal")
+    );
+    vm.eval("__stopFrame.contentWindow.stop()")
+        .expect("stop during traversal should evaluate");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__stopLoads)",
+        "3",
+        "window.stop must not cancel a session history traversal",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("__stopFrame.contentWindow.location.pathname")
+            .expect("traversed URL should evaluate"),
+        "/one.html"
+    );
+    assert_eq!(
+        server.finish_targets().await,
+        ["/one.html", "/two.html", "/one.html"]
+    );
+}
