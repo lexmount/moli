@@ -1636,6 +1636,7 @@ fn window_at_target_dispatch_takes_separate_listener_snapshots() {
             r#"
 (() => {
   const child = document.body.appendChild(document.createElement("iframe"));
+  const popup = open();
   function exercise(target) {
     const calls = [];
     const record = label => e => calls.push(label + e.eventPhase);
@@ -1658,16 +1659,17 @@ fn window_at_target_dispatch_takes_separate_listener_snapshots() {
     return calls.join(",");
   }
   try {
-    return [window, child.contentWindow].map(exercise).join("|");
+    return [window, child.contentWindow, popup].map(exercise).join("|");
   } finally {
     child.remove();
+    popup.close();
   }
 })()
 "#,
         )
-        .expect("top-level and child windows should dispatch at the target");
+        .expect("top-level, child and popup windows should dispatch at the target");
     let expected = "capture2,bubble2,new2,stop2,peer2,peer2,once2";
-    assert_eq!(result, [expected; 2].join("|"));
+    assert_eq!(result, [expected; 3].join("|"));
 }
 
 #[tokio::test]
