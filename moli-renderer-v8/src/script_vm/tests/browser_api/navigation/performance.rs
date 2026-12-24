@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn invalid_mark_time_precedes_detail_serialization_and_failed_marks_stay_unbuffered() {
+    let mut vm = new_parsed_test_vm(
+        "https://mark-errors-before-buffering.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  const marker = {};
+  const detail = {
+    get field() {
+      log.push('detail');
+      throw marker;
+    },
+  };
+  for (const startTime of [-1, 5]) {
+    try { performance.mark('failed', { detail, startTime }); }
+    catch (error) { log.push(error === marker ? 'marker' : error.name); }
+  }
+  return [log.join(), performance.getEntriesByName('failed').length].join('|');
+})()
+"#,
+        )
+        .expect("validate mark time before serializing detail");
+    assert_eq!(result, "TypeError,detail,marker|0");
+}
+
+#[test]
 fn document_readiness_events_precede_domcontentloaded_and_window_load() {
     let mut vm = new_storage_test_vm("https://document-readiness-events.test/");
 
@@ -292,6 +322,35 @@ fn performance_entries_hide_backing_slots_and_ignore_spoofing() {
 }
 
 #[test]
+fn clearing_same_named_marks_and_measures_respects_the_entry_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://timing-clear-by-entry-type.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const p = performance;
+  p.mark('shared', { startTime: 7 });
+  const measure = p.measure('shared', { start: 1, end: 3 });
+  p.clearMarks('shared');
+  const log = [p.getEntriesByName('shared').length, p.getEntriesByName('shared')[0] === measure];
+  try { p.measure('missing', 'shared'); }
+  catch (error) { log.push(error.name); }
+  p.mark('shared', { startTime: 4 });
+  p.clearMeasures('shared');
+  log.push(p.getEntriesByName('shared').length, p.getEntriesByName('missing').length);
+  log.push(p.measure('after', { start: 'shared', end: 10 }).duration);
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("clear marks and measures independently under a shared name");
+    assert_eq!(result, "1|true|SyntaxError|1|0|6");
+}
+
+#[test]
 fn performance_entry_ids_follow_the_current_navigation() {
     let mut vm = new_storage_test_vm("https://performance-entry-identity.test/");
 
@@ -354,6 +413,34 @@ fn performance_entry_ids_follow_the_current_navigation() {
 }
 
 #[test]
+fn measure_resolves_named_marks_after_converting_the_options_dictionary() {
+    let mut vm = new_parsed_test_vm(
+        "https://measure-reentrant-boundary.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  performance.mark('start', { startTime: 3 });
+  const result = performance.measure('interval', {
+    get detail() {
+      performance.clearMarks('start');
+      performance.mark('start', { startTime: 6 });
+      return 42;
+    },
+    start: 'start',
+    end: 10,
+  });
+  return [result.startTime, result.duration, result.detail].join('|');
+})()
+"#,
+        )
+        .expect("resolve measure boundaries after option getters run");
+    assert_eq!(result, "6|4|42");
+}
+
+#[test]
 fn performance_measure_uses_native_legacy_boundaries_even_if_timing_is_shadowed() {
     let mut vm = new_storage_html_test_vm("https://measure-native-timing.test/");
     let result = vm
@@ -382,6 +469,35 @@ fn performance_measure_uses_native_legacy_boundaries_even_if_timing_is_shadowed(
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn mark_and_measure_clone_internal_aliases_at_distinct_points_in_time() {
+    let mut vm = new_parsed_test_vm(
+        "https://timing-clone-detail-graph.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = { value: 1 };
+  const detail = { a: child, b: child };
+  detail.self = detail;
+  const mark = performance.mark('graph-start', { detail });
+  child.value = 9;
+  const measure = performance.measure('graph-end', { detail, start: 0 });
+  const a = mark.detail;
+  const b = measure.detail;
+  return [
+    a.a === a.b, a.self === a, a.a.value,
+    b.a === b.b, b.self === b, b.a.value, a !== b,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("snapshot cyclic User Timing detail at each call");
+    assert_eq!(result, "true|true|1|true|true|9|true");
 }
 
 #[test]
@@ -455,6 +571,30 @@ fn performance_user_timing_enforces_mark_and_measure_boundaries() {
         result,
         r#"{"reservedMark":"SyntaxError:12","missingMark":"SyntaxError:12","numericLegacyMark":"SyntaxError:12","unavailableTiming":"InvalidAccessError:15","detailOnlyOptions":"TypeError:undefined","overSpecifiedOptions":"TypeError:undefined","negativeMark":"TypeError:undefined","infiniteMark":"TypeError:undefined","negativeBoundary":"TypeError:undefined","negativeDuration":-5,"navigationStartTime":0,"pendingTimingStartsAtZero":true,"clonedDetail":"1:false","navigationEntryIsNotMark":"SyntaxError:12"}"#
     );
+}
+
+#[test]
+fn detached_performance_mark_cannot_replace_an_enqueued_measure_boundary() {
+    let mut vm = new_parsed_test_vm(
+        "https://constructed-mark-boundary.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const mark = performance.mark('boundary', { startTime: 2 });
+  const detached = new PerformanceMark('boundary', { startTime: 8 });
+  const result = performance.measure('interval', { start: 'boundary', end: 11 });
+  const entries = performance.getEntriesByName('boundary');
+  return [
+    detached.startTime, mark.startTime, entries.length, entries[0] === mark, result.duration,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("exclude constructed marks from named measure boundaries");
+    assert_eq!(result, "8|2|1|true|9");
 }
 
 #[test]
@@ -711,6 +851,33 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
         result,
         r#"{"length":1,"name":"https://resource-timing-script.test/app.js","entryType":"resource","initiatorType":"script","instance":true,"responseStatus":200,"contentType":"text/javascript","renderBlockingStatusValid":true,"transferSizePositive":true,"encodedBodySize":7,"decodedBodySize":7,"identity":true,"jsonOwnKeys":true,"jsonMatchesEntry":true,"jsonOmitsInternalFields":true,"toJSONDescriptor":"toJSON:0:true:true:true","fakeToJSONError":"TypeError"}"#
     );
+}
+
+#[test]
+fn user_timing_boundaries_and_clears_preserve_distinct_lone_surrogates() {
+    let mut vm = new_parsed_test_vm(
+        "https://timing-mark-utf16-identity.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const start = 'mark\ud800';
+  const end = 'mark\ud801';
+  const first = performance.mark(start, {startTime: 4});
+  const second = performance.mark(end, {startTime: 6});
+  const interval = performance.measure('interval', {start, end});
+  performance.clearMarks(start);
+  return [
+    first.name.charCodeAt(4), second.name.charCodeAt(4), interval.startTime, interval.duration,
+    performance.getEntriesByName(start).length, performance.getEntriesByName(end)[0] === second,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("resolve and clear distinct UTF-16 mark names");
+    assert_eq!(result, "55296|55297|4|2|0|true");
 }
 
 #[test]
@@ -1456,6 +1623,34 @@ fn performance_navigation_json_uses_native_slots_and_a_shared_method() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn structured_clone_rejects_nested_mark_and_measure_wrappers() {
+    let mut vm = new_parsed_test_vm(
+        "https://timing-entry-nested-clone.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const mark = performance.mark('cloned-mark');
+  const measure = performance.measure('cloned-measure');
+  const detached = new PerformanceMark('detached');
+  return [mark, measure, detached].map(entry => {
+    try {
+      structuredClone({ inside: [entry] });
+      return 'copied';
+    } catch (error) {
+      return error.name;
+    }
+  }).join('|');
+})()
+"#,
+        )
+        .expect("reject performance entries nested inside structured clone graphs");
+    assert_eq!(result, "DataCloneError|DataCloneError|DataCloneError");
 }
 
 #[test]

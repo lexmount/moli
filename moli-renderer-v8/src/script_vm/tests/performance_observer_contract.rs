@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn observer_take_records_preserves_enqueue_order_for_backdated_measurements() {
+    let mut vm = new_parsed_test_vm(
+        "https://observer-drain-entry-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const observer = new PerformanceObserver(() => {});
+  observer.observe({entryTypes: ['mark', 'measure']});
+  const mark = performance.mark('queued-first', {startTime: 7});
+  const measure = performance.measure('queued-second', {start: 0, end: 4});
+  const entries = observer.takeRecords();
+  const pending = observer.takeRecords().length;
+  observer.disconnect();
+  const timeline = performance.getEntries().filter(e => e === mark || e === measure);
+  return [
+    entries.length, entries[0] === mark, entries[1] === measure, pending,
+    timeline[0] === measure, timeline[1] === mark,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("distinguish observation order from timeline order");
+    assert_eq!(result, "2|true|true|0|true|true");
+}
+
+#[test]
 fn performance_observer_drop_reporting_preserves_flags_and_callback_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://observer-drops.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
