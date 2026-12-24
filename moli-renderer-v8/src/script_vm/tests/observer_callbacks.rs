@@ -178,6 +178,44 @@ fn mutation_observer_filters_match_exact_names_namespaces_and_utf16_identity() {
 }
 
 #[test]
+fn attribute_records_keep_old_values_across_removal_and_recreation() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-records-keep-old-values-across.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const owner = document.createElement("div"), ns = "urn:snapshot";
+                owner.setAttributeNS(ns, "p:data", "before");
+                const observer = new MutationObserver(() => {});
+                observer.observe(owner, {attributeOldValue: true});
+                owner.setAttributeNS(ns, "p:data", "first");
+                owner.getAttributeNodeNS(ns, "data").value = "second";
+                const earlier = observer.takeRecords();
+                owner.removeAttributeNS(ns, "data");
+                owner.setAttributeNS(ns, "q:data", "new");
+                const later = observer.takeRecords();
+                check(earlier.length === 2 && later.length === 2, "two batches");
+                check(earlier[0].oldValue === "before" && earlier[1].oldValue === "first", "retained values");
+                check(later[0].oldValue === "second" && later[1].oldValue === null, "remove then add");
+                for (const record of [...earlier, ...later]) {
+                    check(record.target === owner && record.attributeName === "data" &&
+                          record.attributeNamespace === ns, "attribute identity");
+                }
+                observer.disconnect();
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn same_value_meta_set_attribute_records_preserve_xml_case_and_namespace() {
     let mut vm = new_storage_html_test_vm("https://meta-attribute-identity.test/");
     let result = vm
