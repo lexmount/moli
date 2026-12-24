@@ -751,6 +751,35 @@ fn live_selection_observes_cascaded_content_visibility() {
 }
 
 #[test]
+fn selection_preserves_non_breaking_and_typographic_spaces_during_collapse() {
+    let mut vm = new_storage_html_test_vm("https://selection-spaces.test/");
+    vm.eval(
+        r#"
+            const box = document.createElement("div");
+            box.innerHTML = "<span>&nbsp;A   B&nbsp;</span><span>&nbsp;</span><span>C\u2003D\u202f</span>";
+            document.body.appendChild(box);
+            const range = document.createRange();
+            range.selectNodeContents(box);
+            const selection = getSelection();
+            selection.addRange(range);
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(
+        vm.eval("String(selection)").unwrap(),
+        "\u{a0}A B\u{a0}\u{a0}C\u{2003}D\u{202f}"
+    );
+    assert_eq!(
+        vm.eval("String(range)").unwrap(),
+        "\u{a0}A   B\u{a0}\u{a0}C\u{2003}D\u{202f}"
+    );
+    vm.eval("range.selectNodeContents(box.children[1])")
+        .unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "\u{a0}");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",

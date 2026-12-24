@@ -356,7 +356,7 @@ fn append_selected_character_data(
     if data.is_empty() && (out.pending_breaks == 0 || !rendered) {
         return Some(());
     }
-    if !rendered && !data.chars().all(char::is_whitespace) {
+    if !rendered && !data.trim_ascii().is_empty() {
         return Some(());
     }
     let preserve_spaces = !state.in_visible_script_or_style
@@ -551,14 +551,15 @@ fn inline_css_property_value(
 }
 
 fn append_collapsed_trimmed_text(out: &mut String, text: &str) {
-    let normalized = collapse_whitespace(text).trim().to_owned();
+    let normalized = collapse_whitespace(text);
     if !normalized.is_empty() {
         out.push_str(&normalized);
     }
 }
 
 fn append_rendered_text_node(out: &mut String, text: &str) {
-    if text.chars().all(char::is_whitespace) {
+    // Non-breaking spaces are text, including at the edges of a run.
+    if text.trim_ascii().is_empty() {
         if text.contains('\n') {
             append_newline_collapsed(out);
         } else if !out.ends_with([' ', '\n']) {
@@ -567,20 +568,15 @@ fn append_rendered_text_node(out: &mut String, text: &str) {
         return;
     }
 
-    let first_non_ws = text.find(|ch: char| !ch.is_whitespace()).unwrap_or(0);
-    let last_non_ws = text
-        .rfind(|ch: char| !ch.is_whitespace())
-        .map(|index| index + text[index..].chars().next().unwrap().len_utf8())
-        .unwrap_or(text.len());
-    let leading = &text[..first_non_ws];
-    let trailing = &text[last_non_ws..];
-    let body = collapse_whitespace(&text[first_non_ws..last_non_ws]);
-
-    if leading.chars().any(char::is_whitespace) && !out.is_empty() && !out.ends_with([' ', '\n']) {
+    if text.starts_with(|ch: char| ch.is_ascii_whitespace())
+        && !out.is_empty()
+        && !out.ends_with([' ', '\n'])
+    {
         out.push(' ');
     }
-    out.push_str(&body);
-    if trailing.chars().any(char::is_whitespace) && !trailing.contains('\n') {
+    out.push_str(&collapse_whitespace(text));
+    let trailing = &text[text.trim_ascii_end().len()..];
+    if !trailing.is_empty() && !trailing.contains('\n') {
         out.push(' ');
     }
 }
@@ -589,7 +585,7 @@ fn collapse_whitespace(text: &str) -> String {
     let mut normalized = String::new();
     let mut pending_space = false;
     for ch in text.chars() {
-        if ch.is_whitespace() {
+        if ch.is_ascii_whitespace() {
             pending_space = true;
             continue;
         }
