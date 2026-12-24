@@ -85,11 +85,14 @@ pub(in crate::native_bridge) fn node_split_text_callback<'s>(
         return;
     };
     document::detached_record_tree_mutation(scope, args.this());
-    set_wrapped_handle_or_null_for_receiver(
-        scope,
-        &mut rv,
-        runtime_ptr,
-        args.this(),
-        Some(new_handle),
-    );
+    // Adoption can leave the original Text wrapper in a different realm.
+    // A new sibling belongs to the node document at the time of the split.
+    let owner = runtime
+        .dom_host()
+        .owner_document_handle(new_handle)
+        .and_then(|document| {
+            document::document_associated_window_for_handle(scope, runtime_ptr, document)
+        })
+        .unwrap_or_else(|| args.this());
+    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, owner, Some(new_handle));
 }

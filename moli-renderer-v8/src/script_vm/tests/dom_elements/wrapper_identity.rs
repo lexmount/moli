@@ -219,7 +219,7 @@ fn borrowed_dom_methods_create_wrappers_in_the_receiver_realm() {
 }
 
 #[test]
-fn borrowed_split_text_preserves_receiver_realm_after_adoption() {
+fn borrowed_split_text_uses_the_node_document_realm_after_adoption() {
     let mut vm = new_parsed_test_vm(
         "https://wrapper-split-text.test/",
         "<!doctype html><html><body></body></html>",
@@ -238,7 +238,7 @@ fn borrowed_split_text_preserves_receiver_realm_after_adoption() {
               const parent = owner.createElement("div");
               parent.appendChild(text);
               const result = source.Text.prototype.splitText.call(text, 1);
-              if (Object.getPrototypeOf(result) !== receiverRealm.Text.prototype ||
+              if (Object.getPrototypeOf(result) !== owner.defaultView.Text.prototype ||
                   result.ownerDocument !== owner || text.data !== "a" || result.data !== "b" ||
                   text.nextSibling !== result || parent.lastChild !== result) {
                 failures.push({childReceiver: receiverRealm === child, adopt});
@@ -249,7 +249,7 @@ fn borrowed_split_text_preserves_receiver_realm_after_adoption() {
         })()
     "#,
         )
-        .expect("splitText should create its result in the receiver's realm even after adoption");
+        .expect("splitText should create its result in the node document's realm");
     assert_eq!(result, "[]");
 }
 
