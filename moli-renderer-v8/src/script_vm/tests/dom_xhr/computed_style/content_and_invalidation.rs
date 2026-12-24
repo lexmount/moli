@@ -987,10 +987,13 @@ fn atomic_inline_without_accessible_content_does_not_split_a_word() {
         <style>
           span { display: inline-block }
           .hidden { visibility: hidden }
+          .generated::after { content: "more" }
         </style>
-        <button id=empty>A<span></span>B<span class=hidden>no</span>C</button>"#,
+        <button id=empty>A<span></span>B<span class=hidden>no</span>C</button>
+        <button id=pseudo>A<span class=generated></span>B</button>"#,
     );
     check_inline_name(&vm, "empty", "ABC");
+    check_inline_name(&vm, "pseudo", "A more B");
 }
 
 #[cfg(feature = "devtools")]
