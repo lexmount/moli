@@ -1913,7 +1913,6 @@ html/semantics/embedded-content/the-img-element/naturalWidth-naturalHeight-width
 html/semantics/embedded-content/the-img-element/relevant-mutations-lazy.html
 html/semantics/embedded-content/the-img-element/relevant-mutations.html
 html/semantics/embedded-content/the-img-element/sizes/parse-a-sizes-attribute-quirks-mode.html
-html/semantics/embedded-content/the-img-element/sizes/sizes-auto-dynamic-attributes.html
 html/semantics/embedded-content/the-img-element/svg-img-density-vs-zoom.html
 html/semantics/embedded-content/the-object-element/object-attributes.html
 html/semantics/embedded-content/the-object-element/usemap-casing.html
