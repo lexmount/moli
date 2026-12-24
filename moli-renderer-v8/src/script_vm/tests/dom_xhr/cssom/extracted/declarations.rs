@@ -1786,6 +1786,47 @@ fn live_inline_all_mutations_update_pdb_storage_without_losing_cssom_order() {
         "1|all|inherit|inherit|all: inherit;|all: inherit;/|inherit|1px|true|true/|/value|unset|all: unset; --token: value;|all: unset; --token: value;/unset||value|--token: value;|--token: value;"
     );
 }
+
+#[test]
+fn style_sheet_refreshes_for_character_data_replacements_in_direct_children() {
+    let mut vm = new_storage_html_test_vm("https://style-children.test/");
+    vm.eval(
+        r#"
+for (const style of [
+  document.createElement('style'),
+  document.createElementNS('http://www.w3.org/2000/svg', 'style'),
+]) {
+  style.textContent = 'b { color: red }';
+  document.head.appendChild(style);
+  for (const child of [
+    document.createComment('x'),
+    document.createProcessingInstruction('target', 'x'),
+    document.createTextNode(' '),
+  ]) {
+    style.appendChild(child);
+    const old = style.sheet;
+    old.insertRule('p {}', 0);
+    child.appendData(' ');
+    const current = style.sheet;
+    if (current === old || old.ownerNode !== null || old.cssRules.length !== 2 ||
+        current.ownerNode !== style || current.cssRules.length !== 1) {
+      throw Error('did not replace sheet for ' + child.nodeName);
+    }
+    child.replaceData(0, child.length, child.data);
+    if (style.sheet === current) throw Error('kept sheet for equal ' + child.nodeName);
+  }
+  const span = style.appendChild(document.createElement('span'));
+  const nested = span.appendChild(document.createComment('x'));
+  const sheet = style.sheet;
+  nested.appendData('y');
+  if (style.sheet !== sheet) throw Error('replaced sheet for a descendant');
+  style.remove();
+}
+"#,
+    )
+    .expect("only CharacterData replacements directly under a style element refresh its sheet");
+}
+
 #[test]
 fn inline_style_sheet_getter_does_not_reparse_unchanged_cssom_source() {
     let mut vm = new_storage_test_vm("https://inline-sheet-getter-cache.test/");
