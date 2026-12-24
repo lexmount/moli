@@ -94,6 +94,20 @@ struct ListObject<'s> {
     source: v8::Local<'s, v8::Object>,
 }
 
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "EndOfStreamError", rename_all = "lowercase")]
+enum EndOfStreamError {
+    Network,
+    Decode,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "MediaSource.endOfStream")]
+struct EndOfStreamArgs {
+    #[webidl(name = "error", converter = "enum")]
+    _error: Option<EndOfStreamError>,
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "MediaSource.addSourceBuffer")]
 struct AddSourceBufferArgs {
@@ -366,9 +380,12 @@ fn add_source_buffer<'s>(
 fn end_of_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if webidl::parse_args::<EndOfStreamArgs>(scope, &args).is_none() {
+        return;
+    }
     let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
