@@ -324,6 +324,72 @@ control.addEventListener('paste', event => {
 }
 
 #[test]
+fn clipboard_shortcuts_copy_the_document_selection_even_when_a_control_has_focus() {
+    let mut vm = clipboard_input_vm("textarea");
+    vm.eval(
+        r#"
+const block = document.createElement("div");
+block.innerHTML = "<p>one</p><p>two<!--end--></p><p>three<br>four</p>";
+document.body.appendChild(block);
+const copied = [];
+for (const type of ["beforecopy", "copy"]) {
+  block.addEventListener(type, event => {
+    copied.push([type, event.target === block, event.isTrusted]);
+  });
+}
+getSelection().selectAllChildren(block);
+Selection.prototype.toString = Range.prototype.toString = () => "author text";
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    clipboard_key(&mut vm, "c");
+    assert_eq!(
+        vm.eval("JSON.stringify(copied)").unwrap(),
+        r#"[["beforecopy",true,true],["copy",true,true]]"#
+    );
+    vm.eval("control.focus();control.select()").unwrap();
+    clipboard_key(&mut vm, "v");
+    assert_eq!(
+        vm.eval("control.value").unwrap(),
+        "one\n\ntwo\n\nthree\nfour"
+    );
+}
+
+#[test]
+fn clipboard_shortcuts_resolve_the_live_document_selection_after_copy_listeners() {
+    for (listener, expected) in [
+        ("getSelection().selectAllChildren(other)", "after"),
+        ("getSelection().removeAllRanges()", "seed"),
+        ("event.preventDefault()", "seed"),
+        (
+            "event.clipboardData.setData('text/plain', 'custom');event.preventDefault()",
+            "custom",
+        ),
+    ] {
+        let mut vm = clipboard_input_vm("input");
+        vm.eval(&format!(
+            r#"
+const editor = document.body.appendChild(document.createElement("div"));
+editor.contentEditable = "true";
+editor.innerHTML = "<span>before</span><span>after</span>";
+editor.focus();
+const other = editor.lastChild;
+getSelection().selectAllChildren(editor.firstChild);
+editor.addEventListener("copy", event => {{ {listener} }});
+"#,
+        ))
+        .unwrap();
+        clipboard_key(&mut vm, "c");
+        assert_eq!(
+            clipboard_input_state(&mut vm)["clipboard"],
+            expected,
+            "{listener}"
+        );
+    }
+}
+
+#[test]
 fn clipboard_shortcuts_respect_password_readonly_and_keyboard_cancellation() {
     for (setup, key, events, clipboard) in [
         ("control.type='password'", "c", 0, "seed"),

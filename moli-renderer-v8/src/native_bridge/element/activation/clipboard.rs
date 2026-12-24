@@ -31,14 +31,6 @@ impl ClipboardAction {
             _ => None,
         }
     }
-
-    fn event_type(self) -> &'static str {
-        match self {
-            Self::Copy => "copy",
-            Self::Cut => "cut",
-            Self::Paste => "paste",
-        }
-    }
 }
 
 #[cfg(feature = "devtools")]
@@ -60,7 +52,7 @@ fn is_password(runtime: &PageScriptHost, handle: DomHandle) -> bool {
 }
 
 #[cfg(feature = "devtools")]
-fn is_clipboard_text_control(runtime: &PageScriptHost, handle: DomHandle, writing: bool) -> bool {
+fn is_writable_text_control(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return false;
     };
@@ -77,12 +69,12 @@ fn is_clipboard_text_control(runtime: &PageScriptHost, handle: DomHandle, writin
                     | InputType::Number
             )))
         && !form_control_is_effectively_disabled(runtime, handle)
-        && (!writing || !element.has_attribute("readonly"))
+        && !element.has_attribute("readonly")
 }
 
 #[cfg(feature = "devtools")]
-fn selected_control_text(runtime: &PageScriptHost, handle: DomHandle) -> Option<String> {
-    if !is_clipboard_text_control(runtime, handle, false) || is_password(runtime, handle) {
+fn selected_cut_text(runtime: &PageScriptHost, handle: DomHandle) -> Option<String> {
+    if is_password(runtime, handle) {
         return None;
     }
     let element = runtime.dom_host().node(handle)?.as_element()?;
@@ -107,6 +99,17 @@ pub(crate) fn perform_clipboard_key_default_action(
     if action != ClipboardAction::Paste && is_password(runtime, handle) {
         return Some(false);
     }
+    // Copy is owned by the document selection, which can be outside the
+    // focused editor. Reuse the command's event targeting and live read.
+    if action == ClipboardAction::Copy {
+        let document = runtime.dom_host().owner_document_handle(handle)?;
+        return Some(super::clipboard_copy::run_document_copy_command(
+            scope,
+            runtime_ptr,
+            document,
+            false,
+        ));
+    }
     let context = runtime
         .owner_dispatch_scope_for_node(handle)
         .and_then(|target| {
@@ -119,23 +122,23 @@ pub(crate) fn perform_clipboard_key_default_action(
         return Some(false);
     };
     let context_scope = &mut v8::ContextScope::new(scope, context);
-    Some(perform_clipboard_action(
+    Some(perform_clipboard_edit(
         context_scope,
         runtime_ptr,
         handle,
-        action,
+        action == ClipboardAction::Paste,
     ))
 }
 
 #[cfg(feature = "devtools")]
-fn perform_clipboard_action(
+fn perform_clipboard_edit(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    action: ClipboardAction,
+    paste: bool,
 ) -> bool {
     let clipboard = unsafe { &*runtime_ptr }.browser_context_runtime();
-    let contents = if action == ClipboardAction::Paste {
+    let contents = if paste {
         clipboard.clipboard_snapshot().representations
     } else {
         Vec::new()
@@ -144,9 +147,9 @@ fn perform_clipboard_action(
         scope,
         runtime_ptr,
         handle,
-        action.event_type(),
+        if paste { "paste" } else { "cut" },
         &contents,
-        action == ClipboardAction::Paste,
+        paste,
     ) else {
         return false;
     };
@@ -160,46 +163,34 @@ fn perform_clipboard_action(
     let Some(handle) = active_target(runtime) else {
         return true;
     };
-    match action {
-        ClipboardAction::Copy | ClipboardAction::Cut => {
-            if action == ClipboardAction::Cut && !is_clipboard_text_control(runtime, handle, true) {
-                return true;
-            }
-            if let Some(text) = selected_control_text(runtime, handle) {
-                clipboard.set_clipboard_snapshot(ClipboardSnapshot {
-                    representations: vec![(
-                        "text/plain".to_owned(),
-                        native_clipboard_text_bytes(&text),
-                    )],
-                    ..ClipboardSnapshot::default()
-                });
-                if action == ClipboardAction::Cut {
-                    replace_text_control_selection(
-                        scope,
-                        runtime_ptr,
-                        handle,
-                        "",
-                        TextEditInputType::DeleteByCut,
-                    );
-                }
-            }
-        }
-        ClipboardAction::Paste => {
-            if is_clipboard_text_control(runtime, handle, true) {
-                let text = contents
-                    .iter()
-                    .find(|(mime_type, _)| mime_type == "text/plain")
-                    .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
-                    .unwrap_or_default();
-                replace_text_control_selection(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    &text,
-                    TextEditInputType::InsertFromPaste,
-                );
-            }
-        }
+    if !is_writable_text_control(runtime, handle) {
+        return true;
+    }
+    if paste {
+        let text = contents
+            .iter()
+            .find(|(mime_type, _)| mime_type == "text/plain")
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default();
+        replace_text_control_selection(
+            scope,
+            runtime_ptr,
+            handle,
+            &text,
+            TextEditInputType::InsertFromPaste,
+        );
+    } else if let Some(text) = selected_cut_text(runtime, handle) {
+        clipboard.set_clipboard_snapshot(ClipboardSnapshot {
+            representations: vec![("text/plain".to_owned(), native_clipboard_text_bytes(&text))],
+            ..ClipboardSnapshot::default()
+        });
+        replace_text_control_selection(
+            scope,
+            runtime_ptr,
+            handle,
+            "",
+            TextEditInputType::DeleteByCut,
+        );
     }
     true
 }
