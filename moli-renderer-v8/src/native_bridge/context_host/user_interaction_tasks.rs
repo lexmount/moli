@@ -322,6 +322,7 @@ impl PageScriptHost {
                         ("selectionchange", true)
                     }
                     RendererPageUserInteractionEventKind::TextControlSelect => ("select", true),
+                    RendererPageUserInteractionEventKind::MenuItemChecked => ("checked", false),
                     RendererPageUserInteractionEventKind::DialogClose => ("close", false),
                 };
                 if super::super::element::construct_simple_event(

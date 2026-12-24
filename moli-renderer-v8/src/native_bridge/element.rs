@@ -1785,6 +1785,8 @@ pub(crate) fn install_element_template_bindings<'s>(
         "HTMLMeterElement" => install!(HtmlMeterElementPrototypeDeclaration),
         "HTMLProgressElement" => install!(HtmlProgressElementPrototypeDeclaration),
         "HTMLButtonElement" => install!(HtmlButtonElementValuePrototypeDeclaration),
+        "HTMLMenuItemCheckboxElement" => install!(HtmlMenuItemCheckboxElementPrototypeDeclaration),
+        "HTMLMenuItemRadioElement" => install!(HtmlMenuItemRadioElementPrototypeDeclaration),
         "HTMLInputElement" => install!(
             HtmlInputElementValuePrototypeDeclaration,
             HtmlInputElementPrototypeMethodsDeclaration,

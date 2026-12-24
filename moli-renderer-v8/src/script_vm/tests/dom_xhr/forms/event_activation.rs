@@ -776,6 +776,108 @@ fn dispatched_bubbling_child_click_uses_ancestor_button_activation_behavior() {
 }
 
 #[test]
+fn checkable_menu_items_track_defaults_and_live_radio_groups() {
+    let mut vm = new_parsed_test_vm(
+        "https://menu.test/",
+        r#"<!doctype html><menulist>
+              <menuitemradio defaultchecked></menuitemradio>
+              <fieldset><menuitemradio defaultchecked></menuitemradio></fieldset>
+              <menuitemcheckbox defaultchecked></menuitemcheckbox>
+           </menulist>"#,
+    );
+    let result = vm.eval(r#"
+    (() => {
+      const list = document.querySelector('menulist');
+      const [one, nested] = document.querySelectorAll('menuitemradio');
+      const box = document.querySelector('menuitemcheckbox');
+      if (!(one instanceof HTMLMenuItemRadioElement) ||
+          !(box instanceof HTMLMenuItemCheckboxElement) ||
+          ![one,nested,box].every(x => x.checked && x.matches(':checked:default')))
+        return 'initial';
+      const two = document.createElement('menuitemradio');
+      two.defaultChecked = true;
+      list.append(two);
+      if (one.checked || !one.defaultChecked || !two.checked || !nested.checked || !box.checked)
+        return 'group';
+      list.append(one);
+      if (one.checked || !two.checked) return 'move';
+      one.defaultChecked = false;
+      one.defaultChecked = true;
+      if (!one.checked || two.checked) return 'clean peer';
+      one.checked = true;
+      two.checked = true;
+      one.defaultChecked = false;
+      one.defaultChecked = true;
+      if (one.checked || !two.checked || !one.matches(':default:not(:checked)'))
+        return 'dirty peer';
+      list.remove();
+      nested.parentNode.append(two);
+      if (!two.checked || nested.checked) return 'detached group';
+
+      box.checked = false;
+      box.removeAttribute('defaultchecked');
+      box.defaultChecked = true;
+      if (box.checked || !box.matches(':default') || 'command' in box) return 'checkbox';
+      const getter = Object.getOwnPropertyDescriptor(HTMLMenuItemRadioElement.prototype, 'checked').get;
+      try { getter.call(box); return 'receiver'; }
+      catch (error) { return error instanceof TypeError ? 'ok' : String(error); }
+    })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[tokio::test]
+async fn checkable_menu_items_queue_one_checked_event_per_uncanceled_activation() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader("https://menu.test/", &loader);
+    let result = vm.eval(r#"
+    (() => {
+      const menu = document.createElement('menulist');
+      menu.innerHTML = '<menuitemradio></menuitemradio><menuitemradio></menuitemradio><menuitemcheckbox></menuitemcheckbox>';
+      const root = document.documentElement || document.appendChild(document.createElement('html'));
+      const body = document.body || root.appendChild(document.createElement('body'));
+      body.append(menu);
+      const [a,b,box] = menu.children;
+      window.events = [];
+      for (const item of [a,b,box]) {
+        item.addEventListener('checked', e => events.push([item.localName, e.bubbles, e.cancelable]));
+      }
+      a.checked = true;
+      box.disabled = true;
+      box.click();
+      box.disabled = false;
+      box.addEventListener('click', e => e.preventDefault(), {once:true});
+      box.click();
+      if (box.checked) return 'disabled or canceled';
+      menu.showPopover();
+      b.click();
+      if (!b.checked || a.checked || menu.matches(':popover-open')) return 'radio';
+      box.click();
+      box.click();
+      if (box.checked) return 'toggle';
+      return JSON.stringify(events);
+    })()
+    "#).unwrap();
+    assert_eq!(result, "[]");
+    for _ in 0..3 {
+        assert!(
+            vm.run_one_user_interaction_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["menuitemradio",false,false],["menuitemcheckbox",false,false],["menuitemcheckbox",false,false]]"#
+    );
+    assert!(
+        !vm.run_one_user_interaction_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
+
+#[test]
 fn button_menu_commands_preserve_command_events_and_control_the_menulist() {
     let mut vm = new_parsed_test_vm(
         "https://button-menu.test/",

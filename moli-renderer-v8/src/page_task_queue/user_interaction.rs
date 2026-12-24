@@ -27,6 +27,7 @@ pub(crate) enum RendererPageUserInteractionEventKind {
     DocumentSelectionChange,
     TextControlSelectionChange,
     TextControlSelect,
+    MenuItemChecked,
     DialogClose,
 }
 
@@ -35,9 +36,9 @@ impl RendererPageUserInteractionEventKind {
     ///
     /// Selection changes use an explicit pending flag. The old text-control
     /// select transport also coalesced per element, so this migration retains
-    /// that behavior. Dialog close tasks remain independent and reentrant.
+    /// that behavior. Each menu activation and dialog close queues its own event.
     pub(crate) const fn coalesces(self) -> bool {
-        !matches!(self, Self::DialogClose)
+        !matches!(self, Self::DialogClose | Self::MenuItemChecked)
     }
 }
 

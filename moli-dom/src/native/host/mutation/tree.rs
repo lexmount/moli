@@ -111,7 +111,7 @@ impl DomHost {
         let mut tool_forms = Default::default();
         self.tool_form_tree_change(parent, &[child], true, &mut tool_forms);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
-        let radio_form_owners = self.checked_radio_form_owners_before_tree_change(
+        let radio_groups = self.checked_radio_groups_before_tree_change(
             parent,
             &[child],
             &parser_form_owner_resets,
@@ -158,10 +158,7 @@ impl DomHost {
             }
             let mut effects = DomMutationEffects::changed();
             effects.tool_forms = tool_forms;
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &radio_form_owners,
-                &mut effects,
-            );
+            self.normalize_checked_radio_groups_after_owner_changes(&radio_groups, &mut effects);
             effects.record_textarea_value_change(
                 parent,
                 previous_textarea_value.as_ref(),
@@ -476,7 +473,7 @@ impl DomHost {
             self.tool_form_tree_change(*old_parent, removed, true, &mut tool_forms);
         }
         let forms = self.form_insertion_snapshot(&inserted_roots);
-        let radio_form_owners = self.checked_radio_form_owners_before_tree_change(
+        let radio_groups = self.checked_radio_groups_before_tree_change(
             parent,
             &inserted_roots,
             &forms.external_controls,
@@ -598,10 +595,7 @@ impl DomHost {
             }
             self.tool_form_tree_change(parent, &inserted_roots, false, &mut tool_forms);
             effects.tool_forms = tool_forms;
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &radio_form_owners,
-                &mut effects,
-            );
+            self.normalize_checked_radio_groups_after_owner_changes(&radio_groups, &mut effects);
             for (select, previous_selection) in option_selections_before_move {
                 let selection = self
                     .select_selected_option_elements(select)
