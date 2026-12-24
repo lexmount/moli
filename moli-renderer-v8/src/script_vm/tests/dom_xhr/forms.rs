@@ -728,6 +728,77 @@ fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
 }
 
 #[test]
+fn pattern_applicability_tracks_input_type_and_multiple_email_values_across_documents() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattyp.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const rows = [], H = 'http://www.w3.org/1999/xhtml';
+  const realms = [['main', globalThis], ['child', document.querySelector('#child').contentWindow]];
+  const originals = realms.map(([name, win]) => ({name, ctor: win.RegExp, exec: win.RegExp.prototype.exec}));
+  const statics = ['input', 'lastMatch', 'lastParen', 'leftContext', 'rightContext', '$1', '$2', '$3', '$4', '$5', '$6', '$7', '$8', '$9'];
+  const seed = () => {
+    for (const {name, ctor, exec} of originals) exec.call(new ctor('(sentinel)-('+name+')'), 'before-sentinel-'+name+'-after');
+    return originals.map(({ctor}) => statics.map(key => ctor[key]));
+  };
+  const unchanged = before => originals.every(({ctor}, index) => statics.every((key, field) => ctor[key] === before[index][field]));
+  const check = (name, body) => {
+    try {rows.push({name, passed: body() === true});}
+    catch (error) {rows.push({name, passed: false, error: String(error)});}
+  };
+  for (const [ownerName, owner] of realms) for (const flavor of ['live', 'html', 'parsed', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ? owner.document.implementation.createHTMLDocument('patterns') :
+      flavor === 'parsed' ? new owner.DOMParser().parseFromString('<!doctype html><body>', 'text/html') :
+      owner.document.implementation.createDocument(H, 'html');
+    const holder = (doc.body || doc.documentElement).appendChild(doc.createElementNS(H, 'div'));
+    const form = holder.appendChild(doc.createElementNS(H, 'form'));
+    const input = form.appendChild(doc.createElementNS(H, 'input'));
+    input.addEventListener('invalid', event => event.preventDefault());
+    try {
+      for (const [calleeName, callee] of realms) {
+        const typed = [
+          ...['text', 'search', 'tel', 'password'].flatMap(type => [[type, '(a)\\1', 'aa', false], [type, '(a)\\1', 'ab', true]]),
+          ['url', 'https://example\\.test/', 'https://example.test/', false],
+          ['url', 'https://example\\.test/', 'https://other.test/', true],
+          ['email', '[a-z]+@example\\.test', 'a@example.test', false],
+          ['email', '[a-z]+@example\\.test', 'a@other.test', true],
+          ...[['number', '123'], ['date', '2026-10-22'], ['color', '#ff0000'], ['range', '50'], ['checkbox', 'x'], ['hidden', 'x']].map(([type, value]) => [type, 'never-matches', value, false]),
+        ];
+        for (const [type, pattern, value, expected] of typed) {
+          input.type = type; input.multiple = false; input.pattern = pattern; input.value = value;
+          check(`${ownerName}/${flavor}/${calleeName}/type/${type}/${value}`, () => {
+            const before = seed();
+            const state = Object.getOwnPropertyDescriptor(callee.HTMLInputElement.prototype, 'validity').get.call(input);
+            return state.patternMismatch === expected && state.valid !== expected &&
+              callee.HTMLInputElement.prototype.checkValidity.call(input) !== expected && unchanged(before);
+          });
+        }
+        input.type = 'email'; input.multiple = true; input.pattern = '[a-z]+@example\\.test';
+        for (const [value, expected] of [['a@example.test,b@example.test', false], ['a@example.test, b@other.test', true], ['', false]]) {
+          input.value = value;
+          check(`${ownerName}/${flavor}/${calleeName}/multiple/${value}`, () => {
+            const before = seed();
+            const state = Object.getOwnPropertyDescriptor(callee.HTMLInputElement.prototype, 'validity').get.call(input);
+            return state.patternMismatch === expected && state.valid !== expected &&
+              callee.HTMLInputElement.prototype.checkValidity.call(input) !== expected && unchanged(before);
+          });
+        }
+      }
+    } finally {
+      holder.remove();
+    }
+  }
+  return JSON.stringify(rows.filter(row => !row.passed));
+})()
+"#,
+        )
+        .expect("pattern applicability tracks input type and multiple email values across documents");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn live_input_pattern_checks_each_email_against_the_current_pattern() {
     let mut vm = new_storage_test_vm("https://email-pattern.test/");
 
