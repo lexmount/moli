@@ -628,6 +628,36 @@ fn select_and_form_reset_use_utf16_offsets_in_text_controls() {
 }
 
 #[test]
+fn range_value_resanitizes_ties_and_impossible_bounds() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-step-bound-changes.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '10';
+  range.max = '30';
+  range.step = '4';
+  range.value = '20';
+  const snapshot = () => [range.value, range.valueAsNumber, range.validity.stepMismatch].join();
+  const values = [snapshot()];
+  range.max = '18';
+  values.push(snapshot());
+  range.min = '23';
+  values.push(snapshot());
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("resanitize range values on conflicting bound changes");
+    assert_eq!(result, "22,22,false|18,18,false|23,23,false");
+}
+
+#[test]
 fn text_control_default_value_type_and_reset_paths_clamp_selection() {
     let mut vm = new_storage_test_vm("https://forms-selection-clamp-reset.test/");
 
