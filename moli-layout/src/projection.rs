@@ -188,7 +188,7 @@ where
             |patch| patch.svg.len(),
         );
         tracing::info!(target: "moli_cpu_profile", stage = "layout_viewports",
-            scoped = pending.is_some(), svg_updates,
+            scoped = pending.is_some(), projected_boxes = projection.boxes.len(), svg_updates,
             frame_updates = pending.as_ref().map_or(embedded_viewports.len(), |p| p.geometry.resized_frames.len()));
     }
     let content_size = projection.document_content_size();

@@ -429,6 +429,16 @@ impl Default for ViewportLayoutState {
 }
 
 impl<N> LayoutBox<N> {
+    /// Plain text has one fixed set of paint events per paragraph. Mixed
+    /// content may instead interleave glyphs with inline or atomic boxes.
+    pub(crate) fn has_stable_inline_order(&self) -> bool {
+        !self.inline_formatting_context
+            || self
+                .inline_layout
+                .as_ref()
+                .is_some_and(|context| context.objects.is_empty())
+    }
+
     pub(crate) fn is_block_in_flow(&self) -> bool {
         !self.style.is_out_of_flow()
             && !self.kind.is_text()
@@ -613,6 +623,8 @@ where
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
     /// Rendered top-layer boxes in opening order, retained for style-only projections.
     pub(crate) top_layer: Vec<LayoutBoxId>,
+    /// Numeric links can survive a change to stacking context or z-order.
+    pub(crate) changed_paint_order: bool,
     pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
     /// Password shadows share their mask offsets between selection and projection.
     pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
@@ -1061,6 +1073,7 @@ where
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
             top_layer: Vec::new(),
+            changed_paint_order: false,
             image_box_changes: crate::ImageBoxChanges::new(true),
             password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),
@@ -1262,6 +1275,7 @@ where
     }
 
     pub(crate) fn replace_retained_box(&mut self, id: LayoutBoxId, mut replacement: LayoutBox<N>) {
+        let previous_role = crate::stacking::role(self, id);
         let previous = &mut self.boxes[id];
         if previous.kind == replacement.kind
             && previous.inline_layout.is_some()
@@ -1301,6 +1315,7 @@ where
             self.svg_viewport_changed(id);
         }
         self.boxes[id] = replacement;
+        self.changed_paint_order |= previous_role != crate::stacking::role(self, id);
         self.register_frame(id);
     }
 

@@ -24,6 +24,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         prior: &RetainedOutput,
         prefix: usize,
         affected: &[LayoutBoxId],
+        record_limit: usize,
     ) -> Option<PlacementEdit> {
         let world = self.world;
         let scroll = previous.scroll_projection.as_deref()?;
@@ -102,6 +103,11 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         while let Some(i) = descendants.pop() {
             if visited.insert(i) {
                 ids.insert(i);
+                // One relocated sibling can move a whole subtree that never
+                // needed numeric layout. Bound staging before sorting records.
+                if ids.len() > record_limit {
+                    return None;
+                }
                 // Rows and cells follow their sticky section even though
                 // their overflow contributes directly to the table.
                 if crate::table::is_table_structural(world.boxes[i].kind) {
@@ -136,6 +142,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             {
                 work.push(parent.index());
             }
+        }
+        if ids.len() > record_limit {
+            return None;
         }
         // Split inline geometry lists both continuations and promoted blocks
         // in construction order. Reuse it only for wholly untouched groups.
@@ -446,8 +455,15 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let applied = (|| {
             let changed = results.refresh(world, tree.viewport, owners);
             let mut projection = OutputProjection::allocate(world, tree.viewport, true);
-            let edit =
-                projection.stage_records(tree, &results, offset, paint, world.len(), &changed)?;
+            let edit = projection.stage_records(
+                tree,
+                &results,
+                offset,
+                paint,
+                world.len(),
+                &changed,
+                usize::MAX,
+            )?;
             // This style-only path cannot notify the frame coordinator.
             if edit.frame_placements_changed {
                 return None;

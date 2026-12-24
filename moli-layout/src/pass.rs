@@ -348,6 +348,7 @@ where
     retained_box_count: usize,
     pruned_source_count: usize,
     numeric_plan: NumericLayoutPlan<N>,
+    document_output: Option<Box<ScopedOutput>>,
 }
 
 enum NumericLayoutPlan<N> {
@@ -430,6 +431,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
     ) -> Self {
         // The changes belong to the completed pass. Never replay them on reuse.
         world.image_box_changes = ImageBoxChanges::new(false);
+        world.changed_paint_order = false;
         world.native_grid_details = HashMap::new();
         // Track bounds and resolved names belong to the accepted numeric
         // result, including when a visual publication has no relayout roots.
@@ -491,14 +493,26 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         }
     }
 
-    fn into_layout_world(mut self) -> LayoutWorld<N> {
+    fn into_layout_world(
+        mut self,
+        keep_index: bool,
+    ) -> (LayoutWorld<N>, Option<Box<ScopedOutput>>) {
         if self.has_full_paint() {
-            self.discard_paint();
+            self.world.release_paint_storage(false, false);
+            self.world.inline_svg_layouts.get_mut().discard_paint();
         }
+        // A document refresh can reuse the publication only with unchanged
+        // formatting links and stacking roles. No subtree order edit is
+        // needed in that case, but the top layer still has to match.
+        let output = if keep_index {
+            self.take_scoped_output(std::iter::empty())
+        } else {
+            None
+        };
         // A document refresh re-reads table styles. Only scoped edits
         // outside the table may reuse the accepted border conflicts.
         self.world.collapsed_table_borders.clear();
-        self.world
+        (self.world, output)
     }
 }
 
@@ -793,6 +807,7 @@ where
     let reusable =
         retained.filter(|retained| request.retains_layout_world() && retained.can_reuse_layout());
     let prior_paint = reusable.as_ref().is_some_and(|prior| prior.has_paint());
+    let mut document_output = None;
     let reused = if let Some(mut retained) = reusable {
         let viewport_changed = retained.viewport != request.viewport;
         // DOM damage does not describe media-query or viewport-unit changes.
@@ -882,8 +897,12 @@ where
                 (world, count, pruned, plan)
             })
         } else {
-            // Paint metadata indexes the previous publication.
-            let mut world = retained.into_layout_world();
+            let keep_index = !request.requests_paint()
+                && request.retains_scroll_projection()
+                && !viewport_changed
+                && retained.world.environment == request.environment;
+            let previous_policy = retained.world.viewport_scroll_policy;
+            let (mut world, prior) = retained.into_layout_world(keep_index);
             if viewport_changed {
                 // Shaped inputs can survive. Recheck sizes and line placement.
                 world.inline_numeric_reuse = None;
@@ -906,6 +925,12 @@ where
                 |(count, pruned, mut mode)| {
                     if viewport_changed {
                         mode = DocumentLayoutMode::Fresh;
+                    }
+                    if world.numeric_tree.is_some()
+                        && !world.changed_paint_order
+                        && previous_policy == world.viewport_scroll_policy
+                    {
+                        document_output = prior;
                     }
                     (world, count, pruned, NumericLayoutPlan::Document(mode))
                 },
@@ -961,6 +986,7 @@ where
         retained_box_count,
         pruned_source_count,
         numeric_plan,
+        document_output,
     })
 }
 
@@ -1208,7 +1234,8 @@ where
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
     let scoped = inline_scope.is_some();
-    let mut scoped_output = None;
+    let mut scoped_output = prepared.document_output.take();
+    let mut stable_order = reuse_numeric_layout && invalidated.is_empty();
     if let Some((scope, output)) = inline_scope {
         crate::taffy_tree::reconnect_scope(world, scope.root, &scope.members)?;
         scoped_output = output;
@@ -1224,6 +1251,15 @@ where
             world.layout_results = None;
         }
         prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated);
+        // A document solve invalidates all paragraphs and tables. Only
+        // simple text still paints in the same order after rewrapping.
+        stable_order &= invalidated.iter().all(|&id| {
+            let item = &world.boxes[id];
+            !crate::table::is_table_root(item.kind) && item.has_stable_inline_order()
+        });
+        if let Some(output) = &mut scoped_output {
+            output.record_limit = world.len() / 2;
+        }
     }
     let request = prepared.request;
     let (numeric_metrics, overflow_projection, print_breaks) = if request.is_print_layout() {
@@ -1263,18 +1299,25 @@ where
                 .map_or(0, crate::inline::InlineNumericReuse::measurement_hits),
         );
     }
+    // Full constraints may move a handful of boxes. Publish their
+    // refreshed overflow closure through the same guarded patch path.
+    // Dense edits are cheaper to emit sequentially than to sort and map.
+    let projection = if scoped
+        || (stable_order
+            && numeric_metrics.reused_tree
+            && numeric_metrics.reused_overflow_projection
+            && numeric_metrics.affected_count * 2 < world.len())
+    {
+        ProjectionPlan::Scoped(scoped_output.filter(|_| numeric_metrics.reused_overflow_projection))
+    } else {
+        ProjectionPlan::Document
+    };
     Ok(MeasuredLayoutPass {
         prepared,
         inline_preparation_elapsed,
         reused_inline_contexts,
         numeric_layout_elapsed,
-        projection: if scoped {
-            ProjectionPlan::Scoped(
-                scoped_output.filter(|_| numeric_metrics.reused_overflow_projection),
-            )
-        } else {
-            ProjectionPlan::Document
-        },
+        projection,
         numeric_metrics,
         overflow_projection,
         print_breaks,
@@ -1385,6 +1428,7 @@ struct NumericLayoutMetrics {
     retained_layout_hits: usize,
     reused_tree: bool,
     reused_overflow_projection: bool,
+    affected_count: usize,
     relayout_roots: Vec<crate::LayoutBoxId>,
 }
 
@@ -1501,6 +1545,7 @@ where
         }
         touched.extend_from_slice(invalidated);
         let affected = projection.refresh(world, viewport, &touched);
+        metrics.affected_count = affected.len();
         if let Some(output) = scoped_output {
             output.affected = affected;
         }

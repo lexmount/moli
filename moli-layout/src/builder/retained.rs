@@ -1244,6 +1244,7 @@ where
     let mut had_floats = false;
     let mut split_inline_sources = HashSet::new();
     for layout_box in world.boxes.values() {
+        world.changed_paint_order |= !layout_box.has_stable_inline_order();
         had_floats = had_floats || layout_box.style.is_floated();
         if layout_box.kind == LayoutBoxKind::InlineContinuation
             && let Some(owner) = layout_box.owner
