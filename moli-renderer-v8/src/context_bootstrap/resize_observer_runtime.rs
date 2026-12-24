@@ -802,8 +802,30 @@ fn queue_resize_observer_delivery<'s>(
         set_resize_observer_pending_targets(scope, observer, pending_targets);
         return;
     }
+    let Some(queue) = global_queue_array(scope, RESIZE_OBSERVER_QUEUE_SLOT) else {
+        return;
+    };
+    // Callback IDs are assigned monotonically in the constructor. Observing
+    // targets (or disconnecting and observing again) must not change this order.
+    // In the common case observers are already queued in construction order.
+    let mut index = queue.length();
+    while index > 0 {
+        let Some(previous) = queue
+            .get_index(scope, index - 1)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        else {
+            break;
+        };
+        if resize_observer_callback_id(scope, previous)
+            .is_none_or(|id| id.as_u32() < callback_id.as_u32())
+        {
+            break;
+        }
+        let _ = queue.set_index(scope, index, previous.into());
+        index -= 1;
+    }
+    let _ = queue.set_index(scope, index, observer.into());
     set_resize_observer_scheduled(scope, observer, true);
-    push_object_to_global_queue(scope, RESIZE_OBSERVER_QUEUE_SLOT, observer);
     schedule_scope_callback(scope, resize_observer_flush_callback, None);
 }
 
