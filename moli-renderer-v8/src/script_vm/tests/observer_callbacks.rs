@@ -519,6 +519,40 @@ fn document_preinsert_validation_precedes_mutation_and_adoption() {
 }
 
 #[test]
+fn queued_mutation_records_preserve_siblings_through_cross_document_moves() {
+    let mut vm = new_parsed_test_vm(
+        "https://mutation-sibling-identity.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.createElement('section');
+  const [left, old, right, next] = ['a', 'b', 'i', 'u'].map(tag => document.createElement(tag));
+  source.append(left, old, right);
+  const observer = new MutationObserver(() => {});
+  observer.observe(source, {childList: true});
+  source.replaceChild(next, old);
+  const record = observer.takeRecords()[0];
+  const destination = document.implementation.createHTMLDocument('');
+  destination.adoptNode(source);
+  left.remove();
+  right.remove();
+  return [
+    record.target === source, record.previousSibling === left, record.nextSibling === right,
+    record.removedNodes.length, record.removedNodes[0] === old,
+    record.addedNodes.length, record.addedNodes[0] === next,
+    old.ownerDocument === document, next.ownerDocument === destination
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain MutationRecord sibling identities after adoption");
+    assert_eq!(result, "true|true|true|1|true|1|true|true|true");
+}
+
+#[test]
 fn windowless_fragment_insertions_preserve_native_mutation_records() {
     let mut vm = observer_callback_test_vm("https://windowless-fragments.test/");
     assert_eq!(
