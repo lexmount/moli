@@ -1930,6 +1930,33 @@ fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
 }
 
 #[test]
+fn windowless_document_writes_keep_independent_open_element_stacks() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://windowless-streams.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const a = document.implementation.createHTMLDocument('');
+  const b = document.implementation.createHTMLDocument('');
+  a.write('<div id="a">');
+  b.write('<div id="b">');
+  const rootA = a.getElementById('a');
+  const rootB = b.getElementById('b');
+  a.write('<b>A</b>');
+  b.write('<i>B</i>');
+  a.close();
+  b.close();
+  return rootA?.firstChild?.textContent === 'A' && rootB?.firstChild?.textContent === 'B' &&
+    a.getElementById('a') === rootA && b.getElementById('b') === rootB &&
+    rootA.ownerDocument === a && rootB.ownerDocument === b;
+})()
+"#,
+        )
+        .expect("windowless document writes keep independent open element stacks");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
     let mut vm = new_storage_html_test_vm("https://rendered-text-domstring.test/");
     let result = vm.eval(r##"
