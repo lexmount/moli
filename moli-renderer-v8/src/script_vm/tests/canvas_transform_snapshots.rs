@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn pattern_transform_keeps_its_previous_matrix_after_alias_errors() {
+    let mut vm = new_parsed_test_vm(
+        "https://pattern-transform-keeps-its-previous.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const tile = document.createElement('canvas');
+  tile.width = 8;
+  tile.height = 4;
+  const src = tile.getContext('2d');
+  src.fillStyle = 'red';
+  src.fillRect(0, 0, 4, 4);
+  src.fillStyle = 'lime';
+  src.fillRect(4, 0, 4, 4);
+  const ctx = document.createElement('canvas').getContext('2d');
+  const pattern = ctx.createPattern(tile, 'repeat');
+  pattern.setTransform({e: 4});
+  const log = [];
+  try {
+    pattern.setTransform({get e() { log.push('e'); return 1; },
+                          get m41() { log.push('m41'); return 2; }});
+    return 'accepted';
+  } catch (error) {
+    log.push(error.name);
+  }
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = pattern;
+  ctx.fillRect(0, 0, 8, 4);
+  for (const x of [1, 5]) log.push(ctx.getImageData(x, 1, 1, 1).data.join(','));
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("preserve pattern transforms after invalid matrix aliases");
+    assert_eq!(result, "e|m41|TypeError|0,255,0,255|255,0,0,255");
+}
+
+#[test]
 fn canvas_transform_snapshots_copy_native_state_with_brands_and_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-transform.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
