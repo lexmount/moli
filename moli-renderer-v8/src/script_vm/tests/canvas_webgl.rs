@@ -5703,6 +5703,37 @@ fn image_bitmap_snapshots_remain_drawable_after_the_source_closes() {
 }
 
 #[test]
+fn negative_image_data_reads_preserve_destination_positions_at_the_bitmap_edge() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-negative-read-clipping.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+    canvas.width = canvas.height = 2;
+    const ctx = canvas.getContext('2d');
+    const data = ctx.createImageData(2, 2);
+    [1, 2, 3, 4].forEach((v, i) => data.data.set([v, 0, 0, 255], i * 4));
+    ctx.putImageData(data, 0, 0);
+    const read = ctx.getImageData(2, 2, -3, -3);
+    if (read.width !== 3 || read.height !== 3) return 'dimensions';
+    const red = read.data.filter((_, i) => i % 4 === 0);
+    const alpha = read.data.filter((_, i) => i % 4 === 3);
+    if (red.join() !== '0,0,0,0,1,2,0,3,4') return 'order: ' + red;
+    if (alpha.join() !== '0,0,0,0,255,255,0,255,255') return 'padding: ' + alpha;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve pixel order when negative read extents cross the bitmap edge");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn image_bitmap_copies_the_native_image_data_pixels() {
     let mut vm = new_storage_test_vm("https://image-data-bitmap.test/");
     vm.exec(
