@@ -410,6 +410,40 @@ fn detached_node_remove_child_and_remove_refresh_parent_surface() {
 }
 
 #[test]
+fn parent_node_variadic_conversion_finishes_before_reparenting() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://parent-convert.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    const doc = owner.document;
+    for (const kind of ['Element', 'DocumentFragment']) for (const name of ['append', 'prepend', 'replaceChildren']) {
+      const root = kind === 'Element' ? doc.createElement('div') : doc.createDocumentFragment();
+      const first = root.appendChild(doc.createElement('a'));
+      const source = doc.createElement('section');
+      const moved = source.appendChild(doc.createElement('b'));
+      const marker = {};
+      const order = [];
+      const before = {toString() { order.push('before'); return 'abc'; }};
+      const fail = {toString() { order.push('fail'); throw marker; }};
+      let error;
+      try { callee[kind].prototype[name].call(root, before, moved, fail, before); } catch (e) { error = e; }
+      if (error !== marker || order.join() !== 'before,fail' || root.childNodes.length !== 1 ||
+          root.firstChild !== first || source.firstChild !== moved) throw Error(kind + '.' + name);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("parent node variadic conversion finishes before reparenting");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn adjacent_node_insertion_checks_parent_before_moving_the_argument() {
     let mut vm = new_parsed_test_vm("https://adjacent.test/", "<!doctype html><body>");
     let result = vm.eval(r###"
