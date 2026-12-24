@@ -41,6 +41,36 @@ fn attribute_values_convert_before_name_validation() {
 }
 
 #[test]
+fn namespaced_writes_with_a_new_prefix_report_the_original_local_name_and_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://attr-namespace-prefix-change-record.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.createElementNS('urn:root', 'item');
+  node.setAttributeNS('urn:one', 'p:x', 'first');
+  node.setAttributeNS('urn:two', 'p:x', 'second');
+  const original = node.getAttributeNodeNS('urn:one', 'x');
+  const observer = new MutationObserver(() => {});
+  observer.observe(node, {attributeOldValue: true});
+  node.setAttributeNS('urn:one', 'other:x', 'updated');
+  const records = observer.takeRecords();
+  return [
+    original.name, original.value, original === node.getAttributeNodeNS('urn:one', 'x'),
+    node.attributes.length, node.getAttributeNS('urn:two', 'x'),
+    records.length, records[0].attributeNamespace, records[0].attributeName, records[0].oldValue,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("distinguish namespaced writes to equal qualified attribute names");
+    assert_eq!(result, "p:x|updated|true|2|second|1|urn:one|x|first");
+}
+
+#[test]
 fn attribute_updates_keep_the_namespace_and_prefix_of_the_existing_node() {
     let mut vm = new_parsed_test_vm(
         "https://attribute-updates-keep-the-namespace.test/base.html",
