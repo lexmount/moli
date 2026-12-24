@@ -496,6 +496,46 @@ fn canvas_text_validates_width_after_converting_every_argument() {
 }
 
 #[test]
+fn nonfinite_hit_coordinates_do_not_skip_fill_rule_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-hit-nonfinite-arguments.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = new OffscreenCanvas(8, 8).getContext('2d');
+  const prefix = [[], [new Path2D()]];
+  const marker = {};
+  for (const args of prefix) {
+    const order = [];
+    const x = {valueOf() { order.push('x'); return Infinity; }};
+    const y = {valueOf() { order.push('y'); return 3; }};
+    const rule = {toString() { order.push('rule'); throw marker; }};
+    try {
+      ctx.isPointInPath(...args, x, y, rule);
+      return 'ignored exception';
+    } catch (e) {
+      if (e !== marker || order.join() !== 'x,y,rule') return 'conversion';
+    }
+    try {
+      ctx.isPointInPath(...args, NaN, 4, 'invalid');
+      return 'accepted rule';
+    } catch (e) {
+      if (!(e instanceof TypeError)) return e.name;
+    }
+    if (ctx.isPointInPath(...args, NaN, 4, 'evenodd')) return 'unexpected hit';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("validate the fill rule even when a hit coordinate is nonfinite");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn linear_gradient_rejects_nonfinite_coordinates_in_order() {
     let mut vm = new_storage_html_test_vm("https://linear-gradient-coordinates.test/");
     let result = vm.eval(r#"
