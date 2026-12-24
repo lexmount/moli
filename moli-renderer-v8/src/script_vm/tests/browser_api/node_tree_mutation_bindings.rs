@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn child_node_empty_variadic_operations_only_remove_for_replace_with() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-node-empty-variadic-operations.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  for (const node of [doc.createTextNode('x'), doc.createComment('x'), doc.createElement('i')]) {
+    const root = doc.createElement('div');
+    root.append('left', node, 'right');
+    const observer = new MutationObserver(() => {});
+    observer.observe(root, {childList: true});
+    node.before();
+    node.after();
+    if (observer.takeRecords().length !== 0) return 'insertion';
+    node.replaceWith();
+    const [record, extra] = observer.takeRecords();
+    if (!record || extra || record.removedNodes.length !== 1 || record.removedNodes[0] !== node ||
+        record.addedNodes.length || record.previousSibling !== root.firstChild ||
+        record.nextSibling !== root.lastChild || node.parentNode) return node.nodeName;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("compare zero-argument ChildNode mutation records");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn node_tree_mutations_validate_arguments_before_hierarchy_across_realms() {
     let mut vm = new_parsed_test_vm(
         "https://node-tree-mutation-bindings.test/",
