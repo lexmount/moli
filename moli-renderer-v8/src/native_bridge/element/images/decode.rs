@@ -20,14 +20,23 @@ pub(in crate::native_bridge) fn image_decode_callback<'s>(
     };
     rv.set(resolver.get_promise(scope).into());
 
-    let Some((runtime_ptr, handle)) = image_decode_target(scope, args.this()) else {
-        reject_image_decode(scope, resolver);
-        return;
-    };
-    let Some(request_id) =
-        (unsafe { &mut *runtime_ptr }).register_image_decode_request(scope, handle, resolver)
-    else {
-        reject_image_decode(scope, resolver);
+    let request = image_decode_target(scope, args.this()).and_then(|(runtime_ptr, handle)| {
+        let id =
+            unsafe { &mut *runtime_ptr }.register_image_decode_request(scope, handle, resolver)?;
+        Some((runtime_ptr, id))
+    });
+    let Some((runtime_ptr, request_id)) = request else {
+        // A missing source or an inactive document still gets the initial
+        // decode microtask. A detached realm has no queue left to run it.
+        if realm.get_microtask_queue().is_some()
+            && let Some(callback) = v8::Function::builder(reject_image_decode_microtask)
+                .data(resolver.into())
+                .build(scope)
+        {
+            scope.enqueue_microtask(callback);
+        } else {
+            reject_image_decode(scope, resolver);
+        }
         return;
     };
     let callback_data = v8::BigInt::new_from_u64(scope, request_id.get());
@@ -71,6 +80,17 @@ fn process_image_decode_microtask<'s>(
     };
     let _ = unsafe { &mut *runtime_ptr }
         .process_image_decode_request(scope, ImageDecodeRequestId::new(request_id));
+}
+
+fn reject_image_decode_microtask<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // SAFETY: This internal callback is only created above with the native
+    // PromiseResolver as its immutable callback data.
+    let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(args.data()) };
+    reject_image_decode(scope, resolver);
 }
 
 fn reject_image_decode(
