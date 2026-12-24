@@ -29,7 +29,7 @@ mod line_break;
 mod link;
 mod list;
 mod navigation;
-pub(in crate::context_bootstrap) use navigation::{editing_line_target, selection_step_target};
+pub(in crate::context_bootstrap) use navigation::{SelectionStep, selection_step_target};
 #[cfg(feature = "devtools")]
 pub(crate) use navigation::{empty_editing_caret, keyboard_editing_caret};
 mod paragraph_break;
