@@ -238,6 +238,8 @@ pub(crate) struct InlineFormattingContext {
     /// Quirks and limited-quirks omit the block's strut and empty, undecorated
     /// inline struts from line height. Keep font metrics for alignment/paint.
     pub(crate) uses_quirks_line_height: bool,
+    /// Both the root and every text run around inline boxes disable wrapping.
+    pub(crate) suppress_box_wraps: bool,
     pub(crate) root_includes_used_font_metrics: bool,
     /// Whether relative inline insets can use the accepted content height.
     pub(crate) relative_height_is_definite: bool,
@@ -1403,6 +1405,24 @@ pub(crate) fn break_inline_lines(
     layout: &mut Layout<TextBrush>,
     max_advance: Option<f32>,
 ) -> bool {
+    if context.suppress_box_wraps
+        && let Some(width) = max_advance
+    {
+        // Parley takes the wrap mode from the preceding text. A leading
+        // inline box (even a zero-width span edge) has no preceding text
+        // and can leave a soft break before the first nowrap run. Allow
+        // only mandatory breaks, retaining the CSS width for alignment.
+        let mut breaker = layout.break_lines();
+        breaker.state_mut().set_layout_max_advance(f32::MAX);
+        breaker.state_mut().set_line_max_advance(f32::MAX);
+        while let Some(parley::YieldData::LineBreak(_)) = breaker.break_next() {
+            breaker.set_prior_line_width(width);
+        }
+        breaker.state_mut().set_line_max_advance(width);
+        breaker.state_mut().set_layout_max_advance(width);
+        breaker.finish();
+        return false;
+    }
     layout.break_all_lines(max_advance);
     let Some(width) = max_advance.filter(|width| width.is_finite() && *width > 0.0) else {
         return false;
@@ -3009,6 +3029,12 @@ impl InlineBuildInput {
             );
         }
         let layout = builder.build(&self.text);
+        let suppress_box_wraps = !self.objects.is_empty()
+            && root_text_style.text_wrap_mode == parley::TextWrapMode::NoWrap
+            && style_table
+                .styles
+                .iter()
+                .all(|style| style.text_wrap_mode == parley::TextWrapMode::NoWrap);
         let font_metrics = style_table
             .styles
             .iter()
@@ -3067,6 +3093,7 @@ impl InlineBuildInput {
             objects,
             font_metrics,
             parent_strut,
+            suppress_box_wraps,
             uses_quirks_line_height: world.quirks_mode != style::context::QuirksMode::NoQuirks,
             root_includes_used_font_metrics: world.boxes[self.root_style]
                 .style
@@ -4371,6 +4398,7 @@ mod tests {
             font_metrics: vec![None],
             parent_strut: None,
             uses_quirks_line_height: false,
+            suppress_box_wraps: false,
             root_includes_used_font_metrics: false,
             style_parents: vec![root],
             repaint_brushes: None,
@@ -4490,6 +4518,7 @@ mod tests {
                     font_metrics: Vec::new(),
                     parent_strut: None,
                     uses_quirks_line_height: false,
+                    suppress_box_wraps: false,
                     root_includes_used_font_metrics: false,
                     style_parents: Vec::new(),
                     repaint_brushes: None,
