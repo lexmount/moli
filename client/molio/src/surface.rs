@@ -1577,6 +1577,50 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_viewport_edits_keep_unmodified_texture_handles() -> anyhow::Result<()> {
+        let mut app = TestAppContext::single();
+        let size = size(px(64.), px(800.));
+        let handle = app.open_window(size, MoliSurface::new);
+        let mut cx = VisualTestContext::from_window(handle.into(), &app);
+        handle.update(&mut cx, |_, window, _| -> anyhow::Result<()> {
+            let surface = ViewportSurface {
+                inner_width: 64,
+                inner_height: 800,
+                device_pixel_ratio: f64::from(window.scale_factor()),
+                ..Default::default()
+            };
+            let layout = ViewportBuffers::layout_for(surface)?;
+            let bounds = Bounds::new(Point::default(), size);
+            let mut versions = vec![1; layout.height.div_ceil(VIEWPORT_BAND_HEIGHT) as usize];
+            let make = |sequence, band_versions: &[u64], previous| {
+                ViewportImage::new(
+                    &ViewportFrameRef {
+                        document: test_document(),
+                        viewport_revision: 1,
+                        sequence,
+                        layout,
+                        pixels: None,
+                        band_versions,
+                    },
+                    bounds,
+                    window,
+                    previous,
+                )
+            };
+            let first = make(1, &versions, None)?;
+            assert!(first.banded && first.bands.len() > 2);
+            versions[0] = 2;
+            *versions.last_mut().unwrap() = 3;
+            let next = make(3, &versions, Some(&first))?;
+            for (i, (old, new)) in first.bands.iter().zip(&next.bands).enumerate() {
+                assert_eq!(Rc::ptr_eq(&old.texture, &new.texture), versions[i] == 1);
+            }
+            Ok(())
+        })??;
+        Ok(())
+    }
+
+    #[test]
     fn viewport_resize_repaints_the_same_frame_without_scaling_bands() -> anyhow::Result<()> {
         let mut app = TestAppContext::single();
         let original = size(px(64.), px(512.));

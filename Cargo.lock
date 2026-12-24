@@ -5244,6 +5244,7 @@ dependencies = [
  "moli-storage-key",
  "moli-storage-service",
  "moli-test-support",
+ "moli-trace",
  "moli-url",
  "moli-web-mime",
  "moli-web-storage",
