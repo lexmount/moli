@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn rectangle_edges_reflect_reentrant_dictionary_edits_and_signed_extent_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://rect-reentrant-derived-edges.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const options = {
+    width: 1,
+    y: 10,
+    get height() {
+      return { valueOf() { options.width = -3; return -2; } };
+    },
+    get x() { this.y = 4; return 8; },
+  };
+  const rect = DOMRect.fromRect(options);
+  const copy = DOMRectReadOnly.fromRect(rect);
+  const edges = r => [r.left, r.top, r.right, r.bottom].join();
+  rect.width = 3;
+  rect.height = 2;
+  return [edges(copy), edges(rect)].join('|');
+})()
+"#,
+        )
+        .expect("derive rectangle edges from converted and subsequently edited extents");
+    assert_eq!(result, "5,2,8,4|8,4,11,6");
+}
+
+#[test]
 fn dom_rect_static_factories_use_webidl_descriptors_and_dictionary_order() {
     let mut vm = new_storage_test_vm("https://rect-factory.test/");
     assert_eq!(vm.eval(r#"
