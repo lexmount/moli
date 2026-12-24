@@ -2,8 +2,8 @@ use super::ordering::point_order_handles;
 use super::*;
 use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::element::{
-    StyleMode, StyleObservation, observable_sources_with_fragments, selection_text_display,
-    style_property_value,
+    StyleMode, StyleObservation, observable_sources_with_fragments, selection_break_is_rendered,
+    selection_text_display, style_property_value,
 };
 use crate::style_engine::ComputedDisplayKind;
 use crate::util::string_from_utf16_units_lossy;
@@ -105,6 +105,10 @@ pub(super) fn range_selection_string_contents_for_boundaries(
         };
     let root_state = SelectionTextState {
         active_modal_dialog: selection_text_active_modal_dialog(runtime, document),
+        suppressed_by_user_select: inherited_user_select_none(
+            runtime,
+            runtime.dom_host().flat_tree_parent(root),
+        ),
         ..Default::default()
     };
     let mut out = SelectionText {
@@ -241,18 +245,31 @@ impl SelectionText<'_> {
         self.pending_breaks = self.pending_breaks.max(count);
     }
 
+    fn trim_collapsible_tail(&mut self) {
+        if self.collapsible_tail {
+            self.text.truncate(self.text.trim_end_matches(' ').len());
+        }
+    }
+
     fn flush_breaks(&mut self) {
         if self.pending_breaks == 0 {
             return;
         }
-        if self.collapsible_tail {
-            self.text.truncate(self.text.trim_end_matches(' ').len());
-        }
+        self.trim_collapsible_tail();
         append_newline_collapsed(&mut self.text);
         if self.pending_breaks == 2 {
             append_newline_allowing_double(&mut self.text);
         }
         self.pending_breaks = 0;
+    }
+
+    // Each selected BR contributes its own newline, even at either edge.
+    // Flush any preceding block boundary before appending the explicit break.
+    fn push_line_break(&mut self) {
+        self.flush_breaks();
+        self.trim_collapsible_tail();
+        self.text.push('\n');
+        self.collapsible_tail = false;
     }
 }
 
@@ -261,9 +278,13 @@ fn append_selection_rendered_text(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: DomHandle,
     bounds: RangeTextBounds,
-    state: SelectionTextState,
+    mut state: SelectionTextState,
     out: &mut SelectionText<'_>,
 ) -> Option<()> {
+    // The DOM walk determines range order, but skips the slot and its ancestors.
+    if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
+        state.suppressed_by_user_select = inherited_user_select_none(runtime, Some(slot));
+    }
     let node_type = node_type_for_handle(scope, handle)?;
     match node_type {
         NodeType::Text | NodeType::CDataSection => {
@@ -308,6 +329,22 @@ fn append_selection_rendered_text(
                     Some("text" | "all") => false,
                     _ => state.suppressed_by_user_select,
                 };
+                if element.is_html_element("br") {
+                    // The break starts at (br, 0). A range ending there
+                    // excludes it, while a range starting there includes it.
+                    if display != ComputedDisplayKind::Contents
+                        && !next_state.suppressed_by_user_select
+                        && point_order_handles(scope, handle, 0, bounds.start, bounds.start_offset)?
+                            != Ordering::Less
+                        && point_order_handles(scope, handle, 0, bounds.end, bounds.end_offset)?
+                            == Ordering::Less
+                        && !selection_text_is_inert(runtime, handle, state)
+                        && selection_break_is_rendered(&mut out.styles, handle)
+                    {
+                        out.push_line_break();
+                    }
+                    return Some(());
+                }
                 if matches!(
                     display,
                     ComputedDisplayKind::Block | ComputedDisplayKind::ListItem
@@ -515,6 +552,20 @@ fn selection_text_flat_tree_parent(
         return runtime.dom_host().shadow_root_host(parent);
     }
     Some(parent)
+}
+
+// At the common ancestor and at slot assignments, resolve auto through
+// the flat-tree parents outside the range walk. A nearer text/all wins.
+fn inherited_user_select_none(
+    runtime: &crate::native_bridge::PageScriptHost,
+    parent: Option<DomHandle>,
+) -> bool {
+    let dom = runtime.dom_host();
+    std::iter::successors(parent, |&node| dom.flat_tree_parent(node))
+        .filter(|&node| dom.element(node).is_some())
+        .find_map(|node| selection_text_user_select_value(runtime, node))
+        .as_deref()
+        == Some("none")
 }
 
 fn selection_text_user_select_value(

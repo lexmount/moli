@@ -1839,3 +1839,133 @@ fn live_range_boundaries_track_text_edits_and_both_sides_of_a_split() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn selection_to_string_includes_only_breaks_inside_the_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-breaks.test/",
+        "<!doctype html><div>A<br>B</div>",
+    );
+    vm.publish_layout_for_test().unwrap();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const [a, br, b] = host.childNodes;
+  const selection = getSelection();
+  for (const [start, end, expected] of [
+    [[host, 0], [br, 0], "A"],
+    [[br, 0], [host, 3], "\nB"],
+    [[br, 0], [br, 0], ""],
+    [[host, 1], [host, 2], "\n"],
+    [[a, 1], [b, 0], "\n"],
+    [[b, 1], [a, 0], "A\nB"],
+  ]) {
+    selection.setBaseAndExtent(...start, ...end);
+    if (String(selection) !== expected || String(selection.getRangeAt(0)) !== expected.replaceAll("\n", ""))
+      return JSON.stringify([expected, String(selection), String(selection.getRangeAt(0))]);
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_serializes_consecutive_breaks_and_block_edges() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-breaks.test/",
+        r#"<!doctype html>
+        <section><br>one<br><br>two<br></section>
+        <section>one  <br>  two</section>
+        <section><pre>one  <br>  two</pre></section>
+        <section><div>one</div><br>two</section>
+        <section>one<br><div>two</div></section>"#,
+    );
+    vm.publish_layout_for_test().unwrap();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const selection = getSelection();
+  const examples = document.querySelectorAll("section");
+  const results = ["\none\n\ntwo\n", "one\ntwo", "one  \n  two", "one\n\ntwo", "one\ntwo"];
+  for (const [index, expected] of results.entries()) {
+    selection.selectAllChildren(examples[index]);
+    if (String(selection) !== expected)
+      return JSON.stringify([examples[index].innerHTML, expected, String(selection)]);
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_to_string_tracks_rendered_breaks_in_a_live_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-breaks.test/",
+        "<!doctype html><div>A<span><br></span>B</div>",
+    );
+    vm.publish_layout_for_test().unwrap();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const span = host.querySelector("span");
+  const br = span.firstChild;
+  const selection = getSelection();
+  selection.selectAllChildren(host);
+  const range = selection.getRangeAt(0);
+  const check = expected => selection.toString() === expected &&
+    selection.getRangeAt(0) === range && range.toString() === "AB";
+  if (!check("A\nB")) return "initial";
+  for (const node of [br, span]) {
+    for (const css of ["display:none", "user-select:none", "visibility:hidden"]) {
+      node.style.cssText = css;
+      if (!check("AB")) return node.nodeName + " " + css;
+      node.style.cssText = "";
+      if (!check("A\nB")) return "restoring " + css;
+    }
+  }
+  span.inert = true;
+  if (!check("AB")) return "inert";
+  span.inert = false;
+  span.style.display = "contents";
+  if (!check("A\nB")) return "contents ancestor";
+  br.style.display = "contents";
+  if (!check("AB")) return "contents break";
+  br.style.display = "";
+  br.replaceWith(document.createElementNS("http://www.w3.org/2000/svg", "br"));
+  if (!check("AB")) return "non-HTML";
+  span.replaceChildren(br);
+  const shadow = span.attachShadow({mode:"open"});
+  if (!check("AB")) return "unslotted";
+  shadow.innerHTML = "<slot></slot>";
+  if (!check("A\nB")) return "slotted";
+  shadow.firstChild.style.display = "none";
+  if (!check("AB")) return "hidden slot";
+  shadow.firstChild.style.cssText = "user-select:none";
+  if (!check("AB")) return "unselectable slot";
+  br.style.userSelect = "text";
+  if (!check("A\nB")) return "selectable break";
+  br.style.userSelect = "";
+  shadow.firstChild.style.cssText = "";
+  host.style.userSelect = "none";
+  selection.selectAllChildren(span);
+  if (String(selection) !== "") return "unselectable ancestor";
+  span.style.userSelect = "all";
+  if (String(selection) !== "\n") return "selectable descendant";
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
