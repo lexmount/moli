@@ -637,6 +637,42 @@ fn element_insert_adjacent_methods_parse_webidl_arguments() {
 }
 
 #[test]
+fn shadow_root_replacement_moves_only_the_children() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-root-replacement-moves-only.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('section');
+  const shadow = host.attachShadow({mode: 'open'});
+  const x = document.createElement('i'), y = document.createElement('b');
+  shadow.append(x, y);
+  const parent = document.createElement('div');
+  const old = document.createElement('span');
+  parent.append('left', old, 'right');
+  const observer = new MutationObserver(() => {});
+  for (const node of [parent, shadow]) observer.observe(node, {childList: true});
+  const result = parent.replaceChild(shadow, old);
+  const [remove, insert, extra] = observer.takeRecords();
+  return [result === old, shadow.host === host, shadow.childNodes.length,
+          remove.target === shadow, remove.removedNodes.length, insert.target === parent,
+          insert.addedNodes[0] === x, insert.addedNodes[1] === y, insert.removedNodes[0] === old,
+          insert.previousSibling === parent.firstChild, insert.nextSibling === parent.lastChild,
+          extra === undefined].join('|');
+})()
+"#,
+        )
+        .expect("verify ShadowRoot replacement records on both parents");
+    assert_eq!(
+        result,
+        "true|true|0|true|2|true|true|true|true|true|true|true"
+    );
+}
+
+#[test]
 fn document_fragment_and_shadow_root_get_element_by_id_match_browser_lookup_boundaries() {
     let mut vm = new_storage_test_vm("https://fragment-shadow-get-by-id.test/");
 
