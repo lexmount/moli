@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn readding_an_existing_cue_repositions_it_among_equal_time_peers() {
+    let mut vm = new_parsed_test_vm(
+        "https://cue-tied-readd-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const track = document.createElement('video').addTextTrack('subtitles');
+  const cues = ['a', 'b', 'c'].map(text => new VTTCue(1, 2, text));
+  for (const cue of cues) track.addCue(cue);
+  const list = track.cues;
+  const read = () => Array.from(list, cue => cue.text).join('');
+  const results = [read()];
+  track.addCue(cues[0]);
+  results.push(list.length, read());
+  track.removeCue(cues[1]);
+  track.addCue(cues[1]);
+  results.push(read(), cues.every(cue => cue.track === track));
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("reorder an existing cue among equal-time peers on addCue");
+    assert_eq!(result, "abc|3|bca|cab|true");
+}
+
 #[tokio::test]
 async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;
@@ -108,6 +137,39 @@ fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn duplicate_cue_ids_resolve_in_the_current_order_after_retiming_and_renaming() {
+    let mut vm = new_parsed_test_vm(
+        "https://duplicate-cue-id-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const track = document.createElement('video').addTextTrack('metadata');
+  const first = new VTTCue(1, 2, 'a');
+  const second = new VTTCue(1, 4, 'b');
+  first.id = second.id = 'dup';
+  track.addCue(first);
+  track.addCue(second);
+  const list = track.cues;
+  const read = () => list.getCueById('dup')?.text;
+  const results = [read()];
+  first.endTime = 5;
+  results.push(read());
+  first.id = 'other';
+  results.push(read());
+  track.removeCue(second);
+  results.push(list.getCueById('dup') === null, list.getCueById('other') === first);
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("resolve duplicate cue IDs in live time order");
+    assert_eq!(result, "b|a|b|true|true");
 }
 
 #[test]
@@ -690,6 +752,39 @@ async fn media_source_buffers_h264_and_aac() {
             "page teardown should release playback while its document host still exists"
         );
     }
+}
+
+#[test]
+fn invalid_outer_volume_assignment_retains_a_successful_reentrant_write() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-volume-invalid-outer-write.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  return ['audio', 'video'].map(kind => {
+    const media = document.createElement(kind);
+    media.muted = true;
+    let failure;
+    try {
+      media.volume = {
+        valueOf() {
+          media.volume = 0.25;
+          return 2;
+        },
+      };
+    } catch (error) {
+      failure = error.name;
+    }
+    return [failure, media.volume, media.muted].join();
+  }).join('|');
+})()
+"#,
+        )
+        .expect("preserve a nested volume write when outer validation fails");
+    assert_eq!(result, "IndexSizeError,0.25,true|IndexSizeError,0.25,true");
 }
 
 #[tokio::test]
@@ -2043,6 +2138,35 @@ fn media_error_instance_attributes_are_readonly_prototype_accessors() {
 }
 
 #[test]
+fn cue_html_fragments_are_independent_of_later_text_and_dom_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://vtt-fragment-snapshot.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const cue = new VTTCue(1, 2, '<b>A</b>');
+  const old = cue.getCueAsHTML();
+  const first = old.firstChild;
+  cue.text = '<i>changed</i>';
+  const current = cue.getCueAsHTML();
+  first.textContent = 'local';
+  const fresh = cue.getCueAsHTML();
+  return [
+    old !== current, first.localName, current.firstChild.localName,
+    current.textContent, fresh.firstChild !== current.firstChild,
+    fresh.textContent, old.textContent, cue.text,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("isolate WebVTT fragments from later cue and DOM edits");
+    assert_eq!(result, "true|b|i|changed|true|changed|local|<i>changed</i>");
+}
+
+#[test]
 fn html_track_element_constants_are_declared_on_constructor_and_prototype() {
     let mut vm = new_storage_test_vm("https://html-track-constants-declared.test/");
 
@@ -2165,6 +2289,34 @@ fn preconfigured_track_keeps_its_identity_when_attached_to_media() {
     })()
     "###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn explicit_mute_preference_survives_default_muted_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://explicit-muted-preference.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.createElement('audio');
+  const read = () => [media.muted, media.defaultMuted, media.hasAttribute('muted')].join();
+  media.muted = false;
+  media.defaultMuted = true;
+  const values = [read()];
+  media.muted = true;
+  media.removeAttribute('muted');
+  values.push(read());
+  media.muted = false;
+  values.push(read());
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("separate an explicit mute preference from defaultMuted changes");
+    assert_eq!(result, "false,true,true|true,false,false|false,false,false");
 }
 
 #[test]
@@ -2416,6 +2568,37 @@ fn media_list_id_lookups_require_an_argument_before_string_conversion() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn text_track_reuses_its_cue_list_after_mutations_while_disabled() {
+    let mut vm = new_parsed_test_vm(
+        "https://cue-list-disabled-interval.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const track = document.createElement('video').addTextTrack('metadata');
+  const cue = new VTTCue(1, 3, 'first');
+  track.addCue(cue);
+  const saved = track.cues;
+  track.mode = 'disabled';
+  const hidden = track.cues === null;
+  cue.id = 'renamed';
+  const next = new VTTCue(2, 5, 'second');
+  track.addCue(next);
+  track.mode = 'hidden';
+  return [
+    hidden, saved === track.cues, saved.length,
+    saved.getCueById('renamed') === cue, saved[1] === next,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain cue list identity across a disabled interval");
+    assert_eq!(result, "true|true|2|true|true");
 }
 
 #[test]
