@@ -16,6 +16,8 @@ mod validation;
 
 pub use error::PaintError;
 pub use moli_image::RgbaImage as RasterImage;
+#[cfg(feature = "molio")]
+pub use raster::ViewportLayer;
 pub use raster::raster_svg_scene;
 pub use raster::{
     MAX_TRANSIENT_RASTER_BYTES, RasterBufferLayout, RasterCache, RasterPixelFormat,

@@ -33,6 +33,7 @@ pub struct ViewportBuffers {
     layout: RasterBufferLayout,
     storage: [ViewportSlot; 3],
     last_frame: Option<RendererViewportFrame>,
+    layer: Option<moli_paint::ViewportLayer>,
     version: u64,
     band_versions: Arc<[u64]>,
 }
@@ -64,12 +65,88 @@ impl ViewportBuffers {
                 versions: None,
             }),
             last_frame: None,
+            layer: None,
             version: 0,
             band_versions: vec![0; layout.height.div_ceil(VIEWPORT_BAND_HEIGHT) as usize].into(),
         })
     }
 
+    fn composite(&mut self, frame: &RendererViewportFrame) -> Result<Option<ViewportPixels>> {
+        // A rejected sample discards both planes. They never survive a change
+        // of document, viewport binding, or the last successful snapshot.
+        let prior = self.layer.take();
+        let Some(previous) = self
+            .last_frame
+            .as_ref()
+            .filter(|old| {
+                old.document == frame.document && old.viewport_revision == frame.viewport_revision
+            })
+            .and_then(|old| old.snapshot.as_deref())
+        else {
+            return Ok(None);
+        };
+        let Some(snapshot) = &frame.snapshot else {
+            return Ok(None);
+        };
+        let started =
+            tracing::enabled!(target:"moli_cpu_profile", tracing::Level::INFO).then(Instant::now);
+        let (layer, dirty, reused) = if let Some(mut layer) = prior {
+            let old = layer.rows();
+            if !layer.update(snapshot) {
+                return Ok(None);
+            }
+            let new = layer.rows();
+            (layer, old.start.min(new.start)..old.end.max(new.end), true)
+        } else {
+            let Some(layer) = moli_paint::ViewportLayer::capture(previous, snapshot, self.layout)
+            else {
+                return Ok(None);
+            };
+            (layer, 0..self.layout.height, false)
+        };
+        let version = self
+            .version
+            .checked_add(1)
+            .context("viewport band version exhausted")?;
+        let slot = self
+            .storage
+            .iter_mut()
+            .find(|s| Arc::strong_count(&s.bytes) == 1)
+            .context("no writable viewport buffer")?;
+        let bytes = Arc::get_mut(&mut slot.bytes).context("viewport slot no longer writable")?;
+        slot.versions = None;
+        bytes.resize(self.layout.byte_len, 0);
+        layer.compose_bgra(bytes);
+        self.version = version;
+        let first = dirty.start / VIEWPORT_BAND_HEIGHT;
+        let limit = dirty.end.div_ceil(VIEWPORT_BAND_HEIGHT);
+        Arc::make_mut(&mut self.band_versions)[first as usize..limit as usize].fill(version);
+        slot.versions = Some(self.band_versions.clone());
+        self.last_frame = Some(frame.clone());
+        self.layer = Some(layer);
+        if let Some(time) = started {
+            tracing::info!(target:"moli_cpu_profile", stage="viewport_composite",
+                document=?frame.document, revision=frame.viewport_revision, sequence=frame.sequence,
+                reused, dirty_rows=dirty.len(), composite_us=time.elapsed().as_micros() as u64);
+        }
+        Ok(Some(ViewportPixels {
+            bytes: slot.bytes.clone(),
+            band_versions: self.band_versions.clone(),
+        }))
+    }
+
     fn paint(
+        &mut self,
+        frame: &RendererViewportFrame,
+        cache: &mut RasterCache,
+    ) -> Result<Option<ViewportPixels>> {
+        if let Some(pixels) = self.composite(frame)? {
+            return Ok(Some(pixels));
+        }
+        self.raster(frame, cache)
+    }
+
+    fn raster(
         &mut self,
         frame: &RendererViewportFrame,
         cache: &mut RasterCache,
@@ -533,6 +610,82 @@ async fn rasterize_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn opacity_layer_reuses_pixels_until_content_or_revision_changes() -> Result<()> {
+        use crate::runtime::{Browser, BrowserConfig};
+        use moli_paint::raster_snapshot_into;
+
+        let browser = Browser::new(
+            BrowserConfig::default().with_layout_policy(crate::LayoutPolicy::Realtime),
+        )?;
+        let html = "<!doctype html><style>body{margin:0;background:tan}div{width:54px;height:80px;background:teal;opacity:0.5}</style><div id=a>Hello</div>";
+        let escaped: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
+        let mut page = browser
+            .fetch(&format!("data:text/html,{}", escaped.replace('+', "%20")))
+            .await?;
+        let surface = ViewportSurface {
+            inner_width: 96,
+            inner_height: 600,
+            device_pixel_ratio: 1.,
+            ..Default::default()
+        };
+        let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+        let layout = ViewportBuffers::layout_for(surface)?;
+        let mut buffers = ViewportBuffers::new(
+            layout,
+            std::array::from_fn(|_| Vec::with_capacity(layout.byte_len)),
+        )?;
+        let mut cache = RasterCache::default();
+        let mut sequence = 0;
+        let mut pinned = Vec::new();
+        for (script, promoted) in [
+            ("", false),
+            ("a.style.opacity='0.7'", true),
+            ("a.style.opacity='0.25'", true),
+            ("a.style.opacity='0.1'", true),
+            ("a.style.background='red'", false),
+            ("a.style.opacity='0.78'", true),
+        ] {
+            if !script.is_empty() {
+                page.evaluate_runtime_expression_async(script).await?;
+            }
+            let frame = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                frames.updates.wait_for(|f| {
+                    f.as_ref()
+                        .is_some_and(|f| f.snapshot.is_some() && f.sequence > sequence)
+                }),
+            )
+            .await??
+            .clone()
+            .unwrap();
+            sequence = frame.sequence;
+            let snapshot = frame.snapshot.as_ref().unwrap();
+            let pixels = buffers.paint(&frame, &mut cache)?.unwrap();
+            assert_eq!(
+                buffers.layer.is_some(),
+                promoted,
+                "{script} {:?}",
+                snapshot.fragments
+            );
+            let mut expected = vec![0; layout.byte_len];
+            raster_snapshot_into(snapshot, &mut expected, RasterPixelFormat::Bgra8)?;
+            assert!(*pixels.bytes == expected, "{script}");
+            if script == "a.style.opacity='0.25'" {
+                assert_eq!(&*pixels.band_versions, &[3, 2, 2]);
+            }
+            pinned.push(pixels);
+            if pinned.len() > 2 {
+                pinned.remove(0);
+            }
+        }
+        let mut changed = buffers.last_frame.clone().unwrap();
+        changed.viewport_revision += 1;
+        buffers.paint(&changed, &mut cache)?;
+        assert!(buffers.layer.is_none());
+        Ok(())
+    }
 
     #[test]
     fn display_tick_requests_wake_without_invalidating_the_visual_output() {

@@ -10,6 +10,10 @@
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
 mod filters;
+#[cfg(feature = "molio")]
+mod layer;
+#[cfg(feature = "molio")]
+pub use layer::ViewportLayer;
 mod shadows;
 mod svg_filter;
 mod svg_image;
