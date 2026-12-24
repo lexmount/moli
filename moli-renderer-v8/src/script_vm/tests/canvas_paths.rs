@@ -404,6 +404,50 @@ fn canvas_clear_rect_ignores_empty_nonfinite_and_singular_rectangles() {
 }
 
 #[test]
+fn fill_hit_testing_uses_the_supplied_path_and_winding_rule() {
+    let mut vm = new_parsed_test_vm(
+        "https://fill-hit-testing-uses-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.rect(60, 60, 12, 12);
+  const p = new Path2D();
+  p.rect(0, 0, 40, 40);
+  p.rect(10, 10, 20, 20);
+  const hits = [
+    ctx.isPointInPath(p, 20, 20),
+    ctx.isPointInPath(p, 20, 20, 'evenodd'),
+    ctx.isPointInPath(p, 0, 10, 'evenodd'),
+    ctx.isPointInPath(p, Infinity, 1),
+    ctx.isPointInPath(20, 20),
+    ctx.isPointInPath(65, 65)
+  ];
+  const order = [];
+  const x = {valueOf() { order.push('x'); return 105; }};
+  const y = {valueOf() { order.push('y'); return 5; }};
+  const rule = {toString() {
+    order.push('rule');
+    ctx.translate(100, 0);
+    return 'nonzero';
+  }};
+  hits.push(ctx.isPointInPath(p, x, y, rule), ctx.isPointInPath(p, 5, 5));
+  hits.push(ctx.isPointInPath(65, 65), order.join());
+  return hits.join('|');
+})()
+"#,
+        )
+        .expect("keep explicit fill hit tests separate from the current path");
+    assert_eq!(
+        result,
+        "true|false|true|false|false|true|true|false|true|x,y,rule"
+    );
+}
+
+#[test]
 fn canvas_stroke_rect_uses_current_transform_without_changing_default_path() {
     canvas_pixels(
         "ctx.rect(5,5,10,10);ctx.translate(20,0);ctx.strokeRect(0,30,10,10);ctx.resetTransform();ctx.fill();",
