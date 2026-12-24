@@ -111,6 +111,46 @@ fn svg_length_unit_conversion_keeps_finite_text_beyond_float_range() {
 }
 
 #[test]
+fn animated_svg_length_converts_before_readonly_checks() {
+    let mut vm = new_parsed_test_vm(
+        "https://animated-svg-length-converts-before-readonly.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [tag, name] of [["rect", "x"], ["circle", "cx"]]) {
+                    const element = svg(tag);
+                    element.setAttribute(name, "12px");
+                    const length = element[name];
+                    const anim = length.animVal;
+                    let conversions = 0;
+                    const sentinel = {};
+                    const failed = caught(() => {
+                        anim.value = {valueOf() { conversions++; throw sentinel; }};
+                    });
+                    check(failed === sentinel && conversions === 1, "conversion exception");
+                    const error = caught(() => {
+                        anim.value = {valueOf() { conversions++; return 4; }};
+                    });
+                    check(conversions === 2 && error?.name === "NoModificationAllowedError", "read-only");
+                    check(element.getAttribute(name) === "12px" && length.baseVal.value === 12 &&
+                          anim.value === 12, "unchanged attribute");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_length_numeric_setters_convert_float_inputs_before_storage_and_reflection() {
     let mut vm = new_parsed_test_vm(
         "https://svg-length-float-input.test/",
