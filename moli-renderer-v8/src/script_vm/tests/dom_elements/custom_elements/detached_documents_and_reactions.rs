@@ -1242,6 +1242,16 @@ fn form_associated_custom_element_validation_participates_in_forms() {
               const root = document.body || document.documentElement || document;
               root.appendChild(control);
               const missingMessage = probe(() => control.i.setValidity({ valueMissing: true }));
+              const normalizedMessage = "\uD800\nfirst\nsecond\n";
+              control.i.setValidity({ valueMissing: true }, "\uD800\rfirst\r\nsecond\n");
+              if (control.i.validationMessage !== normalizedMessage) {
+                throw new Error("validationMessage did not preserve UTF-16 while normalizing newlines");
+              }
+              const emptyMessage = probe(() => control.i.setValidity({ customError: true }, ""));
+              if (emptyMessage !== "TypeError:0" || !control.i.validity.valueMissing ||
+                  control.i.validity.customError || control.i.validationMessage !== normalizedMessage) {
+                throw new Error("setValidity changed state after rejecting an empty message");
+              }
               control.i.setValidity({ valueMissing: true }, "missing");
               const invalidEvents = [];
               control.addEventListener("invalid", event => {
