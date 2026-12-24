@@ -769,7 +769,19 @@ impl Element {
             .set_input_value_with_dirty(&value, false)
     }
 
+    pub(crate) fn input_value_reflects_content_attribute(&self) -> bool {
+        self.is_html_input() && self.input_type().value_mode().reflects_content_attribute()
+    }
+
     pub fn set_input_value(&mut self, value: &str) -> bool {
+        if self.input_value_reflects_content_attribute() {
+            return self.set_attribute_ns(
+                "value".to_owned(),
+                String::new(),
+                None,
+                value.to_owned(),
+            );
+        }
         if !self.is_html_input() && !self.is_html_textarea() {
             return false;
         }

@@ -265,6 +265,14 @@ impl DomHost {
     }
 
     pub fn set_input_value(&mut self, handle: DomHandle, value: &str) -> bool {
+        // Reflected writes also change attribute selectors and serialized markup.
+        if self
+            .node(handle)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.input_value_reflects_content_attribute())
+        {
+            return self.set_attribute_ns(handle, None, None, "value", value);
+        }
         let has_connected_datalist =
             self.is_connected(handle) && self.input_datalist_handle(handle).is_some();
         let did_change = {
