@@ -29,6 +29,43 @@ fn document_implementation_realm() {
 }
 
 #[test]
+fn ordinary_xmlns_attributes_keep_identity_across_clone_and_import() {
+    let mut vm = new_parsed_test_vm(
+        "https://ordinary-xmlns-attributes-keep-identity-across.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const source = document.implementation.createDocument(null, "root");
+                const target = child.document.implementation.createDocument(null, "dest");
+                const root = source.documentElement;
+                root.setAttribute("xmlns", "urn:ordinary");
+                const attr = root.getAttributeNodeNS(null, "xmlns");
+                const clone = root.cloneNode(true);
+                const imported = target.importNode(root, true);
+                attr.value = "updated";
+                check(root.getAttributeNodeNS(null, "xmlns") === attr && attr.ownerElement === root, "owner");
+                const serializer = new XMLSerializer();
+                check(serializer.serializeToString(root) === '<root xmlns="updated"/>', "serialization");
+                for (const node of [clone, imported]) {
+                    const copy = node.getAttributeNodeNS(null, "xmlns");
+                    check(copy !== attr && copy.value === "urn:ordinary" && copy.ownerElement === node, "copy");
+                    check(serializer.serializeToString(node) === '<root xmlns="urn:ordinary"/>', "copy markup");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn create_html_document_preserves_title_argument_and_omission() {
     let mut vm = new_storage_html_test_vm("https://html-document-title.test/");
     let result = vm.eval(r##"
