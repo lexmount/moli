@@ -1937,3 +1937,34 @@ fn live_range_boundaries_track_text_edits_and_both_sides_of_a_split() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-past-a-link.test/",
+        r#"<!doctype html><div contenteditable><p><a href="x">abc</a><a href="x">def</a></p></div>"#,
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const [left, right] = editor.querySelectorAll("a");
+        getSelection().setBaseAndExtent(left.firstChild, 1, right.firstChild, 2);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("editor.innerHTML").unwrap(),
+        r#"<p><a href="x">a</a>x<a href="x">f</a></p>"#
+    );
+    assert_eq!(
+        vm.eval(
+            "getSelection().anchorNode === left.nextSibling && getSelection().anchorOffset === 1"
+        )
+        .unwrap(),
+        "true"
+    );
+}
