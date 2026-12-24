@@ -149,6 +149,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fragmented_aac_reaches_the_output_without_a_web_audio_context() {
+        use crate::PlaybackClock;
+        use moli_audio::output::{Output, OutputMode, install_output};
+        use std::time::Instant;
+
+        static OUTPUT: parking_lot::Mutex<Option<Output>> = parking_lot::Mutex::new(None);
+        struct Device;
+        impl Drop for Device {
+            fn drop(&mut self) {
+                OUTPUT.lock().take();
+            }
+        }
+        install_output(OutputMode::MediaOnly, |output| {
+            assert!(OUTPUT.lock().replace(output).is_none());
+            Some(Box::new(Device))
+        });
+
+        let playback = AudioPlayback::default();
+        let clock = PlaybackClock {
+            anchor: Instant::now(),
+            position: 1.0,
+            rate: 1.0,
+            limit: 2.0,
+        };
+        playback.set_gain(0.5);
+        playback.set_clock(Some(clock));
+        assert!(OUTPUT.lock().is_none());
+
+        let mut track = FragmentedAudio::new(playback.clone());
+        let fixture = include_bytes!("../tests/fixtures/aac-fragmented.mp4");
+        track.append(Bytes::from_static(fixture), 0.5).unwrap();
+        let mut expected = [[0.0; 2]; 128];
+        playback.copy_frames(clock.position, 1.0 / 48_000.0, &mut expected);
+        let mut samples = [0.0; 256];
+        OUTPUT
+            .lock()
+            .as_mut()
+            .unwrap()
+            .render(&mut samples, 48_000, clock.anchor);
+        assert!(samples.iter().any(|s| s.abs() > 0.01));
+        assert_eq!(samples, expected.as_flattened());
+
+        playback.set_clock(None);
+        assert!(OUTPUT.lock().is_none());
+        playback.set_clock(Some(clock));
+        assert!(OUTPUT.lock().is_some());
+        playback.set_gain(0.0);
+        assert!(OUTPUT.lock().is_none());
+    }
+
+    #[test]
     fn fragmented_aac_decodes_stereo_at_the_media_timestamp() {
         let fixture = include_bytes!("../tests/fixtures/aac-fragmented.mp4");
         let playback = AudioPlayback::default();

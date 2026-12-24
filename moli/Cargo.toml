@@ -14,7 +14,7 @@ webgpu = ["moli-core/webgpu"]
 default = ["jemalloc"]
 ace-protocol = ["moli-protocol-server/ace-protocol"]
 jemalloc = ["dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
-media-ext = ["moli-core/media-ext"]
+media-ext = ["moli-core/media-ext", "dep:moli-audio"]
 
 [dependencies]
 moli-webgl = { path = "../moli-webgl", optional = true }
@@ -43,6 +43,9 @@ url = "2.5.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(all(target_os = "macos", target_pointer_width = "64"))'.dependencies]
+moli-audio = { path = "../multi-media/moli-audio", features = ["media-ext", "system-output"], optional = true }
 
 # GNU/Linux and macOS x64 and arm64 use the V8 PartitionAlloc shim.
 # Windows and OHOS keep their system allocators. Keep in sync with src/main.rs.

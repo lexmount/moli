@@ -104,6 +104,13 @@ async fn run_cli_with_transport<W: Write>(
     stdout: &mut W,
     transport: ServeTransport,
 ) -> Result<()> {
+    #[cfg(all(
+        feature = "media-ext",
+        target_os = "macos",
+        target_pointer_width = "64"
+    ))]
+    moli_audio::output::install_system_output(moli_audio::output::OutputMode::MediaOnly);
+
     match cli.command {
         Commands::Fetch(mut args) => {
             reject_conflicting_stdin_sources(&args)?;

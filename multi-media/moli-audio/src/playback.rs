@@ -15,7 +15,6 @@ use symphonia::{
     default::codecs::AacDecoder,
 };
 
-#[cfg(feature = "audio-ext")]
 use crate::output;
 
 const MAX_PCM_SAMPLES: usize = 128 * 1024 * 1024 / size_of::<i16>();
@@ -41,7 +40,6 @@ pub struct AudioPlayback {
     state: Arc<Mutex<AudioState>>,
     // All clones share one registration. The device only references the PCM
     // state, so it cannot keep the registration or media element alive.
-    #[cfg(feature = "audio-ext")]
     stream: Arc<Mutex<Option<output::Stream>>>,
 }
 
@@ -67,19 +65,16 @@ impl AudioPlayback {
     }
 
     fn update_output(&self) {
-        #[cfg(feature = "audio-ext")]
-        {
-            // PCM delivery and media controls may race on different threads.
-            // Check the latest state under the registration lock in both cases.
-            let mut stream = self.stream.lock();
-            let state = self.state.lock();
-            let playing = state.rate != 0 && state.clock.is_some() && state.gain != 0.0;
-            drop(state);
-            if !playing {
-                *stream = None;
-            } else if stream.is_none() {
-                *stream = output::Stream::connect(self.state.clone());
-            }
+        // PCM delivery and media controls may race on different threads.
+        // Check the latest state under the registration lock in both cases.
+        let mut stream = self.stream.lock();
+        let state = self.state.lock();
+        let playing = state.rate != 0 && state.clock.is_some() && state.gain != 0.0;
+        drop(state);
+        if !playing {
+            *stream = None;
+        } else if stream.is_none() {
+            *stream = output::Stream::connect(self.state.clone());
         }
     }
 
@@ -262,7 +257,6 @@ impl AudioState {
     }
 }
 
-#[cfg(feature = "audio-ext")]
 impl output::Source for Mutex<AudioState> {
     fn mix(&self, frames: &mut [[f32; 2]], rate: u32, start: Instant) {
         let Some(state) = self.try_lock() else {
@@ -287,7 +281,6 @@ impl output::Source for Mutex<AudioState> {
     }
 }
 
-#[cfg(any(test, feature = "audio-ext"))]
 fn callback_start(anchor: Instant, start: Instant) -> f64 {
     start.checked_duration_since(anchor).map_or_else(
         || -(anchor - start).as_secs_f64(),
