@@ -342,6 +342,8 @@ where
     world: LayoutWorld<N>,
     request: LayoutPassRequest,
     started: Instant,
+    measurement: u64,
+    deferred: Option<(Instant, Instant)>,
     box_tree_elapsed: Duration,
     list_marker_elapsed: Duration,
     form_control_elapsed: Duration,
@@ -591,6 +593,20 @@ where
         self.prepared.world.len()
     }
 
+    /// Bound the time between a synchronous numeric query and publication.
+    /// The first request may include style work before box construction.
+    pub fn defer_publication(&mut self, request: Instant) {
+        self.prepared.deferred = Some((request, Instant::now()));
+    }
+
+    pub fn deferred_interval(&self) -> Option<(Instant, Instant)> {
+        self.prepared.deferred
+    }
+
+    pub fn measurement_id(&self) -> u64 {
+        self.prepared.measurement
+    }
+
     pub fn may_have_svg_viewports(&self) -> bool {
         let roots = &self.prepared.world.svg_roots;
         roots.published || roots.rebind || !roots.changed.is_empty()
@@ -804,6 +820,15 @@ where
         request.environment.scrollbars_hidden = true;
     }
     let profile = moli_trace::cpu_profile_enabled();
+    let measurement = if profile {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    } else {
+        0
+    };
+    let _span = profile
+        .then(|| tracing::info_span!(target: "moli_cpu_profile", "layout", measurement).entered());
     let reusable =
         retained.filter(|retained| request.retains_layout_world() && retained.can_reuse_layout());
     let prior_paint = reusable.as_ref().is_some_and(|prior| prior.has_paint());
@@ -989,6 +1014,8 @@ where
         world,
         request,
         started,
+        measurement,
+        deferred: None,
         box_tree_elapsed,
         list_marker_elapsed,
         form_control_elapsed,
@@ -1024,6 +1051,9 @@ pub fn measure_prepared_layout_pass<N>(
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    let measurement = prepared.measurement;
+    let _span = (measurement != 0)
+        .then(|| tracing::info_span!(target: "moli_cpu_profile", "layout", measurement).entered());
     let mut plan = std::mem::replace(
         &mut prepared.numeric_plan,
         NumericLayoutPlan::Document(DocumentLayoutMode::Fresh),
@@ -1323,7 +1353,13 @@ where
     {
         ProjectionPlan::Scoped(scoped_output.filter(|_| numeric_metrics.reused_overflow_projection))
     } else {
-        ProjectionPlan::Document
+        ProjectionPlan::Document(if !stable_order {
+            "order_or_inputs"
+        } else if !numeric_metrics.reused_tree || !numeric_metrics.reused_overflow_projection {
+            "cold"
+        } else {
+            "density"
+        })
     };
     Ok(MeasuredLayoutPass {
         prepared,
@@ -1369,6 +1405,7 @@ where
                 world,
                 request,
                 started,
+                measurement,
                 box_tree_elapsed,
                 list_marker_elapsed,
                 form_control_elapsed,
@@ -1384,6 +1421,8 @@ where
         overflow_projection,
         print_breaks,
     } = measured;
+    let _span = (measurement != 0)
+        .then(|| tracing::info_span!(target: "moli_cpu_profile", "layout", measurement).entered());
     let result = finish_layout_pass(
         world,
         source,
@@ -1404,6 +1443,8 @@ where
         projection,
         with_previous,
         crate::projection::LayoutPassPhaseMetrics {
+            measurement,
+            affected_count: numeric_metrics.affected_count,
             box_tree_elapsed,
             list_marker_elapsed,
             form_control_elapsed,
@@ -1482,6 +1523,10 @@ fn prepare_numeric_styles<N>(
         && world.css_image_references.is_empty();
     let root_id = world.root;
     let defining_body = world.viewport_scroll_policy.defining_body();
+    if moli_trace::cpu_profile_enabled() {
+        tracing::info!(target: "moli_cpu_profile", stage = "layout_numeric_styles",
+            boxes_visited = world.len());
+    }
     if reuse_numeric_layout {
         let same_graph = world.layout_results.is_some()
             && world

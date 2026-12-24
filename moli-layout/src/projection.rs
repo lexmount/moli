@@ -11,6 +11,7 @@
 //! a FrozenLayoutTree and can retain the inputs for an active screen paint
 //! consumer. Clip inheritance and paint order remain separate relations.
 
+mod changes;
 mod coordinates;
 mod incremental;
 mod local;
@@ -18,6 +19,8 @@ pub(crate) use incremental::ScopedOutput;
 pub use incremental::{ScreenLayoutPass, ScreenLayoutUpdate};
 mod paint_space;
 mod paint_view;
+mod profile;
+use profile::PublicationProfile;
 mod scroll;
 mod sticky;
 mod styles;
@@ -57,6 +60,8 @@ use crate::{
 };
 
 pub(crate) struct LayoutPassPhaseMetrics {
+    pub(crate) measurement: u64,
+    pub(crate) affected_count: usize,
     pub(crate) box_tree_elapsed: std::time::Duration,
     pub(crate) list_marker_elapsed: std::time::Duration,
     pub(crate) form_control_elapsed: std::time::Duration,
@@ -122,25 +127,59 @@ where
             && paint_capture.is_none()
             && matches!(plan, ProjectionPlan::Scoped(_)));
     let reuse_frames = world.frame_owners.can_reuse(frame_coverage);
+    let measurement = phase_metrics.measurement;
+    let mut stats = PublicationProfile {
+        enabled: measurement != 0,
+        candidates: phase_metrics.affected_count,
+        reason: match plan {
+            ProjectionPlan::Document(reason) => reason,
+            ProjectionPlan::Scoped(None) => "no_index",
+            ProjectionPlan::Scoped(Some(_)) => "output_demand",
+        },
+        ..PublicationProfile::default()
+    };
+    let mut path = if retain_output_index && matches!(plan, ProjectionPlan::Scoped(None)) {
+        "seed"
+    } else {
+        "full"
+    };
     let mut updated = None;
+    let mut patch_us = 0;
     if paint_capture.is_none()
         && retain_output_index
         && retain_scroll_projection
         && (world.frame_owners.is_empty() || (reuse_frames && frames.uses_frame_tree()))
         && let ProjectionPlan::Scoped(Some(mut output)) = plan
     {
-        with_previous(&mut |previous| {
-            updated = OutputProjection::update_screen(
-                &world,
-                viewport,
-                &overflow,
-                |node| source.scroll_offset(node),
-                previous,
-                &mut output,
-                svg.freeze,
-            );
-        });
+        stats.candidates = output.affected.len();
+        if profile::force_full() {
+            path = "forced";
+            stats.reason = "benchmark";
+        } else {
+            let patch_started = stats.start();
+            stats.reason = "no_previous";
+            with_previous(&mut |previous| {
+                stats.previous_clips = previous.clip_chain.len();
+                updated = OutputProjection::update_screen(
+                    &world,
+                    viewport,
+                    &overflow,
+                    |node| source.scroll_offset(node),
+                    previous,
+                    &mut output,
+                    svg.freeze,
+                    &mut stats,
+                );
+            });
+            patch_us = PublicationProfile::micros(patch_started);
+            path = if updated.is_some() {
+                "patch"
+            } else {
+                "fallback"
+            };
+        }
     }
+    let full_started = stats.start();
     let mut published_svg_layouts = None;
     let (mut projection, scroll_projection, pending) = if let Some((projection, patch)) = updated {
         (projection, None, Some(patch))
@@ -171,6 +210,11 @@ where
         (projection, scroll_projection, None)
     };
 
+    let full_us = if pending.is_some() {
+        0
+    } else {
+        PublicationProfile::micros(full_started)
+    };
     let mut embedded_viewports = if pending.is_some() {
         HashMap::new()
     } else {
@@ -320,6 +364,7 @@ where
             .filter(|diagnostic| diagnostic.severity == PaintDiagnosticSeverity::Warning)
             .count(),
     };
+    let freeze_started = stats.start();
     let mut embedded_frames: Vec<_> = embedded_frames
         .into_iter()
         .map(|(id, (source, viewport, _))| crate::FrozenEmbeddedFrame {
@@ -394,12 +439,36 @@ where
         css_image_references,
         retained_layout,
     );
-    Ok(ScreenLayoutPass::new(pass, pending))
+    if stats.enabled {
+        let freeze_us = PublicationProfile::micros(freeze_started);
+        let (fragments, clips) = pending
+            .as_ref()
+            .map_or((0, 0), incremental::FragmentPatch::writes);
+        let fragment_writes = fragments + pass.fragments.len();
+        let discarded = pending.is_none();
+        tracing::info!(target: "moli_cpu_profile", stage = "layout_publication",
+            measurement, root = ?source.root(), path, reason = stats.reason, candidates = stats.candidates,
+            scroll_added = stats.scroll_added, sticky_added = stats.sticky_added,
+            placement_added = stats.placement_added, ancestors_added = stats.ancestors_added,
+            collect_us = stats.collect_us, sort_us = stats.sort_us,
+            staged_boxes = stats.staged_boxes, staged_fragments = stats.staged_fragments,
+            discarded_boxes = if discarded { stats.staged_boxes } else { 0 },
+            discarded_fragments = if discarded { stats.staged_fragments } else { 0 },
+            staged_rects = stats.staged_rects, staged_clips = stats.staged_clips,
+            discarded_rects = if discarded { stats.staged_rects } else { 0 },
+            discarded_clips = if discarded { stats.staged_clips } else { 0 },
+            reused_clips = if discarded { 0 } else { stats.previous_clips.saturating_sub(clips) },
+            projected_boxes = pass.boxes.len(), box_writes = pass.boxes.len(),
+            reused_boxes = metrics.box_count - pass.boxes.len(), fragment_writes,
+            reused_fragments = metrics.fragment_count - fragment_writes,
+            clip_writes = clips + pass.clip_chain.len(), patch_us, full_us, freeze_us);
+    }
+    Ok(ScreenLayoutPass::new(pass, pending, measurement))
 }
 
 /// A scoped solve can seed an index even when no previous one is available.
 pub(crate) enum ProjectionPlan {
-    Document,
+    Document(&'static str),
     Scoped(Option<Box<ScopedOutput>>),
 }
 
