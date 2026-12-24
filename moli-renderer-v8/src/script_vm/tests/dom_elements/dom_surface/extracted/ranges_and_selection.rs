@@ -14221,6 +14221,114 @@ fn exec_command_insert_html_keeps_the_tail_when_a_callback_moves_the_paragraph()
 }
 
 #[test]
+fn selection_to_string_includes_only_breaks_inside_the_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-breaks.test/",
+        "<!doctype html><div>A<br>B</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const [a, br, b] = host.childNodes;
+  const selection = getSelection();
+  for (const [start, end, expected] of [
+    [[host, 0], [br, 0], "A"],
+    [[br, 0], [host, 3], "\nB"],
+    [[br, 0], [br, 0], ""],
+    [[host, 1], [host, 2], "\n"],
+    [[a, 1], [b, 0], "\n"],
+    [[b, 1], [a, 0], "A\nB"],
+  ]) {
+    selection.setBaseAndExtent(...start, ...end);
+    if (String(selection) !== expected || String(selection.getRangeAt(0)) !== expected.replaceAll("\n", ""))
+      return JSON.stringify([expected, String(selection), String(selection.getRangeAt(0))]);
+  }
+  for (const [html, expected] of [
+    ["<br>one<br><br>two<br>", "\none\n\ntwo\n"],
+    ["one  <br>  two", "one\ntwo"],
+    ["<pre>one  <br>  two</pre>", "one  \n  two"],
+    ["<div>one</div><br>two", "one\n\ntwo"],
+    ["one<br><div>two</div>", "one\ntwo"],
+  ]) {
+    host.innerHTML = html;
+    selection.selectAllChildren(host);
+    if (String(selection) !== expected) return JSON.stringify([html, String(selection)]);
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_to_string_tracks_rendered_breaks_in_a_live_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-breaks.test/",
+        "<!doctype html><div>A<span><br></span>B</div>",
+    );
+    vm.publish_layout_for_test().unwrap();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const span = host.querySelector("span");
+  const br = span.firstChild;
+  const selection = getSelection();
+  selection.selectAllChildren(host);
+  const range = selection.getRangeAt(0);
+  const check = expected => selection.toString() === expected &&
+    selection.getRangeAt(0) === range && range.toString() === "AB";
+  if (!check("A\nB")) return "initial";
+  for (const node of [br, span]) {
+    for (const css of ["display:none", "user-select:none", "visibility:hidden"]) {
+      node.style.cssText = css;
+      if (!check("AB")) return node.nodeName + " " + css;
+      node.style.cssText = "";
+      if (!check("A\nB")) return "restoring " + css;
+    }
+  }
+  span.inert = true;
+  if (!check("AB")) return "inert";
+  span.inert = false;
+  span.style.display = "contents";
+  if (!check("A\nB")) return "contents ancestor";
+  br.style.display = "contents";
+  if (!check("AB")) return "contents break";
+  br.style.display = "";
+  br.replaceWith(document.createElementNS("http://www.w3.org/2000/svg", "br"));
+  if (!check("AB")) return "non-HTML";
+  span.replaceChildren(br);
+  const shadow = span.attachShadow({mode:"open"});
+  if (!check("AB")) return "unslotted";
+  shadow.innerHTML = "<slot></slot>";
+  if (!check("A\nB")) return "slotted";
+  shadow.firstChild.style.display = "none";
+  if (!check("AB")) return "hidden slot";
+  shadow.firstChild.style.cssText = "user-select:none";
+  if (!check("AB")) return "unselectable slot";
+  br.style.userSelect = "text";
+  if (!check("A\nB")) return "selectable break";
+  br.style.userSelect = "";
+  shadow.firstChild.style.cssText = "";
+  host.style.userSelect = "none";
+  selection.selectAllChildren(span);
+  if (String(selection) !== "") return "unselectable ancestor";
+  span.style.userSelect = "all";
+  if (String(selection) !== "\n") return "selectable descendant";
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 

@@ -4,6 +4,7 @@ use crate::dom::native::DomHost;
 use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::element::{
     StyleObservation, rendered_text_sources, selection_text_style,
+    text_source_is_in_rendered_content,
 };
 use crate::style_engine::ComputedDisplayKind;
 use crate::util::string_from_utf16_units_lossy;
@@ -279,6 +280,15 @@ impl SelectionText<'_> {
         }
         self.pending_breaks = 0;
     }
+
+    // Each selected BR contributes its own newline, even at either edge.
+    // Flush any preceding block boundary before appending the explicit break.
+    fn push_line_break(&mut self) {
+        self.flush_breaks();
+        self.trim_collapsible_tail();
+        self.text.push('\n');
+        self.collapsible_tail = false;
+    }
 }
 
 fn append_selection_rendered_text(
@@ -286,9 +296,15 @@ fn append_selection_rendered_text(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: DomHandle,
     bounds: RangeTextBounds,
-    state: SelectionTextState,
+    mut state: SelectionTextState,
     out: &mut SelectionText<'_>,
 ) -> Option<()> {
+    // The DOM walk determines range order, but skips the slot and its ancestors.
+    if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
+        state.suppressed_by_user_select = !out
+            .styles
+            .allows_text_selection(Some(slot), UserSelect::Auto);
+    }
     let node_type = node_type_for_handle(scope, handle)?;
     match node_type {
         NodeType::Text | NodeType::CDataSection => {
@@ -334,6 +350,22 @@ fn append_selection_rendered_text(
                     UserSelect::Text | UserSelect::All => false,
                     _ => state.suppressed_by_user_select,
                 };
+                if element.is_html_element("br") {
+                    // The break starts at (br, 0). A range ending there
+                    // excludes it, while a range starting there includes it.
+                    if display != ComputedDisplayKind::Contents
+                        && !next_state.suppressed_by_user_select
+                        && point_order_handles(scope, handle, 0, bounds.start, bounds.start_offset)?
+                            != Ordering::Less
+                        && point_order_handles(scope, handle, 0, bounds.end, bounds.end_offset)?
+                            == Ordering::Less
+                        && !selection_text_is_inert(runtime, handle, state)
+                        && text_source_is_in_rendered_content(&mut out.styles, handle)
+                    {
+                        out.push_line_break();
+                    }
+                    return Some(());
+                }
                 if matches!(
                     style.display,
                     ComputedDisplayKind::Block | ComputedDisplayKind::ListItem

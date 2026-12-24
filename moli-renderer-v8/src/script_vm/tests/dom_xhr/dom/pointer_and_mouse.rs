@@ -2627,17 +2627,10 @@ JSON.stringify([selectedText,[rect.left+2,rect.top+2],source.textContent]);
         .expect("select visible text and replace public stringifiers"),
     )
     .expect("selection text and hit point");
-    let alpha = selected_text.find("alpha").expect("first visible block");
-    let beta = selected_text.find("beta").expect("second visible block");
-    let gamma = selected_text.find("gamma").expect("visible text after br");
-    assert!(alpha < beta && beta < gamma, "{selected_text:?}");
+    assert_eq!(selected_text, "alpha\nbeta\ngamma");
     assert!(
         raw_text.contains("display-omitted"),
         "fixture includes hidden text"
-    );
-    assert!(
-        !selected_text.contains("display-omitted"),
-        "Selection excludes display:none text"
     );
     vm.publish_layout_for_test()
         .expect("publish selected text geometry");

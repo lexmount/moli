@@ -127,7 +127,10 @@ pub(crate) fn rendered_text_sources(
     Ok(rendered)
 }
 
-fn text_source_is_in_rendered_content(scope: &mut StyleObservation<'_>, handle: DomHandle) -> bool {
+pub(crate) fn text_source_is_in_rendered_content(
+    scope: &mut StyleObservation<'_>,
+    handle: DomHandle,
+) -> bool {
     let state = ElementRenderedState::read_in_scope(scope, handle);
     if state.box_state() == ElementBoxState::NoBox
         || !state
