@@ -500,6 +500,33 @@ async fn headers_for_each_uses_callback_relevant_realm() {
 }
 
 #[test]
+fn search_params_delete_matches_the_live_entries_after_value_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://query-delete-value-conversion.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const url = new URL('https://example.test/?a=1&b=2&a=1');
+  const params = url.searchParams;
+  params.delete('a', {
+    toString() {
+      params.set('b', 'keep');
+      params.append('a', '3');
+      return '1';
+    },
+  });
+  return [String(params), params.has('a', '1'), params.has('a', '3'), url.search].join('|');
+})()
+"#,
+        )
+        .expect("match URLSearchParams entries after value conversion");
+    assert_eq!(result, "b=keep&a=3|false|true|?b=keep&a=3");
+}
+
+#[test]
 fn form_data_and_url_search_params_for_each_use_live_webidl_callback_semantics() {
     let mut vm = new_storage_test_vm("https://pair-iterable-callback-function.test/");
 

@@ -75,6 +75,31 @@ for (const [name, create] of factories) {
 }
 
 #[test]
+fn non_special_urls_round_trip_paths_that_begin_with_two_slashes() {
+    let mut vm = new_parsed_test_vm(
+        "https://url-hierarchical-authority-roundtrip.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  return ['custom:/.//a', 'custom:/x/..//a', 'custom:////a'].map(input => {
+    const url = new URL(input);
+    const reparsed = new URL(url.href);
+    return [url.href, url.hostname, url.pathname, reparsed.pathname === url.pathname].join();
+  }).join('|');
+})()
+"#,
+        )
+        .expect("round-trip hierarchical paths that resemble an authority");
+    assert_eq!(
+        result,
+        "custom:/.//a,,//a,true|custom:/.//a,,//a,true|custom:////a,,//a,true"
+    );
+}
+
+#[test]
 fn url_components_encode_carets_only_in_hierarchical_paths() {
     assert_url_components(
         r#"
@@ -309,6 +334,34 @@ for (const [name, create] of factories) {
   }
 }
 "#,
+    );
+}
+
+#[test]
+fn retained_search_params_follow_href_replacement_after_sorting_duplicate_keys() {
+    let mut vm = new_parsed_test_vm(
+        "https://url-query-sort-replacement.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const url = new URL('https://a.example/x?x=1');
+  const params = url.searchParams;
+  url.search = '?z=~&b=a%20b&b=2';
+  params.sort();
+  const sorted = url.href;
+  url.href = 'https://b.example/#end';
+  params.append('x', '+');
+  return [sorted, url.href, params === url.searchParams].join('|');
+})()
+"#,
+        )
+        .expect("retain sorted search parameters across complete href replacement");
+    assert_eq!(
+        result,
+        "https://a.example/x?b=a+b&b=2&z=%7E|https://b.example/?x=%2B#end|true"
     );
 }
 
