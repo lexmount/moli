@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn svg_transform_consolidation_releases_the_previous_items() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-transform-consolidation-releases-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  group.setAttribute('transform', 'translate(2 3) scale(4 5)');
+  const list = group.transform.baseVal;
+  const original = list.getItem(0);
+  const merged = list.consolidate();
+  original.setTranslate(30, 40);
+  const {a, b, c, d, e, f} = merged.matrix;
+  const values = [list.length, merged === list.getItem(0), merged.type, a, b, c, d, e, f];
+  list.clear();
+  return [...values, list.consolidate() === null].join('|');
+})()
+"#,
+        )
+        .expect("isolate replaced items after transform consolidation");
+    assert_eq!(result, "1|true|1|4|0|0|5|2|3|true");
+}
+
+#[test]
 fn svg_transform_sync_retains_members_and_reflects_windowless_mutations() {
     let mut vm = new_parsed_test_vm(
         "https://svg_transform_sync_consolidation.test/",
