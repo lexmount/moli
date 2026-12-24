@@ -118,6 +118,39 @@ fn gain_factory_creates_independent_parameters_and_validates_graph_connections()
 }
 
 #[test]
+fn media_session_validates_action_before_callback_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-session-validates-action-before.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const session = navigator.mediaSession;
+  const marker = {};
+  const log = [];
+  const action = {toString() { log.push('action'); throw marker; }};
+  for (const args of [[action], [action, {}], ['play', {}]]) {
+    try {
+      session.setActionHandler(...args);
+      return 'accepted';
+    } catch (error) {
+      log.push(error === marker ? 'marker' : error.name);
+    }
+  }
+  const callback = new Proxy(() => {}, {apply() { log.push('called'); }});
+  session.setActionHandler('play', callback);
+  session.setActionHandler('play', null);
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("check MediaSession action argument ordering");
+    assert_eq!(result, "TypeError|action|marker|TypeError");
+}
+
+#[test]
 fn media_element_audio_source_validates_ownership_receivers_and_ports() {
     let mut vm = new_storage_html_test_vm("http://media-source-node.test/");
     assert_eq!(vm.eval(r#"
