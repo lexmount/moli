@@ -443,6 +443,18 @@ fn focus_converts_the_options_dictionary_before_changing_focus() {
 }
 
 #[test]
+fn foreign_element_focus_methods_validate_native_receivers_before_options() {
+    let mut vm = new_storage_test_vm("https://foreign-focus-receivers.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/foreign-focus-receivers.js"
+        ))
+        .expect("foreign focus methods should validate receivers"),
+        ""
+    );
+}
+
+#[test]
 fn nested_document_focus_changes_publish_the_viewport_before_element_focus() {
     let mut vm = new_storage_html_test_vm("https://nested-focus-phases.test/");
     let transitions = vm
