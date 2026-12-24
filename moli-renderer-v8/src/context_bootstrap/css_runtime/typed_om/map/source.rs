@@ -55,11 +55,19 @@ impl<'s> MapSource<'s> {
                 }) {
                     return values;
                 }
-                // A shorthand has no independent declaration after expansion.
-                shorthand(block, &id)
-                    .map(StyleMapValue::Opaque)
-                    .into_iter()
-                    .collect()
+                let Some(text) = shorthand(block, &id) else {
+                    return vec![];
+                };
+                block.with_declarations(|decls| {
+                    let mut value = None;
+                    if let Ok(shorthand) = id.as_shorthand() {
+                        let _ = decls.visit_shorthand_item(shorthand, &mut |item| {
+                            value = item.reify().map(specified_value);
+                            ControlFlow::Break(())
+                        });
+                    }
+                    vec![value.unwrap_or(StyleMapValue::Opaque(text))]
+                })
             }),
         }
     }
@@ -109,6 +117,14 @@ fn shorthand(block: &CssDeclarationBlock, id: &PropertyId) -> Option<String> {
     block.with_declarations(|decls| decls.cssom_shorthand_value(id))
 }
 
+fn specified_value(value: style::typed_om::TypedValue) -> StyleMapValue {
+    use style::typed_om::{NumericValue, TypedValue};
+    match value {
+        TypedValue::Numeric(n @ NumericValue::Math(_)) => StyleMapValue::SpecifiedCalculation(n),
+        other => StyleMapValue::Typed(other),
+    }
+}
+
 fn snapshot(
     decls: &style::properties::PropertyDeclarationBlock,
     decl: CssomDeclaration<'_>,
@@ -145,6 +161,11 @@ impl<'s> Owner<'s> {
         match self {
             Self::Inline(element) => element::edit_inline_style_declaration(scope, element, change),
             Self::Rule(rule) => match change {
+                Some(crate::css_style::CssPropertyInput::Cssom {
+                    name, value: "", ..
+                }) => {
+                    rules::remove_rule_style_property(scope, rule, name);
+                }
                 Some(input) => rules::set_rule_style_property(scope, rule, input),
                 None => rules::replace_rule_style_css_text(scope, rule, ""),
             },

@@ -152,7 +152,11 @@ impl CssDeclarationBlock {
                 let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
                 let id = property.as_shorthand().err()?;
                 let (declaration, importance) = source.get(id)?;
-                selected.push(declaration.clone(), importance);
+                if selected.push(declaration.clone(), importance)
+                    && let Some(id) = id.as_longhand()
+                {
+                    selected.copy_specified_items(id, source);
+                }
             }
             Some(Self::new(selected))
         })

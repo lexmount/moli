@@ -4,7 +4,9 @@ use crate::native_value_slot::NativeValueSlot;
 use crate::web_api_interfaces;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
-use style::typed_om::{ImageValue, NumericValue, TypedValue};
+use style::typed_om::{
+    ImageValue, NumericValue, TypedValue, expression::NumericNode, sum_value::canonical_unit,
+};
 use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
@@ -19,6 +21,7 @@ struct CssImageValueObjectDeclaration {}
 pub(super) const IMAGE: NativeValueSlot<Arc<ImageValue>> =
     NativeValueSlot::new("__moliCssImageValue");
 
+const DECLARATION_TEXT: &str = "__moliOpaqueDeclarationText";
 const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
 
 pub(super) fn associated_property<'s>(
@@ -33,16 +36,48 @@ pub(super) fn associated_property<'s>(
     )
 }
 
+pub(super) fn declaration_text<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    let value = get_private_value(scope, object, DECLARATION_TEXT)?;
+    Some(
+        v8::Local::<v8::String>::try_from(value)
+            .ok()?
+            .to_rust_string_lossy(scope),
+    )
+}
+
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     item: StyleMapValue,
     property: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let value = match item {
+        StyleMapValue::Specified(SpecifiedInput::Keyword(value)) => {
+            return Some(keyword_value(scope, value));
+        }
+        StyleMapValue::Component { text, declaration } => {
+            let object = bind(scope, StyleMapValue::Opaque(text), property)?;
+            let source = v8_string(scope, &declaration)?;
+            set_private_value(scope, object, DECLARATION_TEXT, source.into());
+            return Some(object);
+        }
         StyleMapValue::TransformComponent(value) => {
             return transforms::from_native_component(scope, &value);
         }
-        StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
+        StyleMapValue::Specified(SpecifiedInput::Math(mut nodes)) => {
+            // Reify each operand in its canonical unit without folding the
+            // expression or changing the declaration used by the cascade.
+            for node in &mut nodes {
+                if let NumericNode::Unit(unit) = node {
+                    let (name, ratio) = canonical_unit(&unit.unit);
+                    if name != unit.unit {
+                        unit.value *= ratio;
+                        unit.unit = name.to_owned();
+                    }
+                }
+            }
             return math::from_expression(scope, &nodes, true);
         }
         StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {

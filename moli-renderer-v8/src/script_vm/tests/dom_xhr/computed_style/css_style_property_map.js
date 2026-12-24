@@ -152,9 +152,39 @@
     map.set('--x ', '2');
     equal(String(map.get('--x ')), '2', 'update escaped name');
     map.delete('--x ');
-    map.append('width');
+    for (const property of ['width', 'margin', '--x', 'unknown-property']) {
+      raises(() => map.append(property));
+    }
+    map.append('transition-duration');
     equal(map.size, 0, 'empty append');
     raises(() => map.set('width'));
+    style.setProperty('transition-duration', 'inherit', 'important');
+    map.append('transition-duration');
+    equal(style.transitionDuration, 'inherit', 'empty append preserves the existing value');
+    equal(style.getPropertyPriority('transition-duration'), 'important', 'empty append preserves priority');
+    raises(() => map.append('filter', 'none'));
+    equal(map.has('filter'), false, 'none cannot start a filter list');
+    map.append('background-image', 'none', 'none');
+    equal(style.backgroundImage, 'none, none', 'none is a valid image layer');
+    for (const property of ['counter-increment', 'counter-reset', 'counter-set']) {
+      map.append(property);
+      map.set(property, 'first 4', 'second 5');
+      map.append(property, 'last 9');
+      equal(style.getPropertyValue(property), 'first 4 second 5 last 9', property);
+    }
+    map.append('FiLtEr', 'blur(1px)', 'grayscale(1)');
+    equal(style.filter, 'blur(1px) grayscale(1)', 'filters use spaces');
+    map.append('filter', 'invert(1) opacity(0.5)');
+    equal(style.filter, 'blur(1px) grayscale(1) invert(1) opacity(0.5)', 'append a filter list');
+    map.set('filter', 'contrast(2)', 'blur(3px)');
+    equal(style.filter, 'contrast(2) blur(3px)', 'replace the filter list');
+    for (const invalid of ['blur(1px), grayscale(1)', 'inherit', 'var(--x)', 'none']) {
+      raises(() => map.append('filter', 'blur(4px)', invalid));
+      equal(style.filter, 'contrast(2) blur(3px)', 'invalid append is atomic');
+    }
+    map.set('filter', 'none');
+    raises(() => map.append('filter', 'blur(4px)'));
+    equal(style.filter, 'none', 'cannot append to none');
   }
   const el = elements[0], map = el.attributeStyleMap;
   let conversions = 0;

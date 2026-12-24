@@ -177,6 +177,13 @@ fn mutate<'s>(
         return;
     }
     if append && input.values.is_empty() {
+        if !style::properties::PropertyId::parse_enabled_for_all_content(&name)
+            .ok()
+            .and_then(|id| id.longhand_id())
+            .is_some_and(style::properties::LonghandId::accepts_typed_list)
+        {
+            throw_type_error(scope, "Cannot append to a non-list property");
+        }
         return;
     }
     crate::style_engine::ensure_stylo_browser_compat_prefs();
@@ -215,7 +222,10 @@ fn native_input<'s>(
             return None;
         }
         return Some(TypedInput::Text(
-            moli_webapi::css_values::serialize_style_value(scope, object)?,
+            match values::declaration_text(scope, object) {
+                Some(text) => text,
+                None => moli_webapi::css_values::serialize_style_value(scope, object)?,
+            },
         ));
     }
     if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {

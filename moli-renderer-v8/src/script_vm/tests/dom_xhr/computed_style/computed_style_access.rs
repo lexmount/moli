@@ -1537,7 +1537,7 @@ fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() 
   for (const [name,raw] of [['font-family','Foo'],['font-family','foo, bar, serif'],
       ['text-shadow','1px 2px red, 3px 4px blue'],['box-shadow','1px 2px, 2px 3px'],
       ['cursor','url("data:,a"), pointer'],['will-change','opacity, top'],
-      ['stroke-dasharray','10'],['stroke-dasharray','10, 20'],['will-change','opacity'],
+      ['stroke-dasharray','10, 20'],['will-change','opacity'],
       ['transition-property','opacity, color']]) {
     el.style.setProperty(name,raw);
     const values=map.getAll(name);
@@ -1550,6 +1550,14 @@ fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() 
     const value = map.get(name);
     if (!(value instanceof CSSKeywordValue) || value.value !== keyword) return 'keyword '+name;
   }
+  // CSS Typed OM stroke-dasharray.html requires a single SVG user
+  // coordinate to compute to a length. Lists above must stay whole.
+  el.style.setProperty('stroke-dasharray', '10');
+  const dash = map.getAll('stroke-dasharray');
+  if (dash.length !== 1 || !(dash[0] instanceof CSSUnitValue) ||
+      dash[0].unit !== 'px' || dash[0].value !== 10 ||
+      !map.get('stroke-dasharray').equals(dash[0]) ||
+      String(dash[0]) !== getComputedStyle(el).getPropertyValue('stroke-dasharray')) return 'single dash';
   el.style.backgroundImage='none, none';
   if (map.getAll('background-image').length!==2) return 'layers';
   return 'ok';
