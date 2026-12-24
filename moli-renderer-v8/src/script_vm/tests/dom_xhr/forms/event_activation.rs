@@ -369,12 +369,19 @@ fn button_command_activation_dispatches_normalized_commands() {
         (() => {
           const button = document.createElement('button');
           const target = document.createElement('dialog');
+          const other = document.createElement('div');
           button.type = 'button';
           target.id = 'receiver';
+          other.id = 'other';
           button.setAttribute('commandfor', target.id);
-          document.body.append(target, button);
+          document.body.append(target, other, button);
           const seen = [];
-          target.addEventListener('command', event => seen.push(event.command));
+          for (const element of [target, other]) {
+            element.addEventListener('command', event => {
+              seen.push(element.localName + '/' + event.command);
+              event.preventDefault();
+            });
+          }
           button.setAttributeNS('urn:other', 'command', '--foreign');
           button.click();
           const initial = button.command;
@@ -382,7 +389,12 @@ fn button_command_activation_dispatches_normalized_commands() {
             button.setAttributeNS(null, 'command', name);
             button.click();
           }
-          return initial === '' && seen.join('|') === '--MiXeD|show-modal';
+          button.setAttribute('commandfor', other.id);
+          for (const name of ['SHOW-MODAL', '--MiXeD']) {
+            button.setAttributeNS(null, 'command', name);
+            button.click();
+          }
+          return initial === '' && seen.join('|') === 'dialog/--MiXeD|dialog/show-modal|div/--MiXeD';
         })()
     "#,
         )
