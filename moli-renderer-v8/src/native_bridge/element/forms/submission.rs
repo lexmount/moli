@@ -35,8 +35,24 @@ pub(crate) fn perform_implicit_submission_from_control(
     control: DomHandle,
     modifiers: u8,
 ) -> Option<RendererInputDispatchOutcome> {
-    if !input_blocks_implicit_submission(unsafe { &*runtime_ptr }, control) {
-        return None;
+    let runtime = unsafe { &*runtime_ptr };
+    if !input_blocks_implicit_submission(runtime, control) {
+        let input = runtime.dom_host().node(control)?.as_element()?;
+        if !input.is_html_input()
+            || !matches!(
+                input.input_type(),
+                InputType::Checkbox | InputType::Radio | InputType::Range
+            )
+        {
+            return None;
+        }
+        // These controls can trigger a default button, but Enter does not edit text.
+        return Some(perform_implicit_form_submission(
+            scope,
+            runtime_ptr,
+            control,
+            modifiers,
+        ));
     }
     if !dispatch_beforeinput(
         scope,
@@ -113,11 +129,10 @@ fn perform_implicit_form_submission(
     {
         return activate_handle_via_keyboard(scope, runtime_ptr, default_button, modifiers);
     }
-    if controls
-        .iter()
-        .filter(|candidate| input_blocks_implicit_submission(runtime, **candidate))
-        .count()
-        > 1
+    if !input_blocks_implicit_submission(runtime, handle)
+        || controls.iter().any(|&candidate| {
+            candidate != handle && input_blocks_implicit_submission(runtime, candidate)
+        })
     {
         return RendererInputDispatchOutcome {
             handled: true,

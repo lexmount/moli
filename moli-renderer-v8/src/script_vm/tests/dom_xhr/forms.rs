@@ -5720,6 +5720,56 @@ document.getElementById('query').focus();
 
 #[cfg(feature = "devtools")]
 #[test]
+fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
+    let mut vm = new_parsed_test_vm(
+        "https://implicit-input-types.test/",
+        r#"<!doctype html><form><input id="query"><input id="other"><button id="go">Go</button></form>"#,
+    );
+    vm.eval(
+        r#"
+        const form = document.querySelector("form");
+        const query = document.getElementById("query");
+        const other = document.getElementById("other");
+        const go = document.getElementById("go");
+        const events = [];
+        form.onbeforeinput = e => events.push("beforeinput:" + e.target.id);
+        form.onclick = e => events.push("click:" + e.target.id);
+        form.onsubmit = e => {
+          e.preventDefault();
+          events.push("submit:" + (e.submitter ? e.submitter.id : "none"));
+        };
+        function prepare(type, target, withButton) {
+          other.type = type;
+          if (withButton) form.append(go);
+          else go.remove();
+          target.focus();
+          events.length = 0;
+        }
+    "#,
+    )
+    .unwrap();
+
+    for kind in ["checkbox", "radio", "range"] {
+        for (target, button, expected) in [
+            ("query", false, "beforeinput:query,submit:none"),
+            ("other", false, ""),
+            ("other", true, "click:go,submit:go"),
+        ] {
+            vm.eval(&format!("prepare('{kind}', {target}, {button})"))
+                .unwrap();
+            vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+                .unwrap();
+            assert_eq!(
+                vm.eval("events.join()").unwrap(),
+                expected,
+                "{kind} {target} {button}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn enter_does_not_implicitly_submit_multiple_blocking_inputs_without_a_submit_button() {
     let mut vm = new_parsed_test_vm(
         "https://implicit-multiple-inputs.test/",
