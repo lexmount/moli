@@ -3074,6 +3074,17 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
                 deviationX.baseVal === 3 && deviationY.animVal === 9,
                 "second pair component reflection");
 
+              const shadow = document.createElementNS(ns, "feDropShadow");
+              const x = shadow.stdDeviationX;
+              const y = shadow.stdDeviationY;
+              for (const raw of ["3,", "3, 4, ", "3,,4", "3 4 5", "3-4"]) {
+                shadow.setAttribute("stdDeviation", " 3\t4 ");
+                assert(x.baseVal === 3 && y.baseVal === 4, "space-separated pair");
+                shadow.setAttribute("stdDeviation", raw);
+                assert(x.baseVal === 2 && y.baseVal === 2 &&
+                  shadow.getAttribute("stdDeviation") === raw, "invalid pair: " + raw);
+              }
+
               const specular = document.createElementNS(ns, "feSpecularLighting");
               const surfaceScale = specular.surfaceScale;
               surfaceScale.baseVal = -1;
@@ -3093,7 +3104,15 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
 
               const stop = document.createElementNS(ns, "stop");
               const stopOffset = stop.offset;
+              for (const raw of ["50 %", "50\t%", "50\n%"]) {
+                stop.setAttribute("offset", "0.5");
+                stop.setAttribute("offset", raw);
+                assert(stopOffset.baseVal === 0 && stop.getAttribute("offset") === raw,
+                  "invalid offset: " + raw);
+              }
               stop.setAttribute("offset", "50%");
+              assert(stopOffset.baseVal === 0.5, "percentage offset");
+              stop.setAttribute("offset", " 50% ");
               assert(stopOffset.baseVal === 0.5 && stopOffset.animVal === 0.5,
                 "stop percentage content value");
               stopOffset.baseVal = 0.25;
