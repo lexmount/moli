@@ -1752,15 +1752,33 @@ where
     }
 }
 
-fn block_leaf_ignores_parent_width<N>(item: &crate::LayoutBox<N>) -> bool {
+fn block_ignores_parent_width<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    id: LayoutBoxId,
+) -> bool {
+    let item = &world.boxes[id];
     if item.kind != LayoutBoxKind::PrincipalBlock
-        || !item.children.is_empty()
-        || !item.layout_children.is_empty()
         || item.inline_formatting_context
         || item.is_replaced()
         || item.style.has_deferred_intrinsic_sizing()
         || !item.style.uses_horizontal_writing_mode()
         || !item.style.overflow_is_visible_along_both_axes()
+    {
+        return false;
+    }
+    // Descendants resolve percentages against this block's own content box.
+    // Shared floats can also consume or modify the ancestor's block context.
+    // Only retained trees collect float and writing-mode information. Avoid
+    // inspecting individual children here, including on a cache hit.
+    if (!item.children.is_empty() || !item.layout_children.is_empty())
+        && !(world.inline_numeric_reuse.is_some()
+            && world.numeric_tree.as_ref().is_some_and(|tree| {
+                tree.covers(world.boxes.len())
+                    && tree.floats.is_empty()
+                    && !tree.has_vertical
+                    && tree.static_sources.is_empty()
+                    && tree.table_roots.is_empty()
+            }))
     {
         return false;
     }
@@ -1812,7 +1830,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
             && inputs.parent_writing_mode.is_horizontal()
             && inputs.known_dimensions.width.is_some()
             && inputs.known_dimensions.height.is_some()
-            && block_leaf_ignores_parent_width(&self.boxes[LayoutBoxId::from_taffy(node_id)])
+            && block_ignores_parent_width(self, LayoutBoxId::from_taffy(node_id))
         {
             cache_inputs.parent_size.width = None;
         }
@@ -3576,6 +3594,8 @@ mod measurement_tests;
 
 #[cfg(test)]
 mod tests {
+    mod block_subtree;
+
     use super::{inline_percentage_basis, round_layout_to_css_subpixels};
     use crate::{LayoutBoxKind, LayoutDisplay, LayoutWorld, PaintColor, ResolvedLayoutStyle};
     use style::Atom;
