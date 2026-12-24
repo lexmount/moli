@@ -418,3 +418,24 @@ fn web_mcp_toolchange_is_dispatched_for_each_registration() {
         );
     }
 }
+
+#[test]
+fn web_mcp_form_navigation_finishes_after_the_planned_task() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<form toolname=submit tooldescription=Submit toolautosubmit action=/result><input name=query></form>';
+        globalThis.probe = 'pending';
+        globalThis.order = [];
+        navigation.addEventListener('navigate', event => {
+            order.push(probe);
+            event.preventDefault();
+        });
+    "#).unwrap();
+    vm.eval_after_selected_page_tasks("undefined").unwrap();
+    vm.eval("document.modelContext.getTools().then(([tool]) => document.modelContext.executeTool(tool, {query:'value'})).then(() => probe='completed', error => probe=error.name)").unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("order.join('|')+'|'+probe")
+            .unwrap(),
+        "pending|completed"
+    );
+}
