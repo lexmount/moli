@@ -796,6 +796,35 @@ fn indexed_frame_lookups_do_not_create_later_siblings() {
 }
 
 #[test]
+fn initial_iframe_reads_the_joint_history_length() {
+    let mut vm = new_parsed_test_vm(
+        "https://initial-iframe-reads-the-joint.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  history.pushState('first', '');
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  const child = frame.contentWindow;
+  const lengths = [];
+  const read = () => lengths.push(history.length, child.history.length);
+  read();
+  history.replaceState('replacement', '');
+  read();
+  history.pushState('second', '');
+  read();
+  return [child.location.href, child.history.state, ...lengths].join('|');
+})()
+"#,
+        )
+        .expect("report joint history length to initial about:blank frames");
+    assert_eq!(result, "about:blank||2|2|2|2|3|3");
+}
+
+#[test]
 fn no_src_iframe_initial_about_blank_load_is_synchronous_at_connection() {
     let mut vm = new_storage_test_vm("https://iframe-initial-load-timing.test/");
 
