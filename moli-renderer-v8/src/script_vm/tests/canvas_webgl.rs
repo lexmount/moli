@@ -1600,6 +1600,41 @@ fn canvas_pattern_text_transforms_glyphs_and_samples_with_global_alpha() {
 }
 
 #[test]
+fn canvas_pattern_validates_source_after_repetition_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-pattern-validates-source-after-repetition.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const canvas of [document.createElement("canvas"), new OffscreenCanvas(2, 2)]) {
+                    const ctx = canvas.getContext("2d");
+                    const source = new OffscreenCanvas(1, 1);
+                    let reads = 0;
+                    const repetition = {toString() { reads++; source.width = 0; return "repeat"; }};
+                    check(caught(() => ctx.createPattern({}, repetition)) instanceof TypeError, "source type");
+                    check(reads === 0, "conversion skipped");
+                    const error = caught(() => ctx.createPattern(source, repetition));
+                    check(reads === 1 && error?.name === "InvalidStateError", "resized during conversion");
+                    check(caught(() => ctx.createPattern(source, "bad"))?.name === "InvalidStateError",
+                          "size precedes repetition syntax");
+                    source.width = 1;
+                    check(ctx.createPattern(source, "repeat") instanceof CanvasPattern, "usable again");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn canvas_pattern_repeats_on_each_axis_and_validates_sources() {
     let mut vm = new_storage_test_vm("https://canvas-pattern.test/");
     let result = vm.eval(r#"
