@@ -1604,6 +1604,41 @@ fn custom_element_registry_initialize_overwrites_null_descendant_associations() 
 }
 
 #[test]
+fn document_factories_reject_another_windows_global_registry() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-factories-reject-another-windows-global.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [owner, other] of [[window, child], [child, window]]) {
+                    const doc = owner.document;
+                    const methods = other.Document.prototype;
+                    for (const create of [
+                        options => methods.createElement.call(doc, "div", options),
+                        options => methods.createElementNS.call(doc, "http://www.w3.org/1999/xhtml", "div", options),
+                    ]) {
+                        const error = caught(() => create({customElementRegistry: other.customElements}));
+                        check(error instanceof other.DOMException && error.name === "NotSupportedError", "foreign");
+                        const result = create({customElementRegistry: owner.customElements});
+                        check(result.customElementRegistry === owner.customElements, "owner registry");
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn global_registry_options_reject_other_document_targets() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
