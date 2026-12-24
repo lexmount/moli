@@ -30,6 +30,33 @@ async fn run_one_canvas_image_load_event_task(
 }
 
 #[test]
+fn negative_dirty_extents_write_pixels_independently_of_the_drawing_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://negative-dirty-extents-write-pixels.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const source = ctx.createImageData(3, 1);
+  source.data.set([1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255]);
+  ctx.translate(20, 20);
+  ctx.globalAlpha = 0;
+  ctx.beginPath();
+  ctx.rect(0, 0, 0, 0);
+  ctx.clip();
+  ctx.putImageData(source, 1, 0, 3, 1, -2, -1);
+  return ctx.getImageData(1, 0, 3, 1).data.join(',');
+})()
+"#,
+        )
+        .expect("check signed dirty rectangles under an empty clip");
+    assert_eq!(result, "0,0,0,0,5,6,7,255,9,10,11,255");
+}
+
+#[test]
 fn canvas_font_stretch_and_variant_caps_round_trip_with_drawing_state() {
     let mut vm = new_storage_html_test_vm("https://canvas-font-enums.test/");
     let result = vm.eval(r##"
