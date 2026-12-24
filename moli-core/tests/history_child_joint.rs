@@ -111,3 +111,47 @@ async fn top_level_back_skips_replaced_initial_child_entries() -> Result<()> {
     server.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_document_traversal_keeps_visibility_and_skips_unload() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    for api in ["history", "navigation"] {
+        let browser = Browser::new(BrowserConfig::default())?;
+        let markup = r#"<!doctype html><body><script>
+          window.finished = (async () => {
+            const frame = document.createElement('iframe');
+            const ready = new Promise(resolve => frame.onload = () => setTimeout(resolve, 0));
+            frame.src = '/compat/child-dynamic-markup-document?markup=child';
+            document.body.append(frame);
+            await ready;
+            const win = frame.contentWindow;
+            const doc = win.document;
+            const events = [];
+            for (const type of ['beforeunload', 'pageswap', 'pagehide', 'unload', 'load', 'pageshow'])
+              win.addEventListener(type, () => events.push(type));
+            doc.addEventListener('visibilitychange', () => events.push('visibilitychange'));
+            win.history.pushState({}, '', '#one');
+            await new Promise(resolve => {
+              win.addEventListener('popstate', () => setTimeout(resolve, 0), {once: true});
+              win.__API__.back();
+            });
+            return JSON.stringify({events, sameDocument: win.document === doc, hidden: doc.hidden, hash: win.location.hash});
+          })();
+        </script>"#.replace("__API__", api);
+        let observed = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut page = browser.fetch(&markup_url(&server, &markup)).await?;
+            page.evaluate_runtime_expression_with_await_async("finished", true)
+                .await
+        })
+        .await??;
+        let result: serde_json::Value =
+            serde_json::from_str(observed["value"].as_str().expect("child traversal result"))?;
+        assert_eq!(
+            result,
+            serde_json::json!({"events":[],"sameDocument":true,"hidden":false,"hash":""}),
+            "{api}"
+        );
+    }
+    server.shutdown().await;
+    Ok(())
+}
