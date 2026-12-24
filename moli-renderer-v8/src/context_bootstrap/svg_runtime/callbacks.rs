@@ -3158,11 +3158,26 @@ pub(super) fn svg_transform_set_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(components) = svg_dom_matrix_2d_init_arg(scope, &args, "SVGTransform.setMatrix")
+    let Some(init) = super::super::geometry_runtime::dom_matrix_2d_init_dictionary_arg(
+        scope,
+        &args,
+        0,
+        "SVGTransform.setMatrix",
+    ) else {
+        return;
+    };
+    // Web IDL reads the dictionary before the operation checks writability.
+    // Conflicting aliases are diagnosed only when setting a writable matrix.
+    let transform = instance.target();
+    if !prepare_transform_matrix_write(scope, transform) {
+        return;
+    }
+    let Some([a, b, c, d, e, f]) =
+        super::super::geometry_runtime::validated_dom_matrix_2d_init(scope, &init)
     else {
         return;
     };
-    commit_transform_matrix_write(scope, instance.target(), components);
+    commit_transform_matrix_write(scope, transform, SvgMatrixComponents { a, b, c, d, e, f });
     rv.set_undefined();
 }
 
