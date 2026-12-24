@@ -2451,3 +2451,28 @@ fn focus_dependent_selector_invalidates_computed_style_cache() {
         "targeted focus invalidation should not bump the retained style generation"
     );
 }
+
+#[test]
+fn option_checked_styles_follow_select_multiple_attribute_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-checked-style.test/",
+        r#"<!doctype html><style>
+            option { color: red; }
+            option:checked { color: green; }
+        </style><select multiple><option selected>A</option><option selected>B</option></select>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.querySelector('select');
+  const [first, second] = select.options;
+  const before = getComputedStyle(second).color;
+  select.multiple = false;
+  return [before, select.value, getComputedStyle(first).color, getComputedStyle(second).color].join('|');
+})()
+"#,
+        )
+        .expect("option colors should evaluate");
+    assert_eq!(result, "rgb(0, 128, 0)|A|rgb(0, 128, 0)|rgb(255, 0, 0)");
+}
