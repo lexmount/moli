@@ -728,3 +728,39 @@ getSelection().setBaseAndExtent(text, 0, text, 6);
     assert_eq!(vm.eval("p.childNodes.length === 3 && p.firstChild === text && text.nextSibling === sibling && sibling.nextSibling === tail").unwrap(), "true");
     assert_eq!(vm.eval("getSelection().isCollapsed && getSelection().focusNode === text && getSelection().focusOffset === 23").unwrap(), "true");
 }
+
+#[test]
+fn clipboard_paste_of_a_single_break_keeps_the_caret_before_the_padding() {
+    let mut vm = clipboard_input_vm("textarea");
+    vm.eval(
+        r#"
+globalThis.host = document.body.appendChild(document.createElement("span"));
+host.contentEditable = "true";
+host.innerHTML = "<br><br>";
+host.focus();
+getSelection().setBaseAndExtent(host, 0, host, 1);
+"ready"
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    clipboard_key(&mut vm, "c");
+    for padding in ["<br>", "\n"] {
+        vm.eval(&format!(
+            r#"
+host.style.whiteSpace = "pre";
+host.innerHTML = {padding:?};
+getSelection().collapse(host, 0);
+"ready"
+"#
+        ))
+        .unwrap();
+        clipboard_key(&mut vm, "v");
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            "<br><br>",
+            "{padding:?}"
+        );
+        assert_eq!(vm.eval("getSelection().isCollapsed && getSelection().focusNode === host && getSelection().focusOffset === 1").unwrap(), "true");
+    }
+}

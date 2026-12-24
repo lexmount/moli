@@ -715,9 +715,9 @@ pub(crate) fn replace_editable_selection_fragment(
     }
     let dom = unsafe { &*runtime_ptr }.dom_host();
     let last_child = dom.child_handles_reversed(fragment).next();
-    let image_fragment = last_child.is_some_and(|last| {
-        dom.is_html_element_named(last, "img") && dom.first_child(fragment) == Some(last)
-    });
+    let single = last_child.filter(|&node| dom.first_child(fragment) == Some(node));
+    let image_fragment = single.is_some_and(|node| dom.is_html_element_named(node, "img"));
+    let inserted_break = single.filter(|&node| dom.is_html_element_named(node, "br"));
     if order.is_eq() && last_child.is_none() {
         return Some(());
     }
@@ -771,8 +771,13 @@ pub(crate) fn replace_editable_selection_fragment(
         };
         if let Some(host) = rich_editing_host
             && !block_content
-            && let Some((placeholder, insertion)) =
-                placeholder_for_fragment(unsafe { &*runtime_ptr }, host, start, fragment)
+            && let Some((placeholder, insertion)) = placeholder_for_fragment(
+                unsafe { &*runtime_ptr },
+                host,
+                start,
+                fragment,
+                inserted_break.is_some(),
+            )
         {
             if let Some(placeholder) = placeholder {
                 unsafe { &mut *runtime_ptr }
@@ -848,10 +853,10 @@ pub(crate) fn replace_editable_selection_fragment(
     if !insertion_point_is_editable(unsafe { &*runtime_ptr }, caret) {
         return None;
     }
-    if rich_editing_host.is_some()
+    if let Some(host) = rich_editing_host
         && last_child.is_some()
         && !block_content
-        && needs_fragment_padding(unsafe { &*runtime_ptr }, caret)
+        && needs_fragment_padding(unsafe { &*runtime_ptr }, host, caret, inserted_break)
     {
         let runtime = unsafe { &mut *runtime_ptr };
         let padding = line_break::create_break(runtime, document);
@@ -891,7 +896,22 @@ fn only_collapsed_content(
     })
 }
 
-fn needs_fragment_padding(runtime: &PageScriptHost, caret: DomHandle) -> bool {
+fn needs_fragment_padding(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    caret: DomHandle,
+    inserted_break: Option<DomHandle>,
+) -> bool {
+    // A single BR is the requested line break. At the end of the block
+    // the caret needs another line after it, just as for insertLineBreak.
+    // Longer fragments can already include their own trailing placeholder.
+    if let Some(br) = inserted_break {
+        let block = deletion::editing_block(runtime, host, caret);
+        return matches!(
+            line_break::after_typing_break(runtime, block, br),
+            Some(line_break::AfterTypingBreak::End)
+        );
+    }
     // An inserted comment or collapsible space cannot hold an otherwise
     // empty paragraph open. Preserve it and keep the caret before the break.
     only_collapsed_content(runtime, caret, caret)
@@ -905,6 +925,7 @@ fn placeholder_for_fragment(
     host: DomHandle,
     start: SelectionBoundarySnapshot,
     fragment: DomHandle,
+    inserts_break: bool,
 ) -> Option<(Option<DomHandle>, SelectionBoundarySnapshot)> {
     let dom = runtime.dom_host();
     let block = deletion::editing_block(runtime, host, start.container);
@@ -924,7 +945,8 @@ fn placeholder_for_fragment(
     };
     // A caret after an invisible break belongs before it. Keep the break
     // when the inserted content still needs a placeholder on this line.
-    let remove = !only_collapsed_content(runtime, insertion.container, fragment);
+    let keep_padding = inserts_break && dom.is_html_element_named(line_break, "br");
+    let remove = !keep_padding && !only_collapsed_content(runtime, insertion.container, fragment);
     Some((remove.then_some(line_break), insertion))
 }
 

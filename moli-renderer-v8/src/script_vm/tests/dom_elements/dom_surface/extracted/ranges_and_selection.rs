@@ -10566,6 +10566,59 @@ fn exec_command_insert_html_keeps_the_final_inline_run_as_the_typing_style() {
 }
 
 #[test]
+fn exec_command_insert_html_preserves_the_line_after_a_single_break() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-fragment-break.test/",
+        "<!doctype html><div><span contenteditable></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector('span');
+  const selection = getSelection();
+  const checks = [];
+  const insert = (initial, offset, html) => {
+    editor.innerHTML = initial;
+    selection.collapse(editor, offset);
+    const old = editor.firstChild;
+    document.execCommand("insertHTML", false, html);
+    return [editor.innerHTML, selection.isCollapsed && selection.focusNode === editor,
+            selection.focusOffset, old?.isConnected ?? false];
+  };
+  checks.push(insert("<br>", 0, "<br>"));
+  checks.push(insert("<br>", 1, "<br>"));
+  checks.push(insert("x", 1, "<br>"));
+  checks.push(insert("x", 0, "<br>"));
+  checks.push(insert("", 0, "<br><br>"));
+  checks.push(insert("", 0, "<br hidden>"));
+  checks.push(insert("<br>", 0, "<b>x</b>"));
+  editor.style.whiteSpace = "pre";
+  checks.push(insert("\n", 0, "<br>"));
+  document.execCommand("insertText", false, "Z");
+  checks.push(editor.innerHTML);
+  return JSON.stringify(checks);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!([
+            ["<br><br>", true, 1, true],
+            ["<br><br>", true, 1, true],
+            ["x<br><br>", true, 2, true],
+            ["<br>x", true, 1, true],
+            ["<br><br>", true, 2, false],
+            ["<br hidden=\"\">", true, 1, false],
+            ["<b>x</b>", true, 1, false],
+            ["<br><br>", true, 1, false],
+            "<br>Z"
+        ])
+    );
+}
+
+#[test]
 fn exec_command_insert_html_keeps_empty_lines_editable() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-html-lines.test/",
