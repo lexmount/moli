@@ -811,6 +811,38 @@ async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
 }
 
 #[tokio::test]
+async fn animation_frame_reports_errors_and_checkpoints_before_the_next_callback() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://animation-frame-error-order.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.frameOrder = [];
+addEventListener('error', event => {
+  event.preventDefault();
+  frameOrder.push('error');
+});
+requestAnimationFrame(() => {
+  frameOrder.push('callback');
+  queueMicrotask(() => frameOrder.push('microtask'));
+  throw new Error('animation frame failure');
+});
+requestAnimationFrame(() => frameOrder.push('next-callback'));
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("frameOrder.join('|')").unwrap(),
+        "callback|error|microtask|next-callback"
+    );
+}
+
+#[tokio::test]
 async fn request_animation_frame_uses_webidl_callback_function_semantics() {
     let mut vm =
         new_storage_page_task_executor_test_vm("https://animation-frame-webidl-callback.test/");
