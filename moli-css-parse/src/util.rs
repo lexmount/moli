@@ -1,5 +1,15 @@
 use cssparser::serialize_identifier;
 
+/// Map a CSSOM property spelling that the underlying property parser does not
+/// yet recognize. Keep custom properties and the caller's whitespace intact.
+pub fn cssom_property_name_for_stylo(property: &str) -> &str {
+    if property.eq_ignore_ascii_case("font-width") {
+        "font-stretch"
+    } else {
+        property
+    }
+}
+
 pub fn canonical_style_property_name(property: &str) -> String {
     let property = property.trim();
     if property.starts_with("--") {
@@ -8,9 +18,8 @@ pub fn canonical_style_property_name(property: &str) -> String {
     if property == "cssFloat" {
         return "float".to_owned();
     }
-    let lowered = property.to_ascii_lowercase();
+    let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
     match lowered.as_str() {
-        "font-width" => "font-stretch".to_owned(),
         "color-adjust" => "print-color-adjust".to_owned(),
         "-webkit-align-content" => "align-content".to_owned(),
         "-webkit-align-items" => "align-items".to_owned(),

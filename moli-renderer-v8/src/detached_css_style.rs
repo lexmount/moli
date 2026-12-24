@@ -1,5 +1,6 @@
 use crate::css_style::compress_box_components;
 use crate::web_api_interfaces;
+use moli_css_parse::cssom_property_name_for_stylo;
 use std::{collections::HashSet, sync::LazyLock};
 
 use super::{
@@ -389,7 +390,7 @@ const LIGHTWEIGHT_STYLE_PROPERTIES: &[&str] = &[
     "word-spacing",
     "writing-mode",
 ];
-const CSS_STYLE_DECLARATION_PROPERTY_ALIASES: &[&str] = &["color-adjust"];
+const CSS_STYLE_DECLARATION_PROPERTY_ALIASES: &[&str] = &["color-adjust", "font-width"];
 const CSS_STYLE_DECLARATION_WEBKIT_ALIASES: &[&str] = &[
     "webkitAlignContent",
     "webkitAlignItems",
@@ -1595,7 +1596,7 @@ fn style_set_property_callback<'s>(
     set_style_entry(
         scope,
         style,
-        &parsed.property,
+        cssom_property_name_for_stylo(&parsed.property),
         &parsed.value,
         parsed.priority.eq_ignore_ascii_case("important"),
     );
@@ -1622,7 +1623,11 @@ fn style_get_property_value_callback<'s>(
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    let value = style_property_value(scope, style, &parsed.property);
+    let value = style_property_value(
+        scope,
+        style,
+        cssom_property_name_for_stylo(&parsed.property),
+    );
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -1647,12 +1652,16 @@ fn style_remove_property_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    let name = canonical_style_property_name(&parsed.property);
+    let name = canonical_style_property_name(cssom_property_name_for_stylo(&parsed.property));
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
     if let Some(rule) = style_rule_owner(scope, style) {
-        let previous = remove_rule_style_property(scope, rule, &parsed.property);
+        let previous = remove_rule_style_property(
+            scope,
+            rule,
+            cssom_property_name_for_stylo(&parsed.property),
+        );
         rv.set(
             v8_string(scope, &previous)
                 .unwrap_or_else(|| v8::String::empty(scope))
@@ -1690,7 +1699,11 @@ fn style_get_property_priority_callback<'s>(
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    let priority = if style_property_priority_for_query(scope, style, &parsed.property) {
+    let priority = if style_property_priority_for_query(
+        scope,
+        style,
+        cssom_property_name_for_stylo(&parsed.property),
+    ) {
         "important"
     } else {
         ""
