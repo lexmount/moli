@@ -1033,6 +1033,32 @@ fn unpromoted_child_retirement_closes_only_its_execution_resources() {
 }
 
 #[test]
+fn pending_canvas_blob_tasks_do_not_keep_the_retired_document_host_alive() {
+    let mut vm = new_vm_with_unpromoted_child_realm_for_teardown_test();
+    vm.eval(
+        r#"
+        document.createElement('canvas').toBlob(() => {});
+        new OffscreenCanvas(1, 1).convertToBlob();
+        frame.contentWindow.Function(`
+            document.createElement('canvas').toBlob(() => {});
+            new OffscreenCanvas(1, 1).convertToBlob();
+        `)();
+        "#,
+    )
+    .unwrap();
+    let weak_host = vm.context_host_weak_for_test();
+    let isolate = vm.renderer_document_isolate.clone();
+    drop(vm);
+    for _ in 0..5 {
+        isolate.with_renderer_document_isolate_mut(|isolate| isolate.low_memory_notification());
+    }
+    assert!(
+        weak_host.upgrade().is_none(),
+        "unconsumed canvas exports must not form a Context/host ownership cycle"
+    );
+}
+
+#[test]
 fn dropped_unpromoted_runtime_defers_close_and_releases_its_context() {
     let mut vm = new_vm_with_unpromoted_child_realm_for_teardown_test();
     let (child_handle, context_ptr) = {
