@@ -13,6 +13,35 @@ fn legacy_event_initializers_preserve_creation_state_and_convert_before_dispatch
 }
 
 #[test]
+fn composition_event_converts_inherited_members_before_data() {
+    let mut vm = new_parsed_test_vm(
+        "https://composition-event-converts-inherited-members.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  const init = {
+    get data() {
+      log.push('data');
+      return {toString() { log.push('string'); return '候補'; }};
+    },
+    get view() { log.push('view'); return window; },
+    get detail() { log.push('detail'); return 2; },
+    get bubbles() { log.push('bubbles'); return true; }
+  };
+  const e = new CompositionEvent('compositionupdate', init);
+  return [...log, e.bubbles, e.detail, e.view === window, e.data].join('|');
+})()
+"#,
+        )
+        .expect("trace CompositionEvent dictionary conversion across inheritance");
+    assert_eq!(result, "bubbles|detail|view|data|string|true|2|true|候補");
+}
+
+#[test]
 fn legacy_mouse_initializer_converts_nullable_interfaces_and_short_before_mutation() {
     let mut vm = new_parsed_test_vm(
         "https://legacy-mouse-init.test/",
