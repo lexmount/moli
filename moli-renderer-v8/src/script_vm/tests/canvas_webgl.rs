@@ -5988,3 +5988,36 @@ fn registered_text_metrics_keep_their_measured_width_and_bounds() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[tokio::test]
+async fn lazy_image_intersection_includes_hidden_boxes_but_requires_a_box() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-lazy-visibility.test/");
+    vm.eval(
+        r#"
+        if (!document.documentElement) document.appendChild(document.createElement('html'));
+        if (!document.body) document.documentElement.appendChild(document.createElement('body'));
+        document.body.innerHTML = '<div id="hidden" style="visibility:hidden"></div>';
+        globalThis.loads = [];
+        for (const name of ['direct', 'inherited', 'none', 'far']) {
+            const img = new Image(16, 16);
+            img.loading = 'lazy';
+            if (name === 'direct') img.style.visibility = 'hidden';
+            if (name === 'none') img.style.display = 'none';
+            if (name === 'far') img.style.cssText = 'position:absolute; top:5000px; visibility:hidden';
+            img.onload = () => loads.push(name);
+            img.src = 'resources/image.png?' + name;
+            const parent = name === 'inherited' ? document.getElementById('hidden') : document.body;
+            parent.append(img);
+        }
+        "#,
+    ).unwrap();
+    let viewport = moli_layout::LayoutViewport::new(800, 600, 1.0);
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    vm.perform_owner_lane_task_microtask_checkpoints().unwrap();
+    drain_canvas_image_load_event_tasks(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("loads.sort().join(',')").unwrap(),
+        "direct,inherited"
+    );
+}
