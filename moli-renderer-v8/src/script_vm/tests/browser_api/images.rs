@@ -2777,3 +2777,23 @@ async fn image_attribute_updates_preserve_an_in_flight_selected_request() {
         );
     }
 }
+
+#[test]
+fn image_decode_initial_errors_are_rejected_in_the_decode_microtask() {
+    let mut vm = new_storage_test_vm("https://decode-timing.test/");
+    vm.eval(
+        r#"
+        globalThis.steps = [];
+        const inactive = document.implementation.createHTMLDocument().createElement('img');
+        for (const img of [inactive, new Image()]) {
+          img.decode().catch(error => steps.push(error.name));
+        }
+        queueMicrotask(() => steps.push("marker"));
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("steps.join('|')").unwrap(),
+        "marker|EncodingError|EncodingError"
+    );
+}
