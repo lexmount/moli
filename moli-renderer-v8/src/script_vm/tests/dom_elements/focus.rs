@@ -665,6 +665,67 @@ fn editing_focus_initializes_selection_before_events_and_preserves_existing_rang
 }
 
 #[test]
+fn focus_transitions_publish_state_before_each_event_phase() {
+    let mut vm = new_storage_test_vm("https://focus-state.test/");
+    let result = vm.eval(r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<style>input { color: red } input:focus { color: blue }</style><input id=a><input id=b>';
+  const a = document.getElementById('a'), b = document.getElementById('b');
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin']) {
+    node.addEventListener(type, e => events.push([
+      e.type, e.target.id, document.activeElement.id || 'body',
+      e.relatedTarget.id, e.target.matches(':focus'), getComputedStyle(e.target).color
+    ].join(':')));
+  }
+  b.focus();
+  return events.join('|');
+})()
+"#).expect("focus event state fixture");
+    assert_eq!(
+        result,
+        "blur:a:body:b:false:rgb(255, 0, 0)|focusout:a:body:b:false:rgb(255, 0, 0)|focus:b:b:a:true:rgb(0, 0, 255)|focusin:b:b:a:true:rgb(0, 0, 255)"
+    );
+}
+
+#[test]
+fn focus_transitions_revalidate_the_target_after_blur_handlers() {
+    for mutation in [
+        "b.remove()",
+        "b.disabled = true",
+        "b.hidden = true",
+        "b.inert = true",
+        "document.implementation.createHTMLDocument().body.append(b)",
+    ] {
+        let mut vm = new_storage_test_vm("https://focus-target-revalidation.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=a><input id=b>';
+  const a = document.getElementById('a'), b = document.getElementById('b');
+  a.focus();
+  let focused = 0;
+  b.addEventListener('focus', () => focused++);
+  b.addEventListener('focusin', () => focused++);
+  a.addEventListener('blur', () => { /*MUTATION*/ });
+  b.focus();
+  return [document.activeElement === body, focused].join(':');
+})()
+"#
+        .replace("/*MUTATION*/", mutation);
+        assert_eq!(
+            vm.eval(&script).expect("target retirement fixture"),
+            "true:0",
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
 fn editing_focus_uses_native_selection_boundaries_without_author_accessors() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
     assert_eq!(vm.eval(r#"(() => {
