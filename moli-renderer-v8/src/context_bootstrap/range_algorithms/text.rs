@@ -1,3 +1,5 @@
+pub(crate) mod markup;
+
 use super::ordering::point_order_handles;
 use super::*;
 use crate::dom::native::DomHost;
@@ -537,14 +539,6 @@ fn selected_character_data_slice(
         return Some(String::new());
     }
     slice_character_data_handle(scope, handle, start, end)
-}
-
-#[cfg(feature = "devtools")]
-pub(crate) fn selection_text_element_is_hidden(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: DomHandle,
-) -> bool {
-    selection_text_style(&mut StyleObservation::new(runtime), handle).is_none()
 }
 
 fn selection_text_element_is_inert(

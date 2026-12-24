@@ -197,12 +197,10 @@ pub(crate) use worker_embedder_policy::{
 mod performance_runtime;
 mod range;
 mod range_algorithms;
-#[cfg(feature = "devtools")]
-pub(crate) use range_algorithms::selection_text_element_is_hidden;
+pub(crate) use range_algorithms::selection_markup;
 #[cfg(feature = "devtools")]
 pub(crate) use range_algorithms::{
-    NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
-    selection_contains_point,
+    document_selection_drag_snapshot_at_point, selection_contains_point,
 };
 mod range_live;
 pub(crate) use range_surface::create_value_range_callback;

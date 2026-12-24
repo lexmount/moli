@@ -1,11 +1,9 @@
 //! Native default drag data. DOM reads and markup cloning stay below the JS
 //! wrapper layer, including when authors replace Selection/Range methods.
 
-use std::cmp::Ordering;
-
-use crate::context_bootstrap::NativeSelectionDragSnapshot;
+use crate::context_bootstrap::selection_markup::{element_html, selected_html};
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, NativeDom, Node};
+use crate::dom::native::Node;
 use crate::native_bridge::PageScriptHost;
 use crate::runtime::{RendererDragData, RendererDragDataItem};
 
@@ -43,7 +41,7 @@ pub(super) fn selection_drag_data_at_point(
     )?;
     let runtime = unsafe { &*runtime_ptr };
     let mut data = empty_data();
-    if let Some(markup) = selected_html(runtime, &selection) {
+    if let Some(markup) = selected_html(runtime, selection.document, selection.range) {
         let mut html = string_item("text/html", markup);
         html.base_url = Some(
             runtime
@@ -144,182 +142,4 @@ fn resolved_attribute_url(
         .document_base_url_for_handle(document)
         .join(value)
         .ok()
-}
-
-fn element_html(runtime: &PageScriptHost, source: DomHandle) -> Option<String> {
-    let host = runtime.dom_host();
-    let document = host.owner_document_handle(source)?;
-    let base = runtime.document_base_url_for_handle(document);
-    let mut scratch = DomHost::from_dom(NativeDom::new(base.clone()));
-    let clone = scratch.import_foreign_node(scratch.document_handle(), host.dom(), source, true)?;
-    resolve_markup_urls(&mut scratch, clone, &base);
-    scratch.dom().outer_html(clone)
-}
-
-fn contains(host: &DomHost, ancestor: DomHandle, mut node: DomHandle) -> bool {
-    loop {
-        if node == ancestor {
-            return true;
-        }
-        let Some(parent) = host.parent_node(node) else {
-            return false;
-        };
-        node = parent;
-    }
-}
-
-fn inline_container(host: &DomHost, node: DomHandle) -> bool {
-    host.node(node)
-        .and_then(Node::as_element)
-        .is_some_and(|element| {
-            !matches!(
-                element.local_name(),
-                "html"
-                    | "head"
-                    | "body"
-                    | "div"
-                    | "p"
-                    | "section"
-                    | "article"
-                    | "main"
-                    | "header"
-                    | "footer"
-                    | "nav"
-                    | "aside"
-                    | "blockquote"
-                    | "pre"
-                    | "ul"
-                    | "ol"
-                    | "li"
-                    | "table"
-                    | "thead"
-                    | "tbody"
-                    | "tfoot"
-                    | "tr"
-                    | "td"
-                    | "th"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-            )
-        })
-}
-
-fn selected_html(runtime: &PageScriptHost, range: &NativeSelectionDragSnapshot) -> Option<String> {
-    let host = runtime.dom_host();
-    let mut common = range.start;
-    while !contains(host, common, range.end) {
-        common = host.parent_node(common)?;
-    }
-    // Range fragments omit the common container. Keep its surrounding inline
-    // markup so selecting the text inside <b>/<em>/<a> retains its semantics.
-    let mut root = common;
-    while let Some(parent) = host.parent_node(root)
-        && inline_container(host, parent)
-    {
-        root = parent;
-    }
-    let base = runtime.document_base_url_for_handle(range.document);
-    let mut scratch = DomHost::from_dom(NativeDom::new(base.clone()));
-    let fragment = scratch.create_document_fragment();
-    if inline_container(host, root)
-        || host.node(root)?.is_text()
-        || host.node(root)?.is_cdata_section()
-    {
-        clone_selected_node(runtime, range, root, &mut scratch, fragment)?;
-    } else {
-        for child in host.child_nodes(root)? {
-            clone_selected_node(runtime, range, child, &mut scratch, fragment)?;
-        }
-    }
-    resolve_markup_urls(&mut scratch, fragment, &base);
-    scratch.inner_html(fragment)
-}
-
-fn clone_selected_node(
-    runtime: &PageScriptHost,
-    range: &NativeSelectionDragSnapshot,
-    node: DomHandle,
-    scratch: &mut DomHost,
-    destination: DomHandle,
-) -> Option<()> {
-    let host = runtime.dom_host();
-    let parent = host.parent_node(node)?;
-    let index = u32::try_from(host.child_index(parent, node)?).ok()?;
-    let order = |container, offset, other, other_offset| {
-        crate::range_boundary::point_order_in_dom(host, container, offset, other, other_offset)
-    };
-    if order(range.end, range.end_offset, parent, index)? != Ordering::Greater
-        || order(range.start, range.start_offset, parent, index + 1)? != Ordering::Less
-    {
-        return Some(());
-    }
-    let source = host.node(node)?;
-    if source.as_element().is_some()
-        && crate::context_bootstrap::selection_text_element_is_hidden(runtime, node)
-    {
-        return Some(());
-    }
-    let clone = if source.is_text() || source.is_cdata_section() {
-        let units = runtime.character_data_utf16_units(node)?;
-        let start = if node == range.start {
-            range.start_offset as usize
-        } else {
-            0
-        }
-        .min(units.len());
-        let end = if node == range.end {
-            range.end_offset as usize
-        } else {
-            units.len()
-        }
-        .min(units.len());
-        scratch.create_text_node(String::from_utf16_lossy(&units[start..end.max(start)]))
-    } else {
-        // DomHost's native import reuses the DOM clone machinery without
-        // invoking custom-element constructors or Range/Node JS overrides.
-        // Even a fully selected subtree may contain non-rendered descendants.
-        // Clone it shallowly and apply the same visibility rule as plain text.
-        let clone =
-            scratch.import_foreign_node(scratch.document_handle(), host.dom(), node, false)?;
-        for child in host.child_nodes(node)? {
-            clone_selected_node(runtime, range, child, scratch, clone)?;
-        }
-        clone
-    };
-    scratch.append_child(destination, clone).then_some(())
-}
-
-fn resolve_markup_urls(scratch: &mut DomHost, root: DomHandle, base: &url::Url) {
-    let updates: Vec<_> = scratch
-        .node(root)
-        .and_then(Node::as_element)
-        .map(|element| {
-            element
-                .attributes()
-                .iter()
-                .filter(|attribute| {
-                    attribute.namespace().is_empty()
-                        && matches!(
-                            attribute.local_name(),
-                            "href" | "src" | "action" | "formaction" | "poster" | "cite"
-                        )
-                })
-                .filter_map(|attribute| {
-                    base.join(attribute.value())
-                        .ok()
-                        .map(|url| (attribute.local_name().to_owned(), url.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for (name, value) in updates {
-        scratch.set_attribute(root, &name, &value);
-    }
-    for child in scratch.child_nodes(root).unwrap_or_default() {
-        resolve_markup_urls(scratch, child, base);
-    }
 }

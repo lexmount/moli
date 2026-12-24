@@ -49,10 +49,7 @@ pub(crate) fn selection_contains_point(
 
 pub(crate) struct NativeSelectionDragSnapshot {
     pub(crate) document: DomHandle,
-    pub(crate) start: DomHandle,
-    pub(crate) start_offset: u32,
-    pub(crate) end: DomHandle,
-    pub(crate) end_offset: u32,
+    pub(crate) range: native_bridge::DocumentSelectionSnapshot,
     pub(crate) text: String,
 }
 
@@ -69,13 +66,9 @@ pub(crate) fn document_selection_drag_snapshot_at_point(
     let boundaries = selection_boundaries_at_point(scope, runtime, selection, x, y)?;
     let text = text::range_selection_string_contents_for_boundaries(scope, boundaries)
         .filter(|text| !text.is_empty())?;
-    let RangeBoundaryHandles { start, end } = boundaries;
     Some(NativeSelectionDragSnapshot {
         document,
-        start: start.container,
-        start_offset: start.offset,
-        end: end.container,
-        end_offset: end.offset,
+        range: selection,
         text,
     })
 }
