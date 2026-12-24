@@ -33,9 +33,10 @@ impl crate::console_forwarding::ConsoleOverrides for WindowConsole {
         method: &'static str,
     ) {
         match method {
-            "clear" | "time" | "timeLog" | "timeEnd" => return,
+            "clear" => return,
             "assert" if args.get(0).boolean_value(scope) => return,
-            "count" | "countReset" | "groupEnd" | "profile" | "profileEnd" => {}
+            method if crate::console_forwarding::takes_label(method) => {}
+            "groupEnd" | "profile" | "profileEnd" => {}
             _ => append_console_message(scope, args, method),
         }
         call_original_console_method(scope, args, method);
@@ -55,10 +56,11 @@ fn call_original_console_method<'s>(
         return;
     };
 
-    let mut forwarded_args = Vec::with_capacity(args.length().max(0) as usize);
-    for index in 0..args.length() {
-        forwarded_args.push(args.get(index));
-    }
+    let Some(forwarded_args) =
+        crate::console_forwarding::forwarded_arguments(scope, args, method_name)
+    else {
+        return;
+    };
     let suppress_page_stack_hook = forwarded_args.iter().any(|value| value.is_native_error())
         && error_prepare_stack_trace_has_page_hook(scope);
     if suppress_page_stack_hook {

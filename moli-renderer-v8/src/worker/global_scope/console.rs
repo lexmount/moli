@@ -15,6 +15,11 @@ impl crate::console_forwarding::ConsoleOverrides for WorkerConsole {
         "error",
         "debug",
         "trace",
+        "count",
+        "countReset",
+        "time",
+        "timeLog",
+        "timeEnd",
         "profile",
         "profileEnd",
     ];
@@ -24,7 +29,9 @@ impl crate::console_forwarding::ConsoleOverrides for WorkerConsole {
         args: &v8::FunctionCallbackArguments<'s>,
         method: &'static str,
     ) {
-        if !matches!(method, "profile" | "profileEnd") {
+        if !crate::console_forwarding::takes_label(method)
+            && !matches!(method, "profile" | "profileEnd")
+        {
             report_worker_console_message(scope, args, method);
         }
         call_original_worker_console_method(scope, args, method);
@@ -100,9 +107,10 @@ fn call_original_worker_console_method<'s>(
         return;
     };
 
-    let mut forwarded_args = Vec::with_capacity(args.length().max(0) as usize);
-    for index in 0..args.length() {
-        forwarded_args.push(args.get(index));
-    }
+    let Some(forwarded_args) =
+        crate::console_forwarding::forwarded_arguments(scope, args, method_name)
+    else {
+        return;
+    };
     let _ = method.call(scope, original_console.into(), &forwarded_args);
 }
