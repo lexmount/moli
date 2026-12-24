@@ -1004,6 +1004,52 @@ fn selection_modify_word_crosses_inline_runs_and_uses_utf16_offsets() {
 }
 
 #[test]
+fn selection_modify_word_stops_at_hangul_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-hangul.test/",
+        "<!doctype html><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  for (const editable of [false, true]) {
+    host.contentEditable = editable;
+    for (const [text, edge] of [
+      ["희진DJ", 2], ["DJ희진", 2], ["한국123", 2], ["한X", 3],
+      ["e\u0301한", 2], ["한\u0301e", 2], ["𐐀가", 2], ["한\ud800", 1]
+    ]) {
+      host.textContent = text;
+      const node = host.firstChild;
+      for (const forward of [true, false]) {
+        selection.collapse(node, forward ? 0 : node.length);
+        selection.modify("move", forward ? "forward" : "backward", "word");
+        if (selection.focusNode !== node || selection.focusOffset !== edge)
+          return [text, forward, edge, selection.focusOffset].join(":");
+      }
+    }
+    host.innerHTML = "<b>한</b>국<i>DJ</i>";
+    const a = host.firstChild.firstChild, b = host.childNodes[1], c = host.lastChild.firstChild;
+    selection.collapse(a, 0);
+    selection.modify("extend", "forward", "word");
+    if (selection.focusNode !== b || selection.focusOffset !== 1 || selection.toString() !== "한국")
+      return "forward over split word";
+    selection.collapse(c, 2);
+    selection.modify("extend", "backward", "word");
+    if (selection.focusNode !== c || selection.focusOffset !== 0 || selection.toString() !== "DJ")
+      return "backward over split word";
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text() {
     let mut vm = new_storage_test_vm("https://selection-modify-line-paragraph.test/");
 

@@ -158,6 +158,7 @@ mod wheel_input;
 mod window_document_identity;
 mod window_host;
 mod window_webidl_callback;
+mod word_movement;
 pub(crate) mod worker;
 mod worker_owner_wake;
 mod xml_serializer;
