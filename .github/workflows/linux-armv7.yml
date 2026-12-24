@@ -38,15 +38,17 @@ jobs:
   check:
     name: ARMv7 build and runtime
     runs-on: ubuntu-latest
-    # The cross toolchain needs Bookworm multiarch packages. Keep the same
-    # official Rust image on the Google mirror, pinned to its manifest digest.
-    container: mirror.gcr.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+    # The armhf multiarch packages and emulator require Debian Bookworm.
+    container: mcr.microsoft.com/devcontainers/rust:2.1.7-bookworm@sha256:99196945fec17043ebd2d802b01c9700a68e51722a009612fbc3ab31c1cf325d
     timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --no-self-update
 
       - name: Set up Linux ARMv7
         uses: ./.github/actions/setup-linux-armv7

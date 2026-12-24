@@ -32,9 +32,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  GIT_CONFIG_COUNT: "1"
-  GIT_CONFIG_KEY_0: safe.directory
-  GIT_CONFIG_VALUE_0: ${{ github.workspace }}
 
 jobs:
   linux:
@@ -61,7 +58,7 @@ jobs:
           set -eu
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
-            libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
+            libfontconfig-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
 
       - name: Check Clippy
