@@ -455,6 +455,38 @@ fn cross_document_pending_navigation_slot_is_not_script_writable() {
 }
 
 #[test]
+fn replace_state_reserializes_the_current_cyclic_graph_and_retains_internal_aliases() {
+    let mut vm = new_parsed_test_vm(
+        "https://history-replace-cyclic-snapshot.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const shared = { value: 4 };
+  const state = { a: shared, b: shared };
+  state.self = state;
+  history.pushState(state, '');
+  const pushed = history.state;
+  shared.value = 9;
+  const before = [
+    pushed === history.state, pushed.self === pushed, pushed.a === pushed.b, pushed.a.value,
+  ];
+  history.replaceState(pushed, '');
+  const replaced = history.state;
+  return [
+    ...before, pushed !== replaced, replaced.self === replaced,
+    replaced.a === replaced.b, replaced.a.value,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("reserialize cyclic history state with shared references on replace");
+    assert_eq!(result, "true|true|true|4|true|true|true|4");
+}
+
+#[test]
 fn location_hash_clear_stays_in_the_current_document() {
     let mut vm = new_storage_test_vm("https://location-hash-clear.test/index.html#start");
     let result = vm
