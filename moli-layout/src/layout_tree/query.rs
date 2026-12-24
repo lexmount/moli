@@ -318,6 +318,8 @@ where
         metrics: LayoutPassMetrics,
         mut specialize: impl FnMut(&LayoutQuery<N>) -> Option<LayoutQueryAnswer<N>>,
     ) -> LayoutAnswers<N> {
+        #[cfg(feature = "projection-bench")]
+        let _read = super::read_profile::Read::start(self.measurement, "batch");
         let mut outputs = HashMap::new();
         // The local batch scan keeps its allocation-free small-query path.
         // Embedded sources take the same owner-aware route as direct queries.
@@ -378,6 +380,8 @@ where
     /// Answers one query without allocating a batch. Consumers can specialize
     /// selected queries without first computing and discarding their defaults.
     pub fn answer_query(&self, query: &LayoutQuery<N>) -> LayoutQueryAnswer<N> {
+        #[cfg(feature = "projection-bench")]
+        let _read = super::read_profile::Read::start(self.measurement, "single");
         match query {
             LayoutQuery::DocumentMetrics => {
                 LayoutQueryAnswer::DocumentMetrics(LayoutDocumentMetrics {

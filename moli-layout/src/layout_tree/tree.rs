@@ -11,6 +11,7 @@ use std::{
 
 use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, pass::InlineSvgViewport};
 
+use super::FrozenLayoutBoxes;
 use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
     LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId,
@@ -267,6 +268,8 @@ impl<N: Copy + Debug + Eq + Hash> PublishedSvgLayouts<N> {
 /// Scrolling and compatible visual changes can refresh placement and scroll
 /// extents in place. Box identities, local sizes and fragments survive.
 pub struct FrozenLayoutTree<N> {
+    #[cfg(feature = "projection-bench")]
+    pub(crate) measurement: u64,
     source_root: N,
     pub viewport: LayoutViewport,
     pub viewport_scroll: LayoutPoint,
@@ -274,7 +277,7 @@ pub struct FrozenLayoutTree<N> {
     pub root_box: LayoutOutputBoxId,
     /// Dense box storage for this publication. Geometry and paint metadata
     /// use these indices, while tree relationships and fragment order are explicit.
-    pub boxes: Vec<FrozenLayoutBox<N>>,
+    pub boxes: FrozenLayoutBoxes<N>,
     /// A search hint only. Readers always validate the source in this tree.
     pub(super) last_principal_index: AtomicUsize,
     pub fragments: super::LayoutFragments,
@@ -517,7 +520,7 @@ where
         source: N,
     ) -> Option<(LayoutSize, FrozenCoordinateSpace)> {
         let viewport = self.svg_viewport(source)?;
-        let geometry = self.box_geometry(viewport.owner)?;
+        let geometry = self.local_geometry(viewport.owner)?;
         let mut space = self.coordinate_space(geometry.coordinate_space)?;
         let content = geometry.content_box;
         let zoom = f64::from(geometry.effective_zoom);
@@ -742,7 +745,7 @@ where
     }
 
     pub(crate) fn box_allocations(&self) -> usize {
-        let count = || self.boxes.iter().map(Self::box_bytes).sum();
+        let count = || self.boxes.local().iter().map(Self::box_bytes).sum();
         match self.scroll_projection.as_deref() {
             Some(scroll) if scroll.publication.is_some() => {
                 *scroll.allocation_bytes.get_or_init(count)
@@ -811,6 +814,19 @@ where
         validate_retention_metrics(self.retention_metrics())
     }
 
+    /// Document layout origin before CSS transforms and scrolling.
+    #[inline]
+    pub fn layout_origin(&self, id: LayoutOutputBoxId) -> Option<LayoutPoint> {
+        #[cfg(feature = "projection-bench")]
+        super::read_profile::Read::coordinate();
+        self.boxes.origin(id.index())
+    }
+
+    pub(super) fn local_geometry(&self, id: LayoutOutputBoxId) -> Option<&LayoutBoxGeometry> {
+        self.boxes.local().get(id.index()).map(|b| &b.geometry)
+    }
+
+    /// Complete borrowed geometry, including the resolved document origin.
     pub fn box_geometry(&self, id: LayoutOutputBoxId) -> Option<&LayoutBoxGeometry> {
         self.boxes
             .get(id.index())
@@ -819,7 +835,7 @@ where
 
     /// Resolve a frame's content origin using this Document's scroll projection.
     pub fn frame_placement(&self, id: LayoutOutputBoxId) -> Option<FramePlacement> {
-        let geometry = self.box_geometry(id)?;
+        let geometry = self.local_geometry(id)?;
         let content = geometry.content_box;
         FramePlacement::from_content_origin(
             LayoutPoint::new(content.x, content.y),
@@ -834,7 +850,7 @@ where
     /// Local physical boxes for a box or inline fragment in this snapshot.
     pub fn fragment_box_model(&self, fragment: &LayoutFragment) -> Option<LayoutFragmentBoxModel> {
         match fragment.kind {
-            LayoutFragmentKind::Box { box_id } => self.box_geometry(box_id).map(Into::into),
+            LayoutFragmentKind::Box { box_id } => self.local_geometry(box_id).map(Into::into),
             LayoutFragmentKind::InlineBox { .. } => {
                 let index = (fragment.inline_box_model?.get() - 1) as usize;
                 self.inline_box_models.get(index).copied()
@@ -844,10 +860,12 @@ where
     }
 
     pub fn coordinate_space(&self, id: LayoutCoordinateSpaceId) -> Option<FrozenCoordinateSpace> {
+        #[cfg(feature = "projection-bench")]
+        super::read_profile::Read::coordinate();
         let Some(index) = id.index().checked_sub(1) else {
             return Some(self.viewport_coordinate_space);
         };
-        let mut space = self.boxes.get(index)?.coordinate_space;
+        let mut space = self.boxes.space(index)?;
         if let Some(offset) = self.local_scroll_translation(index) {
             space.local_to_viewport = space
                 .local_to_viewport
@@ -872,10 +890,12 @@ where
         &self,
         id: LayoutCoordinateSpaceId,
     ) -> Option<LayoutTransform2D> {
+        #[cfg(feature = "projection-bench")]
+        super::read_profile::Read::coordinate();
         let Some(index) = id.index().checked_sub(1) else {
             return Some(self.viewport_coordinate_space.local_to_viewport);
         };
-        let base = self.boxes.get(index)?.coordinate_space.local_to_viewport;
+        let base = self.boxes.space(index)?.local_to_viewport;
         Some(
             self.local_scroll_translation(index)
                 .map_or(base, |offset| base.translated_in_viewport(offset.visual)),
@@ -884,6 +904,7 @@ where
 
     pub fn scroll_extent(&self, id: LayoutOutputBoxId) -> Option<&LayoutScrollExtent> {
         self.boxes
+            .local()
             .get(id.index())
             .map(|layout_box| &layout_box.scroll_extent)
     }
@@ -915,7 +936,7 @@ where
             return Ok(ScrollProjectionRefresh::Unavailable);
         };
         if projection.refresh(
-            &mut self.boxes,
+            self.boxes.local_mut(),
             &mut self.scrollbar_controls,
             &mut self.viewport_scroll,
             &offset,
@@ -946,12 +967,14 @@ where
         embedded_frames: Vec<FrozenEmbeddedFrame<N>>,
     ) -> Self {
         Self {
+            #[cfg(feature = "projection-bench")]
+            measurement: 0,
             source_root,
             viewport,
             viewport_scroll,
             content_size,
             root_box,
-            boxes,
+            boxes: FrozenLayoutBoxes::new(boxes),
             last_principal_index: AtomicUsize::new(0),
             fragments: super::LayoutFragments::new(fragments),
             inline_box_models,

@@ -51,7 +51,7 @@ where
         let mut found = principal.is_some();
         if let Some(boxes) = self.split_inline_boxes.get(&source) {
             for id in boxes {
-                self.extend_source_fragments(&self.boxes[id.index()], &mut output);
+                self.extend_source_fragments(&self.boxes.local()[id.index()], &mut output);
             }
             found = true;
         } else if let Some(layout_box) = principal {
@@ -81,7 +81,7 @@ where
                 output.get_or_insert_default().object_geometry.push(index);
             }
         }
-        for layout_box in &self.boxes {
+        for layout_box in self.boxes.local() {
             #[cfg(test)]
             SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(count.get() + 1));
             if let Some(output) = layout_box
@@ -101,7 +101,7 @@ where
             if let Some(output) = outputs.get_mut(source) {
                 let output = output.get_or_insert_default();
                 for id in boxes {
-                    self.extend_source_fragments(&self.boxes[id.index()], output);
+                    self.extend_source_fragments(&self.boxes.local()[id.index()], output);
                 }
             }
         }
@@ -134,7 +134,7 @@ where
     }
 
     pub(super) fn offset_size_for_source(&self, source: N) -> Option<LayoutSize> {
-        let (tree, layout_box) = self.principal_box_for_source(source)?;
+        let (tree, layout_box) = self.source_view(source).local_principal_box()?;
         // Inline box fragments are registered on the box they belong to.
         let inline = tree.inline_offset_geometry(layout_box.id, &layout_box.fragments);
         let size = offset_border_box_size(layout_box, inline);
@@ -158,7 +158,8 @@ where
         // stays cheap. Each box is visited at most once on a miss.
         const LOOKAHEAD: usize = 8;
         let last = self.last_principal_index.load(Ordering::Relaxed);
-        let (prefix, suffix) = self.boxes.split_at(last.min(self.boxes.len()));
+        let boxes = self.boxes.local();
+        let (prefix, suffix) = boxes.split_at(last.min(boxes.len()));
         let (nearby, rest) = suffix.split_at(LOOKAHEAD.min(suffix.len()));
         let hit = nearby.iter().chain(prefix).chain(rest).find(|layout_box| {
             #[cfg(test)]
@@ -184,7 +185,7 @@ where
     }
 
     pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
-        let (tree, layout_box) = self.principal_box_for_source(source)?;
+        let (tree, layout_box) = self.source_view(source).local_principal_box()?;
         tree.scroll_input_for_box(layout_box.id)
     }
 
@@ -192,7 +193,7 @@ where
         &self,
         id: LayoutOutputBoxId,
     ) -> Option<LayoutScrollInput<N>> {
-        let layout_box = self.boxes.get(id.index())?;
+        let layout_box = self.boxes.local().get(id.index())?;
         let extent = &layout_box.scroll_extent;
         let is_viewport = id == self.root_box;
         if !is_viewport && !extent.is_scroll_container {
@@ -216,24 +217,27 @@ where
         &self,
         source: N,
     ) -> Option<LayoutResizeObserverMetrics> {
-        let (_, layout_box) = self.principal_box_for_source(source)?;
+        let (tree, layout_box) = self.source_view(source).local_principal_box()?;
         // Embedded CSS paint snapshots have their own raster scale. Observers
         // use the device scale of the containing Document publication.
-        layout_box.resize_observer_metrics(f64::from(self.viewport.device_pixel_ratio))
+        layout_box.resize_observer_metrics(
+            tree.layout_origin(layout_box.id)?,
+            f64::from(self.viewport.device_pixel_ratio),
+        )
     }
 
     /// Physical and logical CSSOM sizes from this snapshot's sizing box,
     /// without transforms, integer rounding, or absolute CSS zoom. A source
     /// without an applicable principal box keeps its computed value.
     pub fn used_size_for_source(&self, source: N) -> Option<LayoutUsedSize> {
-        let (_, layout_box) = self.principal_box_for_source(source)?;
+        let (_, layout_box) = self.source_view(source).local_principal_box()?;
         layout_box.used_size()
     }
 
     /// Physical margins from the same untransformed layout as the used size.
     /// An over-contracted margin box loses its right edge when clamped to zero.
     pub fn used_horizontal_margins_for_source(&self, source: N) -> Option<(f32, f32)> {
-        let (_, item) = self.principal_box_for_source(source)?;
+        let (_, item) = self.source_view(source).local_principal_box()?;
         item.css_sizing?;
         if item.margin_box.width == 0.0 {
             return None;
@@ -250,7 +254,7 @@ where
     /// the frozen tree, and no DOM or style input is consulted.
     pub fn used_sizes(&self) -> impl Iterator<Item = (N, LayoutUsedSize)> + '_ {
         self.css_layout_trees()
-            .flat_map(|(tree, _)| tree.boxes.iter())
+            .flat_map(|(tree, _)| tree.boxes.local().iter())
             .filter_map(|layout_box| Some((layout_box.principal_source?, layout_box.used_size()?)))
     }
 
@@ -262,7 +266,7 @@ where
     /// authored width/height CSS, and therefore remains correct for
     /// percentages, `calc()`, box sizing, borders, padding, and transforms.
     pub fn local_content_box_for_source(&self, source: N) -> Option<LayoutRect> {
-        let (_, layout_box) = self.principal_box_for_source(source)?;
+        let (_, layout_box) = self.source_view(source).local_principal_box()?;
         Some(layout_box.content_box)
     }
 
@@ -280,6 +284,8 @@ where
         source: N,
         mut offset_parent_is_exposed: impl FnMut(N) -> bool,
     ) -> Option<LayoutElementMetrics<N>> {
+        #[cfg(feature = "projection-bench")]
+        let _read = super::read_profile::Read::start(self.measurement, "element");
         let view = self.source_view(source);
         let mut metrics = view
             .tree
@@ -297,37 +303,39 @@ where
     ) -> Option<LayoutElementMetrics<N>> {
         let output = self.source_output(source)?;
         let box_id = output.principal_box?;
-        let geometry = self.box_geometry(box_id)?;
+        let geometry = self.local_geometry(box_id)?;
         let extent = self.scroll_extent(box_id)?;
         let coordinate_space = self.coordinate_space(geometry.coordinate_space)?;
         let is_root = box_id == self.root_box;
         let offset_parent_id = self.offset_parent_box(box_id, offset_parent_is_exposed);
         let offset_parent = offset_parent_id.and_then(|id| {
             self.boxes
+                .local()
                 .get(id.index())
                 .and_then(|layout_box| layout_box.geometry_source)
         });
-        let offset_parent_origin = offset_parent_id
-            .and_then(|id| self.box_geometry(id))
-            .map(|parent| {
+        let offset_parent_origin = if let Some(id) = offset_parent_id {
+            let parent = self.local_geometry(id)?;
+            if parent.is_body_element && parent.position == LayoutPosition::Static {
+                LayoutPoint::ZERO
+            } else {
+                let origin = self.layout_origin(id)?;
                 if parent.is_body_element {
-                    if parent.position == LayoutPosition::Static {
-                        LayoutPoint::ZERO
-                    } else {
-                        parent.layout_origin_in_document
-                    }
+                    origin
                 } else {
                     LayoutPoint::new(
-                        parent.layout_origin_in_document.x + parent.padding_box.x,
-                        parent.layout_origin_in_document.y + parent.padding_box.y,
+                        origin.x + parent.padding_box.x,
+                        origin.y + parent.padding_box.y,
                     )
                 }
-            })
-            .unwrap_or(LayoutPoint::ZERO);
+            }
+        } else {
+            LayoutPoint::ZERO
+        };
         let inline_offset_geometry = self.inline_offset_geometry(box_id, &output.fragments);
         let layout_origin = inline_offset_geometry
             .map(|geometry| geometry.layout_origin_in_document)
-            .unwrap_or(geometry.layout_origin_in_document);
+            .or_else(|| self.layout_origin(box_id))?;
         let offset_size = offset_border_box_size(geometry, inline_offset_geometry);
         let border_origin_in_viewport_ignoring_css_transforms = inline_offset_geometry
             .map(|geometry| geometry.border_origin_in_viewport_ignoring_css_transforms)
@@ -405,7 +413,7 @@ where
     /// Returns used Grid tracks from the same frozen epoch as other CSSOM
     /// geometry, normalized out of the container's effective CSS zoom.
     pub fn used_grid_tracks_for_source(&self, source: N) -> Option<LayoutResolvedGridTracks> {
-        let (_, layout_box) = self.principal_box_for_source(source)?;
+        let (_, layout_box) = self.source_view(source).local_principal_box()?;
         let mut grid = layout_box.resolved_grid_tracks.as_deref()?.clone();
         let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
         for tracks in [&mut grid.rows, &mut grid.columns] {
@@ -450,7 +458,7 @@ where
                 .iter()
                 .find_map(|&ancestor| {
                     let view = self.source_view(ancestor);
-                    let (_, layout_box) = view.principal_box()?;
+                    let (_, layout_box) = view.local_principal_box()?;
                     Some(Self::event_layer_origin(&view, layout_box.id))
                 })
                 .flatten()
@@ -470,10 +478,13 @@ where
     ) -> Option<LayoutPoint> {
         view.ancestor_origins(Some(start))
             .find_map(|(tree, start)| {
-                let layer = std::iter::successors(tree.boxes.get(start.index()), |layout_box| {
-                    tree.boxes.get(layout_box.structural_parent?.index())
-                })
-                .find(|layout_box| layout_box.is_event_layer)?;
+                let layer =
+                    std::iter::successors(tree.boxes.local().get(start.index()), |layout_box| {
+                        tree.boxes
+                            .local()
+                            .get(layout_box.structural_parent?.index())
+                    })
+                    .find(|layout_box| layout_box.is_event_layer)?;
                 let local_to_viewport = tree
                     .coordinate_space(layer.geometry.coordinate_space)?
                     .local_to_viewport;
@@ -508,7 +519,7 @@ where
             return Some(inverse.map_point(viewport_point));
         }
 
-        let geometry = self.box_geometry(box_id)?;
+        let geometry = self.local_geometry(box_id)?;
         let inverse = self
             .coordinate_space(geometry.coordinate_space)?
             .local_to_viewport
@@ -548,7 +559,7 @@ where
         }
 
         let box_id = output.principal_box?;
-        let geometry = self.box_geometry(box_id)?;
+        let geometry = self.local_geometry(box_id)?;
         self.project_local_box_model(geometry.coordinate_space, geometry.into())
     }
 
@@ -602,7 +613,7 @@ where
     ) -> impl Iterator<Item = LayoutQuad> + 'a {
         output.object_geometry.iter().filter_map(|index| {
             let object = self.object_geometry.get(*index)?;
-            let geometry = self.box_geometry(object.owner)?;
+            let geometry = self.local_geometry(object.owner)?;
             let space = self.coordinate_space(geometry.coordinate_space)?;
             Some(LayoutQuad {
                 points: object
@@ -784,6 +795,7 @@ where
 impl<N> FrozenLayoutBox<N> {
     fn resize_observer_metrics(
         &self,
+        origin: LayoutPoint,
         device_pixel_ratio: f64,
     ) -> Option<LayoutResizeObserverMetrics> {
         let sizing = self.css_sizing?;
@@ -813,16 +825,10 @@ impl<N> FrozenLayoutBox<N> {
                 block_size,
             }
         };
-        let device_width = snapped_device_pixel_extent(
-            self.layout_origin_in_document.x,
-            self.content_box.width,
-            device_pixel_ratio,
-        );
-        let device_height = snapped_device_pixel_extent(
-            self.layout_origin_in_document.y,
-            self.content_box.height,
-            device_pixel_ratio,
-        );
+        let device_width =
+            snapped_device_pixel_extent(origin.x, self.content_box.width, device_pixel_ratio);
+        let device_height =
+            snapped_device_pixel_extent(origin.y, self.content_box.height, device_pixel_ratio);
         Some(LayoutResizeObserverMetrics {
             content_rect,
             content_box_size: logical(content_size),
@@ -946,11 +952,10 @@ where
             let Some(owner) = fragment_space.owner else {
                 continue;
             };
-            let Some(owner_geometry) = self.box_geometry(owner) else {
+            let Some(owner_origin) = self.layout_origin(owner) else {
                 continue;
             };
             let border = box_model.border;
-            let owner_origin = owner_geometry.layout_origin_in_document;
             let local_origin = LayoutPoint::new(border.x, border.y);
             let document_border = LayoutRect::new(
                 owner_origin.x + border.x,
@@ -1023,7 +1028,7 @@ where
         box_id: LayoutOutputBoxId,
         offset_parent_is_exposed: &mut impl FnMut(N) -> bool,
     ) -> Option<LayoutOutputBoxId> {
-        let geometry = self.box_geometry(box_id)?;
+        let geometry = self.local_geometry(box_id)?;
         if box_id == self.root_box || geometry.is_body_element || geometry.is_in_top_layer {
             return None;
         }
@@ -1032,12 +1037,13 @@ where
         let mut in_fixed_position_chain = geometry.position == LayoutPosition::Fixed;
         let mut candidate = geometry.structural_parent;
         while let Some(id) = candidate {
-            let parent = self.box_geometry(id)?;
+            let parent = self.local_geometry(id)?;
             // A descendant can use the top-layer box itself as its offset
             // parent, but the search cannot cross back into the document.
             candidate = parent.structural_parent.filter(|_| !parent.is_in_top_layer);
             let source = self
                 .boxes
+                .local()
                 .get(id.index())
                 .and_then(|layout_box| layout_box.geometry_source);
             let Some(source) = source else {
@@ -1202,6 +1208,26 @@ mod tests {
             Vec::new(),
             Vec::new(),
         )
+    }
+
+    #[test]
+    fn document_origin_is_independent_of_viewport_and_transform() {
+        let mut tree = inline_fragment_tree();
+        let id = tree.root_box;
+        let space = &mut tree.boxes[0].coordinate_space;
+        space.local_to_viewport = LayoutTransform2D::scale(3.0, 2.0);
+        space.local_to_viewport_ignoring_css_transforms = LayoutTransform2D::translation(15., 40.);
+        let geometry = tree.box_geometry(id).unwrap();
+        assert_eq!(tree.layout_origin(id), Some(LayoutPoint::new(100., 200.)));
+        assert_eq!(
+            Some(geometry.layout_origin_in_document),
+            tree.layout_origin(id)
+        );
+        assert_eq!(
+            tree.coordinate_space(geometry.coordinate_space),
+            Some(tree.boxes[0].coordinate_space)
+        );
+        assert_eq!(tree.layout_origin(LayoutOutputBoxId::from_index(1)), None);
     }
 
     #[test]
