@@ -274,6 +274,20 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             return None;
         }
         projection.offset_tail(&patch);
+        // Retiring a shared placement changes the meaning of the stored
+        // origins, even if the parent returns exactly to its initial position.
+        let prior_groups = previous.boxes.translations();
+        let groups = &patch.geometry.translations;
+        if !prior_groups.is_empty() && !groups.unchanged(prior_groups) {
+            for (item, delta) in projection.boxes.iter().zip(&mut patch.changes) {
+                if let Some(parent) = item.layout_parent
+                    && prior_groups.get(parent).is_some()
+                    && groups.get(parent).is_none()
+                {
+                    delta.add(Changes::PLACEMENT);
+                }
+            }
+        }
         if stats.enabled {
             let count = |flag| patch.changes.iter().filter(|c| c.has(flag)).count();
             tracing::info!(target: "moli_cpu_profile", stage = "layout_changes",
@@ -643,7 +657,14 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
                 "structure {i}"
             );
             assert!(
-                !delta.has(Changes::PLACEMENT) || found.has(Changes::PLACEMENT),
+                !delta.has(Changes::PLACEMENT)
+                    || found.has(Changes::PLACEMENT)
+                    || before.layout_parent.is_some_and(|p| self
+                        .patch
+                        .geometry
+                        .translations
+                        .get(p)
+                        .is_some()),
                 "placement {i}"
             );
             if before_runs[i + 1] != after_runs[i + 1] {
@@ -667,7 +688,8 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
     }
 
     fn matches(&self, tree: &FrozenLayoutTree<N>) -> bool {
-        publication(tree).is_some_and(|p| Arc::ptr_eq(p, &self.patch.prior))
+        !tree.boxes.materialized()
+            && publication(tree).is_some_and(|p| Arc::ptr_eq(p, &self.patch.prior))
             && tree
                 .scroll_projection
                 .as_ref()
@@ -731,6 +753,15 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
                 self.patch.models,
                 &suffix.inline_box_models,
             ));
+        result.estimated_geometry_bytes = result.estimated_geometry_bytes.saturating_add(
+            self.patch.geometry.translations.reservation::<N>(
+                total,
+                self.patch
+                    .geometry
+                    .retained_bytes
+                    .saturating_add(suffix.box_allocations()),
+            ),
+        );
         Some(result)
     }
 
@@ -814,6 +845,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             patch.boxes,
             tree.boxes.local_mut(),
         );
+        tree.boxes.commit_translations(patch.geometry.translations);
         tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments
