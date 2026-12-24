@@ -807,6 +807,75 @@ fn typing_consumes_only_a_lone_editable_padding_break() {
 }
 
 #[test]
+fn selection_text_separates_visible_blocks_in_a_live_range() {
+    let mut vm = new_storage_test_vm("https://selection-blocks.test/");
+    vm.eval(
+        r#"
+          const selected = document.createElement("div");
+          selected.textContent = "some text";
+          const container = document.createElement("div");
+          container.append(selected, "\n    \n");
+          (document.body || document.documentElement || document).appendChild(container);
+          const range = document.createRange();
+          range.selectNode(selected);
+          const selection = getSelection();
+          selection.addRange(range);
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "some text");
+    vm.eval(
+        r#"
+          const child = selected.appendChild(document.createElement("div"));
+          child.textContent = "new text";
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "some text\nnew text");
+    assert_eq!(vm.eval("String(range)").unwrap(), "some textnew text");
+    vm.eval("container.lastChild.data = 'following text'")
+        .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(
+        vm.eval("String(selection)").unwrap(),
+        "some text\nnew text\n"
+    );
+    assert_eq!(vm.eval("String(range)").unwrap(), "some textnew text");
+
+    vm.eval(
+        r#"
+          selected.innerHTML = "left<div style='display:inline'>!</div><span style='display:block'><div>middle</div></span><div hidden>hidden</div>right";
+          range.selectNodeContents(selected);
+        "#,
+    ).unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(
+        vm.eval("String(selection)").unwrap(),
+        "left!\nmiddle\nright"
+    );
+    vm.eval(
+        r#"
+          range.setStart(selected.children[1].firstChild.firstChild, 3);
+          range.setEnd(selected.lastChild, 2);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "dle\nri");
+    assert_eq!(vm.eval("String(range)").unwrap(), "dlehiddenri");
+    vm.eval(
+        r#"
+          selected.innerHTML = "a <p> b </p><div style='display:contents'>c</div>d";
+          range.selectNodeContents(selected);
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "a\nb\n\ncd");
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 
