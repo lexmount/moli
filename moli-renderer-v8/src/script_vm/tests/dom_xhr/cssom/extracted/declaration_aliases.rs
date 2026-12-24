@@ -48,6 +48,33 @@ fn authored_declarations_share_the_public_property_name_boundary() {
 }
 
 #[test]
+fn user_select_aliases_replace_one_prioritized_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://user-select-aliases-replace-one.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('div').style;
+  for (const [first, last] of [['-webkit-user-select', 'user-select'],
+                               ['user-select', '-webkit-user-select']]) {
+    style.cssText = first + ': text !important; ' + last + ': none';
+    if (style.length !== 1 || style.getPropertyValue(last) !== 'text' ||
+        style.getPropertyPriority(last) !== 'important') return 'parse ' + first;
+    if (style.removeProperty(last) !== 'text' || style.getPropertyValue(first) ||
+        style.getPropertyPriority(first) || style.length !== 0) return 'remove ' + first;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("share priority and removal between user-select aliases");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_declaration_exposes_compat_webkit_aliases() {
     let mut vm = new_storage_test_vm("https://css-style-webkit-aliases.test/");
 
