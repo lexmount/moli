@@ -1099,3 +1099,86 @@ fn focus_skips_controls_inside_svg_definition_trees() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
+    // The old element blurs while its Document still has the focused viewport.
+    // Moving between Documents does not expose relatedTarget across them.
+    for (scenario, expected) in [
+        (
+            "same-child",
+            "blur:a:one:body:body:b|focusout:a:one:body:body:b|focus:b:one:b:body:a|focusin:b:one:b:body:a",
+        ),
+        (
+            "enter-child",
+            "blur:main:body:body:body:null|focusout:main:body:body:body:null|focus:b:one:b:body:null|focusin:b:one:b:body:null",
+        ),
+        (
+            "leave-child",
+            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:main:main:body:body:null|focusin:main:main:body:body:null",
+        ),
+        (
+            "sibling-child",
+            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:c:two:body:c:null|focusin:c:two:body:c:null",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://child-focus-phases.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=main><iframe id=one></iframe><iframe id=two></iframe>';
+  const scenario = /*SCENARIO*/;
+  const d1 = document.getElementById('one').contentDocument;
+  const d2 = document.getElementById('two').contentDocument;
+  d1.body.innerHTML = '<input id=a><input id=b>';
+  d2.body.innerHTML = '<input id=c>';
+  const a = scenario === 'enter-child' ? document.getElementById('main') : d1.getElementById('a');
+  const b = scenario === 'leave-child' ? document.getElementById('main') :
+    scenario === 'sibling-child' ? d2.getElementById('c') : d1.getElementById('b');
+  const label = node => node?.id || node?.localName || 'null';
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([
+      type, label(e.target), label(document.activeElement), label(d1.activeElement),
+      label(d2.activeElement), label(e.relatedTarget)
+    ].join(':')));
+  b.focus();
+  return events.join('|');
+})()
+"#
+        .replace("/*SCENARIO*/", &serde_json::to_string(scenario).unwrap());
+        assert_eq!(
+            vm.eval(&script).expect("child focus transition fixture"),
+            expected,
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
+fn child_viewport_focus_is_retired_when_its_container_is_removed() {
+    let mut vm = new_storage_test_vm("https://focus-viewport-retirement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<iframe id=frame></iframe>';
+  const frame = document.getElementById('frame'), child = frame.contentDocument;
+  child.body.innerHTML = '<input id=a>';
+  const input = child.getElementById('a');
+  input.focus(); input.blur();
+  const viewport = document.activeElement === frame && child.activeElement === child.body;
+  frame.remove();
+  const removed = document.activeElement === body;
+  body.append(frame);
+  return [viewport, removed, document.activeElement === body].join(':');
+})()
+"#,
+        )
+        .expect("child viewport retirement fixture");
+    assert_eq!(result, "true:true:true");
+}
