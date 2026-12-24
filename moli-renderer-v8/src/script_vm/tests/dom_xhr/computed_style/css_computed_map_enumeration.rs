@@ -53,6 +53,33 @@ fn css_computed_map_enumeration_uses_native_declarations_across_all_iterators() 
 }
 
 #[test]
+fn computed_map_entries_capture_keys_and_values_before_first_next() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-map-entry-snapshots.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  el.style.setProperty('--a', 'first');
+  const map = el.computedStyleMap();
+  const saved = map.entries();
+  el.style.setProperty('--a', 'replaced');
+  el.style.setProperty('--b', 'second');
+  const read = iterator => [...iterator]
+    .filter(([name]) => name.startsWith('--'))
+    .map(([name, values]) => name + ':' + values.join()).join();
+  return [read(saved), read(map.entries()), saved.next().done].join('|');
+})()
+"#,
+        )
+        .expect("snapshot computed style entries before the first next call");
+    assert_eq!(result, "--a:first|--a:replaced,--b:second|true");
+}
+
+#[test]
 fn css_computed_map_custom_names_follow_unicode_code_point_order() {
     let mut vm = new_parsed_test_vm(
         "https://computed-map-unicode.test/",
