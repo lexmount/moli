@@ -185,12 +185,7 @@ async fn serve_listener(listener: TcpListener, app_state: AppState) -> Result<()
     let listener =
         listener.tap_io(|stream| tcp_options::configure_accepted_protocol_stream(stream));
     let stop_accepting = control.clone();
-    // Idle listeners need no route table. Build it once on first accept and
-    // reuse the same guarded router for every connection on this listener.
-    let router = std::sync::LazyLock::new(move || build_router(app_state));
-    let service = tower::service_fn(move |_: axum::serve::IncomingStream<'_, _>| {
-        std::future::ready(Ok::<_, std::convert::Infallible>((*router).clone()))
-    });
+    let service = axum::ServiceExt::<Request<Body>>::into_make_service(build_router(app_state));
     let serving = axum::serve(listener, service)
         .with_graceful_shutdown(async move { stop_accepting.shutdown_requested().await })
         .into_future();
