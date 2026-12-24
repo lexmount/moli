@@ -517,6 +517,50 @@ fn text_control_value_setters_reset_selection_only_when_api_value_changes() {
 
     assert_eq!(result, "1:3:backward|6:6:none|1:3:backward|6:6:none");
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_edit_events_use_the_edited_documents_window_as_view() {
+    let mut vm = new_parsed_test_vm(
+        "https://keyboard-input-event-view.test/",
+        "<!doctype html><body>",
+    );
+    vm.eval(
+        r#"
+        function startEditing(owner) {
+          const doc = owner.document;
+          const field = doc.body.appendChild(doc.createElement('input'));
+          const events = [];
+          field.focus();
+          for (const type of ['beforeinput', 'input']) {
+            field.addEventListener(type, event => {
+              events.push(event.type + ':' + (event.view === owner));
+              if (event.type === 'beforeinput' && event.data === 'y') event.preventDefault();
+            });
+          }
+          window.editResult = () => [field.value, ...events].join(',');
+        }
+    "#,
+    )
+    .unwrap();
+    for owner in [
+        "window",
+        "document.body.appendChild(document.createElement('iframe')).contentWindow",
+    ] {
+        vm.eval(&format!("startEditing({owner})")).unwrap();
+        for (key, code) in [("x", "KeyX"), ("y", "KeyY")] {
+            vm.dispatch_key_event("keydown", key, code, key, 0, false, true)
+                .unwrap();
+            vm.dispatch_key_event("keyup", key, code, "", 0, false, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("editResult()").unwrap(),
+            "x,beforeinput:true,input:true,beforeinput:true",
+            "{owner}"
+        );
+    }
+}
+
 #[test]
 fn select_and_form_reset_use_utf16_offsets_in_text_controls() {
     let mut vm = new_parsed_test_vm(
