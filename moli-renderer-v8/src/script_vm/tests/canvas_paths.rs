@@ -147,6 +147,31 @@ fn canvas_arc_to_does_not_clamp_radius_to_segment_lengths() {
 }
 
 #[test]
+fn hit_testing_implicitly_closes_subpaths_without_moving_the_current_point() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-open-subpath-hit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.moveTo(0, 0);
+  ctx.lineTo(10, 0);
+  ctx.lineTo(10, 10);
+  const query = () => [[3, 3], [2, 8], [8, 2]].map(([x, y]) => ctx.isPointInPath(x, y)).join();
+  const before = query();
+  ctx.lineTo(0, 10);
+  return before + '|' + query();
+})()
+"#,
+        )
+        .expect("keep implicit closure local to fill hit tests");
+    assert_eq!(result, "true,false,true|true,true,true");
+}
+
+#[test]
 fn canvas_empty_path_commands_establish_the_required_start_point() {
     for command in [
         "ctx.lineTo(10,10);",
