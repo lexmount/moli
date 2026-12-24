@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn svg_href_distinguishes_empty_missing_and_namespaced_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-href-distinguishes-empty-missing-and.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const xlink = "http://www.w3.org/1999/xlink";
+                for (const tag of ["image", "use", "textPath"]) {
+                    const element = svg(tag);
+                    const value = element.href;
+                    const expect = expected => {
+                        check(element.href === value, tag + " wrapper");
+                        check(value.baseVal === expected && value.animVal === expected, tag + " " + expected);
+                    };
+                    element.setAttribute("xlink:href", "lookalike");
+                    element.setAttributeNS("urn:other", "other:href", "wrong namespace");
+                    expect("");
+                    element.setAttributeNS(xlink, "xlink:href", "legacy");
+                    expect("legacy");
+                    element.setAttribute("href", "current");
+                    expect("current");
+                    element.setAttribute("href", "");
+                    expect("");
+                    element.removeAttribute("href");
+                    expect("legacy");
+                    element.removeAttributeNS(xlink, "href");
+                    expect("");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_image_aspect_ratio_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-image-aspect-ratio-receivers.test/");
     let result = vm.eval(r#"
