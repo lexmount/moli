@@ -38,6 +38,34 @@ fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
 }
 
 #[test]
+fn form_data_recomputes_the_first_legend_exception_after_reordering() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-first-legend-reorder.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<fieldset disabled><legend><input name=first value=a></legend>' +
+    '<input name=body value=b><legend><input name=second value=c></legend></fieldset>';
+  const fieldset = form.firstChild;
+  const read = () => [...new FormData(form)].map(entry => entry.join('=')).join();
+  const results = [read()];
+  fieldset.insertBefore(fieldset.lastChild, fieldset.firstChild);
+  results.push(read());
+  fieldset.disabled = false;
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("follow the first legend when serializing a disabled fieldset");
+    assert_eq!(result, "first=a|second=c|second=c,first=a,body=b");
+}
+
+#[test]
 fn disabled_fieldset_clicks_follow_the_first_legend_after_reordering() {
     let mut vm = new_storage_html_test_vm("https://disabled-fieldset-legend.test/");
     let result = vm.eval(r##"
@@ -1335,6 +1363,36 @@ fn option_click_default_action_respects_disabled_optgroup_and_select() {
 }
 
 #[test]
+fn form_data_validates_submitter_type_and_owner_before_dispatching_formdata() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-invalid-submitter-dispatch.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  const other = document.createElement('form');
+  const submit = form.appendChild(document.createElement('button'));
+  const wrongType = form.appendChild(document.createElement('input'));
+  const wrongOwner = other.appendChild(document.createElement('button'));
+  const log = [];
+  form.onformdata = () => log.push('event');
+  for (const target of [wrongType, wrongOwner]) {
+    try { new FormData(form, target); }
+    catch (error) { log.push(error.name); }
+  }
+  new FormData(form, submit);
+  return log.join();
+})()
+"#,
+        )
+        .expect("reject invalid submitters before dispatching formdata");
+    assert_eq!(result, "TypeError,NotFoundError,event");
+}
+
+#[test]
 fn detached_form_elements_collection_tracks_controls_and_owner_form() {
     let mut vm = new_storage_test_vm("https://detached-form-elements.test/path/page.html");
 
@@ -1930,6 +1988,37 @@ fn form_reset_clears_option_selectedness_dirty_flag() {
         .expect("form reset option dirty-state probe should evaluate");
 
     assert_eq!(result, "true:0|false:-1");
+}
+
+#[test]
+fn form_data_constructor_copies_the_submitter_entry_list_after_formdata_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-submitter-event-copy.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<input name=x value=0><button name=x value=A>A</button>' +
+                   '<input name=y value=3><button name=x value=B>B</button>';
+  let saved;
+  const log = [];
+  form.addEventListener('formdata', event => {
+    saved = event.formData;
+    log.push(saved.getAll('x').join());
+    saved.append('x', 'event');
+  });
+  const data = new FormData(form, form.querySelector('button'));
+  saved.append('x', 'later');
+  log.push(data !== saved, data.getAll('x').join(), saved.getAll('x').join());
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("isolate the FormData result after formdata event dispatch");
+    assert_eq!(result, "0,A|true|0,A,event|0,A,event,later");
 }
 
 #[test]
