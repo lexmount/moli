@@ -29,23 +29,24 @@ pub(crate) fn retire_realtime_resize_observer_controller(
     registry(host).retire_realtime_resize_observer_controller(owner);
 }
 
-pub(crate) fn activate_realtime_resize_observer<'s>(
+pub(crate) fn activate_resize_observer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host: &PageScriptHost,
     id: CallbackRegistrationId,
     observer: v8::Local<'s, v8::Object>,
-) {
-    if registry(host).activate_realtime_resize_observer(scope, host, id, observer) {
+) -> bool {
+    let active = registry(host).activate_resize_observer(scope, host, id, observer);
+    if active && host.layout_policy().is_realtime() {
         host.refresh_rendering_opportunity();
     }
+    active
 }
 
-pub(crate) fn deactivate_realtime_resize_observer(
-    host: &PageScriptHost,
-    id: CallbackRegistrationId,
-) {
-    registry(host).deactivate_realtime_resize_observer(id);
-    host.refresh_rendering_opportunity();
+pub(crate) fn deactivate_resize_observer(host: &PageScriptHost, id: CallbackRegistrationId) {
+    registry(host).deactivate_resize_observer(id);
+    if host.layout_policy().is_realtime() {
+        host.refresh_rendering_opportunity();
+    }
 }
 
 pub(crate) fn request_realtime_resize_observer_checks(host: &PageScriptHost) {
@@ -75,26 +76,20 @@ pub(crate) fn take_realtime_resize_observers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host: &PageScriptHost,
     target: WindowDocumentTaskTarget,
-) -> (
-    bool,
-    Vec<(CallbackRegistrationId, v8::Local<'s, v8::Object>)>,
-) {
+) -> (bool, Vec<v8::Local<'s, v8::Object>>) {
     registry(host).take_realtime_resize_observers(scope, host, target)
 }
 
-pub(crate) fn rebind_realtime_resize_observer_document(
+pub(crate) fn rebind_resize_observer_document(
     host: &PageScriptHost,
     retired: WindowDocumentOwner,
     current: WindowDocumentOwner,
 ) {
-    registry(host).rebind_realtime_resize_observer_document(retired, current);
+    registry(host).rebind_resize_observer_document(retired, current);
 }
 
-pub(crate) fn retire_realtime_resize_observer_document(
-    host: &PageScriptHost,
-    retired: WindowDocumentOwner,
-) {
-    registry(host).retire_realtime_resize_observer_document(retired);
+pub(crate) fn retire_resize_observer_document(host: &PageScriptHost, retired: WindowDocumentOwner) {
+    registry(host).retire_resize_observer_document(retired);
 }
 
 pub(crate) fn prune_realtime_resize_observers(host: &PageScriptHost) {

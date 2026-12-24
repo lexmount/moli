@@ -7,41 +7,6 @@ pub(super) fn is_enabled(scope: &mut v8::PinScope<'_, '_>) -> bool {
         .is_some_and(|host| unsafe { &*host }.layout_policy().is_realtime())
 }
 
-pub(super) fn activate_if_realtime<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    observer: v8::Local<'s, v8::Object>,
-) -> bool {
-    if !is_enabled(scope) {
-        return false;
-    }
-    if let Some(id) = resize_observer_callback_id(scope, observer)
-        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-    {
-        crate::observer_runtime::activate_realtime_resize_observer(
-            scope,
-            unsafe { &*host_ptr },
-            id,
-            observer,
-        );
-    }
-    true
-}
-
-pub(super) fn deactivate_if_realtime<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    observer: v8::Local<'s, v8::Object>,
-) -> bool {
-    if !is_enabled(scope) {
-        return false;
-    }
-    if let Some(id) = resize_observer_callback_id(scope, observer)
-        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-    {
-        crate::observer_runtime::deactivate_realtime_resize_observer(unsafe { &*host_ptr }, id);
-    }
-    true
-}
-
 pub(crate) struct RealtimeResizeObserverGather<'s> {
     pub(crate) has_controller: bool,
     pub(crate) observers: Vec<v8::Local<'s, v8::Object>>,
@@ -87,7 +52,7 @@ pub(crate) fn gather_realtime_resize_observers<'s>(
         sources: Vec::new(),
         skipped: false,
     };
-    for (_, observer) in observers {
+    for observer in observers {
         let active = v8::Array::new(scope, 0);
         if let Some(targets) = resize_observer_targets(scope, observer) {
             for_each_resize_observation(

@@ -326,6 +326,24 @@ fn observer_callback_test_vm(url: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn resize_observer_microtasks_use_the_receivers_realm_when_observe_is_borrowed() {
+    let mut vm = observer_callback_test_vm("https://resize-borrowed-observe.test/");
+    vm.eval(
+        r#"
+        const child = __observerCallbackFrame.contentWindow;
+        const log = [];
+        const first = new ResizeObserver(() => log.push('parent'));
+        const second = new child.ResizeObserver(() => log.push('child'));
+        ResizeObserver.prototype.observe.call(second, document.body);
+        Promise.resolve().then(() => log.push('gap'));
+        first.observe(document.body);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "child|gap|parent");
+}
+
+#[test]
 fn borrowed_performance_methods_use_receiver_timeline_and_entry_realms() {
     let mut vm = observer_callback_test_vm("https://performance-borrowed-method-realms.test/");
     let source = format!(

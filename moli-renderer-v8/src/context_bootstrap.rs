@@ -1129,14 +1129,6 @@ fn worker_crypto_lazy_getter_callback<'s>(
     }
 }
 
-pub(crate) fn initialize_worker_file_realm_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> Result<()> {
-    self::resize_observer_runtime::initialize_resize_observer_runtime_state(scope, global)?;
-    Ok(())
-}
-
 pub(crate) fn install_worker_script_url_runtime_state(
     scope: &mut v8::PinScope<'_, '_>,
     global: v8::Local<'_, v8::Object>,

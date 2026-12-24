@@ -380,3 +380,87 @@ first.observe(target);
         .unwrap();
     assert_eq!(vm.eval("log.join('|')").unwrap(), "first|second");
 }
+
+#[test]
+fn resize_observer_microtasks_keep_their_slots_across_cancellation_and_reentry() {
+    use moli_page_types::LayoutPolicy;
+    for policy in [LayoutPolicy::Mock, LayoutPolicy::Lazy] {
+        let mut vm = new_storage_html_test_vm("https://resize-microtask-order.test/");
+        vm.set_layout_policy(policy);
+        vm.eval(
+            r#"
+            const target = document.body.appendChild(document.createElement('div'));
+            target.style.cssText = 'width:10px;height:10px';
+            const log = [];
+            const first = new ResizeObserver(() => {
+                log.push('first');
+                first.disconnect();
+                if (log.length === 1) first.observe(target);
+            });
+            const second = new ResizeObserver(() => log.push('second'));
+            const last = new ResizeObserver(() => log.push('last'));
+        "#,
+        )
+        .unwrap();
+        if policy.uses_real_layout() {
+            refresh_layout_for_test(&mut vm);
+        }
+        vm.eval(
+            r#"
+            second.observe(target);
+            Promise.resolve().then(() => log.push('gap'));
+            first.observe(target);
+            first.disconnect();
+            first.observe(target);
+            Promise.resolve().then(() => log.push('end'));
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("log.join('|')").unwrap(),
+            "first|gap|first|end|second",
+            "{policy:?}"
+        );
+        vm.eval(
+            r#"
+            log.length = 0;
+            second.disconnect();
+            second.observe(target);
+            second.unobserve(target);
+            Promise.resolve().then(() => log.push('gap'));
+            last.observe(target);
+        "#,
+        )
+        .unwrap();
+        assert_eq!(vm.eval("log.join('|')").unwrap(), "gap|last", "{policy:?}");
+    }
+}
+
+#[test]
+fn resize_observer_microtasks_keep_an_active_wrapper_alive_until_the_last_unobserve() {
+    let mut vm = measurement_vm();
+    let common = std::rc::Rc::clone(&vm._context_host.borrow().common);
+    vm.eval(
+        r#"
+        const target = document.getElementById('content');
+        new ResizeObserver(([entry], self) => {
+            deliveries.push(entry.contentRect.width);
+            if (deliveries.length === 2) self.unobserve(target);
+        }).observe(target);
+    "#,
+    )
+    .unwrap();
+    vm.renderer_document_isolate_ops()
+        .collect_renderer_document_isolate_garbage()
+        .unwrap();
+    assert_eq!(common.callbacks.len(), 1);
+    vm.eval("target.style.width = '120px'").unwrap();
+    refresh_layout_for_test(&mut vm);
+    vm.eval("target.setAttribute('data-resample','yes')")
+        .unwrap();
+    assert_eq!(vm.eval("deliveries.join('|')").unwrap(), "80|120");
+    vm.renderer_document_isolate_ops()
+        .collect_renderer_document_isolate_garbage()
+        .unwrap();
+    assert_eq!(common.callbacks.len(), 0);
+}
