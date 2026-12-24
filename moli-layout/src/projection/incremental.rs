@@ -643,7 +643,13 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
                 "structure {i}"
             );
             assert!(
-                !delta.has(Changes::PLACEMENT) || found.has(Changes::PLACEMENT),
+                !delta.has(Changes::PLACEMENT)
+                    || found.has(Changes::PLACEMENT)
+                    || self
+                        .patch
+                        .geometry
+                        .translation
+                        .is_some_and(|branch| before.layout_parent == Some(branch.parent)),
                 "placement {i}"
             );
             if before_runs[i + 1] != after_runs[i + 1] {
@@ -667,7 +673,8 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
     }
 
     fn matches(&self, tree: &FrozenLayoutTree<N>) -> bool {
-        publication(tree).is_some_and(|p| Arc::ptr_eq(p, &self.patch.prior))
+        !tree.boxes.materialized()
+            && publication(tree).is_some_and(|p| Arc::ptr_eq(p, &self.patch.prior))
             && tree
                 .scroll_projection
                 .as_ref()
@@ -731,6 +738,17 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
                 self.patch.models,
                 &suffix.inline_box_models,
             ));
+        if self.patch.geometry.translation.is_some() {
+            result.estimated_geometry_bytes = result.estimated_geometry_bytes.saturating_add(
+                crate::FrozenLayoutBoxes::<N>::borrow_budget(
+                    total,
+                    self.patch
+                        .geometry
+                        .retained_bytes
+                        .saturating_add(suffix.box_allocations()),
+                ),
+            );
+        }
         Some(result)
     }
 
@@ -762,6 +780,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             .expect("matching publication");
         scroll.publication = Some(patch.geometry.publication);
         scroll.viewport_translation = patch.geometry.viewport_translation;
+        scroll.ordinary_parent = patch.geometry.ordinary_parent;
         let count = tree.boxes.partition_point(|b| b.id.index() < patch.boxes);
         let appended = tree.boxes.len() - count;
         scroll.placements.truncate(patch.boxes);
@@ -814,6 +833,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             patch.boxes,
             tree.boxes.local_mut(),
         );
+        tree.boxes.commit_translation(patch.geometry.translation);
         tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments

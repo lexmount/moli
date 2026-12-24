@@ -17,6 +17,7 @@ mod source_query;
 mod source_view;
 mod tree;
 
+pub(crate) use boxes::BranchTranslation;
 pub use boxes::FrozenLayoutBoxes;
 pub(crate) use fragments::FragmentEdit;
 pub use fragments::LayoutFragments;

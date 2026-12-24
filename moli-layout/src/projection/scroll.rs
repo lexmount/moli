@@ -21,6 +21,9 @@ pub(crate) struct ScrollProjection<N> {
     // When a layout edit also scrolls the viewport, unchanged coordinates
     // are still relative to the reference used by the last full projection.
     pub(super) viewport_translation: Option<ScrollTranslation>,
+    /// A single movement here would exceed the ordinary staging budget.
+    /// Every direct numeric child was verified to be a static leaf.
+    pub(super) ordinary_parent: Option<LayoutOutputBoxId>,
     pub(super) fixed: Vec<usize>,
     pub(super) placements: Vec<BoxPlacement>,
     pub(crate) allocation_bytes: std::sync::OnceLock<usize>,
@@ -144,6 +147,33 @@ pub(super) fn offset_changed<N>(b: &FrozenLayoutBox<N>, css_offset: LayoutPoint)
     requested_offset(b, css_offset) != b.scroll_extent.applied_offset
 }
 
+fn ordinary_leaf<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    index: usize,
+    record: &FrozenLayoutBox<N>,
+    parent: &FrozenLayoutBox<N>,
+    placement: BoxPlacement,
+) -> bool {
+    let item = &world.boxes[index];
+    item.kind == crate::LayoutBoxKind::PrincipalBlock
+        && item.children.is_empty()
+        && item.layout_children.is_empty()
+        && !item.inline_formatting_context
+        && !item.is_replaced()
+        && !item.style.is_floated()
+        && record.position == crate::LayoutPosition::Static
+        && record.layout_parent == placement.parent
+        && record.parent == placement.parent
+        && record.structural_parent == placement.parent
+        && !record.is_in_top_layer
+        && !record.scroll_extent.is_scroll_container
+        && placement.transform == ResolvedLayoutTransform::IDENTITY
+        && crate::layout_tree::BranchTranslation::relative(
+            record.layout_origin_in_document,
+            parent.layout_origin_in_document,
+        ) == placement.location
+}
+
 impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
     pub(super) fn new(
         world: &LayoutWorld<N>,
@@ -154,6 +184,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             publication: None,
             scroll_revision: 0,
             viewport_translation: None,
+            ordinary_parent: None,
             fixed: Vec::new(),
             allocation_bytes: Default::default(),
             root: world.output_id(world.root),
@@ -163,8 +194,23 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             scroll_sources: Vec::new(),
             local: None,
         };
+        // At most one parent can have more than half the tree as its
+        // direct children. Count validated leaves during the placement pass,
+        // including boxes allocated earlier than their parent.
+        let mut leaves = 0;
+        let mut incompatible = false;
         for index in 0..boxes.len() {
             let (base, constraints) = placement(index)?;
+            if !incompatible
+                && let Some(parent) = boxes[index].layout_parent
+                && parent != projection.root
+                && world.boxes[parent.index()].layout_children.len() > boxes.len() / 2
+            {
+                projection.ordinary_parent = Some(parent);
+                incompatible =
+                    !ordinary_leaf(world, index, &boxes[index], &boxes[parent.index()], base);
+                leaves += 1;
+            }
             if base.fixed && base.parent.is_none() {
                 projection.fixed.push(index);
             }
@@ -180,6 +226,16 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
                     .push((LayoutOutputBoxId::from_index(index), source));
             }
         }
+        projection.ordinary_parent = projection.ordinary_parent.filter(|id| {
+            !incompatible
+                && leaves == world.boxes[id.index()].layout_children.len()
+                && projection
+                    .scroll_sources
+                    .iter()
+                    .all(|&(owner, _)| owner == projection.root)
+                && projection.sticky.is_empty()
+                && projection.fixed.is_empty()
+        });
         if !projection.sticky.is_empty() {
             projection.layout_origins = boxes
                 .iter()
@@ -310,7 +366,23 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             return Ok(false);
         }
         let new_viewport_scroll = offsets.get(&self.root).copied().unwrap_or(*viewport_scroll);
-        if let Some(local) = &mut self.local
+        if self.ordinary_parent.is_some()
+            && self.sticky.is_empty()
+            && self.fixed.is_empty()
+            && self.local.is_none()
+        {
+            // Keep the same reference as staged placements. A viewport-only
+            // scroll cannot change the document origin of any static box.
+            let delta = self.viewport_translation.unwrap_or_default().visual;
+            let shift = [
+                (f64::from(viewport_scroll.x) + delta[0]) - f64::from(new_viewport_scroll.x),
+                (f64::from(viewport_scroll.y) + delta[1]) - f64::from(new_viewport_scroll.y),
+            ];
+            self.viewport_translation = (shift != [0., 0.]).then_some(ScrollTranslation {
+                visual: shift,
+                untransformed: shift,
+            });
+        } else if let Some(local) = &mut self.local
             && self.viewport_translation.is_none()
             && *viewport_scroll == LayoutPoint::ZERO
             && new_viewport_scroll == LayoutPoint::ZERO
