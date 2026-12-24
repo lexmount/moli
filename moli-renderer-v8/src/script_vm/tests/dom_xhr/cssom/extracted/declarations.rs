@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn removing_background_image_preserves_the_remaining_important_longhands() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-remove-important-image.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('div').style;
+  style.cssText = 'background: url(a) no-repeat red !important; background-size: 10px 20px';
+  const sizePriority = style.getPropertyPriority('background-size');
+  style.removeProperty('background-image');
+  return [
+    sizePriority, style.background, style.backgroundImage, style.backgroundColor,
+    style.getPropertyPriority('background-color'), style.backgroundRepeat,
+    style.getPropertyPriority('background-repeat'), style.getPropertyPriority('background-size'),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain important longhands when removing a background image");
+    assert_eq!(
+        result,
+        "important|||red|important|no-repeat|important|important"
+    );
+}
+
+#[test]
 fn background_priority_survives_unrelated_cssom_edits() {
     let mut vm = new_parsed_test_vm(
         "https://background-priority-survives-unrelated-cssom-edits.test/",
