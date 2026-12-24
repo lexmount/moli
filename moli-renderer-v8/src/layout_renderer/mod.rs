@@ -81,11 +81,7 @@ pub(crate) use working_sets::{
     PublishedDocumentLayout, ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use moli_dom::native::LayoutTargetChange;
 use moli_layout::{
@@ -300,11 +296,22 @@ fn build_document_layout_pass<'host>(
         request.requests_paint() || request.retains_screen_paint(),
         css_images,
     );
-    let required_svg_roots = OnceCell::new();
     let collect_screen_styles = feedback.screen.is_some();
-    let finish = |measured,
+    let finish = |measured: MeasuredLayoutPass<DomHandle>,
                   services: &mut DocumentLayoutServices,
                   feedback: &mut LayoutPassFeedback<'host>| {
+        let required;
+        let embedded = |svg_root| inline_svg::has_embedded_svg_viewports(runtime, svg_root);
+        let demand = match inputs {
+            LayoutInputRetention::Transient => moli_layout::InlineSvgDemand::Deferred,
+            LayoutInputRetention::Frozen => moli_layout::InlineSvgDemand::Filter(&|_| true),
+            LayoutInputRetention::Realtime if measured.may_have_svg_viewports() => {
+                required = inline_svg::required_embedded_css_svg_roots(runtime, document, root);
+                moli_layout::InlineSvgDemand::Roots(&required)
+            }
+            LayoutInputRetention::Realtime => moli_layout::InlineSvgDemand::Deferred,
+            LayoutInputRetention::SvgViewports => moli_layout::InlineSvgDemand::Filter(&embedded),
+        };
         finish_layout_with_svg_sources(
             measured,
             &source,
@@ -312,19 +319,9 @@ fn build_document_layout_pass<'host>(
             &mut FrameRenderer {
                 feedback,
                 render_frame,
+                uses_frame_tree: update_main_screen,
             },
-            &|svg_root| match inputs {
-                LayoutInputRetention::Transient => false,
-                LayoutInputRetention::Frozen => true,
-                LayoutInputRetention::Realtime => required_svg_roots
-                    .get_or_init(|| {
-                        inline_svg::required_embedded_css_svg_roots(runtime, document, root)
-                    })
-                    .contains(&svg_root),
-                LayoutInputRetention::SvgViewports => {
-                    inline_svg::has_embedded_svg_viewports(runtime, svg_root)
-                }
-            },
+            demand,
             inputs == LayoutInputRetention::Frozen || collect_screen_styles,
             (update_main_screen && document == runtime.document_handle()).then_some(runtime),
         )
@@ -527,7 +524,7 @@ fn finish_layout_with_svg_sources(
     source: &source_view::NativeLayoutSourceView<'_>,
     services: &mut DocumentLayoutServices,
     frames: &mut impl EmbeddedFrameRenderer<DomHandle>,
-    retain_svg_layouts: &dyn Fn(DomHandle) -> bool,
+    retain_svg_layouts: moli_layout::InlineSvgDemand<'_, DomHandle>,
     publishes_geometry: bool,
     previous: Option<&PageScriptHost>,
 ) -> Result<moli_layout::ScreenLayoutPass<DomHandle>, LayoutError> {
@@ -582,6 +579,7 @@ fn finish_layout_with_svg_sources(
 }
 
 struct FrameRenderer<'a, 'host, F> {
+    uses_frame_tree: bool,
     feedback: &'a mut LayoutPassFeedback<'host>,
     render_frame: F,
 }
@@ -595,6 +593,10 @@ where
         Option<moli_layout::EmbeddedFramePaintRequest>,
     ) -> Result<Option<moli_layout::EmbeddedFrameSnapshot<DomHandle>>, LayoutError>,
 {
+    fn uses_frame_tree(&self) -> bool {
+        self.uses_frame_tree
+    }
+
     fn render_embedded_frame(
         &mut self,
         frame: DomHandle,

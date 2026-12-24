@@ -464,7 +464,8 @@ where
             id
         } else {
             let style = ResolvedLayoutStyle::text_leaf_from(inherited);
-            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
+            // RetainedBoxes::finish checks new owners after whitespace
+            // normalization. A temporary text leaf need not change any link.
             world.allocate(Self::text_box(node, label, text, style, selection))
         };
         world.map_source(node, id);
@@ -509,12 +510,14 @@ where
         }
         let previous = previous.filter(|old| {
             old.element_semantics() == Some(&semantics)
-                && (semantics.replaced != Some(crate::LayoutReplacedKind::Svg)
-                    || old.replaced_context
-                        == Some(ReplacedContext::for_element(
-                            crate::LayoutReplacedKind::Svg,
-                            self.source.replaced_metrics(node),
-                        )))
+                && semantics.replaced.is_none_or(|kind| {
+                    !kind.is_viewport_owner()
+                        || old.replaced_context
+                            == Some(ReplacedContext::for_element(
+                                kind,
+                                self.source.replaced_metrics(node),
+                            ))
+                })
         });
         let styles = if let Some(old) = previous {
             self.styles.refresh_element_styles(node, &old.style)?

@@ -29,7 +29,9 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
         .element_semantics
         .as_ref()
         .is_some_and(|element| {
-            element.replaced == Some(crate::LayoutReplacedKind::Svg)
+            element
+                .replaced
+                .is_some_and(crate::LayoutReplacedKind::is_viewport_owner)
                 || (element.namespace == LayoutNamespace::Svg
                     && element.local_name.as_ref() == "foreignObject"
                     && layout_box.structural_parent().is_none())
@@ -97,10 +99,10 @@ fn construction_semantics_changed<S: LayoutSource>(
     layout_box: &crate::LayoutBox<S::NodeId>,
 ) -> bool {
     layout_box.element_semantics().is_some_and(|previous| {
-        if previous.replaced == Some(crate::LayoutReplacedKind::Svg) {
+        if let Some(kind) = previous.replaced.filter(|kind| kind.is_viewport_owner()) {
             return source.element_semantics(node).as_ref() != Some(previous)
                 || Some(crate::replaced::ReplacedContext::for_element(
-                    crate::LayoutReplacedKind::Svg,
+                    kind,
                     source.replaced_metrics(node),
                 )) != layout_box.replaced_context;
         }
@@ -236,6 +238,25 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         scope: Option<ScopeEdit<N>>,
         mut output_prefix: Option<&mut usize>,
     ) -> Result<Option<(usize, usize, bool)>, LayoutError> {
+        // Normalizing a block stream may discard newly built text between
+        // siblings (e.g. the newline between an SVG and a frame). When the
+        // same owners and numeric links survived, these temporary leaves
+        // never occupied output slots. Remove them before testing topology.
+        if world.boxes.len() > self.original_count
+            && scope.as_ref().is_some_and(|edit| edit.old == edit.new)
+            && world
+                .numeric_tree
+                .as_ref()
+                .is_some_and(|tree| tree.covers(self.original_count))
+            && world.display_contents_mapping.is_empty()
+            && (self.original_count..world.boxes.len()).all(|i| world.boxes[i].kind.is_text())
+        {
+            while world.boxes.len() > self.original_count {
+                world.retire_scoped_box(world.boxes.id_at(world.boxes.len() - 1));
+            }
+        } else if world.boxes.len() > self.original_count {
+            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
+        }
         let mut sources = std::mem::take(&mut world.source_mapping);
         let rebuilt_sources = sources.len();
         if let Some(edit) = scope {

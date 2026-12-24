@@ -309,6 +309,45 @@ where
         self.published_svg_layouts = published;
     }
 
+    pub(crate) fn frame_slot(
+        &self,
+        owner: LayoutOutputBoxId,
+    ) -> Option<(usize, &FrozenEmbeddedFrame<N>)> {
+        let slot = self
+            .embedded_frames
+            .binary_search_by_key(&owner, |frame| frame.parent_box)
+            .ok()?;
+        Some((slot, &self.embedded_frames[slot]))
+    }
+
+    pub(crate) fn adopt_viewports(
+        &mut self,
+        previous: &mut Self,
+        changed: Vec<InlineSvgViewport>,
+        frames: HashMap<LayoutOutputBoxId, (usize, LayoutViewport)>,
+    ) {
+        self.embedded_frames = std::mem::take(&mut previous.embedded_frames);
+        for (slot, viewport) in frames.into_values() {
+            self.embedded_frames[slot].viewport = viewport;
+        }
+        self.object_geometry = std::mem::take(&mut previous.object_geometry);
+        self.published_svg_layouts = previous.published_svg_layouts.take();
+        if let Some(svg) = &mut self.published_svg_layouts {
+            for viewport in changed {
+                let slot = self.boxes[viewport.owner.index()]
+                    .svg_layout
+                    .expect("validated SVG owner");
+                svg.layouts[slot.index()].viewport = viewport;
+            }
+        }
+    }
+
+    pub(crate) fn svg_owner(&self, element: N) -> Option<LayoutOutputBoxId> {
+        let svg = self.published_svg_layouts.as_ref()?;
+        let &(id, _) = svg.owners.get(&element)?;
+        Some(svg.at(id).viewport.owner)
+    }
+
     pub(crate) fn svg_viewport(&self, source: N) -> Option<&InlineSvgViewport> {
         let svg = self.published_svg_layouts.as_ref()?;
         Some(&svg.at(*svg.roots.get(&source)?).viewport)
@@ -730,16 +769,10 @@ where
             .saturating_add(allocation::<LayoutFragmentBoxModel>(
                 self.inline_box_models.capacity(),
             ))
-            .saturating_add(allocation::<LayoutObjectGeometry<N>>(
-                self.object_geometry.capacity(),
-            ))
             .saturating_add(allocation::<(N, LayoutOutputBoxId)>(
                 self.scroll_proxy_links.capacity(),
             ))
             .saturating_add(allocation::<LayoutClipNode>(self.clip_chain.capacity()))
-            .saturating_add(allocation::<FrozenEmbeddedFrame<N>>(
-                self.embedded_frames.capacity(),
-            ))
             .saturating_add(box_allocations)
             .saturating_add(
                 self.scroll_projection
@@ -748,15 +781,26 @@ where
             );
         let own = LayoutTreeRetentionMetrics {
             box_count: self.boxes.len(),
-            fragment_count: self
-                .fragments
-                .len()
-                .saturating_add(self.object_geometry.len()),
+            fragment_count: self.fragments.len(),
             estimated_geometry_bytes: own_estimated_geometry_bytes,
+        };
+        own.combined(self.embedded_retention())
+    }
+
+    pub(crate) fn embedded_retention(&self) -> LayoutTreeRetentionMetrics {
+        let own = LayoutTreeRetentionMetrics {
+            box_count: 0,
+            fragment_count: self.object_geometry.len(),
+            estimated_geometry_bytes: allocation::<LayoutObjectGeometry<N>>(
+                self.object_geometry.capacity(),
+            )
+            .saturating_add(allocation::<FrozenEmbeddedFrame<N>>(
+                self.embedded_frames.capacity(),
+            )),
         };
         self.published_svg_layouts
             .as_ref()
-            .map_or(own, |frozen| own.combined(frozen.retention_metrics()))
+            .map_or(own, |svg| own.combined(svg.retention_metrics()))
     }
 
     /// Rejects a tree that would make the single latest-layout slot an

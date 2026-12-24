@@ -550,56 +550,58 @@ impl PageScriptHost {
                 let mut input = input;
                 input.revisions.animation_sample =
                     self.document_animation_sample(document, self.animation_layout_sample());
-                let mut pass = match pass.into_update() {
-                    Ok(pass) => pass,
+                match pass.into_update() {
                     Err(patch) => {
-                        // Only the main Document without embedded placements
-                        // can defer ownership transfer until publication.
+                        // Frame membership is stable. Traverse it below using
+                        // the new owner sizes and each child's own dirty input.
                         debug_assert!(frame.is_none());
+                        update.frame_placements_changed |= patch.frame_placements_changed();
                         update.fragments = Some((input, patch));
-                        continue;
                     }
-                };
-                let work = pass.take_retained_layout();
-                let publication = DocumentLayoutPublication::new(
-                    frame,
-                    input.owner(),
-                    pass.into_tree(),
-                    work,
-                    Some(input.revisions),
-                );
-                let member = &publication.geometry;
-                let layout = self.document_layout_state.borrow();
-                let old = layout.latest_layout.get(document);
-                update.frame_placements_changed |= old.is_none()
-                    || old.is_some_and(|old| old.embedded_frames().next().is_some())
-                    || member.tree.embedded_frames().next().is_some();
-                if update.visible.is_none()
-                    && let Some(old) = old
-                    && old.embedded_frames().next().is_some()
-                {
-                    let placed: HashSet<_> = member
-                        .tree
-                        .embedded_frames()
-                        .map(|placement| placement.source)
-                        .collect();
-                    for lost in old
-                        .embedded_frames()
-                        .filter(|old| !placed.contains(&old.source))
-                    {
-                        if self.dom_host().owner_document_handle(lost.source) == Some(document)
-                            && let Some(child) =
-                                self.child_browsing_context_document_handle(lost.source)
+                    Ok(mut pass) => {
+                        let work = pass.take_retained_layout();
+                        let publication = DocumentLayoutPublication::new(
+                            frame,
+                            input.owner(),
+                            pass.into_tree(),
+                            work,
+                            Some(input.revisions),
+                        );
+                        let member = &publication.geometry;
+                        let layout = self.document_layout_state.borrow();
+                        let old = layout.latest_layout.get(document);
+                        update.frame_placements_changed |= old.is_none()
+                            || old.is_some_and(|old| old.embedded_frames().next().is_some())
+                            || member.tree.embedded_frames().next().is_some();
+                        if update.visible.is_none()
+                            && let Some(old) = old
+                            && old.embedded_frames().next().is_some()
                         {
-                            self.retire_screen_subtree(
-                                &layout.latest_layout,
-                                child,
-                                &mut update.retired,
-                            );
+                            let placed: HashSet<_> = member
+                                .tree
+                                .embedded_frames()
+                                .map(|placement| placement.source)
+                                .collect();
+                            for lost in old
+                                .embedded_frames()
+                                .filter(|old| !placed.contains(&old.source))
+                            {
+                                if self.dom_host().owner_document_handle(lost.source)
+                                    == Some(document)
+                                    && let Some(child) =
+                                        self.child_browsing_context_document_handle(lost.source)
+                                {
+                                    self.retire_screen_subtree(
+                                        &layout.latest_layout,
+                                        child,
+                                        &mut update.retired,
+                                    );
+                                }
+                            }
                         }
+                        update.documents.insert(document, publication);
                     }
                 }
-                update.documents.insert(document, publication);
             }
             let layout = self.document_layout_state.borrow();
             let member = update
@@ -611,11 +613,14 @@ impl PageScriptHost {
             if update_style.is_none() && frame.is_some() {
                 retained_embedded_boxes += member.retention.box_count;
             }
+            let patch = update.fragments.as_ref().filter(|_| frame.is_none());
             let child = |placement: &moli_layout::FrozenEmbeddedFrame<DomHandle>| {
                 Some(ScreenDocument {
                     document: self.screen_child_document(placement.source)?,
                     frame: Some(placement.source),
-                    viewport: placement.viewport,
+                    viewport: patch.map_or(placement.viewport, |(_, edit)| {
+                        edit.frame_viewport(placement)
+                    }),
                     depth: depth + 1,
                 })
             };

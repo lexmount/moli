@@ -305,6 +305,12 @@ pub enum LayoutReplacedKind {
 }
 
 impl LayoutReplacedKind {
+    /// CSS determines the outer box. The contents have a separate layout
+    /// step that can run after the owner's constraints have been accepted.
+    pub(crate) const fn is_viewport_owner(self) -> bool {
+        matches!(self, Self::Svg | Self::Frame)
+    }
+
     pub(crate) const fn is_live_paint_image(self) -> bool {
         matches!(self, Self::Image | Self::Canvas | Self::Media)
     }
@@ -958,10 +964,19 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgSolveOptions<'_, N> {
     }
 }
 
+/// A screen pass can name all eager consumers, including ones that started
+/// observing a previously deferred root since the last publication.
+#[derive(Clone, Copy)]
+pub enum InlineSvgDemand<'a, N> {
+    Deferred,
+    Roots(&'a std::collections::HashSet<N>),
+    Filter(&'a dyn Fn(N) -> bool),
+}
+
 pub struct InlineSvgConsumers<'a, N: Copy + Debug + Eq + Hash> {
     pub solve: Option<&'a SvgLayoutLookup<'a, N>>,
     /// Roots whose inputs must be available as soon as the CSS layout publishes.
-    pub freeze: &'a dyn Fn(N) -> bool,
+    pub freeze: InlineSvgDemand<'a, N>,
     pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
 }
 
@@ -969,7 +984,7 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgConsumers<'_, N> {
     fn default() -> Self {
         Self {
             solve: None,
-            freeze: &|_| false,
+            freeze: InlineSvgDemand::Deferred,
             paint: None,
         }
     }

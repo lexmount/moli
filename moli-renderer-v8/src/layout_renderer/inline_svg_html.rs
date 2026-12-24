@@ -113,7 +113,7 @@ pub(super) fn layout_svg_foreign_object(
         &source,
         services,
         &mut NoEmbeddedFrames,
-        &|_| true,
+        moli_layout::InlineSvgDemand::Filter(&|_| true),
         true,
         None,
     )

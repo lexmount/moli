@@ -21,6 +21,7 @@ mod paint_view;
 mod scroll;
 mod sticky;
 mod styles;
+mod viewports;
 pub use styles::ScreenStyleUpdate;
 
 use coordinates::{BoxPlacement, resolve_coordinate_spaces};
@@ -87,9 +88,8 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     retain_screen_paint: bool,
     retain_published_paint: bool,
     retain_layout_world: bool,
-    published_svg_layouts: Option<Box<PublishedSvgLayouts<N>>>,
     svg: crate::InlineSvgConsumers<'_, N>,
-    mut embedded_viewports: HashMap<LayoutBoxId, (N, LayoutViewport)>,
+    frame_coverage: crate::LayoutFrameCoverage,
     frames: &mut F,
     overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
@@ -121,11 +121,12 @@ where
             && retain_scroll_projection
             && paint_capture.is_none()
             && matches!(plan, ProjectionPlan::Scoped(_)));
+    let reuse_frames = world.frame_owners.can_reuse(frame_coverage);
     let mut updated = None;
     if paint_capture.is_none()
         && retain_output_index
         && retain_scroll_projection
-        && embedded_viewports.is_empty()
+        && (world.frame_owners.is_empty() || (reuse_frames && frames.uses_frame_tree()))
         && let ProjectionPlan::Scoped(Some(mut output)) = plan
     {
         with_previous(&mut |previous| {
@@ -136,14 +137,29 @@ where
                 |node| source.scroll_offset(node),
                 previous,
                 &mut output,
+                svg.freeze,
             );
         });
     }
+    let mut published_svg_layouts = None;
     let (mut projection, scroll_projection, pending) = if let Some((projection, patch)) = updated {
         (projection, None, Some(patch))
     } else {
         let mut projection = OutputProjection::new(&world, viewport);
-        projection.build_boxes(&overflow, |node| source.scroll_offset(node));
+        projection.build_boxes(
+            &overflow,
+            |node| source.scroll_offset(node),
+            |id| {
+                world.publish_svg_viewport(
+                    id,
+                    source.root(),
+                    viewport,
+                    retain_layout_world,
+                    &svg,
+                    &mut published_svg_layouts,
+                );
+            },
+        );
         let mut scroll_projection = projection
             .build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
         if retain_output_index && let Some(scroll) = &mut scroll_projection {
@@ -155,6 +171,26 @@ where
         (projection, scroll_projection, None)
     };
 
+    let mut embedded_viewports = if pending.is_some() {
+        HashMap::new()
+    } else {
+        world
+            .frame_owners
+            .publish(&world, frame_coverage, viewport.device_pixel_ratio)
+    };
+    if moli_trace::cpu_profile_enabled() {
+        let svg_updates = pending.as_ref().map_or_else(
+            || {
+                published_svg_layouts
+                    .as_ref()
+                    .map_or(0, |svg| svg.layouts.len())
+            },
+            |patch| patch.svg.len(),
+        );
+        tracing::info!(target: "moli_cpu_profile", stage = "layout_viewports",
+            scoped = pending.is_some(), svg_updates,
+            frame_updates = pending.as_ref().map_or(embedded_viewports.len(), |p| p.geometry.resized_frames.len()));
+    }
     let content_size = projection.document_content_size();
     let mut embedded_frames = HashMap::new();
     let mut embedded_frame_elapsed = std::time::Duration::ZERO;
@@ -317,13 +353,13 @@ where
         embedded_frames,
         scroll_projection,
     );
-    if pending.is_some() {
-        // Staged box records still have document IDs. Link SVG slots once
-        // all the dense arrays have been committed together.
-        tree.published_svg_layouts = published_svg_layouts;
-    } else {
-        tree.install_svg_layouts(published_svg_layouts);
+    tree.install_svg_layouts(published_svg_layouts);
+    if pending.is_none() {
+        world.svg_roots.published = tree.has_svg_viewports();
     }
+    world.frame_owners.published = Some(frame_coverage);
+    world.svg_roots.rebind = false;
+    world.svg_roots.changed = HashSet::new();
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         if let Some(boundaries) = &mut world.relayout_boundaries {
             boundaries.accept(source, &world.boxes);
@@ -465,6 +501,7 @@ impl RepaintDependencies {
 
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     pub fn clear_inline_svg_layouts(&mut self) {
+        self.world.svg_roots.rebind |= self.world.svg_roots.published;
         self.world.inline_svg_layouts.get_mut().clear();
     }
 
@@ -485,6 +522,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         {
             return false;
         }
+        let mut invalidated = HashSet::new();
         for &change in changes {
             let node = change.node();
             if matches!(change, crate::LayoutSourceChange::Scroll(_))
@@ -500,27 +538,22 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
                 .map(|(_, ancestor)| ancestor)
                 .find(|&ancestor| self.world.source_box(ancestor).is_some())
-                .is_some_and(|ancestor| tree.svg_viewport(ancestor).is_some());
-            if !inside_svg {
+                .and_then(|ancestor| tree.svg_viewport(ancestor));
+            let Some(viewport) = inside_svg else {
                 return false;
+            };
+            invalidated.insert(self.world.boxes.id_at(viewport.owner.index()));
+            if let Some(previous) = tree.svg_owner(node) {
+                invalidated.insert(self.world.boxes.id_at(previous.index()));
             }
         }
 
         // Use the ordinary dependency walk so a definition shared by several
         // viewports also retires the geometry of every affected consumer.
         self.world
-            .invalidate_inline_svg_layouts(source, Some(changes));
-        let layouts = self.world.inline_svg_layouts.borrow();
-        let invalidated = tree
-            .svg_viewports()
-            .filter(|(root, _)| {
-                self.world
-                    .source_box(*root)
-                    .is_none_or(|id| !layouts.is_current(id))
-            })
-            .map(|(_, viewport)| viewport.owner)
-            .collect::<Vec<_>>();
-        tree.invalidate_svg_layouts(invalidated.into_iter());
+            .invalidate_inline_svg_layouts(source, Some(changes), Some(&invalidated));
+        invalidated.extend(self.world.svg_roots.changed.drain());
+        tree.invalidate_svg_layouts(invalidated.into_iter().map(|id| self.world.output_id(id)));
         true
     }
 
@@ -560,29 +593,31 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             return;
         };
         let size = crate::pass::svg_viewport_size(&self.world.boxes[id]);
-        self.world
-            .inline_svg_layouts
-            .get_mut()
-            .update(id, size, |layout| {
-                if layout
-                    .input
-                    .as_ref()
-                    .is_none_or(|current| !std::sync::Arc::ptr_eq(current, input))
-                {
-                    layout.input = Some(input.clone());
-                    layout.image = None;
-                }
-            });
+        let layouts = self.world.inline_svg_layouts.get_mut();
+        layouts.update(id, size, |layout| {
+            if layout
+                .input
+                .as_ref()
+                .is_none_or(|current| !std::sync::Arc::ptr_eq(current, input))
+            {
+                layout.input = Some(input.clone());
+                layout.image = None;
+            }
+        });
+        layouts.mark_published(id);
     }
 
     pub fn prune_inline_svg_layouts(&mut self, publication: &FrozenLayoutTree<N>) {
-        self.world.inline_svg_layouts.get_mut().retain(|id, _| {
-            self.world
-                .boxes
-                .get(id)
-                .and_then(|item| item.source())
-                .is_some_and(|source| publication.svg_layout_result(source).is_some())
-        });
+        self.world
+            .inline_svg_layouts
+            .get_mut()
+            .prune_unpaired(|id| {
+                self.world
+                    .boxes
+                    .get(id)
+                    .and_then(|item| item.source())
+                    .is_some_and(|source| publication.svg_layout_result(source).is_some())
+            });
     }
 
     /// Projects the viewport of the paired tree, using its latest scroll offsets.
@@ -859,12 +894,24 @@ where
 
     // Build the published records directly. Fragments, clips and paint then
     // use exactly the same geometry and scroll data as screen queries.
-    fn build_boxes(&mut self, overflow: &LayoutResults, scroll_offset: impl Fn(N) -> LayoutPoint) {
+    fn build_boxes(
+        &mut self,
+        overflow: &LayoutResults,
+        scroll_offset: impl Fn(N) -> LayoutPoint,
+        mut svg_root: impl FnMut(LayoutBoxId),
+    ) {
         let world = self.world;
         assert_eq!(overflow.len(), self.world.boxes.len());
         let layout_origins = self.world.global_layout_origins();
         for (index, origin) in layout_origins.into_iter().enumerate() {
             self.build_record(index, origin, overflow, &scroll_offset);
+            if world.boxes[index]
+                .element_semantics()
+                .and_then(|s| s.replaced)
+                == Some(crate::LayoutReplacedKind::Svg)
+            {
+                svg_root(world.boxes.id_at(index));
+            }
         }
         self.viewport_scroll = self.boxes[world.boxes.index_of(world.root)]
             .scroll_extent
@@ -2127,7 +2174,7 @@ mod dependency_tests {
         world.boxes[2].final_layout.location.y = 40.0;
         let mut projection = OutputProjection::new(&world, LayoutViewport::new(100, 100, 1.0));
         let overflow = LayoutResults::new(&world, projection.viewport);
-        projection.build_boxes(&overflow, |_| LayoutPoint::ZERO);
+        projection.build_boxes(&overflow, |_| LayoutPoint::ZERO, |_| {});
         for (index, item) in projection.boxes.iter_mut().enumerate() {
             item.scroll_extent = LayoutScrollExtent {
                 scrollport: LayoutRect::new(0.0, 0.0, 100.0, 100.0),

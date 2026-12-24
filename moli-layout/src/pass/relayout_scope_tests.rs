@@ -12,6 +12,7 @@ use taffy::{Dimension, LengthPercentageAuto, Overflow, Position, Rect, Size, Sty
 struct Fixture {
     children: BTreeMap<u8, Vec<u8>>,
     styles: BTreeMap<u8, (LayoutDisplay, Style<style::Atom>)>,
+    replaced: BTreeMap<u8, crate::LayoutReplacedKind>,
     text: BTreeMap<u8, &'static str>,
     pseudos: BTreeMap<u8, &'static str>,
     scroll: BTreeMap<u8, LayoutPoint>,
@@ -172,12 +173,13 @@ impl LayoutSource for Fixture {
 
     fn element_semantics(&self, node: u8) -> Option<LayoutElementSemantics> {
         (self.node_kind(node) == LayoutSourceKind::Element).then(|| {
-            LayoutElementSemantics::new(
-                LayoutNamespace::Html,
-                "div",
-                LayoutElementCategory::Generic,
-                None,
-            )
+            let replaced = self.replaced.get(&node).copied();
+            let (namespace, name) = match replaced {
+                Some(crate::LayoutReplacedKind::Svg) => (LayoutNamespace::Svg, "svg"),
+                Some(crate::LayoutReplacedKind::Frame) => (LayoutNamespace::Html, "iframe"),
+                _ => (LayoutNamespace::Html, "div"),
+            };
+            LayoutElementSemantics::new(namespace, name, LayoutElementCategory::Generic, replaced)
         })
     }
 
@@ -2306,5 +2308,174 @@ fn float_damage_stays_in_its_flow_root_across_resize_and_removal() {
             current = next;
             before = after;
         }
+    }
+}
+
+#[test]
+fn local_svg_resize_reuses_slots_and_only_reports_affected_frame_placements() {
+    for (move_frame, resize_frame) in [(false, false), (true, false), (true, true)] {
+        let request = request(false).with_screen_paint(true);
+        let mut services = DocumentLayoutServices::default();
+        let mut before = Fixture::panel(false);
+        before.replaced.insert(4, crate::LayoutReplacedKind::Svg);
+        before.styles.get_mut(&4).unwrap().1.overflow = taffy::Point {
+            x: Overflow::Hidden,
+            y: Overflow::Hidden,
+        };
+        before.replaced.insert(7, crate::LayoutReplacedKind::Frame);
+        before.set_size(7, 40., 16.);
+        if move_frame {
+            before.children.get_mut(&2).unwrap().clear();
+            before.text.insert(6, "\n  ");
+            before.children.get_mut(&3).unwrap().push(6);
+            before.children.get_mut(&3).unwrap().push(7);
+        }
+        for node in 8..108 {
+            before.children.get_mut(&2).unwrap().push(node);
+            before.replaced.insert(node, crate::LayoutReplacedKind::Svg);
+            before.set_size(node, 12., 1.);
+        }
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.set_size(4, 80., 28.);
+        let mut changes = vec![LayoutSourceChange::ElementStyle(4)];
+        if resize_frame {
+            after.set_size(7, 64., 16.);
+            changes.push(LayoutSourceChange::ElementStyle(7));
+        }
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            initial.take_retained_layout(),
+            Some(&changes),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        let world = &measured.prepared.world;
+        assert!(!world.svg_roots.rebind);
+        assert_eq!(world.svg_roots.changed.len(), 1);
+        assert!(
+            world
+                .svg_roots
+                .changed
+                .contains(&world.source_box(4).unwrap())
+        );
+        let mut tree = initial.into_tree();
+        let slots = tree
+            .published_svg_layouts
+            .as_ref()
+            .unwrap()
+            .layouts
+            .as_ptr();
+        assert_eq!(tree.pending_svg_viewports().count(), 101);
+        let original_clips = tree.clip_chain.clone();
+        let pass = finish_measured_screen_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+            |visit| visit(&tree),
+        )
+        .unwrap();
+        let Err(patch) = pass.into_update() else {
+            panic!("expected a local update")
+        };
+        assert_eq!(patch.frame_placements_changed(), move_frame);
+        let frame = tree.embedded_frames().next().unwrap();
+        assert_eq!(frame.viewport.css_width, 40);
+        assert_eq!(
+            patch.frame_viewport(frame).css_width,
+            if resize_frame { 64 } else { 40 }
+        );
+        assert_eq!(tree.clip_chain, original_clips);
+        assert_eq!(tree.pending_svg_viewport(4).unwrap().width, 20.);
+        let budget = patch.retention_metrics(&tree).unwrap();
+        let tree = patch.commit(&mut tree).unwrap().into_tree();
+        assert_eq!(tree.retention_metrics(), budget);
+        assert_eq!(
+            tree.published_svg_layouts
+                .as_ref()
+                .unwrap()
+                .layouts
+                .as_ptr(),
+            slots
+        );
+        assert_eq!(tree.pending_svg_viewport(4).unwrap().width, 80.);
+        let cold = after.cold(&mut services, request).into_tree();
+        assert!(
+            tree.pending_svg_viewports()
+                .eq(cold.pending_svg_viewports())
+        );
+        assert_ne!(tree.clip_chain, original_clips);
+        assert_eq!(tree.clip_chain, cold.clip_chain);
+        assert_eq!(tree.embedded_frames().count(), 1);
+        let frame = tree.embedded_frames().next().unwrap();
+        let expected = cold.embedded_frames().next().unwrap();
+        assert_eq!(frame.viewport, expected.viewport);
+        assert_eq!(
+            tree.frame_placement(frame.parent_box()),
+            cold.frame_placement(expected.parent_box())
+        );
+    }
+}
+
+#[test]
+fn a_resumed_measurement_rechecks_frame_coverage_and_eager_svg_demand() {
+    let request = request(false).with_screen_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.replaced.insert(7, crate::LayoutReplacedKind::Frame);
+    before.set_size(7, 0., 16.);
+    before.children.get_mut(&2).unwrap().push(8);
+    before.replaced.insert(8, crate::LayoutReplacedKind::Svg);
+    before.set_size(8, 30., 20.);
+    let mut after = before.clone();
+    after.set_size(4, 80., 20.);
+    for require_frame in [true, false] {
+        let mut initial = before.cold(&mut services, request);
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            initial.take_retained_layout(),
+            Some(&[LayoutSourceChange::ElementStyle(4)]),
+        )
+        .unwrap();
+        let tree = initial.into_tree();
+        assert_eq!(tree.embedded_frames().count(), 0);
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(!measured.numeric_metrics.relayout_roots.is_empty());
+        let mut eager = std::collections::HashSet::new();
+        let publication = if require_frame {
+            request.with_frame_coverage(LayoutFrameCoverage::AllLayoutBoxes)
+        } else {
+            eager.insert(8);
+            request
+        };
+        let calls = std::cell::Cell::new(0);
+        let pass = finish_measured_screen_layout_pass(
+            measured.with_publication_request(publication).unwrap(),
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers {
+                freeze: crate::InlineSvgDemand::Roots(&eager),
+                solve: Some(&|_, _, node, _, size, _| {
+                    assert_eq!(node, 8);
+                    assert_eq!(size.width, 30.);
+                    calls.set(calls.get() + 1);
+                    None
+                }),
+                paint: None,
+            },
+            |visit| visit(&tree),
+        )
+        .unwrap();
+        let complete = pass.into_complete().unwrap().into_tree();
+        assert_eq!(calls.get(), usize::from(!require_frame));
+        assert_eq!(
+            complete.embedded_frames().count(),
+            usize::from(require_frame)
+        );
     }
 }

@@ -5,7 +5,6 @@ use crate::{
     builder::{BoxScope, InlineScope},
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
-    layout_tree::PublishedSvgLayouts,
     list::prepare_list_markers,
     overflow::LayoutResults,
     projection::{
@@ -65,6 +64,12 @@ pub trait EmbeddedFrameRenderer<N>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    /// The page traverses the published placements and schedules child
+    /// Documents separately, so unchanged placements need no callbacks.
+    fn uses_frame_tree(&self) -> bool {
+        false
+    }
+
     fn render_embedded_frame(
         &mut self,
         frame: N,
@@ -80,6 +85,10 @@ impl<N> EmbeddedFrameRenderer<N> for NoEmbeddedFrames
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    fn uses_frame_tree(&self) -> bool {
+        true
+    }
+
     fn render_embedded_frame(
         &mut self,
         _frame: N,
@@ -568,6 +577,11 @@ where
         self.prepared.world.len()
     }
 
+    pub fn may_have_svg_viewports(&self) -> bool {
+        let roots = &self.prepared.world.svg_roots;
+        roots.published || roots.rebind || !roots.changed.is_empty()
+    }
+
     pub fn image_box_changes(&self) -> &ImageBoxChanges<N> {
         &self.prepared.world.image_box_changes
     }
@@ -785,7 +799,7 @@ where
         let changes = if viewport_changed { None } else { changes };
         retained
             .world
-            .invalidate_inline_svg_layouts(source, changes);
+            .invalidate_inline_svg_layouts(source, changes, None);
         // An embedded CSS subtree can contain SVG references into the rest
         // of the Document. The CSS builder only needs damage in its own tree.
         let local_changes = changes
@@ -1281,7 +1295,7 @@ where
 }
 
 /// Prepare a screen publication. The previous tree is read only while
-/// comparing output, after all embedded resource callbacks have finished.
+/// comparing output. No embedded resource callbacks run under that borrow.
 pub fn finish_measured_screen_layout_pass<S, F>(
     measured: MeasuredLayoutPass<S::NodeId>,
     source: &S,
@@ -1314,94 +1328,6 @@ where
         overflow_projection,
         print_breaks,
     } = measured;
-    let mut embedded_viewports = HashMap::new();
-    let mut published_svg_layouts = None;
-    let layout_root = source.root();
-    world.inline_svg_layouts.borrow_mut().retain(|id, input| {
-        world.boxes.get(id).is_some_and(|layout_box| {
-            layout_box
-                .element_semantics()
-                .and_then(|element| element.replaced)
-                == Some(crate::LayoutReplacedKind::Svg)
-                && svg_viewport_size(layout_box) == input.size
-        })
-    });
-    for (index, (id, layout_box)) in world.boxes.keyed().enumerate() {
-        let Some(kind) = layout_box
-            .element_semantics()
-            .and_then(|element| element.replaced)
-        else {
-            continue;
-        };
-        let Some(source) = layout_box.source() else {
-            continue;
-        };
-        if kind == crate::LayoutReplacedKind::Svg {
-            let size = svg_viewport_size(layout_box);
-            if size.width > 0.0 && size.height > 0.0 {
-                let published = published_svg_layouts
-                    .get_or_insert_with(|| Box::new(PublishedSvgLayouts::new()));
-                let Some(slot) = published.measure(
-                    source,
-                    InlineSvgViewport {
-                        owner: crate::LayoutOutputBoxId::from_index(index),
-                        size,
-                        clips_overflow: !layout_box.style.overflow_is_visible_along_both_axes(),
-                        geometry_projected: false,
-                    },
-                ) else {
-                    continue;
-                };
-                let mut layouts = world.inline_svg_layouts.borrow_mut();
-                if !(layouts.contains(id) || svg.solve.is_some() && (svg.freeze)(source)) {
-                    continue;
-                }
-                let input = layouts.update(id, size, |layout| {
-                    layout.resolve(request.retains_layout_world(), |options| {
-                        svg.solve.and_then(|solve| {
-                            solve(
-                                layout_root,
-                                request.viewport,
-                                source,
-                                &layout_box.style,
-                                size,
-                                options,
-                            )
-                        })
-                    })
-                });
-                if let Some(input) = input {
-                    published.insert(slot, input);
-                }
-            }
-        }
-        if kind != crate::LayoutReplacedKind::Frame {
-            continue;
-        }
-        let layout = layout_box.final_layout();
-        let width = (layout.size.width
-            - layout.border.left
-            - layout.border.right
-            - layout.padding.left
-            - layout.padding.right)
-            .max(0.0);
-        let height = (layout.size.height
-            - layout.border.top
-            - layout.border.bottom
-            - layout.padding.top
-            - layout.padding.bottom)
-            .max(0.0);
-        if request.frame_coverage == LayoutFrameCoverage::PositiveViewport
-            && (width <= 0.0 || height <= 0.0)
-        {
-            continue;
-        }
-        let viewport = LayoutViewport::for_embedded_content(
-            crate::LayoutSize::new(width, height),
-            request.viewport.device_pixel_ratio,
-        );
-        embedded_viewports.insert(id, (source, viewport));
-    }
     let result = finish_layout_pass(
         world,
         source,
@@ -1414,9 +1340,8 @@ where
         request.retains_screen_paint(),
         request.retains_published_paint(),
         request.retains_layout_world(),
-        published_svg_layouts,
         svg,
-        embedded_viewports,
+        request.frame_coverage,
         frames,
         overflow_projection,
         print_breaks,
