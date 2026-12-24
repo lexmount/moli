@@ -19,7 +19,7 @@ impl Surface {
     pub fn new(cfg: &mut Config) -> Option<Self> {
         let backend = std::env::var("MOLI_WEBGL_BACKEND").unwrap_or_default();
         let kind = match backend.as_str() {
-            "vulkan" | "swiftshader" => 0x3450,
+            "vulkan" | "swiftshader" | "vrooom" => 0x3450,
             "d3d11" => 0x3208,
             "metal" => 0x3489,
             "" if cfg!(target_os = "linux") => 0x3450,
@@ -98,6 +98,11 @@ impl Surface {
             ];
             s.context = egl::eglCreateContext(display, s.config, null_mut(), attrs.as_ptr());
             if s.context.is_null() || !s.resize(cfg.width, cfg.height) {
+                return None;
+            }
+            // A wrong manifest or a loader fallback must not silently turn
+            // an explicit VROOOM request into another Vulkan backend.
+            if backend == "vrooom" && !s.string(gl::RENDERER).contains("VROOOM") {
                 return None;
             }
             let extensions = s.string(gl::EXTENSIONS);

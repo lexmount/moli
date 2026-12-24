@@ -121,11 +121,27 @@ impl Client {
             return None;
         }
         let exe = HOST.get()?.as_ref()?;
+        let mut command = Command::new(exe);
+        if std::env::var("MOLI_WEBGL_BACKEND").as_deref() == Ok("vrooom") {
+            if !cfg!(target_os = "linux") || cfg.fail_if_major_performance_caveat {
+                return None;
+            }
+            // Pin a single ICD on the helper only. Other Vulkan consumers in
+            // the host process keep their own driver selection.
+            let icd = PathBuf::from(std::env::var_os("MOLI_VROOOM_ICD")?);
+            if !icd.is_file() {
+                return None;
+            }
+            let icd = std::env::join_paths([icd]).ok()?;
+            command
+                .env("VK_DRIVER_FILES", &icd)
+                .env("VK_ICD_FILENAMES", icd);
+        }
         LIVE.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
             (v < 16).then_some(v + 1)
         })
         .ok()?;
-        let Ok(mut child) = Command::new(exe)
+        let Ok(mut child) = command
             .arg(MODE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

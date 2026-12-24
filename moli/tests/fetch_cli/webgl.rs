@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
 use std::process::Command;
 
-fn run(script: &str, invalid_backend: bool) -> Value {
+fn run(script: &str, invalid_backend: Option<&str>) -> Value {
     // Exercise the real executable, which also hosts the graphics helper.
     let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
-    if invalid_backend {
-        command.env("MOLI_WEBGL_BACKEND", "unsupported");
+    if let Some(backend) = invalid_backend {
+        command.env("MOLI_WEBGL_BACKEND", backend);
+        command.env_remove("MOLI_VROOOM_ICD");
         // A joint build with Molio can share a WebGL-capable renderer. Even
         // a configured helper path must not opt the default CLI into it.
         command.env("MOLI_WEBGL_EXECUTABLE", env!("CARGO_BIN_EXE_moli"));
@@ -41,7 +42,7 @@ fn webgl_acquisition_with_an_unavailable_backend() {
             return [!!gl, [...bytes], !!c.getContext("2d"), events];
         });
     })()"#,
-        true,
+        Some("unsupported"),
     );
     #[cfg(feature = "webgl")]
     let expected = json!([false, [5, 6, 7, 8], true, [[true, true, true]]]);
@@ -52,11 +53,24 @@ fn webgl_acquisition_with_an_unavailable_backend() {
 
 #[cfg(feature = "webgl")]
 #[test]
+fn webgl_vrooom_requires_an_explicit_driver_manifest() {
+    let result = run(
+        r#"["webgl", "webgl2"].map(api => {
+            const c = document.createElement("canvas");
+            return [!!c.getContext(api), !!c.getContext("2d")];
+        })"#,
+        Some("vrooom"),
+    );
+    assert_eq!(result, json!([[false, true], [false, true]]));
+}
+
+#[cfg(feature = "webgl")]
+#[test]
 #[ignore = "requires a working graphics driver"]
 fn webgl_native_canvas_pixels_and_lifetime() {
     let result = run(
         include_str!("../../../scripts/fixtures/webgl-canvases.js"),
-        false,
+        None,
     );
     assert_eq!(result, json!({"passed": true}));
 }
