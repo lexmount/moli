@@ -186,6 +186,38 @@ fn detached_document_write_updates_only_the_adopting_iframe_window() {
 }
 
 #[test]
+fn invalid_root_replacement_leaves_a_foreign_fragment_available_for_retry() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-fragment-replacement-retry.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createDocument(null, 'old');
+  const old = doc.documentElement;
+  const fragment = document.createDocumentFragment();
+  fragment.append(document.createElement('b'), document.createElement('i'));
+  let failure;
+  try { doc.replaceChild(fragment, old); }
+  catch (error) { failure = error.name; }
+  const before = [
+    failure, doc.documentElement === old, fragment.childNodes.length,
+    fragment.firstChild.ownerDocument === document,
+  ];
+  fragment.lastChild.remove();
+  const replaced = doc.replaceChild(fragment, old);
+  return [...before, replaced === old, doc.documentElement.localName,
+          fragment.childNodes.length, doc.documentElement.ownerDocument === doc].join('|');
+})()
+"#,
+        )
+        .expect("retry a rejected document root replacement with the same fragment");
+    assert_eq!(result, "HierarchyRequestError|true|2|true|true|b|0|true");
+}
+
+#[test]
 fn detached_document_write_open_resets_quirks_before_a_complete_doctype() {
     let mut vm = new_storage_html_test_vm("https://detached-document-write-quirks.test/");
     let result = vm
