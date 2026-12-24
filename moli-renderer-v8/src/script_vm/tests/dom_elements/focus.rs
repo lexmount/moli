@@ -818,6 +818,38 @@ fn focus_transitions_publish_state_before_each_event_phase() {
 }
 
 #[test]
+fn details_focus_tracks_the_first_summary_after_reordering() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-focus-tracks-the-first-summary.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const details = document.body.appendChild(document.createElement("details"));
+                const first = details.appendChild(document.createElement("summary"));
+                const second = details.appendChild(document.createElement("summary"));
+                const reset = document.body.appendChild(document.createElement("button"));
+                const canFocus = node => {
+                    reset.focus();
+                    node.focus();
+                    return document.activeElement === node;
+                };
+                check(canFocus(first) && !canFocus(second), "initial summary");
+                details.insertBefore(second, first);
+                check(!canFocus(first) && canFocus(second), "new first summary");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn focus_transitions_revalidate_the_target_after_blur_handlers() {
     for mutation in [
         "b.remove()",
