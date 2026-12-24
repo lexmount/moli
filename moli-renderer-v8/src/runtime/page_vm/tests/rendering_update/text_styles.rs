@@ -63,6 +63,75 @@ async fn hidden_inline_pseudo_text_sizes_the_icon_without_painting_over_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn single_line_ellipsis_paints_a_prefix_and_preserves_range_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/ellipsis.html")?,
+        );
+        page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        page.vm_mut().eval(r#"
+            document.head.innerHTML = `<style>
+              body { margin:0; font:16px/32px monospace }
+              .row { width:110px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+              .gap { display:inline-block; width:14px }
+            </style>`;
+            document.body.innerHTML = `<div class=row id=mixed>5<span class=gap></span><span id=titleText>long search result</span></div>
+              <div class=row id=plain>long channel name</div>
+              <div class=row id=short>ABC</div><div>…</div>`;
+            window.geometry = () => {
+                const range = document.createRange();
+                range.selectNodeContents(titleText);
+                return JSON.stringify([mixed.scrollHeight, mixed.scrollWidth > mixed.clientWidth,
+                    range.getClientRects().length, range.getBoundingClientRect().right > mixed.clientWidth,
+                    plain.scrollHeight, plain.scrollWidth > plain.clientWidth]);
+            };
+            'installed'
+        "#)?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        page.vm_mut().publish_layout_for_test()?;
+        assert_eq!(page.vm_mut().eval("geometry()")?, "[32,true,1,true,32,true]");
+        let viewport = moli_layout::PaintViewport::new(280, 160, 1.0);
+        let snapshot = page.vm_mut().screenshot_layout_snapshot(viewport)?.expect("rows");
+        let rows = |snapshot: &moli_layout::PaintSnapshot| {
+            let mut rows = [const { Vec::new() }; 4];
+            for fragment in &snapshot.fragments {
+                if let moli_layout::PaintFragment::GlyphRun(run) = fragment {
+                    for glyph in run.glyphs_in_surface() {
+                        rows[(glyph.y / 32.) as usize].push((run.font, glyph.id, glyph.x));
+                    }
+                }
+            }
+            rows
+        };
+        let [mixed, plain, short, reference] = rows(&snapshot);
+        assert_eq!(short.len(), 3);
+        let &(font, id, _) = reference.first().expect("reference ellipsis");
+        for (row, min_x) in [(&mixed, 14.), (&plain, 0.)] {
+            let (&(face, glyph, x), prefix) = row.split_last().expect("truncated text");
+            assert_eq!((face, glyph), (font, id));
+            assert!(prefix.iter().any(|&(_, _, offset)| offset >= min_x && offset < x));
+            assert!(x < 110.);
+        }
+        // A paint-only style change must not leave the old ellipsis behind.
+        page.vm_mut().eval("mixed.style.textOverflow='clip'")?;
+        let changed = page.vm_mut().screenshot_layout_snapshot(viewport)?.expect("clip");
+        let [clip, unchanged, ..] = rows(&changed);
+        assert!(clip.len() > mixed.len());
+        assert_eq!(unchanged, plain);
+        assert_eq!(page.vm_mut().eval("geometry()")?, "[32,true,1,true,32,true]");
+        page.vm_mut().eval("plain.style.width='260px'")?;
+        page.vm_mut().publish_layout_for_test()?;
+        let changed = page.vm_mut().screenshot_layout_snapshot(viewport)?.expect("wider row");
+        let [_, wide, ..] = rows(&changed);
+        assert!(wide.len() > plain.len());
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("text-overflow should only elide the painted suffix");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn legacy_line_clamp_keeps_flex_playlist_titles_in_their_rows() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

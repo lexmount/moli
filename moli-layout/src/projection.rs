@@ -434,9 +434,9 @@ impl RepaintDependencies {
             }
             if let Some(inline) = &item.inline_layout {
                 edges.extend(inline.style_parents.iter().map(|&parent| (parent, id)));
-                // A line-clamp marker can use the root brush even if all
+                // An ellipsis can use the root brush even if all
                 // visible runs belong to descendants.
-                if inline.line_clamp.is_some() {
+                if inline.ellipsis.is_some() {
                     edges.push((inline.root_style, id));
                 }
             }

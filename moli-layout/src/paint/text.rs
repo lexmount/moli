@@ -7,7 +7,9 @@ use super::{PaintProjectionMetrics, cull::rects_intersect};
 use crate::{
     LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
     PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
-    inline::{InlineFormattingContext, InlinePaintBounds, InlineSelection, glyph_cluster_ranges},
+    inline::{
+        InlineFormattingContext, InlinePaintBounds, InlineSelection, TextCut, glyph_cluster_ranges,
+    },
     stylo_to_parley::TextBrush,
 };
 
@@ -117,6 +119,7 @@ fn project_text_phase<N>(
         text,
     };
     let visible_lines = context.visible_lines(text_layout.len());
+    let cut = context.text_cut();
     for (line_index, line) in text_layout.lines().take(visible_lines).enumerate() {
         let mut mapped_run = None;
         let mut cluster_ranges = Vec::new().into_iter();
@@ -145,6 +148,9 @@ fn project_text_phase<N>(
         }
         let line_placement = context.line_placements.get(line_index);
         for (item_index, item) in line.items().enumerate() {
+            if cut.is_some_and(|cut| item_index > cut.item) {
+                break;
+            }
             let glyph_run = match item {
                 PositionedLayoutItem::InlineBox(_) => continue,
                 PositionedLayoutItem::GlyphRun(glyph_run) => glyph_run,
@@ -177,27 +183,20 @@ fn project_text_phase<N>(
                 .unwrap_or_default();
             let brush =
                 context.paint_brush(glyph_run.style_index() as usize, &glyph_run.style().brush);
-            paint.project_run(&glyph_run, brush, vertical_offset, clusters, snapshot);
+            paint.project_run(
+                &glyph_run,
+                brush,
+                vertical_offset,
+                clusters,
+                cut.filter(|cut| cut.item == item_index),
+                snapshot,
+            );
         }
         if line_index + 1 == visible_lines
             && !matches!(mask_scope, Some(TextClipMaskScope::InlineBox(_)))
-            && let Some((marker, position)) =
-                context.clamp_marker(text_layout, &context.line_placements)
-            && let Some(line) = marker.get(0)
+            && context.ellipsis.is_some()
         {
-            let marker_paint = TextRunPaint {
-                origin_x: origin_x + position.x,
-                origin_y: origin_y + position.y,
-                transform,
-                phase,
-                text: None,
-            };
-            let brush = layout_box.style.parley_text_style().brush;
-            for item in line.items() {
-                if let PositionedLayoutItem::GlyphRun(run) = item {
-                    marker_paint.project_run(&run, &brush, 0.0, Vec::new(), snapshot);
-                }
-            }
+            paint.project_ellipsis(layout_box, context, snapshot);
         }
     }
 }
@@ -211,16 +210,47 @@ struct TextRunPaint {
 }
 
 impl TextRunPaint {
+    fn project_ellipsis<N>(
+        &self,
+        layout_box: &LayoutBox<N>,
+        context: &InlineFormattingContext,
+        snapshot: &mut PaintSnapshot,
+    ) {
+        let Some((marker, position)) = context.ellipsis_marker() else {
+            return;
+        };
+        let Some(line) = marker.get(0) else {
+            return;
+        };
+        let marker_paint = TextRunPaint {
+            origin_x: self.origin_x + position.x,
+            origin_y: self.origin_y + position.y,
+            transform: self.transform,
+            phase: self.phase,
+            text: None,
+        };
+        let brush = layout_box.style.parley_text_style().brush;
+        for item in line.items() {
+            if let PositionedLayoutItem::GlyphRun(run) = item {
+                marker_paint.project_run(&run, &brush, 0.0, Vec::new(), None, snapshot);
+            }
+        }
+    }
+
     fn project_run(
         &self,
         glyph_run: &parley::GlyphRun<'_, crate::stylo_to_parley::TextBrush>,
         brush: &TextBrush,
         vertical_offset: f32,
-        clusters: Vec<std::ops::Range<usize>>,
+        mut clusters: Vec<std::ops::Range<usize>>,
+        cut: Option<TextCut>,
         snapshot: &mut PaintSnapshot,
     ) {
+        let count = cut.map_or(usize::MAX, |cut| cut.glyphs);
+        clusters.truncate(count);
         let glyphs = glyph_run
             .positioned_glyphs()
+            .take(count)
             .map(|glyph| PaintGlyph {
                 id: glyph.id,
                 x: self.origin_x + glyph.x,
@@ -281,7 +311,9 @@ impl TextRunPaint {
         let metrics = run.font_metrics();
         let baseline = self.origin_y + glyph_run.baseline() + vertical_offset;
         let x = self.origin_x + glyph_run.offset();
-        let width = glyph_run.advance().max(0.0);
+        let width = cut
+            .map_or_else(|| glyph_run.advance(), |cut| cut.x - glyph_run.offset())
+            .max(0.0);
         let decoration = brush.decoration;
         let decoration_color = if self.phase == TextPaintPhase::ClipMask {
             PaintColor::BLACK
@@ -365,6 +397,11 @@ impl<'a> InlineTextPaint<'a> {
         snapshot: &mut PaintSnapshot,
     ) {
         let context = self.context;
+        let cut = context.text_cut();
+        if cut.is_some_and(|cut| item_index > cut.item) {
+            return;
+        }
+        let cut = cut.filter(|cut| cut.item == item_index);
         let text_layout = context.laid_out.as_ref().unwrap();
         let origin_x = layout_box.final_layout.border.left + layout_box.final_layout.padding.left;
         let origin_y = layout_box.final_layout.border.top + layout_box.final_layout.padding.top;
@@ -456,8 +493,12 @@ impl<'a> InlineTextPaint<'a> {
             } else {
                 Vec::new()
             },
+            cut,
             snapshot,
         );
+        if cut.is_some() {
+            paint.project_ellipsis(layout_box, context, snapshot);
+        }
     }
 }
 

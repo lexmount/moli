@@ -2405,8 +2405,8 @@ where
                     .line_placements
                     .as_ref()
                     .expect("final inline layout must retain line placements");
-                if let Some(clamp) = inline_context.line_clamp.as_mut() {
-                    clamp.show_marker = measurement.show_clamp_marker;
+                if let Some(ellipsis) = inline_context.ellipsis.as_mut() {
+                    ellipsis.place(text_layout, measurement.show_clamp_marker);
                 }
                 let fragments =
                     build_inline_fragments(&inline_context, text_layout, line_placements);
@@ -3401,7 +3401,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         measurement_layout: Some(parley::Layout::default()),
         laid_out: None,
         relative_height_is_definite: false,
-        line_clamp: None,
+        ellipsis: None,
         content_widths: InlineContentWidthsMemo::default(),
         text_spans: Vec::new(),
         source_map: Vec::new(),
