@@ -132,6 +132,33 @@ test('checks for a last upload after observing completion during an early wait',
   assert.equal(outputs.all_available, 'true');
 });
 
+test('skips early and completed reports when the PR association points to a newer head', async () => {
+  for (const state of [running, completed('success')]) {
+    const event = { ...state, head_sha: 'old', pull_requests: [{ head: { sha: 'new' } }] };
+    const { outputs, notices, lookups } = await report({
+      event,
+      current: () => state,
+      artifacts: () => [benchmark],
+    });
+    assert.equal(lookups, 0);
+    assert.deepEqual(outputs, { publish: 'false', available_artifacts: '[]', all_available: 'false' });
+    assert.match(notices[0], /older PR head/);
+  }
+});
+
+test('a matching PR head can publish but an update while waiting stops further downloads', async () => {
+  const event = { ...running, head_sha: 'original', pull_requests: [{ head: { sha: 'original' } }] };
+  const ready = await report({ event, artifacts: () => [benchmark] });
+  assert.equal(ready.outputs.publish, 'true');
+  const stale = await report({
+    event,
+    current: (ms) => ms ? { ...event, pull_requests: [{ head: { sha: 'updated' } }] } : event,
+    artifacts: (ms) => ms ? [benchmark] : [],
+  });
+  assert.equal(stale.lookups, 1);
+  assert.equal(stale.outputs.publish, 'false');
+});
+
 test('cancellation suppresses both early and final reports even if evidence exists', async () => {
   const cancelled = completed('cancelled');
   for (const event of [running, cancelled]) {
