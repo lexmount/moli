@@ -59,18 +59,30 @@ fn joint_history_refresh_and_resync_prune_disconnected_frames_only() {
 #[tokio::test]
 async fn joint_history_removal_rebases_a_queued_back_to_the_surviving_step() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
-    let mut vm =
-        new_storage_page_task_executor_test_vm_with_loader("https://joint-history.test/", &loader);
-    assert_eq!(
-        vm.eval(
-            r#"
+    for load_documents in [false, true] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://joint-history.test/",
+            &loader,
+        );
+        vm.eval(&format!("const loadDocuments = {load_documents};"))
+            .unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"
             const container = document.createElement('div');
             const frame = document.createElement('iframe');
             const sibling = document.createElement('iframe');
             container.append(frame);
             (document.body || document.documentElement || document).append(container, sibling);
+            function loadChild(child) {
+                const doc = child.contentDocument;
+                doc.open(); doc.write('<body>child'); doc.close();
+            }
+            if (loadDocuments) loadChild(frame);
+            if (loadDocuments) loadChild(sibling);
             const nested = frame.contentDocument.createElement('iframe');
             frame.contentDocument.body.append(nested);
+            if (loadDocuments) loadChild(nested);
             history.replaceState('start', '');
             frame.contentWindow.history.pushState('child', '');
             sibling.contentWindow.history.pushState('sibling', '');
@@ -83,39 +95,48 @@ async fn joint_history_removal_rebases_a_queued_back_to_the_surviving_step() {
             container.remove();
             [before, history.length, sibling.contentWindow.history.length].join('|')
         "#
-        )
-        .unwrap(),
-        "5|3|3"
-    );
-    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
-        .await
-        .unwrap();
-    assert_eq!(
-        vm.eval("[history.state, sibling.contentWindow.history.state, pops].join('|')")
+            )
             .unwrap(),
-        "start|sibling|start"
-    );
-    vm.eval("history.forward()").unwrap();
-    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
-        .await
-        .unwrap();
-    assert_eq!(
-        vm.eval("[history.state, history.length, pops].join('|')")
-            .unwrap(),
-        "end|3|start,end"
-    );
+            "5|3|3"
+        );
+        vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+            .await
+            .unwrap();
+        assert_eq!(
+            vm.eval("[history.state, sibling.contentWindow.history.state, pops].join('|')")
+                .unwrap(),
+            "start|sibling|start"
+        );
+        vm.eval("history.forward()").unwrap();
+        vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+            .await
+            .unwrap();
+        assert_eq!(
+            vm.eval("[history.state, history.length, pops].join('|')")
+                .unwrap(),
+            "end|3|start,end"
+        );
+    }
 }
 
 #[test]
 fn joint_history_popup_child_removal_leaves_opener_untouched() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://joint-history.test/opener");
-    let result = vm
-        .eval(
-            r#"
+    for load_documents in [false, true] {
+        let mut vm = new_storage_page_task_executor_test_vm("https://joint-history.test/opener");
+        vm.eval(&format!("const loadDocuments = {load_documents};"))
+            .unwrap();
+        let result = vm
+            .eval(
+                r#"
         history.pushState('opener', '');
         const popup = window.open('about:blank');
+        function loadDocument(doc) {
+            doc.open(); doc.write('<body>'); doc.close();
+        }
+        if (loadDocuments) loadDocument(popup.document);
         const frame = popup.document.createElement('iframe');
         popup.document.body.append(frame);
+        if (loadDocuments) loadDocument(frame.contentDocument);
         frame.contentWindow.history.pushState('popup-child', '');
         const before = [history.length, popup.history.length];
         frame.remove();
@@ -123,9 +144,10 @@ fn joint_history_popup_child_removal_leaves_opener_untouched() {
         popup.close();
         [...before, ...after].join('|')
     "#,
-        )
-        .unwrap();
-    assert_eq!(result, "2|2|2|1|opener");
+            )
+            .unwrap();
+        assert_eq!(result, "2|2|2|1|opener");
+    }
 }
 
 #[test]
