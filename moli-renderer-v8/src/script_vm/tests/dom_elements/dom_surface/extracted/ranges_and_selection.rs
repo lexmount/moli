@@ -14449,6 +14449,69 @@ fn editable_range_deletion_reports_command_direction_after_collapsing() {
 }
 
 #[test]
+fn selection_to_string_collapses_whitespace_inside_atomic_inlines() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-inline.test/",
+        "<!doctype html><div></div>",
+    );
+    vm.eval(
+        r#"
+const selected = document.querySelector("div");
+const selection = getSelection();
+const range = document.createRange();
+const selectMarkup = html => {
+  selected.innerHTML = html;
+  range.selectNodeContents(selected);
+  selection.removeAllRanges();
+  selection.addRange(range);
+};
+"#,
+    )
+    .unwrap();
+    for display in ["inline-flex", "inline-block", "inline-grid"] {
+        vm.eval(&format!(
+            r#"selectMarkup("\n  <span>test<div style='display:{display}'><button> </button></div>;\n  </span>\n")"#
+        )).unwrap();
+        vm.publish_layout_for_test().unwrap();
+        assert_eq!(vm.eval("String(selection)").unwrap(), "test;", "{display}");
+        assert_eq!(vm.eval("String(range)").unwrap(), "\n  test ;\n  \n");
+    }
+    for (html, expected) in [
+        ("a<button> b </button>c", "abc"),
+        ("a <button> </button>b", "a b"),
+        ("a<button style='white-space:pre'> </button>b", "a b"),
+        ("a<button><br></button>b", "a\nb"),
+        ("a<button style='display:block'></button>b", "ab"),
+        ("a<button style='display:block'> </button>b", "a\nb"),
+        (
+            "a<span style='display:inline-flex'><button><i> </i></button></span>b",
+            "a\nb",
+        ),
+        (
+            "a<span style='display:inline-flex'><button><i hidden>x</i></button></span>b",
+            "ab",
+        ),
+        (
+            "a<span style='display:inline-block'> x <i>y</i> </span>b",
+            "ax yb",
+        ),
+        (
+            "a<span style='display:inline-flex'><span>x</span></span>b",
+            "a\nx\nb",
+        ),
+        ("a<span>\n</span>b", "a b"),
+        ("a<span style='white-space:pre-line'>\n</span>b", "a\nb"),
+        ("a<span style='white-space:pre'>  </span> ", "a  "),
+        ("a<br>\n  ", "a\n"),
+        ("a&nbsp;<br>&nbsp;b", "a\u{a0}\n\u{a0}b"),
+    ] {
+        vm.eval(&format!("selectMarkup({html:?})")).unwrap();
+        vm.publish_layout_for_test().unwrap();
+        assert_eq!(vm.eval("String(selection)").unwrap(), expected, "{html:?}");
+    }
+}
+
+#[test]
 fn selection_only_applies_inert_attribute_to_html_elements() {
     let mut vm = new_storage_test_vm("https://selection-html-inert-namespace.test/");
 

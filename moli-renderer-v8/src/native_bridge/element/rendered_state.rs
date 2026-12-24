@@ -388,7 +388,7 @@ pub(super) fn node_current_css_zoom_getter_function<'s>(
 pub(crate) struct SelectionTextStyle {
     pub(crate) display: ComputedDisplayKind,
     pub(crate) user_select: UserSelect,
-    pub(crate) preserve_spaces: bool,
+    pub(crate) white_space: ComputedWhiteSpaceCollapseKind,
 }
 
 pub(crate) fn selection_text_style(
@@ -400,11 +400,7 @@ pub(crate) fn selection_text_style(
         SelectionTextStyle {
             display: style.display,
             user_select: style.user_select,
-            preserve_spaces: matches!(
-                style.white_space_collapse,
-                ComputedWhiteSpaceCollapseKind::Preserve
-                    | ComputedWhiteSpaceCollapseKind::BreakSpaces
-            ),
+            white_space: style.white_space_collapse,
         },
     )
 }
