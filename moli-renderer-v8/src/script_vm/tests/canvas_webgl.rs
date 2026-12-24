@@ -270,7 +270,7 @@ fn canvas_html_and_offscreen_draw_with_modern_fill_and_stroke_colors() {
       const style = ctx.fillStyle;
       if (ctx.strokeStyle !== style) throw new Error('stroke color differs');
       for (const invalid of ['oklch(invalid)', 'CanvasText', 'light-dark(red, blue)',
-                             'currentcolor', 'rgb(1, 2, 3, 1, 0)', 'rgb(50%, 0, 0)']) {
+                             'currentcolour', 'rgb(1, 2, 3, 1, 0)', 'rgb(50%, 0, 0)']) {
         ctx.fillStyle = invalid;
         ctx.strokeStyle = invalid;
         if (ctx.fillStyle !== style || ctx.strokeStyle !== style) {

@@ -443,7 +443,25 @@ fn assign_canvas_style<'s>(
     }
     let color =
         canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", property)
-            .and_then(|value| moli_css_parse::parse_absolute_css_color(&value));
+            .and_then(|value| {
+                moli_css_parse::parse_canvas_color(&value, || {
+                    use crate::native_bridge::{
+                        element::StyleObservation, node_runtime_and_handle_from_object_or_detached,
+                    };
+                    // DOMString conversion may have moved the canvas or changed its style.
+                    let canvas = canvas_owner_from_context(scope, context)?;
+                    let (runtime, handle) =
+                        node_runtime_and_handle_from_object_or_detached(scope, canvas).ok()?;
+                    let runtime = unsafe { &*runtime };
+                    if !runtime.node_is_connected_for_web_api(handle) {
+                        return None;
+                    }
+                    let style = StyleObservation::new(runtime)
+                        .read(handle)
+                        .computed_values()?;
+                    Some(style.clone_color())
+                })
+            });
     if let Some(color) = color {
         style.set_color(scope, context, color);
     }

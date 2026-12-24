@@ -54,6 +54,19 @@ pub fn parse_absolute_css_color(value: &str) -> Option<AbsoluteColor> {
     color.as_absolute().copied()
 }
 
+/// Resolve a canvas paint color at assignment time. Absolute colors do not
+/// need an element style lookup. A canvas without a foreground uses black.
+pub fn parse_canvas_color(
+    value: &str,
+    foreground: impl FnOnce() -> Option<AbsoluteColor>,
+) -> Option<AbsoluteColor> {
+    let color = parse_specified_color(value)?.to_computed_color(None).ok()?;
+    if let Some(absolute) = color.as_absolute() {
+        return Some(*absolute);
+    }
+    Some(color.resolve_to_absolute(&foreground().unwrap_or(AbsoluteColor::BLACK)))
+}
+
 /// Check whether the entire value is a CSS system-color keyword.
 pub fn is_css_system_color_keyword(value: &str) -> bool {
     parse_system_color(value).is_some()

@@ -71,6 +71,40 @@ fn canvas_fill_rect_observes_reentrant_composite_changes() {
 }
 
 #[test]
+fn canvas_paint_resolves_current_color_after_coercion_and_keeps_the_snapshot() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-currentcolor-assignment.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.body.appendChild(document.createElement('canvas'));
+  const ctx = canvas.getContext('2d');
+  canvas.style.color = 'rgb(1, 2, 3)';
+  ctx.fillStyle = 'red';
+  ctx.fillStyle = {toString() {
+    canvas.style.color = 'rgb(4, 5, 6)';
+    return 'currentColor';
+  }};
+  canvas.style.color = 'rgb(7, 8, 9)';
+  ctx.strokeStyle = 'currentcolor';
+  ctx.fillRect(0, 0, 1, 1);
+  const log = [ctx.fillStyle, ctx.strokeStyle, ctx.getImageData(0, 0, 1, 1).data.join()];
+  ctx.strokeStyle = {toString() { canvas.remove(); return 'currentColor'; }};
+  const offscreen = new OffscreenCanvas(2, 2).getContext('2d');
+  offscreen.fillStyle = 'lime';
+  offscreen.fillStyle = 'currentColor';
+  return [...log, ctx.strokeStyle, offscreen.fillStyle].join('|');
+})()
+"#,
+        )
+        .expect("resolve currentColor when assigning fill and stroke styles");
+    assert_eq!(result, "#040506|#070809|4,5,6,255|#000000|#000000");
+}
+
+#[test]
 fn canvas_fill_rect_uses_native_receivers_transforms_and_alpha_across_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-fill-rect.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
