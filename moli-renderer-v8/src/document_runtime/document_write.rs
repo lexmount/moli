@@ -27,6 +27,12 @@ use tracing::debug;
 mod windowless;
 pub(super) use windowless::WindowlessDocumentParserState;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FragmentPurpose {
+    Range,
+    Insertion,
+}
+
 struct DocumentWriteParserPumpStep {
     outcome: ParserPumpOutcome,
 }
@@ -776,7 +782,7 @@ impl DocumentRuntime {
         context_handle: Option<DomHandle>,
         html: &str,
         run_scripts: bool,
-        custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
+        purpose: FragmentPurpose,
         allow_declarative_shadow_roots: bool,
         sanitizer: Option<HtmlSanitizer>,
     ) -> Option<DomHandle> {
@@ -857,13 +863,7 @@ impl DocumentRuntime {
             host_ptr,
             &finish_signals.parser_created_registry_associations,
         );
-        self.finish_fragment_parsing(
-            scope,
-            host_ptr,
-            fragment,
-            custom_element_upgrade_timing,
-            first_node_index,
-        )
+        self.finish_fragment_parsing(scope, host_ptr, fragment, purpose, first_node_index)
     }
 
     fn finish_fragment_parsing(
@@ -871,12 +871,10 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         fragment: DomHandle,
-        custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
+        purpose: FragmentPurpose,
         first_node_index: usize,
     ) -> Option<DomHandle> {
-        if custom_element_upgrade_timing
-            == HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment
-        {
+        if purpose == FragmentPurpose::Range {
             // Constructors can move siblings. Snapshot the upgrade order
             // only for callers that upgrade before returning the fragment.
             let fragment_roots = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
@@ -911,8 +909,7 @@ impl DocumentRuntime {
             document_handle,
             context_handle,
             markup,
-            true,
-            HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment,
+            FragmentPurpose::Range,
         )
     }
 
@@ -932,7 +929,7 @@ impl DocumentRuntime {
             Some(context_handle),
             markup,
             false,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+            FragmentPurpose::Insertion,
             false,
             sanitizer,
         )?;
@@ -967,8 +964,7 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         context_handle: Option<DomHandle>,
         markup: &DomStringValue,
-        run_scripts: bool,
-        custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
+        purpose: FragmentPurpose,
     ) -> Result<Option<DomHandle>, XmlFragmentParseError> {
         let Some(is_html_document) = self
             .dom_host()
@@ -985,7 +981,7 @@ impl DocumentRuntime {
                 document_handle,
                 context_handle,
                 markup,
-                custom_element_upgrade_timing,
+                purpose,
             );
         }
         Ok(self.build_html_fragment(
@@ -994,8 +990,8 @@ impl DocumentRuntime {
             document_handle,
             context_handle,
             markup.as_str_lossy(),
-            run_scripts,
-            custom_element_upgrade_timing,
+            purpose == FragmentPurpose::Range,
+            purpose,
             false,
             None,
         ))
@@ -1008,7 +1004,7 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         context_handle: DomHandle,
         markup: &DomStringValue,
-        custom_element_upgrade_timing: HtmlFragmentCustomElementUpgradeTiming,
+        purpose: FragmentPurpose,
     ) -> Result<Option<DomHandle>, XmlFragmentParseError> {
         let parsing_context = self
             .dom_host()
@@ -1019,7 +1015,22 @@ impl DocumentRuntime {
         let registry_association =
             self.fragment_context_custom_element_registry_association(host_ptr, context_handle);
         let fragment = self.create_document_fragment_for_document(document_handle);
-        for &source in parsed.children() {
+        let mut roots = parsed.children().iter().copied();
+        let mut promoted = Vec::new();
+        while let Some(source) = promoted.pop().or_else(|| roots.next()) {
+            // XML parsing retains document wrappers. For createContextualFragment,
+            // promote their children in tree order before importing or upgrading
+            // any roots. Descendants of retained elements stay inside them.
+            if purpose == FragmentPurpose::Range
+                && let Some(element) = parsed.document().element(source)
+                && matches!(
+                    (element.namespace(), element.local_name()),
+                    ("http://www.w3.org/1999/xhtml", "html" | "head" | "body")
+                )
+            {
+                promoted.extend(parsed.document().child_ids_reversed(source));
+                continue;
+            }
             let Some(child) = self.dom_host_mut().import_foreign_node(
                 document_handle,
                 parsed.document(),
@@ -1040,13 +1051,7 @@ impl DocumentRuntime {
                 registry_association,
             );
         }
-        Ok(self.finish_fragment_parsing(
-            scope,
-            host_ptr,
-            fragment,
-            custom_element_upgrade_timing,
-            first_node_index,
-        ))
+        Ok(self.finish_fragment_parsing(scope, host_ptr, fragment, purpose, first_node_index))
     }
 
     fn build_html_insertion_fragment(
@@ -1066,7 +1071,7 @@ impl DocumentRuntime {
             Some(context_handle),
             html,
             run_scripts,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+            FragmentPurpose::Insertion,
             true,
             sanitizer,
         )
@@ -1145,8 +1150,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context),
             html,
-            false,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+            FragmentPurpose::Insertion,
         )?
         else {
             return Ok(false);
@@ -1399,8 +1403,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context),
             markup,
-            false,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+            FragmentPurpose::Insertion,
         )?
         else {
             return Ok(false);
@@ -1491,8 +1494,7 @@ impl DocumentRuntime {
             document_handle,
             Some(context_handle),
             markup,
-            false,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+            FragmentPurpose::Insertion,
         )?
         else {
             return Ok(false);

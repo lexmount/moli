@@ -129,12 +129,6 @@ pub(super) type DomHandle = NativeNodeId;
 pub(crate) type ParserStreamHandle = crate::live_document_parser::DocumentParserStreamHandle;
 type ParserStreamWeakHandle = Weak<RefCell<crate::parser::DocumentStream>>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HtmlFragmentCustomElementUpgradeTiming {
-    InReturnedFragment,
-    AfterInsertion,
-}
-
 pub(crate) enum HtmlInsertionAction {
     ReplaceAll,
     InsertBefore(Option<DomHandle>),
