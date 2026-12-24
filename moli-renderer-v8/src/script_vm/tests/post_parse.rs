@@ -878,6 +878,33 @@ async fn request_animation_frame_uses_webidl_callback_function_semantics() {
 }
 
 #[tokio::test]
+async fn animation_frame_timestamp_does_not_read_author_performance_property() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://animation-frame-native-timeline.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+const nativePerformance = performance;
+globalThis.frameTimestampIsRelative = false;
+Object.defineProperty(window, 'performance', {
+  get() { throw new Error('must not read the author performance getter'); }
+});
+requestAnimationFrame(timestamp => {
+  frameTimestampIsRelative = timestamp >= 0 &&
+    timestamp <= nativePerformance.now() && timestamp < nativePerformance.timeOrigin;
+});
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("String(frameTimestampIsRelative)").unwrap(), "true");
+}
+
+#[tokio::test]
 async fn request_animation_frame_retires_with_its_callback_realm() {
     let mut vm =
         new_storage_page_task_executor_test_vm("https://animation-frame-callback-retirement.test/");
