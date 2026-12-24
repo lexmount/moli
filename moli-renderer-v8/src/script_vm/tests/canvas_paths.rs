@@ -482,6 +482,40 @@ fn canvas_curves_are_transformed_when_recorded() {
 }
 
 #[test]
+fn path2d_add_path_rejects_conflicting_aliases_atomically() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-add-path-rejects-conflicting-aliases.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const ctx = new OffscreenCanvas(12, 4).getContext("2d");
+                const src = new Path2D(), dest = new Path2D();
+                src.rect(4, 0, 4, 4);
+                dest.rect(0, 0, 4, 4);
+                const sentinel = {};
+                check(caught(() => dest.addPath(src, {a: 1, m11: 2})) instanceof TypeError, "aliases");
+                check(caught(() => dest.addPath(src, {get e() { throw sentinel; }})) === sentinel, "getter");
+                const alpha = x => ctx.getImageData(x, 2, 1, 1).data[3];
+                ctx.fill(dest);
+                check(alpha(2) === 255 && alpha(6) === 0, "unchanged after failure");
+                dest.addPath(src, {e: 4, m41: 4});
+                ctx.fill(dest);
+                check(alpha(2) === 255 && alpha(6) === 0 && alpha(10) === 255, "translated append");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn canvas_path2d_stroke_uses_the_paint_transform_and_keeps_the_current_path() {
     canvas_pixels(
         r#"
