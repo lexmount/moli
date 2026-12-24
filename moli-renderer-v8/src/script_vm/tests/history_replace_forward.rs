@@ -52,3 +52,52 @@ async fn cross_document_replace_preserves_forward_entries_and_states() {
         );
     }
 }
+
+#[test]
+fn history_snapshots_restore_structured_state_after_source_vm_is_dropped() {
+    let mut source = new_storage_test_vm("https://history-snapshot.test/current");
+    source
+        .eval(
+            r#"
+        const buffer = new ArrayBuffer(4);
+        new Uint8Array(buffer).set([1, 2, 3, 4]);
+        const state = {
+          map: new Map(), bytes: new Uint8Array(buffer), view: new DataView(buffer),
+          bigint: 123n, date: new Date(123), blob: new Blob(['state']),
+          exception: new DOMException('message', 'DataError'), point: new DOMPoint(1, 2)
+        };
+        state.map.set(state, state);
+        history.replaceState(state, '');
+        navigation.updateCurrentEntry({state});
+        location.reload();
+        "queued"
+    "#,
+        )
+        .unwrap();
+    let seed = source
+        .take_pending_location_navigation_with_seed()
+        .unwrap()
+        .entry_seed
+        .unwrap();
+    drop(source);
+
+    let mut restored = new_storage_test_vm("https://history-snapshot.test/current");
+    restored.install_navigation_bootstrap_entry(Some(seed));
+    assert_eq!(
+        restored
+            .eval(
+                r#"
+        [history.state, navigation.currentEntry.getState()].every(state =>
+          state.map instanceof Map && state.map.get(state) === state &&
+          state.bytes instanceof Uint8Array && state.view instanceof DataView &&
+          state.bytes.buffer === state.view.buffer && state.view.getUint8(2) === 3 &&
+          state.bigint === 123n && state.date instanceof Date && +state.date === 123 &&
+          state.blob instanceof Blob && state.blob.size === 5 &&
+          state.exception instanceof DOMException && state.exception.name === 'DataError' &&
+          state.point instanceof DOMPoint && state.point.x === 1 && state.point.y === 2)
+    "#
+            )
+            .unwrap(),
+        "true"
+    );
+}
