@@ -838,6 +838,37 @@ fn selection_contains_node_uses_native_node_boundaries() {
 }
 
 #[test]
+fn exec_command_delete_keeps_the_typing_position_in_surviving_inline_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://nonempty-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  document.execCommand("styleWithCSS", false, "true");
+  for (const html of ["a<b><i>kept</i>abc</b>b", "<p><i><img>abc</i></p>", "<p><b><br>abc</b></p>",
+                      '<blockquote><font color="blue">abc</font></blockquote>']) {
+    host.innerHTML = html;
+    host.focus();
+    const wrapper = host.querySelector("b, i, font");
+    const text = wrapper.lastChild;
+    getSelection().setBaseAndExtent(text, 0, text, 3);
+    if (!document.execCommand("delete") || !document.execCommand("insertText", false, "x")
+        || !wrapper.isConnected || host.innerHTML !== html.replace("abc", "x"))
+      return host.innerHTML;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn typing_consumes_only_a_lone_editable_padding_break() {
     let mut vm = new_storage_html_test_vm("https://typing-padding-break.test/");
     let result = vm.eval(r##"
