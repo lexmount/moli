@@ -11,7 +11,7 @@ use style::{
     computed_values::{
         _servo_top_layer::T as StyloTopLayer, content_visibility::T as StyloContentVisibility,
         isolation::T as StyloIsolation, mix_blend_mode::T as StyloMixBlendMode,
-        writing_mode::T as StyloWritingMode,
+        visibility::T as StyloVisibility, writing_mode::T as StyloWritingMode,
     },
     properties::ComputedValues,
     properties::generated::longhands::position::computed_value::T as StyloPosition,
@@ -780,7 +780,7 @@ impl ResolvedLayoutStyle {
         let establishes_transform_containing_block =
             computed.get_box().has_transform_or_perspective()
                 || will_change.intersects(WillChangeBits::TRANSFORM | WillChangeBits::PERSPECTIVE);
-        let visible = computed.clone_visibility() == style::computed_values::visibility::T::Visible;
+        let visible = computed.clone_visibility() == StyloVisibility::Visible;
         let pointer_events =
             computed.clone_pointer_events() != style::computed_values::pointer_events::T::None;
         let legacy_box_orient = (computed.clone_display().inside() == DisplayInside::WebkitBox)
@@ -1651,7 +1651,8 @@ impl ResolvedLayoutStyle {
             && self.display == next.display
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
-            && self.visible == next.visible
+            && (old.clone_visibility() == StyloVisibility::Collapse)
+                == (new.clone_visibility() == StyloVisibility::Collapse)
             && self.scrollbar_width == next.scrollbar_width
             && self.scrollbar_colors == next.scrollbar_colors
             && self.scroll_chaining_axes() == next.scroll_chaining_axes()
