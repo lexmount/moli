@@ -71,6 +71,7 @@ pub fn install<'s>(
 
 pub fn audio_param<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     value: f64,
     min: f64,
     max: f64,
@@ -80,6 +81,7 @@ pub fn audio_param<'s>(
         AudioParamObjectDeclaration::new(value, value, min as f32 as f64, max as f32 as f64)
             .bind(scope)
             .expect("AudioParam declaration should bind");
+    graph::set_context(scope, param, context);
     initialize_rate(scope, param, "a-rate", false);
     param
 }
@@ -330,6 +332,9 @@ fn schedule_value<'s>(
     value: f32,
     time: f64,
 ) {
+    // A running context can advance between reading currentTime and this call.
+    let current_time = graph::current_time(scope, param);
+    let time = time.max(current_time);
     if schedule_event(
         scope,
         param,
@@ -338,7 +343,7 @@ fn schedule_value<'s>(
             value: f64::from(value),
             kind: AutomationKind::SetValue,
         },
-    ) && time == 0.0
+    ) && time == current_time
     {
         set_value(scope, param, value);
     }
@@ -356,11 +361,12 @@ pub(super) fn set_spatial_values<'s, const N: usize>(
         {
             continue;
         }
+        let time = graph::current_time(scope, param);
         let schedule = web_audio_array_slot(scope, param, SCHEDULE).expect("AudioParam schedule");
         for index in 0..schedule.length() {
             let event = stored_event(scope, schedule, index);
             let start = read_event_number(scope, event, 0);
-            if curve_contains_time(scope, event, start, 0.0) {
+            if curve_contains_time(scope, event, start, time) {
                 throw_curve_overlap(scope);
                 return;
             }
@@ -778,9 +784,12 @@ fn read_event_number<'s>(
         .expect("AudioParam automation event field")
 }
 
-pub fn detune_param<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+pub fn detune_param<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
     let limit = (1200.0_f32 * f32::MAX.log2()) as f64;
-    audio_param(scope, 0.0, -limit, limit)
+    audio_param(scope, context, 0.0, -limit, limit)
 }
 
 fn read_metadata<'s>(

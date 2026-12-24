@@ -145,8 +145,8 @@ fn initialize<'s>(
     }
     source::initialize_scheduling(scope, oscillator);
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
-    let frequency = audio_param(scope, 440.0, -nyquist, nyquist);
-    let detune = detune_param(scope);
+    let frequency = audio_param(scope, context, 440.0, -nyquist, nyquist);
+    let detune = detune_param(scope, context);
     // Keep the AudioParam's default metadata independent of its initial value.
     audio_param::set_value(scope, frequency, controls.frequency as f32);
     audio_param::set_value(scope, detune, controls.detune as f32);

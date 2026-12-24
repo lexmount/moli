@@ -207,7 +207,7 @@ fn initialize<'s>(
         (ORIENTATION[1], 0.0, options.orientation_y),
         (ORIENTATION[2], 0.0, options.orientation_z),
     ] {
-        let param = audio_param(scope, default, f32::MIN as f64, f32::MAX as f64);
+        let param = audio_param(scope, context, default, f32::MIN as f64, f32::MAX as f64);
         if let Some(value) = value {
             audio_param::set_value(scope, param, value);
         }

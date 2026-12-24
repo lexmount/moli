@@ -42,6 +42,44 @@ async fn install_test_output() -> tokio::sync::MutexGuard<'static, ()> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_audio_params_publish_due_values_and_defer_future_values() {
+    let _device = install_test_output().await;
+    run_page_vm_async_test(async {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page, _resources, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://audio-param-clock.test/")?,
+        );
+        let result = page.vm_mut().eval(
+            r#"
+            (() => {
+                const ctx = new AudioContext();
+                const gain = ctx.createGain().gain;
+                const frequency = ctx.createOscillator().frequency;
+                const rate = ctx.createBufferSource().playbackRate;
+                const now = ctx.currentTime;
+                const values = [];
+                for (const param of [gain, frequency, rate]) {
+                    param.setValueAtTime(2, now);
+                    values.push(param.value);
+                    param.setValueAtTime(3, now + 60);
+                    values.push(param.value);
+                    param.setValueAtTime(4, 0);
+                    values.push(param.value);
+                }
+                ctx.close();
+                return values.join();
+            })()
+            "#,
+        )?;
+        assert_eq!(result, "2,2,4,2,2,4,2,2,4");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("AudioParam scheduling uses its owning context clock");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_audio_decodes_mixes_and_retires_buffer_sources() {
     let _device = install_test_output().await;
     run_page_vm_async_test(async {
