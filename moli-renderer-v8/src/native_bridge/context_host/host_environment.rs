@@ -3181,12 +3181,16 @@ impl PageScriptHost {
             else {
                 continue;
             };
+            let mut found_group = false;
             let mut current = Some(*parent);
             while let Some(handle) = current {
                 if dom.is_html_element_named(handle, "form")
                     || dom.is_html_element_named(handle, "fieldset")
                 {
                     push_unique_handle(&mut validity, handle);
+                } else if !found_group && dom.is_html_element_named(handle, "rangegroup") {
+                    push_unique_handle(&mut disabled, handle);
+                    found_group = true;
                 }
                 current = dom.parent_node(handle);
             }
@@ -3196,7 +3200,7 @@ impl PageScriptHost {
                 .node(*parent)
                 .and_then(Node::as_element)
                 .is_some_and(|element| {
-                    element.is_html_fieldset() && element.has_attribute("disabled")
+                    element.is_html_form_control_group() && element.has_attribute("disabled")
                 })
                 && added_nodes
                     .iter()
