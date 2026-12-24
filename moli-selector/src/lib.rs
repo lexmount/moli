@@ -1236,6 +1236,57 @@ mod tests {
     }
 
     #[test]
+    fn dom_api_selector_lists_preserve_element_matches_alongside_pseudo_elements() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let target = host.create_element("div");
+        assert!(host.set_attribute(target, "id", "target"));
+        assert!(host.append_child(body, target));
+
+        let engine = QueryEngine;
+        for selector in [
+            "::first-letter, #target",
+            "#target, div::after",
+            "::part(label):hover, #target, ::slotted(div)",
+            "::before, :is(#target, .other), div::after",
+            "div::first-line, #target, #target",
+        ] {
+            assert_eq!(
+                engine.query_selector_host(&host, selector).unwrap(),
+                Some(target),
+                "{selector}"
+            );
+            assert_eq!(
+                engine.query_selector_all_host(&host, selector).unwrap(),
+                vec![target],
+                "{selector}"
+            );
+            assert!(
+                engine.matches_host(&host, target, selector).unwrap(),
+                "{selector}"
+            );
+            assert_eq!(
+                engine.closest_host(&host, target, selector).unwrap(),
+                Some(target),
+                "{selector}"
+            );
+        }
+        for invalid in [
+            "#target, ::unknown",
+            "::before, #target, :unsupported-pseudo-class",
+            "#target, ::before::after",
+        ] {
+            assert!(
+                engine.query_selector_host(&host, invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn dom_api_selectors_recover_at_end_of_input() {
         let url = url::Url::parse("https://example.test/").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));

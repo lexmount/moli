@@ -1,10 +1,9 @@
 use crate::cssom_selector::{
-    dom_api_selector_list_contains_known_pseudo_element,
     dom_api_selector_list_has_only_known_pseudo_elements,
     selector_list_has_invalid_terminal_pseudo_element_chain,
 };
 use cssparser::ToCss;
-use selectors::parser::ParseRelative;
+use selectors::parser::{ParseRelative, Selector};
 use style::{
     Namespace, Prefix,
     selector_parser::{SelectorImpl, SelectorParser},
@@ -48,13 +47,16 @@ pub(crate) fn parse_dom_api_selector_list_for_url(
 
     // Validate the whole selector list before excluding pseudo-element branches.
     let parsed = parse_dom_api_selector_list_text_for_url(selector, url)?;
-    if !dom_api_selector_list_contains_known_pseudo_element(selector) {
+    let targets_pseudo =
+        |s: &Selector<SelectorImpl>| s.has_pseudo_element() || s.is_part() || s.is_slotted();
+    if !parsed.slice().iter().any(targets_pseudo) {
         return Ok(ParsedDomApiSelectorList::Parsed(parsed));
     }
+
     let elements: Vec<_> = parsed
         .slice()
         .iter()
-        .filter(|s| !s.has_pseudo_element() && !s.is_part() && !s.is_slotted())
+        .filter(|s| !targets_pseudo(s))
         .cloned()
         .collect();
     if elements.is_empty() {
