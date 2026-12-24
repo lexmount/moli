@@ -279,24 +279,20 @@ fn ax_node_payload(
         None => None,
     };
     let children = projection.children(node_id).ok()?;
-    let child_ids = if children.is_empty() {
-        None
-    } else {
-        let mut child_ids = Vec::with_capacity(children.len());
-        for child_id in children {
-            if projection.is_rendered(child_id).ok()? {
-                child_ids.push(AccessibilityNodeId::Dom(NonZeroU32::new(
-                    backend_node_id_for_node(child_id)?,
-                )?));
-            }
+    let mut child_ids = Vec::with_capacity(children.len());
+    for child_id in children {
+        if projection.is_rendered(child_id).ok()? {
+            child_ids.push(AccessibilityNodeId::Dom(NonZeroU32::new(
+                backend_node_id_for_node(child_id)?,
+            )?));
         }
-        Some(child_ids)
-    };
+    }
     let mut payload = AccessibilityNode::new(AccessibilityNodeId::Dom(backend_node_id), role);
     payload.ignored = ignored;
     payload.name = (!name.is_empty()).then_some(name);
     payload.parent_id = parent_id;
-    payload.child_ids = child_ids;
+    // Chromium includes childIds even when the AX node is a leaf.
+    payload.child_ids = Some(child_ids);
     payload.set_rare_data(ignored_reasons, value, Some(properties));
     Some(payload)
 }
