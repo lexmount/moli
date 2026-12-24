@@ -58,6 +58,55 @@ fn form_submission_target_reflection() {
     assert_eq!(result, "true");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn date_and_time_controls_only_trigger_implicit_submission_via_the_default_button() {
+    let mut vm = new_parsed_test_vm(
+        "https://date-time-enter-activation.test/",
+        r#"<!doctype html><form><input id="query"><input id="picker"><button>Go</button></form>"#,
+    );
+    vm.eval(
+        r#"
+        const form = document.querySelector('form');
+        const button = form.querySelector('button');
+        const picker = form.querySelector('#picker');
+        const events = [];
+        form.onbeforeinput = e => events.push('edit:' + e.target.id);
+        button.onclick = () => events.push('click');
+        form.onsubmit = e => {
+          e.preventDefault();
+          events.push(e.submitter === button ? 'button' : 'direct');
+        };
+        function prepare(kind, target, withButton) {
+          picker.type = kind;
+          if (withButton) form.append(button);
+          else button.remove();
+          document.getElementById(target).focus();
+          events.length = 0;
+        }
+    "#,
+    )
+    .unwrap();
+
+    for kind in ["date", "month", "week", "time", "datetime-local"] {
+        for (target, button, expected) in [
+            ("query", false, "edit:query,direct"),
+            ("picker", false, ""),
+            ("picker", true, "click,button"),
+        ] {
+            vm.eval(&format!("prepare('{kind}', '{target}', {button})"))
+                .unwrap();
+            vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+                .unwrap();
+            assert_eq!(
+                vm.eval("events.join()").unwrap(),
+                expected,
+                "{kind} {target} {button}"
+            );
+        }
+    }
+}
+
 #[test]
 fn empty_label_for_suppresses_implicit_association_and_click_forwarding() {
     let mut vm = new_parsed_test_vm("https://labels.test/", "<!doctype html><body>");

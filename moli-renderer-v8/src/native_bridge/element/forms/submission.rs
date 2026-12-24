@@ -25,9 +25,44 @@ use moli_encoding::{
 use moli_page_types::NavigationHistoryMutation;
 use url::Url;
 
-/// Runs the control's Enter default action, including its beforeinput gate.
-/// None means this target is not eligible; cancellation is a handled branch
-/// and must never fall through to ordinary character insertion.
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImplicitSubmission {
+    TextField,
+    DefaultButtonOnly,
+}
+
+#[cfg(feature = "devtools")]
+fn implicit_submission_mode(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<ImplicitSubmission> {
+    let input = runtime.dom_host().node(handle)?.as_element()?;
+    if !input.is_html_input() {
+        return None;
+    }
+    match input.input_type() {
+        InputType::Text
+        | InputType::Search
+        | InputType::Tel
+        | InputType::Url
+        | InputType::Email
+        | InputType::Password
+        | InputType::Number => Some(ImplicitSubmission::TextField),
+        InputType::Date
+        | InputType::Month
+        | InputType::Week
+        | InputType::Time
+        | InputType::DatetimeLocal
+        | InputType::Checkbox
+        | InputType::Radio
+        | InputType::Range => Some(ImplicitSubmission::DefaultButtonOnly),
+        _ => None,
+    }
+}
+
+/// Runs the control's Enter default action. Cancellation must not fall
+/// through to ordinary character insertion.
 #[cfg(feature = "devtools")]
 pub(crate) fn perform_implicit_submission_from_control(
     scope: &mut v8::PinScope<'_, '_>,
@@ -35,73 +70,34 @@ pub(crate) fn perform_implicit_submission_from_control(
     control: DomHandle,
     modifiers: u8,
 ) -> Option<RendererInputDispatchOutcome> {
-    let runtime = unsafe { &*runtime_ptr };
-    if !input_blocks_implicit_submission(runtime, control) {
-        let input = runtime.dom_host().node(control)?.as_element()?;
-        if !input.is_html_input()
-            || !matches!(
-                input.input_type(),
-                InputType::Checkbox | InputType::Radio | InputType::Range
-            )
-        {
-            return None;
-        }
-        // These controls can trigger a default button, but Enter does not edit text.
-        return Some(perform_implicit_form_submission(
+    let mode = implicit_submission_mode(unsafe { &*runtime_ptr }, control)?;
+    // Only a text field receives an editing event. Other eligible inputs
+    // can activate the default button without inserting a line break.
+    if mode == ImplicitSubmission::TextField {
+        if !dispatch_beforeinput(
             scope,
             runtime_ptr,
             control,
-            modifiers,
-        ));
-    }
-    if !dispatch_beforeinput(
-        scope,
-        runtime_ptr,
-        control,
-        TextEditInputType::InsertLineBreak,
-        None,
-    ) {
-        return Some(RendererInputDispatchOutcome::default());
-    }
-    // beforeinput can change the control type, form owner, or document.
-    let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_connected(control)
-        || !input_blocks_implicit_submission(runtime, control)
-    {
-        return Some(RendererInputDispatchOutcome::default());
+            TextEditInputType::InsertLineBreak,
+            None,
+        ) {
+            return Some(RendererInputDispatchOutcome::default());
+        }
+        // beforeinput can change the control type, form owner, or document.
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.dom_host().is_connected(control)
+            || implicit_submission_mode(runtime, control) != Some(mode)
+        {
+            return Some(RendererInputDispatchOutcome::default());
+        }
     }
     Some(perform_implicit_form_submission(
         scope,
         runtime_ptr,
         control,
+        mode,
         modifiers,
     ))
-}
-
-#[cfg(feature = "devtools")]
-fn input_blocks_implicit_submission(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| {
-            element.is_html_input()
-                && matches!(
-                    element.input_type(),
-                    InputType::Text
-                        | InputType::Search
-                        | InputType::Tel
-                        | InputType::Url
-                        | InputType::Email
-                        | InputType::Password
-                        | InputType::Date
-                        | InputType::Month
-                        | InputType::Week
-                        | InputType::Time
-                        | InputType::DatetimeLocal
-                        | InputType::Number
-                )
-        })
 }
 
 #[cfg(feature = "devtools")]
@@ -109,6 +105,7 @@ fn perform_implicit_form_submission(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    mode: ImplicitSubmission,
     modifiers: u8,
 ) -> RendererInputDispatchOutcome {
     let runtime = unsafe { &*runtime_ptr };
@@ -129,9 +126,12 @@ fn perform_implicit_form_submission(
     {
         return activate_handle_via_keyboard(scope, runtime_ptr, default_button, modifiers);
     }
-    if !input_blocks_implicit_submission(runtime, handle)
+    // Without a submit button, only a single blocking field can submit.
+    if mode == ImplicitSubmission::DefaultButtonOnly
         || controls.iter().any(|&candidate| {
-            candidate != handle && input_blocks_implicit_submission(runtime, candidate)
+            candidate != handle
+                && implicit_submission_mode(runtime, candidate)
+                    == Some(ImplicitSubmission::TextField)
         })
     {
         return RendererInputDispatchOutcome {
