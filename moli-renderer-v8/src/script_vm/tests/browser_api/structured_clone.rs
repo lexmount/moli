@@ -408,6 +408,39 @@ fn structured_clone_preserves_geometry_interfaces_and_internal_values() {
 }
 
 #[test]
+fn transferred_canvas_aliases_observe_resizing_during_serialization() {
+    let mut vm = new_parsed_test_vm(
+        "https://transferred-canvas-aliases-observe-resizing.test/base.html",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const original = new child.OffscreenCanvas(2, 3);
+  const message = {
+    canvas: original,
+    keys: new Map([[original, 'entry']]),
+    get resized() {
+      original.width = 7;
+      return original;
+    }
+  };
+  const result = structuredClone(message, {transfer: [original]});
+  const canvas = result.canvas;
+  return [
+    canvas instanceof OffscreenCanvas, canvas === result.resized,
+    result.keys.get(canvas), canvas.width, canvas.height, original.width, original.height
+  ].join('|');
+})()
+"#,
+        )
+        .expect("snapshot transferred dimensions after graph getters run");
+    assert_eq!(result, "true|true|entry|7|3|0|0");
+}
+
+#[test]
 fn structured_clone_transfers_array_buffer_and_preserves_view_aliases() {
     let mut vm = new_storage_test_vm("https://array-buffer-transfer.test/");
 
