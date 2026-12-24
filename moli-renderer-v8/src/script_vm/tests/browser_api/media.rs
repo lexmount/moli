@@ -5148,6 +5148,47 @@ fn get_user_media_rejects_like_chrome_without_capture_devices() {
 }
 
 #[test]
+fn add_source_buffer_checks_the_mime_type_before_the_source_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://add-source-buffer-checks-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = new MediaSource();
+  const marker = {};
+  const types = [
+    {toString() { throw marker; }},
+    '',
+    'video/unsupported',
+    'video/mp4; codecs="avc1.64000a"'
+  ];
+  const outcomes = [];
+  for (const type of types) {
+    try {
+      source.addSourceBuffer(type);
+      return 'added a buffer';
+    } catch (error) {
+      if (error === marker) outcomes.push('marker');
+      else if (error instanceof TypeError) outcomes.push('type');
+      else if (error instanceof DOMException) outcomes.push(error.name);
+      else return 'unexpected error';
+    }
+  }
+  return [...outcomes, source.sourceBuffers.length, source.activeSourceBuffers.length].join('|');
+})()
+"#,
+        )
+        .expect("distinguish addSourceBuffer MIME errors on a closed source");
+    assert_eq!(
+        result,
+        "marker|type|NotSupportedError|InvalidStateError|0|0"
+    );
+}
+
+#[test]
 fn audio_param_set_value_at_time_is_shared_and_checks_receivers_before_conversion() {
     let mut vm = new_storage_html_test_vm("https://audioparam-prototype.test/");
     let result = vm
