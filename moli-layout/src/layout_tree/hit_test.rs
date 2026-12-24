@@ -516,11 +516,38 @@ where
         // Test a formatting context in its own space before visiting its
         // fragments. Scroll and sticky offsets come from the same publication.
         // SVG can hit content outside the bounds of its fragments.
+        // A translated group shares its parent's matrix and viewport
+        // scroll. Keep the exact addition order used by coordinate_space
+        // and round only once after applying the inverse translation.
+        let group = self.boxes.translation().and_then(|branch| {
+            #[cfg(feature = "projection-bench")]
+            super::read_profile::Read::coordinate();
+            let parent = &self.boxes.local()[branch.parent.index()];
+            let [1., 0., 0., 1., x, y] = parent.coordinate_space.local_to_viewport.coefficients
+            else {
+                return None;
+            };
+            let shift = self
+                .scroll_projection
+                .as_ref()?
+                .local_translation(branch.parent.index())
+                .map_or([0., 0.], |t| t.visual);
+            Some((branch, [x, y], shift))
+        });
         self.fragments.filtered_runs(move |space, bounds| {
             #[cfg(feature = "projection-bench")]
             super::read_profile::Read::hit_run();
-            if self.boxes.local()[space.index() - 1].svg_layout.is_some() {
+            let owner = &self.boxes.local()[space.index() - 1];
+            if owner.svg_layout.is_some() {
                 return true;
+            }
+            if let Some((branch, [x, y], shift)) = group
+                && let Some(offset) = branch.offset(owner)
+            {
+                return bounds.contains(LayoutPoint::new(
+                    (f64::from(point.x) - (x + f64::from(offset.x) + shift[0])) as f32,
+                    (f64::from(point.y) - (y + f64::from(offset.y) + shift[1])) as f32,
+                ));
             }
             self.local_to_viewport(space)
                 .and_then(LayoutTransform2D::inverse)

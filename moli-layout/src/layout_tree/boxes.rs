@@ -38,7 +38,7 @@ impl BranchTranslation {
         })
     }
 
-    fn offset<N>(self, item: &FrozenLayoutBox<N>) -> Option<LayoutPoint> {
+    pub(super) fn offset<N>(self, item: &FrozenLayoutBox<N>) -> Option<LayoutPoint> {
         if item.layout_parent != Some(self.parent) {
             return None;
         }

@@ -266,3 +266,42 @@ fn panel_translation_rebuilds_after_leaf_edits_or_materialization() {
         assert_eq!(complete.boxes, exact.boxes);
     }
 }
+
+#[test]
+fn translated_hit_runs_match_cold_layout_on_both_sides_of_fractional_edges() {
+    let before = panel(155.125);
+    let mut after = panel(213.375);
+    let mut pass = moved(&mut cold(&before), &before, &after);
+    for scroll in [0., 17.375, 21.3125, 0.125] {
+        after.scroll.insert(0, LayoutPoint::new(0., scroll));
+        pass.tree
+            .refresh_scroll_projection(|node| after.scroll_offset(node))
+            .unwrap();
+        let exact = cold(&after);
+        assert!(pass.boxes.translation().is_some());
+        for row in [0u8, 6, 12, 30, 65] {
+            let id = exact.source_output(row + 3).unwrap().principal_box.unwrap();
+            let item = &exact.boxes[id.index()];
+            let transform = exact
+                .coordinate_space(item.geometry.coordinate_space)
+                .unwrap()
+                .local_to_viewport;
+            let origin = transform.map_point(LayoutPoint::ZERO);
+            for edge_x in [origin.x, origin.x + item.border_box.width] {
+                for edge_y in [origin.y, origin.y + item.border_box.height] {
+                    for x in [edge_x.next_down(), edge_x, edge_x.next_up()] {
+                        for y in [edge_y.next_down(), edge_y, edge_y.next_up()] {
+                            let point = LayoutPoint::new(x, y);
+                            assert_eq!(
+                                pass.hit_test(point, true),
+                                exact.hit_test(point, true),
+                                "row {row}, scroll {scroll}, point {point:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(pass.boxes.cached_bytes(), 0);
+    }
+}
