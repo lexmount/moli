@@ -546,6 +546,35 @@ fn canvas_stroke_rect_uses_current_transform_without_changing_default_path() {
 }
 
 #[test]
+fn a_singular_hit_transform_leaves_the_source_path_reusable() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-singular-hit-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = new OffscreenCanvas(16, 16).getContext('2d');
+  const path = new Path2D();
+  path.rect(0, 0, 10, 10);
+  ctx.rect(1, 1, 2, 2);
+  ctx.save();
+  ctx.setTransform(0, 0, 0, 1, 4, 0);
+  const line = ctx.isPointInPath(path, 4, 5);
+  ctx.setTransform(0, 0, 0, 0, 4, 5);
+  const point = ctx.isPointInPath(path, 4, 5);
+  ctx.restore();
+  const current = ctx.isPointInPath(2, 2);
+  return [line, point, current, ctx.isPointInPath(path, 4, 5)].join('|');
+})()
+"#,
+        )
+        .expect("restore explicit hit geometry after singular transforms");
+    assert_eq!(result, "false|false|true|true");
+}
+
+#[test]
 fn canvas_singular_transform_suppresses_paint_without_losing_the_old_path() {
     canvas_pixels(
         "ctx.rect(5,5,10,10);ctx.scale(0,1);ctx.fill();ctx.stroke();",
