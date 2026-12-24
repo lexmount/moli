@@ -1,6 +1,21 @@
 use cssparser::serialize_identifier;
 
+// These legacy shorthands have their own grammar for unitless perspective
+// lengths. Project them to their longhands only for canonical name lookups.
+fn canonical_transform_name(name: String) -> String {
+    match name.as_str() {
+        "-webkit-perspective" => "perspective".to_owned(),
+        "-webkit-transform" => "transform".to_owned(),
+        _ => name,
+    }
+}
+
 pub fn canonical_style_property_name(property: &str) -> String {
+    canonical_transform_name(style_property_name_for_parsing(property))
+}
+
+/// Resolve a CSS property name while preserving its declaration grammar.
+pub fn style_property_name_for_parsing(property: &str) -> String {
     let property = property.trim();
     if property.starts_with("--") {
         return property.to_owned();
@@ -46,9 +61,7 @@ pub fn canonical_style_property_name(property: &str) -> String {
         "-webkit-filter" => "filter".to_owned(),
         "-webkit-justify-content" => "justify-content".to_owned(),
         "-webkit-order" => "order".to_owned(),
-        "-webkit-perspective" => "perspective".to_owned(),
         "-webkit-perspective-origin" => "perspective-origin".to_owned(),
-        "-webkit-transform" => "transform".to_owned(),
         "-webkit-transform-style" => "transform-style".to_owned(),
         "-webkit-transition" => "transition".to_owned(),
         "-webkit-transition-delay" => "transition-delay".to_owned(),
@@ -74,6 +87,11 @@ pub fn serialize_style_property_name(property: &str) -> String {
 }
 
 pub fn canonical_style_property_identifier(property: &str) -> String {
+    canonical_transform_name(style_property_identifier_for_parsing(property))
+}
+
+/// Convert a CSSOM accessor name to the property used to parse writes.
+pub fn style_property_identifier_for_parsing(property: &str) -> String {
     let property = property.trim();
     if property.starts_with("--") {
         return property.to_owned();
@@ -89,7 +107,7 @@ pub fn canonical_style_property_identifier(property: &str) -> String {
                 .is_some_and(|ch| ch.is_ascii_uppercase())
         {
             let property = format!("-webkit-{}", camel_to_kebab(&decapitalize_ascii_head(rest)));
-            return canonical_style_property_name(&property);
+            return style_property_name_for_parsing(&property);
         }
     }
     let lowered = if property.contains('-') {
@@ -97,7 +115,7 @@ pub fn canonical_style_property_identifier(property: &str) -> String {
     } else {
         camel_to_kebab(property).to_ascii_lowercase()
     };
-    canonical_style_property_name(&lowered)
+    style_property_name_for_parsing(&lowered)
 }
 
 pub fn camel_case_style_property_name(name: &str) -> Option<String> {

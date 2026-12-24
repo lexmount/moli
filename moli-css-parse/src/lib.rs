@@ -104,6 +104,7 @@ pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, decapitalize_ascii_head, escape_top_level_semicolons,
     is_cssom_custom_property_name, serialize_style_property_name, split_important_priority,
+    style_property_identifier_for_parsing, style_property_name_for_parsing,
     unescape_top_level_semicolons, unquote_css_string,
 };
 pub use value::{

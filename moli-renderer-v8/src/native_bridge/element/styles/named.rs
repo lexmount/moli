@@ -41,13 +41,11 @@ pub(crate) fn set_live_style_named_property_value<'s>(
     if is_style_intrinsic_name(raw_key) {
         return false;
     }
-    let property = {
-        let runtime = unsafe { &*runtime_ptr };
-        let Some(property) = resolve_style_property_name(runtime, handle, mode, raw_key) else {
-            return false;
-        };
-        property
-    };
+    let runtime = unsafe { &*runtime_ptr };
+    if resolve_style_property_name(runtime, handle, mode, raw_key).is_none() {
+        return false;
+    }
+    let property = moli_css_parse::style_property_identifier_for_parsing(raw_key);
     let Some(value) = css_style_declaration_property_value(scope, value) else {
         return true;
     };

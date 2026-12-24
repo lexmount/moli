@@ -23,12 +23,12 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
     {
         return false;
     }
-    let canonical_property = moli_css_parse::canonical_style_property_name(property);
-    if !css_style_declaration_exposes_property_name(&canonical_property) {
+    let parsed_property = moli_css_parse::style_property_name_for_parsing(property);
+    if !css_style_declaration_exposes_property_name(&parsed_property) {
         return false;
     }
 
-    if super::stylo_supports_property_value(&canonical_property, value) {
+    if super::stylo_supports_property_value(&parsed_property, value) {
         return true;
     }
 
