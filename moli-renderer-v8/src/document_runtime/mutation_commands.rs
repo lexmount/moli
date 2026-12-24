@@ -1734,6 +1734,33 @@ impl DocumentRuntime {
         if state.intersects(StyloElementState::VALIDITY_STATES) {
             self.push_validity_container_impacts(handle, &mut impacts);
         }
+        // A type change can add or remove a participant. A disabled fieldset
+        // can change the effective state of several participants at once.
+        let affects_ranges = match attribute_name {
+            "type" => self.dom_host.is_html_element_named(handle, "input"),
+            "disabled" => self
+                .dom_host
+                .node(handle)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.is_html_fieldset()
+                        || (element.is_html_input()
+                            && element.input_type() == crate::dom::forms::InputType::Range)
+                }),
+            _ => false,
+        };
+        if affects_ranges
+            && let Some(group) = std::iter::successors(self.dom_host.parent_node(handle), |&node| {
+                self.dom_host.parent_node(node)
+            })
+            .find(|&node| self.dom_host.is_html_element_named(node, "rangegroup"))
+        {
+            push_state_impact(
+                &mut impacts,
+                group,
+                StyloElementState::DISABLED | StyloElementState::ENABLED,
+            );
+        }
         // When this control starts or stops submitting, only the first
         // other submit button can gain or lose :default.
         if state.contains(StyloElementState::DEFAULT)
