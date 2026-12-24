@@ -386,3 +386,28 @@ pub(crate) fn selection_text_display(
     let style = ElementRenderedStyle::read_in_scope(styles, handle);
     (style.display != ComputedDisplayKind::None && !style.hides_contents).then_some(style.display)
 }
+
+pub(crate) fn selection_break_is_rendered(
+    styles: &mut StyleObservation<'_>,
+    handle: DomHandle,
+) -> bool {
+    let state = ElementRenderedState::read_in_scope(styles, handle);
+    if state.box_state() != ElementBoxState::Box
+        || !state
+            .target_style()
+            .is_some_and(|style| style.visibility_visible)
+    {
+        return false;
+    }
+    let dom = styles.runtime().dom_host();
+    let document = dom.owner_document_handle(handle);
+    std::iter::successors(dom.flat_tree_parent(handle), |parent| {
+        dom.flat_tree_parent(*parent)
+    })
+    .take_while(|parent| Some(*parent) != document)
+    .filter_map(|parent| dom.element(parent))
+    .all(|element| {
+        !super::content::rendered_element_ignores_dom_children(element)
+            && !element.is_html_element("select")
+    })
+}
