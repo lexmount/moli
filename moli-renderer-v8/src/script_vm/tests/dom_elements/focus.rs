@@ -55,6 +55,28 @@ fn fieldset_disabling_blurs_only_effectively_disabled_descendants() {
     assert_eq!(result, "ok");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn editing_host_initial_caret_is_used_by_native_text_input() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://editing-focus-input.test/",
+        r#"<!doctype html><body><div id="editor" contenteditable><p> abc</p></div>"#,
+    );
+    vm.eval("document.getElementById('editor').focus()")
+        .expect("editor should focus");
+    assert!(
+        vm.insert_text_into_active_control("X")
+            .expect("insert text")
+    );
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([document.getElementById('editor').innerHTML, getSelection().anchorOffset])"
+        )
+        .expect("text should be inserted at initial caret"),
+        r#"["<p> Xabc</p>",2]"#
+    );
+}
+
 #[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [
