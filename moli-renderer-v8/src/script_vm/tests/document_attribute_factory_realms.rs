@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn materialized_attributes_keep_distinct_prototypes_after_round_trip_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://adopt-attributes-round-trip.test/base.html",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const el = child.document.createElement('i');
+  el.setAttribute('a', 'old');
+  const a = el.getAttributeNode('a');
+  document.adoptNode(el);
+  const moved = a.ownerDocument === document;
+  const b = document.createAttribute('b');
+  el.setAttributeNode(b);
+  child.document.adoptNode(el);
+  return [
+    moved, el.getAttributeNode('a') === a, a.ownerDocument === child.document,
+    a instanceof child.Attr, el.getAttributeNode('b') === b,
+    b.ownerDocument === child.document, b instanceof Attr,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("track attributes from both realms through round-trip adoption");
+    assert_eq!(result, "true|true|true|true|true|true|true");
+}
+
+#[test]
 fn document_attribute_factory_realms() {
     let mut vm = new_parsed_test_vm(
         "https://factory-realms.test/",
