@@ -255,6 +255,38 @@ fn canvas_transform_overloads_reject_invalid_arity_and_primitives() {
 }
 
 #[test]
+fn offscreen_canvas_transfer_failure_keeps_the_sender_usable() {
+    let mut vm = new_parsed_test_vm(
+        "https://offscreen-canvas-transfer-failure-keeps-the.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const canvas = new OffscreenCanvas(3, 2);
+                const sentinel = {};
+                let reads = 0;
+                const message = {canvas, get value() { reads++; throw sentinel; }};
+                const duplicate = caught(() => structuredClone(message, {transfer: [canvas, canvas]}));
+                check(duplicate?.name === "DataCloneError" && !reads, "duplicate list before message");
+                const error = caught(() => structuredClone(message, {transfer: [canvas]}));
+                check(error === sentinel && reads === 1 && canvas.width === 3, "serialization failure");
+                const received = structuredClone(canvas, {transfer: [canvas]});
+                check(received.width === 3 && received.height === 2 && canvas.width === 0, "successful transfer");
+                check(received.getContext("2d").canvas === received, "receiver usable");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn canvas_transfer_checks_the_mode_after_argument_conversion() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm
