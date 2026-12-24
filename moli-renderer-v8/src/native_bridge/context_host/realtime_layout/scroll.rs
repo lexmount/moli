@@ -3,6 +3,14 @@
 use super::{DomHandle, PageScriptHost};
 use moli_layout::LayoutPoint;
 
+// A temporarily missing scroll box keeps its requested offset for layout.
+// Only an active scroll box exposes that offset to CSSOM or accepts writes.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ScrollPosition {
+    offset: (f64, f64),
+    active: bool,
+}
+
 impl PageScriptHost {
     // The viewport belongs to the Document. document.open() replaces the
     // documentElement while keeping the Window and queued scroll events.
@@ -19,7 +27,7 @@ impl PageScriptHost {
                 .scroll_positions
                 .borrow()
                 .get(&self.scroll_position_key(node))
-                .copied()
+                .map(|position| position.offset)
                 .unwrap_or_default();
         }
         self.dom_host()
@@ -38,9 +46,14 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         node: DomHandle,
     ) -> (f64, f64) {
-        let position = self.scroll_position(node);
-        if position != (0., 0.)
-            && self.layout_policy().is_realtime()
+        let Some(state) = &self.realtime_layout_state else {
+            return self.scroll_position(node);
+        };
+        let key = self.scroll_position_key(node);
+        let Some(mut position) = state.scroll_positions.borrow().get(&key).copied() else {
+            return (0., 0.);
+        };
+        if self.layout_policy().is_realtime()
             && let Some(document) = self.layout_document_for_source(node)
             && (document != self.document_handle() || !self.realtime_main_layout_is_current())
         {
@@ -52,9 +65,37 @@ impl PageScriptHost {
                 );
                 return (0., 0.);
             }
-            return self.scroll_position(node);
+            let Some(current) = state.scroll_positions.borrow().get(&key).copied() else {
+                return (0., 0.);
+            };
+            position = current;
         }
-        position
+        if position.active {
+            return position.offset;
+        }
+        // A scroll getter can be the first query inside a foreignObject
+        // since the outer document was published. Resolve its CSS tree
+        // before deciding that the scroll box is still absent.
+        if let Some(document) = self.layout_document_for_source(node)
+            && let Err(error) = self.prepare_svg_query_geometry(
+                document,
+                &[moli_layout::LayoutQuery::ElementMetrics { source: node }],
+                None,
+            )
+        {
+            crate::native_bridge::element::throw_scroll_layout_error(
+                scope,
+                "scroll position read",
+                error,
+            );
+            return (0., 0.);
+        }
+        state
+            .scroll_positions
+            .borrow()
+            .get(&key)
+            .filter(|position| position.active)
+            .map_or((0., 0.), |position| position.offset)
     }
 
     pub(crate) fn layout_scroll_offset(&self, node: DomHandle) -> LayoutPoint {
@@ -66,10 +107,17 @@ impl PageScriptHost {
         if let Some(state) = &self.realtime_layout_state {
             let node = self.scroll_position_key(node);
             let mut offsets = state.scroll_positions.borrow_mut();
+            if offsets.get(&node).is_some_and(|p| !p.active) {
+                return false;
+            }
             if (x, y) == (0., 0.) {
                 return offsets.remove(&node).is_some();
             }
-            return offsets.insert(node, (x, y)) != Some((x, y));
+            let position = ScrollPosition {
+                offset: (x, y),
+                active: true,
+            };
+            return offsets.insert(node, position) != Some(position);
         }
         self.dom_host_mut()
             .node_mut(node)
@@ -79,7 +127,10 @@ impl PageScriptHost {
 
     // Only accepted screen geometry may commit a clamp. The published tree
     // already applies it, so queuing another projection would be redundant.
-    pub(super) fn clamp_screen_scroll_positions(&self, document: DomHandle) {
+    pub(in crate::native_bridge::context_host) fn clamp_screen_scroll_positions(
+        &self,
+        document: DomHandle,
+    ) {
         let Some(state) = &self.realtime_layout_state else {
             return;
         };
@@ -93,7 +144,24 @@ impl PageScriptHost {
                 return;
             };
             let mut offsets = state.scroll_positions.borrow_mut();
-            for input in member.tree.projected_scroll_inputs() {
+            // The new projection cannot enumerate scrollers that disappeared.
+            // Invalidate only saved element offsets owned by this document.
+            let mut embedded = smallvec::SmallVec::<[_; 2]>::new();
+            for (&key, position) in offsets.iter_mut() {
+                if key == document || self.layout_document_for_source(key) != Some(document) {
+                    continue;
+                }
+                position.active = false;
+                // A foreignObject shares the Document but owns a separate
+                // CSS tree outside the screen projection's scroll index.
+                if member.tree.contains_embedded_svg_css_source(key)
+                    && let Some(input) = member.tree.scroll_input_for_source(key)
+                    && !input.is_viewport
+                {
+                    embedded.push(input);
+                }
+            }
+            for input in member.tree.projected_scroll_inputs().chain(embedded) {
                 let key = if input.is_viewport {
                     document
                 } else {
@@ -104,9 +172,10 @@ impl PageScriptHost {
                 };
                 // Keep in-range fractional values at native precision. Layout
                 // reports both limits in CSS pixels, including negative RTL ranges.
-                let clamped = input.clamp_offset(*position);
-                if clamped != *position {
-                    *position = clamped;
+                position.active = true;
+                let clamped = input.clamp_offset(position.offset);
+                if clamped != position.offset {
+                    position.offset = clamped;
                     if clamped == (0., 0.) {
                         offsets.remove(&key);
                     }

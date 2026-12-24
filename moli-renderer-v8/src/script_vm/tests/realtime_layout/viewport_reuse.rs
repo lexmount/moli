@@ -320,3 +320,74 @@ fn retained_list_items_refresh_markers_for_new_styles_and_numbering() {
         assert_eq!(Some(&current), fresh.paint_snapshot(), "case {index}");
     }
 }
+
+#[test]
+fn realtime_publication_preserves_scroll_history_while_a_scroller_is_absent() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><body style="margin:0;height:2000px">
+        <section id=outer><div id=target><div style="width:400px;height:300px"></div></div></section>
+        <div id=other style="width:100px;height:60px;overflow:auto"><div style="height:200px"></div></div>"#,
+    );
+    vm.eval("scrollTo(0, 15); other.scrollTop = 23.5").unwrap();
+    for change in [
+        "target.style.overflow = 'visible'",
+        "target.style.overflow = 'clip'",
+        "target.style.display = 'none'",
+        "target.style.display = 'contents'",
+        "outer.style.display = 'none'",
+    ] {
+        assert_eq!(
+            vm.eval(
+                r#"target.style.cssText = "width:150px;height:62px;overflow:auto";
+                target.scrollTo(11.25, 12); [target.scrollLeft, target.scrollTop].join(',')"#
+            )
+            .unwrap(),
+            "11.25,12"
+        );
+        // The first CSSOM read must flush layout. Writes while absent are ignored.
+        assert_eq!(
+            vm.eval(&format!(
+                r#"{change};
+                var values = [target.scrollTop, target.scrollLeft, other.scrollTop, scrollY];
+                target.scrollTop = 0; target.scrollLeft = 44; target.scrollTo(37,19);
+                values.concat(target.scrollTop, target.scrollLeft).join(',')"#
+            ))
+            .unwrap(),
+            "0,0,23.5,15,0,0",
+            "{change}"
+        );
+        assert_eq!(
+            vm.eval(
+                r#"outer.style.display = "";
+                target.style.cssText = "width:150px;height:62px;overflow:auto";
+                [target.offsetWidth, target.scrollTop, target.scrollLeft].join(',')"#
+            )
+            .unwrap(),
+            "150,12,11.25"
+        );
+        // A setter can also be the first operation after hiding the box.
+        assert_eq!(
+            vm.eval(&format!(
+                r#"{change};
+                target.scrollTop = 0;
+                outer.style.display = "";
+                target.style.cssText = "width:150px;height:62px;overflow:auto";
+                [target.scrollTop, target.scrollLeft].join(',')"#
+            ))
+            .unwrap(),
+            "12,11.25",
+            "{change}"
+        );
+    }
+    assert_eq!(
+        vm.eval(
+            r#"target.style.display = "none";
+            target.scrollTo(0, 0);
+            target.firstElementChild.style.height = "67px";
+            target.style.cssText = "width:150px;height:62px;overflow:hidden";
+            [target.scrollLeft, target.scrollTop].join(',')"#
+        )
+        .unwrap(),
+        "11.25,5"
+    );
+}

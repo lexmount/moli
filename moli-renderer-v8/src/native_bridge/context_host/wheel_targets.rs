@@ -1,7 +1,9 @@
 use super::mouse_click::in_shadow_including_subtree;
 use super::*;
 use crate::dom::native::{DomHost, DomMutationEffects};
-use moli_layout::{FrozenLayoutTree, LayoutDisplay, LayoutListMarkerPosition};
+use moli_layout::{
+    FrozenLayoutTree, LayoutDisplay, LayoutError, LayoutListMarkerPosition, LayoutQuery,
+};
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
@@ -28,14 +30,22 @@ pub(super) struct WheelTargetWatch {
     alive: Weak<Cell<bool>>,
 }
 
+impl WheelTargetWatch {
+    fn is_alive(&self) -> bool {
+        self.alive.upgrade().is_some_and(|alive| alive.get())
+    }
+
+    fn matches(&self, tree: &FrozenLayoutTree<DomHandle>) -> bool {
+        scroll_box_path(tree, self.source).as_ref() == Some(&self.box_path)
+    }
+}
+
 impl PageScriptHost {
     pub(crate) fn watched_wheel_scroll_sources(&self, document: DomHandle) -> Vec<DomHandle> {
         self.wheel_scroll_targets
             .borrow()
             .iter()
-            .filter(|watch| {
-                watch.document == document && watch.alive.upgrade().is_some_and(|alive| alive.get())
-            })
+            .filter(|watch| watch.document == document && watch.is_alive())
             .map(|watch| watch.source)
             .collect()
     }
@@ -51,7 +61,7 @@ impl PageScriptHost {
             .flatten()?;
         let alive = Rc::new(Cell::new(true));
         let mut watches = self.wheel_scroll_targets.borrow_mut();
-        watches.retain(|watch| watch.alive.upgrade().is_some_and(|alive| alive.get()));
+        watches.retain(WheelTargetWatch::is_alive);
         watches.push(WheelTargetWatch {
             document,
             owner: owner.owner(),
@@ -67,20 +77,51 @@ impl PageScriptHost {
         document: DomHandle,
         member: impl Fn(DomHandle) -> Option<&'a FrozenLayoutTree<DomHandle>>,
     ) {
+        self.validate_wheel_scroll_targets(|watch| match member(watch.document) {
+            Some(tree) => watch.matches(tree),
+            None => document != watch.document && document != self.document_handle(),
+        });
+    }
+
+    // A projection-only edit can discard a foreignObject's CSS tree. Resolve
+    // just the watched sources before checking whether the latched box still
+    // exists. Restoring a removed box later must not revive the gesture.
+    pub(super) fn refresh_projected_wheel_targets(
+        &self,
+        document: DomHandle,
+        root: Option<DomHandle>,
+    ) -> Result<(), LayoutError> {
+        let embedded = |watch: &WheelTargetWatch| {
+            watch.document == document && Some(watch.box_path.css_root) != root
+        };
+        let queries: smallvec::SmallVec<[_; 2]> = self
+            .wheel_scroll_targets
+            .borrow()
+            .iter()
+            .filter(|watch| embedded(watch) && watch.is_alive())
+            .map(|watch| LayoutQuery::ElementMetrics {
+                source: watch.source,
+            })
+            .collect();
+        if queries.is_empty() {
+            return Ok(());
+        }
+        self.prepare_svg_query_geometry(document, &queries, None)?;
+        self.with_latest_layout_tree_for_document(document, |tree| {
+            self.validate_wheel_scroll_targets(|watch| !embedded(watch) || watch.matches(tree));
+        })
+        .ok_or(LayoutError::NoLayoutSnapshot)
+    }
+
+    fn validate_wheel_scroll_targets(&self, survives: impl Fn(&WheelTargetWatch) -> bool) {
         self.wheel_scroll_targets.borrow_mut().retain(|watch| {
             let Some(alive) = watch.alive.upgrade() else {
                 return false;
             };
-            let survives = match member(watch.document) {
-                Some(member) => {
-                    scroll_box_path(member, watch.source).as_ref() == Some(&watch.box_path)
-                }
-                None => document != watch.document && document != self.document_handle(),
-            };
-            if !survives {
+            if !survives(watch) {
                 alive.set(false);
             }
-            survives && alive.get()
+            alive.get()
         });
     }
 

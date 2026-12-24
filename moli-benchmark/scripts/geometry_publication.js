@@ -51,6 +51,9 @@ async function geometry(task, {kind, count, density, widths, batch, step, state}
                     <header id="sticky">Sticky header</header>
                     <div id="wide" style="width:350px;height:160px;background:coral"></div>
                     <div id="tail" style="height:125px;background:green"></div></div>`) + filler;
+            case "history":
+                return section(`<div id="pane" style="width:84px;height:80px;overflow:auto;scrollbar-width:none">
+                    <div id="content" style="width:360px;height:250px;background:coral"></div></div>`) + filler;
             case "embedded":
                 return section(`<div id="left">${svg}${frame}</div><div id="right" style="width:70%"></div>`) + filler;
             default:
@@ -117,6 +120,33 @@ async function geometry(task, {kind, count, density, widths, batch, step, state}
             if (step) width(widths[step - 1]);
             return widths.length;
         }
+        if (kind === "history") {
+            // A cold document cannot tell us the position saved before an
+            // element stopped scrolling. Check the retained history explicitly.
+            const pane = byId("pane");
+            const actions = [
+                [() => pane.scrollTo(85, 65), 85, 65],
+                [() => style("pane", {overflow:"clip"}), 0, 0],
+                [() => {pane.scrollTop = 0; pane.scrollLeft = 44;}, 0, 0],
+                [() => style("pane", {overflow:"auto"}), 85, 65],
+                [() => {style("pane", {display:"none"}); pane.scrollTo(0, 0);}, 0, 0],
+                [() => style("pane", {display:"block"}), 85, 65],
+                [() => {style("a", {display:"none"}); pane.scrollTo(44, 19);}, 0, 0],
+                [() => style("a", {display:"block"}), 85, 65],
+                [() => {style("pane", {overflow:"visible"}); pane.scrollTop = 19;}, 0, 0],
+                [() => style("pane", {overflow:"auto"}), 85, 65],
+                [() => {style("pane", {overflow:"hidden"}); pane.scrollTo(44, 19);}, 44, 19],
+                [() => style("content", {width:"108px", height:"98px"}), 24, 18],
+                [() => style("content", {width:"360px", height:"250px"}), 24, 18],
+            ];
+            if (step) {
+                const [edit, x, y] = actions[step - 1];
+                edit();
+                if (pane.scrollLeft !== x || pane.scrollTop !== y)
+                    throw new Error("Unexpected scroll history at step " + step + ": " + [pane.scrollLeft, pane.scrollTop]);
+            }
+            return actions.length;
+        }
         const actions = {
             translate: [
                 () => width(184),
@@ -131,6 +161,8 @@ async function geometry(task, {kind, count, density, widths, batch, step, state}
                 () => {width(153); style("b", {overflow:"hidden"});},
                 () => {width(217); style("b", {overflow:"visible"});},
                 () => width(193),
+                () => {width(200); style("a", {overflow:"auto", height:"62px"}); a.scrollTop = 12;},
+                () => {a.removeAttribute("style"); width(190);},
             ],
             wrap: [
                 () => width(155),

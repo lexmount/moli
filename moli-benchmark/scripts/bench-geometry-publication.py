@@ -12,6 +12,7 @@ include nested frames and non-additive timings. A CDP screenshot includes PNG
 encoding and transport. Animation samples measure rAF cadence.
 
 Use --phases diff to check both histories against a cold target at each step.
+The history scene also checks offsets saved while a scroll box is absent.
 Use --suite density --density-size 50000 --phases profile timing to measure
 the density curve for a larger tree. Ratios refer to percentage-width rows.
 """
@@ -459,6 +460,7 @@ def main():
         "wrap",
         "branches",
         "scroll",
+        "history",
         "embedded",
         "move",
         "translate",
