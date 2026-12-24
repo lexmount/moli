@@ -1592,7 +1592,7 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
                 runtime,
                 host,
                 [start, end],
-                order.is_eq(),
+                order.is_eq().then_some(input_type),
                 &is_editable,
             );
             if order.is_eq()

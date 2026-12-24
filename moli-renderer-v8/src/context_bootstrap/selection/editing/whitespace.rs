@@ -1,5 +1,5 @@
 use super::super::editing_caret::{is_collapsible_space, is_replaced_element};
-use super::deletion::is_editing_block_display;
+use super::deletion::{is_editing_block_display, is_rendered_block};
 use super::line_break::{InsertionKind, collapses_white_space, white_space};
 use super::{
     adjacent_child, boundary_of_node, editing_boundary_length, is_text,
@@ -8,7 +8,7 @@ use super::{
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 use crate::dom::native::{Node, NodeType};
-use crate::native_bridge::element::ComputedStyleRead;
+use crate::native_bridge::element::{ComputedStyleRead, TextEditInputType};
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::style_engine::{
     ComputedDisplayKind, ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind,
@@ -52,18 +52,20 @@ pub(super) fn range_including_trimmed_spaces(
     runtime: &PageScriptHost,
     host: DomHandle,
     [mut start, mut end]: [Boundary; 2],
-    from_caret: bool,
+    caret_input: Option<TextEditInputType>,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> [Boundary; 2] {
     let dom = runtime.dom_host();
-    let preparation = if from_caret
+    let preparation = if caret_input.is_some()
         && super::deletion::joins_at_inline_break(runtime, [start, end], is_editable)
     {
         Preparation::JoinAtBreak
     } else {
         Preparation::Trim
     };
-    if from_caret && preparation == Preparation::Trim {
+    if let Some(input) = caret_input
+        && preparation == Preparation::Trim
+    {
         // Across paragraphs a padding break can face text that loses
         // invisible spaces. Keep other object boundaries unchanged.
         let text_or_padding = |node| {
@@ -72,7 +74,17 @@ pub(super) fn range_including_trimmed_spaces(
                     && super::lone_editor_break_with(dom, node, super::is_inline_formatting)
                         .is_some())
         };
-        if !text_or_padding(start.container) || !text_or_padding(end.container) {
+        // Backspace over a block rule also removes the collapsed spaces
+        // on its two line edges. Forward Delete reports just the rule.
+        let backspace_rule = matches!(input, TextEditInputType::DeleteContentBackward)
+            && start.container == end.container
+            && start.offset.checked_add(1) == Some(end.offset)
+            && !is_text(runtime, start.container)
+            && adjacent_child(dom, start, true).is_some_and(|node| {
+                dom.is_html_element_named(node, "hr") && is_rendered_block(runtime, node)
+            });
+        if !backspace_rule && (!text_or_padding(start.container) || !text_or_padding(end.container))
+        {
             return [start, end];
         }
         // Keep the boundary before the preserved spaces of preformatted text.
