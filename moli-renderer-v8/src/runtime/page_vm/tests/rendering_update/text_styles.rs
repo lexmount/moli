@@ -1855,3 +1855,42 @@ html,body{{margin:0;padding:0}}
     .await
     .expect("fixed-font inline corpus should run");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn nowrap_keeps_a_rank_and_its_label_together_after_inline_boxes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/nowrap.html")?,
+        );
+        page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        page.vm_mut().eval(r#"
+            document.head.innerHTML = `<style>
+              body { margin:0; font:16px/32px monospace }
+              .row { width:110px; white-space:nowrap; overflow:hidden }
+              .index { display:inline-block; width:24px }
+              i { display:inline-block; width:65px; height:8px }
+            </style>`;
+            document.body.innerHTML = `<div class=row id=ranked><span class=index>5</span><span id=labelText>long search result</span></div>
+              <div class=row id=boxes><i></i><i></i><i></i></div>
+              <div class=row id=forced><span class=index>5</span>A<br>B</div>`;
+            'installed'
+        "#)?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        page.vm_mut().publish_layout_for_test()?;
+        assert_eq!(page.vm_mut().eval(r#"
+            const range = document.createRange();
+            range.selectNodeContents(labelText);
+            JSON.stringify([ranked.scrollHeight, ranked.scrollWidth > ranked.clientWidth,
+                range.getClientRects().length, range.getBoundingClientRect().left,
+                range.getBoundingClientRect().right > ranked.clientWidth,
+                boxes.scrollWidth, boxes.scrollHeight, forced.scrollHeight])
+        "#)?, "[32,true,1,24,true,195,32,64]");
+        page.vm_mut().eval("labelText.style.whiteSpace='normal'")?;
+        page.vm_mut().publish_layout_for_test()?;
+        assert_eq!(page.vm_mut().eval("String(ranked.scrollHeight > 32)")?, "true");
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("leading boxes must not create a soft break in nowrap text");
+}
