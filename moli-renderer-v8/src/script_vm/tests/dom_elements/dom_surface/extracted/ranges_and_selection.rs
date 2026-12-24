@@ -6421,7 +6421,7 @@ fn exec_command_delete_joins_adjacent_lists_and_preserves_their_ranges() {
 }
 
 #[test]
-fn exec_command_delete_removes_combining_marks_one_at_a_time() {
+fn exec_command_delete_removes_combining_marks_and_jamo_one_at_a_time() {
     let mut vm = new_parsed_test_vm(
         "https://delete-combining-marks.test/",
         "<!doctype html><div contenteditable></div>",
@@ -6448,11 +6448,15 @@ fn exec_command_delete_removes_combining_marks_one_at_a_time() {
     ["\u05e9\u05c1\u05b8", "\u05e9\u05c1"], ["\u0646\u064e\u0651", "\u0646\u064e"],
     ["\u0915\u093f", "\u0915"], ["x\u20dd", "x"],
     ["\u{10400}\u{1d165}", "\u{10400}"], ["\ud800\u0301", "\ud800"],
-    ["👍🏽\u0308", "👍🏽"], ["a\u20e3", "a"]
+    ["👍🏽\u0308", "👍🏽"], ["a\u20e3", "a"],
+    ["\u1100\u1101", "\u1100"], ["\u1100\u1161", "\u1100"],
+    ["\u1100\u1161\u11a8", "\u1100\u1161"], ["가\u11a8", "가"],
+    ["\ua960\ud7b0\ud7cb", "\ua960\ud7b0"]
   ]) check(before, after);
-  for (const whole of ["ö", "😀", "👩‍🚀", "👍🏽", "🇵🇱", "❤️", "漢\u{e0100}", "1️⃣", "#\u20e3"])
+  for (const whole of ["ö", "각", "😀", "👩‍🚀", "👍🏽", "🇵🇱", "❤️", "漢\u{e0100}", "1️⃣", "#\u20e3"])
     check(whole, "");
   check("o\u0308\u0327", "", true);
+  check("\u1100\u1161\u11a8", "", true);
 
   box.innerHTML = "<b>o\u0308\u0327</b>y";
   sel.collapse(box.lastChild, 0);
@@ -6465,8 +6469,44 @@ fn exec_command_delete_removes_combining_marks_one_at_a_time() {
 })()
 "##,
         )
-        .expect("deleting combining marks");
+        .expect("deleting combining marks and conjoining jamo");
     assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_backspace_reports_one_hangul_jamo_per_keypress() {
+    let mut vm = new_parsed_test_vm(
+        "https://backspace-jamo.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        editor.textContent = "😀\u1100\u1161\u11a8";
+        const text = editor.firstChild, sel = getSelection(), ranges = [];
+        sel.collapse(text, text.length);
+        editor.onbeforeinput = event => {
+          const [range] = event.getTargetRanges();
+          ranges.push([range.startContainer === text, range.startOffset,
+                       range.endContainer === text, range.endOffset]);
+          if (ranges.length === 1) event.preventDefault();
+        };
+    "#,
+    )
+    .unwrap();
+    let mut press = |key| {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        vm.eval("JSON.stringify([editor.textContent, sel.anchorOffset, ranges.at(-1)])")
+            .unwrap()
+    };
+    assert_eq!(press("ArrowLeft"), r#"["😀각",2,null]"#);
+    assert_eq!(press("ArrowRight"), r#"["😀각",5,null]"#);
+    assert_eq!(press("Backspace"), r#"["😀각",5,[true,4,true,5]]"#);
+    assert_eq!(press("Backspace"), r#"["😀가",4,[true,4,true,5]]"#);
+    assert_eq!(press("Backspace"), r#"["😀ᄀ",3,[true,3,true,4]]"#);
 }
 
 #[cfg(feature = "devtools")]

@@ -37,7 +37,7 @@ use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use crate::util::utf16_previous_scalar_boundary;
 use icu_properties::{
     CodePointMapData, CodePointSetData,
-    props::{GeneralCategory, GeneralCategoryGroup, VariationSelector},
+    props::{GeneralCategory, GeneralCategoryGroup, HangulSyllableType, VariationSelector},
 };
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter, options::WordBreakInvariantOptions};
 
@@ -2502,8 +2502,8 @@ fn grapheme_span(units: &[u16], at: usize, step: TextStep) -> Option<(usize, usi
     None
 }
 
-// Backspace peels off a trailing combining mark. A variation selector
-// or an enclosing keycap on a keycap base stays with its character.
+// Backspace removes one conjoining jamo or combining mark at a time.
+// Precomposed syllables, variation sequences and emoji keycaps stay intact.
 fn backspace_start(units: &[u16], from: usize, to: usize) -> usize {
     let last = utf16_previous_scalar_boundary(units, to);
     if last == from {
@@ -2512,6 +2512,14 @@ fn backspace_start(units: &[u16], from: usize, to: usize) -> usize {
     let Some(Ok(ch)) = char::decode_utf16(units[last..to].iter().copied()).next() else {
         return from;
     };
+    if matches!(
+        CodePointMapData::<HangulSyllableType>::new().get(ch),
+        HangulSyllableType::LeadingJamo
+            | HangulSyllableType::VowelJamo
+            | HangulSyllableType::TrailingJamo
+    ) {
+        return last;
+    }
     if !GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(ch))
         || CodePointSetData::new::<VariationSelector>().contains(ch)
         || (ch == '\u{20e3}'
