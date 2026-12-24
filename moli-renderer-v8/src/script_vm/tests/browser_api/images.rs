@@ -1767,6 +1767,53 @@ fn image_decode_bindings_validate_receivers_and_promise_realms() {
 }
 
 #[test]
+fn image_decode_initial_errors_are_rejected_in_the_decode_microtask() {
+    let mut vm = new_storage_test_vm("https://decode-timing.test/");
+    vm.eval(
+        r#"
+        globalThis.steps = [];
+        const inactive = document.implementation.createHTMLDocument().createElement('img');
+        const empty = new Image();
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'image');
+        for (const [name, image] of [['inactive', inactive], ['empty', empty], ['svg', svg]]) {
+          image.decode().catch(error => steps.push(name + ':' + error.name));
+        }
+        queueMicrotask(() => {
+          steps.push("first");
+          queueMicrotask(() => steps.push("second"));
+        });
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("steps.join('|')").unwrap(),
+        "first|inactive:EncodingError|empty:EncodingError|svg:EncodingError|second"
+    );
+}
+
+#[test]
+fn image_decode_without_a_source_survives_frame_removal_before_the_microtask() {
+    let mut vm = image_decode_receiver_test_vm();
+    vm.eval(
+        r#"
+        const child = __imageDecodeReceiverOtherWindow;
+        const ChildException = child.DOMException;
+        const image = child.document.createElement('img');
+        globalThis.result = "pending";
+        HTMLImageElement.prototype.decode.call(image).catch(error => {
+          result = error.name + ":" + (error instanceof ChildException);
+        });
+        document.getElementById('decode-receiver-frame').remove();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("result").unwrap(),
+        "EncodingError:true"
+    );
+}
+
+#[test]
 fn image_decode_rejects_pending_request_when_its_frame_is_removed() {
     let mut vm = image_decode_receiver_test_vm();
     vm.eval(
@@ -2390,6 +2437,9 @@ async fn image_decode_observes_insertions_after_its_initial_microtask() {
             if (!document.documentElement) document.appendChild(document.createElement('html'));
             if (!document.body) document.documentElement.appendChild(document.createElement('body'));
             globalThis.__initialDecodeImage = new Image();
+            globalThis.__beforeSource = 'pending';
+            __initialDecodeImage.decode().then(() => __beforeSource = 'fulfilled',
+              error => __beforeSource = error.name);
             globalThis.__initialDecode = 'pending';
             __initialDecodeImage[__decodeSourceAttribute] = '/initial.gif';
             __initialDecodeImage.decode().then(() => __initialDecode = 'fulfilled',
@@ -2400,6 +2450,11 @@ async fn image_decode_observes_insertions_after_its_initial_microtask() {
         .unwrap();
         let requests = vm.take_pending_subresource_fetch_infos();
         assert_eq!(requests.len(), 1, "{source_attribute}");
+        assert_eq!(
+            vm.eval("__beforeSource").unwrap(),
+            "EncodingError",
+            "{source_attribute}: an earlier decode must not adopt a later image request"
+        );
         assert_eq!(
             vm.eval("__initialDecode").unwrap(),
             "pending",
@@ -2776,24 +2831,4 @@ async fn image_attribute_updates_preserve_an_in_flight_selected_request() {
             "{assignment}: no duplicate request after completion"
         );
     }
-}
-
-#[test]
-fn image_decode_initial_errors_are_rejected_in_the_decode_microtask() {
-    let mut vm = new_storage_test_vm("https://decode-timing.test/");
-    vm.eval(
-        r#"
-        globalThis.steps = [];
-        const inactive = document.implementation.createHTMLDocument().createElement('img');
-        for (const img of [inactive, new Image()]) {
-          img.decode().catch(error => steps.push(error.name));
-        }
-        queueMicrotask(() => steps.push("marker"));
-        "#,
-    )
-    .unwrap();
-    assert_eq!(
-        vm.eval("steps.join('|')").unwrap(),
-        "marker|EncodingError|EncodingError"
-    );
 }

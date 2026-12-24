@@ -1,12 +1,13 @@
 use super::{
-    ImageDecodeRequestId, ImageDecodeRetirementOutcome, OwnerDispatchScope, PageScriptHost,
-    PendingImageDecodeRequest, PendingImageDecodeRequestState, PendingImageLoadNetworkState,
-    RuntimeObservableContextToken,
+    ImageDecodeRequestId, ImageDecodeRetirementOutcome, ImageDecodeSource, OwnerDispatchScope,
+    PageScriptHost, PendingImageDecodeRequest, PendingImageDecodeRequestState,
+    PendingImageLoadNetworkState, RuntimeObservableContextToken,
 };
 use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
     native_bridge::element::{image_intrinsic_dimensions, image_selected_request_key},
+    util::context_host_ptr_from_global_bridge,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,110 +16,136 @@ enum ImageDecodeCompletion {
     Reject,
 }
 
+fn process_image_decode_microtask<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Ok(id) = v8::Local::<v8::BigInt>::try_from(args.data()) else {
+        return;
+    };
+    let (id, lossless) = id.u64_value();
+    if lossless && let Some(host) = context_host_ptr_from_global_bridge(scope) {
+        unsafe { &mut *host }.process_image_decode_request(scope, ImageDecodeRequestId::new(id));
+    }
+}
+
+pub(in crate::native_bridge) fn reject_image_decode(
+    scope: &mut v8::PinScope<'_, '_>,
+    resolver: v8::Local<'_, v8::PromiseResolver>,
+) -> bool {
+    let exception = crate::context_bootstrap::new_dom_exception_value(
+        scope,
+        "The source image cannot be decoded.",
+        "EncodingError",
+    );
+    resolver.reject(scope, exception) == Some(true)
+}
+
+impl PendingImageDecodeRequest {
+    fn current_source(&self, host: &PageScriptHost) -> Option<&ImageDecodeSource> {
+        let source = self.source.as_ref()?;
+        (host
+            .frame_owner_store
+            .document_task_owner_is_current(source.element_owner)
+            && host.dom_host().owner_document_handle(source.element)
+                == Some(source.owner_document_handle)
+            && host.document_is_fully_active(source.owner_document_handle)
+            && image_selected_request_key(host, source.element).as_ref()
+                == Some(&source.request_key))
+        .then_some(source)
+    }
+}
+
 impl PageScriptHost {
-    pub(crate) fn register_image_decode_request(
+    pub(in crate::native_bridge) fn queue_image_decode_request(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        element: DomHandle,
+        element: Option<DomHandle>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
-    ) -> Option<ImageDecodeRequestId> {
-        let owner_document_handle = self.dom_host().owner_document_handle(element)?;
-        let element_owner = self.current_image_decode_element_owner(owner_document_handle)?;
-        let request_key = image_selected_request_key(self, element)?;
+    ) -> Option<()> {
         let dispatch_scope = active_window_dispatch_scope(scope);
         let relevant_context =
             self.current_window_execution_context_binding(scope, dispatch_scope)?;
         let id = ImageDecodeRequestId::new(self.next_image_decode_id);
-        self.next_image_decode_id = self
-            .next_image_decode_id
+        let data = v8::BigInt::new_from_u64(scope, id.get());
+        let callback = v8::Function::builder(process_image_decode_microtask)
+            .data(data.into())
+            .build(scope)?;
+        let source = element.and_then(|element| self.image_decode_source(element));
+        self.next_image_decode_id = id
+            .get()
             .checked_add(1)
             .expect("image decode request id overflow");
+        tracing::debug!(
+            request = id.get(),
+            image = ?element.map(|element| element.index()),
+            element_owner = ?source.as_ref().map(|source| source.element_owner),
+            relevant_context_owner = ?relevant_context.owner(),
+            relevant_context_token = ?relevant_context.realm_token(),
+            "queued image decode request"
+        );
         let previous = self.pending_image_decode_requests.insert(
             id,
             PendingImageDecodeRequest {
                 id,
-                element,
-                owner_document_handle,
-                element_owner,
                 relevant_context,
                 resolver: v8::Global::new(scope, resolver),
-                request_key,
+                source,
                 state: PendingImageDecodeRequestState::PendingMicrotask,
             },
         );
         debug_assert!(previous.is_none());
-        tracing::debug!(
-            request = id.get(),
-            image = element.index(),
-            ?element_owner,
-            relevant_context_owner = ?self
-                .pending_image_decode_requests
-                .get(&id)
-                .map(|request| request.relevant_context.owner()),
-            relevant_context_token = ?self
-                .pending_image_decode_requests
-                .get(&id)
-                .map(|request| request.relevant_context.realm_token()),
-            "registered image decode request"
-        );
-        Some(id)
+        scope.enqueue_microtask(callback);
+        Some(())
     }
 
-    pub(crate) fn process_image_decode_request(
+    fn image_decode_source(&self, element: DomHandle) -> Option<ImageDecodeSource> {
+        let owner_document_handle = self.dom_host().owner_document_handle(element)?;
+        Some(ImageDecodeSource {
+            element,
+            owner_document_handle,
+            element_owner: self.current_image_decode_element_owner(owner_document_handle)?,
+            request_key: image_selected_request_key(self, element)?,
+        })
+    }
+
+    fn process_image_decode_request(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         id: ImageDecodeRequestId,
-    ) -> bool {
+    ) {
         let Some(mut request) = self.pending_image_decode_requests.remove(&id) else {
-            return false;
+            return;
         };
+        let Some(source) = request.current_source(self) else {
+            self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
+            return;
+        };
+        let element = source.element;
         let previous_state = request.state;
-        if !self.image_decode_element_owner_is_current(&request) {
-            tracing::debug!(
-                request = id.get(),
-                image = request.element.index(),
-                element_owner = ?request.element_owner,
-                ?previous_state,
-                "rejected image decode request for retired element document"
-            );
-            let _ = self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
-            return true;
-        }
-
-        let current_request_key = image_selected_request_key(self, request.element);
-        if current_request_key.as_ref() != Some(&request.request_key) {
-            tracing::debug!(
-                request = id.get(),
-                image = request.element.index(),
-                request_changed = current_request_key.as_ref() != Some(&request.request_key),
-                ?previous_state,
-                "rejected image decode request after current request changed"
-            );
-            let _ = self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
-            return true;
-        }
-        if image_source_can_decode(self, request.element, request.request_key.url()) {
+        if image_source_can_decode(self, element, source.request_key.url()) {
             // Only a cached result can settle on this microtask. Even
             // tiny cold images can be waiting on an independent producer.
-            let result = match self.raster_request(request.element) {
+            let result = match self.raster_request(element) {
                 None => ImageDecodeCompletion::Resolve,
-                Some((sequence, source)) => match source.cached_result() {
+                Some((sequence, raster)) => match raster.cached_result() {
                     Some(true) => ImageDecodeCompletion::Resolve,
-                    None if self.submit_decode_promise(request.element_owner, id, source) => {
+                    None if self.submit_decode_promise(source.element_owner, id, raster) => {
                         request.state = PendingImageDecodeRequestState::Decoding(sequence);
                         self.pending_image_decode_requests.insert(id, request);
-                        return true;
+                        return;
                     }
                     _ => ImageDecodeCompletion::Reject,
                 },
             };
             self.settle_image_decode_request(scope, request, result);
-            return true;
+            return;
         }
         let waits_for_current_load =
-            self.pending_image_load_event(request.element)
+            self.pending_image_load_event(element)
                 .is_some_and(|pending| {
-                    self.pending_image_load_event_is_current(request.element, pending)
+                    self.pending_image_load_event_is_current(element, pending)
                         && !matches!(
                             pending.network_state,
                             PendingImageLoadNetworkState::Failed(_)
@@ -132,10 +159,9 @@ impl PageScriptHost {
                 ?previous_state,
                 "image decode request is waiting for the current image load"
             );
-            return true;
+            return;
         }
-        let _ = self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
-        true
+        self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
     }
 
     pub(crate) fn complete_image_decode_pixels(
@@ -148,11 +174,9 @@ impl PageScriptHost {
             return false;
         };
         let current = ready
-            && self.image_decode_element_owner_is_current(&request)
-            && image_selected_request_key(self, request.element).as_ref()
-                == Some(&request.request_key)
-            && self
-                .raster_request(request.element)
+            && request
+                .current_source(self)
+                .and_then(|source| self.raster_request(source.element))
                 .is_some_and(|(sequence, _)| {
                     request.state == PendingImageDecodeRequestState::Decoding(sequence)
                 });
@@ -173,13 +197,13 @@ impl PageScriptHost {
             .pending_image_decode_requests
             .iter()
             .filter_map(|(id, request)| {
-                (request.element == element
+                (request.source.as_ref()?.element == element
                     && request.state == PendingImageDecodeRequestState::PendingLoad)
                     .then_some(*id)
             })
             .collect::<Vec<_>>();
         for id in &ids {
-            let _ = self.process_image_decode_request(scope, *id);
+            self.process_image_decode_request(scope, *id);
         }
         ids.len()
     }
@@ -196,21 +220,9 @@ impl PageScriptHost {
             })
             .collect::<Vec<_>>();
         for id in &ids {
-            let _ = self.process_image_decode_request(scope, *id);
+            self.process_image_decode_request(scope, *id);
         }
         ids.len()
-    }
-
-    pub(crate) fn reject_image_decode_request(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        id: ImageDecodeRequestId,
-    ) -> bool {
-        let Some(request) = self.pending_image_decode_requests.remove(&id) else {
-            return false;
-        };
-        let _ = self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
-        true
     }
 
     pub(crate) fn retire_image_decode_requests_for_document_owner(
@@ -221,7 +233,9 @@ impl PageScriptHost {
         let mut ids = self
             .pending_image_decode_requests
             .iter()
-            .filter_map(|(id, request)| (request.element_owner == owner).then_some(*id))
+            .filter_map(|(id, request)| {
+                (request.source.as_ref()?.element_owner == owner).then_some(*id)
+            })
             .collect::<Vec<_>>();
         ids.sort_unstable_by_key(|id| id.get());
         let mut outcome = ImageDecodeRetirementOutcome::default();
@@ -307,7 +321,12 @@ impl PageScriptHost {
     ) -> Vec<(FrameDocumentTaskOwner, super::WindowExecutionContextOwner)> {
         self.pending_image_decode_requests
             .values()
-            .map(|request| (request.element_owner, request.relevant_context.owner()))
+            .filter_map(|request| {
+                Some((
+                    request.source.as_ref()?.element_owner,
+                    request.relevant_context.owner(),
+                ))
+            })
             .collect()
     }
 
@@ -331,20 +350,13 @@ impl PageScriptHost {
         ))
     }
 
-    fn image_decode_element_owner_is_current(&self, request: &PendingImageDecodeRequest) -> bool {
-        self.frame_owner_store
-            .document_task_owner_is_current(request.element_owner)
-            && self.dom_host().owner_document_handle(request.element)
-                == Some(request.owner_document_handle)
-            && self.document_is_fully_active(request.owner_document_handle)
-    }
-
     fn settle_image_decode_request(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         request: PendingImageDecodeRequest,
         completion: ImageDecodeCompletion,
     ) -> bool {
+        let image = request.source.as_ref().map(|source| source.element.index());
         let relevant_owner = request.relevant_context.owner();
         let dispatch_scope = request.relevant_context.dispatch_scope();
         let context_is_current =
@@ -352,7 +364,7 @@ impl PageScriptHost {
         if !context_is_current && completion == ImageDecodeCompletion::Resolve {
             tracing::debug!(
                 request = request.id.get(),
-                image = request.element.index(),
+                ?image,
                 ?relevant_owner,
                 ?dispatch_scope,
                 "dropped image decode settlement for retired relevant context"
@@ -365,7 +377,7 @@ impl PageScriptHost {
         if super::current_runtime_observable_context_token(scope) != Some(realm_token) {
             tracing::debug!(
                 request = request.id.get(),
-                image = request.element.index(),
+                ?image,
                 ?realm_token,
                 "dropped image decode settlement for mismatched relevant realm"
             );
@@ -380,14 +392,7 @@ impl PageScriptHost {
             ImageDecodeCompletion::Resolve => {
                 resolver.resolve(scope, v8::undefined(scope).into()) == Some(true)
             }
-            ImageDecodeCompletion::Reject => {
-                let exception = crate::context_bootstrap::new_dom_exception_value(
-                    scope,
-                    "The source image cannot be decoded.",
-                    "EncodingError",
-                );
-                resolver.reject(scope, exception) == Some(true)
-            }
+            ImageDecodeCompletion::Reject => reject_image_decode(scope, resolver),
         };
         if let Some(previous_dispatch_scope) = previous_dispatch_scope {
             if settled {
@@ -398,7 +403,7 @@ impl PageScriptHost {
         }
         tracing::debug!(
             request = request.id.get(),
-            image = request.element.index(),
+            ?image,
             ?completion,
             settled,
             "settled image decode request in relevant realm"
