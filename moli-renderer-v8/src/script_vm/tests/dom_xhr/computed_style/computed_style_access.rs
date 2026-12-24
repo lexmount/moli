@@ -157,6 +157,32 @@ fn inspector_default_runtime_evaluate_masks_ambient_child_owner_scope() {
 }
 
 #[test]
+fn computed_margin_recompresses_after_a_single_longhand_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-margin-recompression.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  const map = el.computedStyleMap();
+  el.style.fontSize = '20px';
+  el.style.margin = '1em 2em';
+  const saved = map.get('margin');
+  const before = String(saved);
+  el.style.marginLeft = '10px';
+  return [before, String(map.get('margin')), String(saved),
+          saved instanceof CSSStyleValue, map.getAll('margin').length].join('|');
+})()
+"#,
+        )
+        .expect("recompress a computed margin after a longhand changes");
+    assert_eq!(result, "20px 40px|20px 40px 20px 10px|20px 40px|true|1");
+}
+
+#[test]
 fn computed_white_space_resolves_inherited_custom_property_changes() {
     let mut vm = new_storage_test_vm("https://custom-property-white-space.test/");
 
