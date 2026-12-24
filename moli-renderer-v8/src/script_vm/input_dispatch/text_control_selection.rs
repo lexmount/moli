@@ -1,8 +1,9 @@
 use moli_input::InputModifiers;
 use moli_layout::{LayoutError, LayoutPoint, LayoutTextControlCaret};
-use unicode_segmentation::UnicodeSegmentation;
 
-use super::text_boundaries::{WordMovement, grapheme_boundary, line_boundary, word_boundary};
+use super::text_boundaries::{
+    WordMovement, grapheme_boundary, line_boundary, text_segment_at, word_at, word_boundary,
+};
 use super::{InputDocument, InputPosition, current_selection_state};
 use crate::{
     document_runtime::DomHandle,
@@ -42,23 +43,11 @@ impl SelectionGranularity {
     fn at_point(self, value: &str, caret: LayoutTextControlCaret) -> (u32, u32) {
         let offset = caret.source_start as u32;
         match self {
-            Self::Word => text_segment_at(value.split_word_bounds(), offset),
+            Self::Word => word_at(value, offset),
             Self::Paragraph => text_segment_at(value.split_inclusive('\n'), offset),
             Self::Character => (caret.offset as u32, caret.offset as u32),
         }
     }
-}
-
-fn text_segment_at<'a>(segments: impl Iterator<Item = &'a str>, offset: u32) -> (u32, u32) {
-    let mut start = 0;
-    for segment in segments {
-        let end = start + segment.encode_utf16().count() as u32;
-        if offset < end {
-            return (start, end);
-        }
-        start = end;
-    }
-    (start, start)
 }
 
 impl TextControlMouseSelection {

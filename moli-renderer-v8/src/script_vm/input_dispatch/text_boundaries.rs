@@ -7,6 +7,25 @@ pub(super) enum WordMovement {
     SkipTrailingSpaces,
 }
 
+pub(super) fn word_at(value: &str, offset: u32) -> (u32, u32) {
+    text_segment_at(value.split_word_bounds(), offset)
+}
+
+pub(super) fn text_segment_at<'a>(
+    segments: impl Iterator<Item = &'a str>,
+    offset: u32,
+) -> (u32, u32) {
+    let mut start = 0;
+    for segment in segments {
+        let end = start + segment.encode_utf16().count() as u32;
+        if offset < end {
+            return (start, end);
+        }
+        start = end;
+    }
+    (start, start)
+}
+
 pub(super) fn grapheme_boundary(value: &str, offset: u32, forward: bool) -> u32 {
     let mut end = 0;
     for grapheme in value.graphemes(true) {

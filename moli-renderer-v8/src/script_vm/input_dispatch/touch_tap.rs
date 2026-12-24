@@ -4,8 +4,57 @@ use std::time::{Duration, Instant};
 // Raw touch contacts arrive without the click count supplied by mouse input.
 const MULTI_TAP_INTERVAL: Duration = Duration::from_millis(400);
 const MULTI_TAP_DISTANCE: f64 = 20.0;
+const LONG_PRESS_DELAY_MS: u64 = 500;
+
+impl PageScriptHost {
+    pub(in crate::script_vm) fn clear_touch_tap(&mut self) {
+        if let Some(TouchTapState::Pending(tap)) = self.touch_tap.take()
+            && let Some((timer, _)) = tap.long_press
+        {
+            self.cancel_timer(timer.get());
+        }
+    }
+}
+
+fn long_press<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
+    let Some(TouchTapState::Pending(tap)) = &mut host.touch_tap else {
+        return;
+    };
+    let Some((_, source)) = tap.long_press.take() else {
+        return;
+    };
+    let tap = *tap;
+    if !touch_tap_is_live(host, tap) {
+        host.clear_touch_tap();
+        return;
+    }
+    let point = LayoutPoint::new(tap.start_x as f32, tap.start_y as f32);
+    if let Err(error) = document_selection::long_press(scope, host_ptr, tap.target, source, point) {
+        tracing::debug!(%error, "could not resolve long press selection");
+    }
+}
 
 impl PendingTouchTap {
+    pub(super) fn schedule_long_press(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host: &mut PageScriptHost,
+        source: DomHandle,
+    ) {
+        self.long_press = v8::Function::new(scope, long_press).and_then(|callback| {
+            host.queue_internal_task_after(scope, callback, LONG_PRESS_DELAY_MS)
+                .map(|timer| (timer, source))
+        });
+    }
+
     fn click_count_for(self, target: DomHandle) -> i32 {
         if self.target == target {
             self.click_count
