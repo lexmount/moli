@@ -1333,6 +1333,36 @@ async fn media_pseudo_classes_update_has_ancestor_styles() {
     assert_eq!(after_task, "false,false,false,rgb(0, 0, 0),1,1");
 }
 
+#[test]
+fn cold_media_time_assignments_do_not_start_a_seek() {
+    let mut vm = new_parsed_test_vm(
+        "https://cold-media-time-assignments-do-not.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const time = Object.getOwnPropertyDescriptor(child.HTMLMediaElement.prototype, "currentTime");
+                for (const tag of ["audio", "video"]) {
+                    const element = document.createElement(tag);
+                    for (const value of [1, -1, Number.MAX_VALUE, 0, -0, 2]) {
+                        time.set.call(element, value);
+                        check(Object.is(time.get.call(element), value === 0 ? 0 : value), tag + " " + value);
+                        check(element.readyState === 0 && !element.seeking, "no seek before metadata");
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
 #[tokio::test]
 async fn media_current_time_before_metadata_is_a_default_start_position() {
     use base64::Engine;
