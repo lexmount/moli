@@ -2106,6 +2106,30 @@ fn trailing_list_break_start(
     boundary_of_node(dom, first, false).filter(|edge| edge.offset != 0)
 }
 
+// A join between a block and its own inline content removes the BR
+// immediately before the child block or at the end of that block.
+pub(super) fn nested_join_break_start(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [start, end]: [Boundary; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    if start.container == end.container || end.offset != 0 {
+        return None;
+    }
+    let dom = runtime.dom_host();
+    let [left, right] = blocks_to_join(runtime, host, [start, end])?;
+    let reference = child_within(dom, left, right);
+    if reference.is_none() && !dom.dom().contains(right, left) {
+        return None;
+    }
+    let br = trailing_break(dom, left, reference)?;
+    if !is_editable(runtime, br) || inert_ancestor(dom, br).is_some() {
+        return None;
+    }
+    boundary_of_node(dom, br, false)
+}
+
 pub(super) fn join_start(
     runtime: &PageScriptHost,
     host: DomHandle,
