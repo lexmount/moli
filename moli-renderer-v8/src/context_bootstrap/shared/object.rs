@@ -6,7 +6,7 @@ pub(in crate::context_bootstrap) use crate::util::{
     object_string_property, set_private_value,
 };
 
-pub(in crate::context_bootstrap) fn global_queue_array<'s>(
+fn global_queue_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     slot_name: &'static str,
 ) -> Option<v8::Local<'s, v8::Array>> {
@@ -21,18 +21,6 @@ pub(in crate::context_bootstrap) fn push_object_to_global_queue(
     object: v8::Local<'_, v8::Object>,
 ) {
     if let Some(queue) = global_queue_array(scope, slot_name) {
-        array_push_value(scope, queue, object.into());
-    }
-}
-
-pub(in crate::context_bootstrap) fn push_object_to_global_registry(
-    scope: &mut v8::PinScope<'_, '_>,
-    slot_name: &'static str,
-    object: v8::Local<'_, v8::Object>,
-) {
-    if let Some(queue) = global_queue_array(scope, slot_name)
-        && !array_contains_strict(scope, queue, object.into())
-    {
         array_push_value(scope, queue, object.into());
     }
 }

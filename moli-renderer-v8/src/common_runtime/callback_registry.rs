@@ -2,7 +2,11 @@
 //! live on JavaScript objects. Window and Worker share identity lookup,
 //! activation, ordering and cleanup; only execution authorization differs.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 use indexmap::IndexMap;
 use moli_webidl_callback::{PreparedWebIdlCallbackFunction, WebIdlCallbackFunction};
@@ -15,8 +19,8 @@ use crate::{
     webidl_callback_execution::PreparedWebIdlCallbackExecution,
 };
 
-mod realtime_resize;
-pub(crate) use realtime_resize::RealtimeResizeObserverSampling;
+mod resize;
+pub(crate) use resize::RealtimeResizeObserverSampling;
 
 const RESOURCE_INITIATOR_SLOT: &str = "__lmObserverResourceInitiator";
 
@@ -186,8 +190,11 @@ struct CallbackRegistryState {
     // Activation order is distinct from construction order. Disconnect
     // removes the root; observing again appends it to the registered set.
     active: IndexMap<CallbackRegistrationId, Rc<v8::Global<v8::Object>>>,
-    // Legacy/Worker observers allocate no realtime controller or frame state.
-    realtime_resize: Option<Box<realtime_resize::RealtimeResizeObservers>>,
+    // ResizeObserver uses construction order even after disconnect/observe.
+    // The weak binding keeps its ID. Only live observations need a root.
+    active_resize: BTreeMap<CallbackRegistrationId, resize::ActiveResizeObserver>,
+    // Legacy/Worker observers allocate no realtime controller or sampling state.
+    realtime_resize: Option<Box<resize::RealtimeResizeObservers>>,
 }
 
 /// A weak identity table plus roots for registered observers.
@@ -266,10 +273,7 @@ impl CallbackRegistry {
                     (
                         state.bindings.remove(&id),
                         state.active.shift_remove(&id),
-                        state
-                            .realtime_resize
-                            .as_mut()
-                            .and_then(|resize| resize.entries.remove(&id)),
+                        state.active_resize.remove(&id),
                     )
                 };
                 drop(retired);
@@ -437,10 +441,7 @@ impl CallbackRegistry {
                     (
                         state.bindings.remove(&id),
                         state.active.shift_remove(&id),
-                        state
-                            .realtime_resize
-                            .as_mut()
-                            .and_then(|resize| resize.entries.remove(&id)),
+                        state.active_resize.remove(&id),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -454,6 +455,7 @@ impl CallbackRegistry {
             (
                 std::mem::take(&mut state.bindings),
                 std::mem::take(&mut state.active),
+                std::mem::take(&mut state.active_resize),
                 state.realtime_resize.take(),
             )
         };

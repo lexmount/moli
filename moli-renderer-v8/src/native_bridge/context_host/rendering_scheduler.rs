@@ -245,7 +245,7 @@ impl PageScriptHost {
         state.environment.borrow_mut().rebind(retired, current);
         self.rebind_realtime_font_readiness(retired, current);
         self.rebind_animation_frame_document(retired, current);
-        crate::observer_runtime::rebind_realtime_resize_observer_document(self, retired, current);
+        crate::observer_runtime::rebind_resize_observer_document(self, retired, current);
         {
             let mut frame = state.frame.borrow_mut();
             // A frame ticket belongs to the Web Document. Individual phase
@@ -292,7 +292,7 @@ impl PageScriptHost {
                 .retain(|target| target.owner() != retired);
             state.rendering_events.borrow_mut().retire(self, retired);
         }
-        crate::observer_runtime::retire_realtime_resize_observer_document(self, retired);
+        crate::observer_runtime::retire_resize_observer_document(self, retired);
         self.refresh_rendering_opportunity();
     }
 
