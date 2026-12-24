@@ -34,6 +34,40 @@ fn child_node_empty_variadic_operations_only_remove_for_replace_with() {
 }
 
 #[test]
+fn replace_children_records_fragment_removal_before_destination_replacement() {
+    let mut vm = new_parsed_test_vm(
+        "https://fragment-replace-record-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.createElement('div');
+  const source = document.createDocumentFragment();
+  const first = source.appendChild(document.createElement('b'));
+  const last = source.appendChild(document.createElement('i'));
+  const old = parent.appendChild(document.createComment('old'));
+  const observer = new MutationObserver(() => {});
+  for (const target of [source, parent]) observer.observe(target, { childList: true });
+  parent.replaceChildren(source);
+  const records = observer.takeRecords();
+  parent.replaceChildren();
+  const [remove, replace] = records;
+  return [
+    records.length, remove.target === source, remove.removedNodes.length,
+    remove.removedNodes[0] === first, remove.removedNodes[1] === last,
+    replace.target === parent, replace.addedNodes[0] === first,
+    replace.addedNodes[1] === last, replace.removedNodes[0] === old,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("order fragment and destination records during replaceChildren");
+    assert_eq!(result, "2|true|2|true|true|true|true|true|true");
+}
+
+#[test]
 fn node_tree_mutations_validate_arguments_before_hierarchy_across_realms() {
     let mut vm = new_parsed_test_vm(
         "https://node-tree-mutation-bindings.test/",
