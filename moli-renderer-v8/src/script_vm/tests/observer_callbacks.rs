@@ -860,6 +860,10 @@ fn js_owned_observer_callback_cycles_remain_v8_collectable() {
   for (let index = 0; index < 128; index++) {
     let resizeObserver;
     resizeObserver = new ResizeObserver(() => resizeObserver.disconnect());
+    const target = document.createElement('div');
+    resizeObserver.observe(target);
+    if (index % 2) resizeObserver.unobserve(target);
+    else resizeObserver.disconnect();
 
     let performanceObserver;
     performanceObserver = new PerformanceObserver(
