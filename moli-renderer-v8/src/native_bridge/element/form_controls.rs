@@ -227,6 +227,76 @@ fn input_incremental_setter<'s>(
     rv.set_undefined();
 }
 
+macro_rules! checkable_menu_item {
+    ($name:ident, $interface:ident) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        pub(super) struct $name {
+            #[webapi(accessor_property, getter = menu_item_disabled_getter, setter = menu_item_disabled_setter)]
+            disabled: (),
+            #[webapi(accessor_property, getter = menu_item_default_checked_getter, setter = menu_item_default_checked_setter)]
+            default_checked: (),
+            #[webapi(accessor_property, getter = input_checked_getter_function, setter = input_checked_setter_function)]
+            checked: (),
+        }
+    };
+}
+checkable_menu_item!(
+    HtmlMenuItemCheckboxElementPrototypeDeclaration,
+    HTMLMenuItemCheckboxElement
+);
+checkable_menu_item!(
+    HtmlMenuItemRadioElementPrototypeDeclaration,
+    HTMLMenuItemRadioElement
+);
+
+fn menu_item_disabled_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(scope, args.this(), "disabled", rv);
+}
+
+fn menu_item_disabled_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        args.this(),
+        "disabled",
+        args.get(0),
+    );
+}
+
+fn menu_item_default_checked_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        "defaultchecked",
+        rv,
+    );
+}
+
+fn menu_item_default_checked_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        args.this(),
+        "defaultchecked",
+        args.get(0),
+    );
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable)]
 pub(super) struct HtmlInputElementValuePrototypeDeclaration {

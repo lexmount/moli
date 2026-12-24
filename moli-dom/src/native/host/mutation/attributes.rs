@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::state::CheckedRadioFormOwner;
+use super::state::CheckedRadioGroup;
 use super::*;
 use crate::native::DomStringValue;
 use crate::native::inline_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
@@ -581,7 +581,7 @@ impl DomHost {
         apply: impl FnOnce(&mut NativeDom) -> bool,
     ) -> DomAttributeMutationOutcome {
         let value = new_value.as_deref().map(DomStringValue::as_str_lossy);
-        let radio_form_owners = self.radio_form_owners_before_attribute_change(
+        let radio_groups = self.radio_groups_before_attribute_change(
             handle,
             namespace,
             local_name,
@@ -657,10 +657,10 @@ impl DomHost {
                 new_value,
             );
         };
-        self.normalize_checked_radio_groups_after_form_owner_changes(
-            &radio_form_owners,
-            &mut effects,
-        );
+        self.normalize_checked_radio_groups_after_owner_changes(&radio_groups, &mut effects);
+        if namespace.is_none() && local_name == "defaultchecked" && prior_value.is_none() {
+            self.normalize_menu_radio_default(handle, &mut effects);
+        }
         self.finish_select_attribute_change(select_change, &mut effects);
         DomAttributeMutationOutcome::new(effects, prior_value, new_value)
     }
@@ -718,20 +718,20 @@ impl DomHost {
         }
     }
 
-    fn radio_form_owners_before_attribute_change(
+    fn radio_groups_before_attribute_change(
         &mut self,
         handle: DomHandle,
         namespace: Option<&str>,
         local_name: &str,
         old_value: Option<&DomStringValue>,
         new_value: Option<&DomStringValue>,
-    ) -> Vec<CheckedRadioFormOwner> {
+    ) -> Vec<CheckedRadioGroup> {
         if namespace.is_some() {
             return Vec::new();
         }
         match local_name {
             "form" if old_value.is_some() || new_value.is_some() => {
-                let before = self.checked_radio_form_owner(handle);
+                let before = self.checked_radio_group(handle);
                 self.reset_parser_form_owner_for_form_attribute_mutation(handle);
                 before.into_iter().collect()
             }
@@ -745,7 +745,7 @@ impl DomHost {
                     .into_iter()
                     .chain(new_id.filter(|id| Some(*id) != old_id))
                     .filter(|id| !id.is_empty());
-                self.checked_radio_form_owners_referencing(root, ids)
+                self.checked_radio_groups_referencing_forms(root, ids)
             }
             _ => Vec::new(),
         }

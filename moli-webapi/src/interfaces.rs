@@ -418,6 +418,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     HTMLMarqueeElement: HTMLElement;
     HTMLMediaElement: HTMLElement;
     HTMLMenuElement: HTMLElement;
+    HTMLMenuItemCheckboxElement: HTMLElement;
+    HTMLMenuItemRadioElement: HTMLElement;
     HTMLMenuListElement: HTMLElement;
     HTMLMetaElement: HTMLElement;
     HTMLMeterElement: HTMLElement;

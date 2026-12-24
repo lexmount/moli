@@ -1010,6 +1010,10 @@ fn element_has_click_activation_behavior(runtime: &PageScriptHost, handle: DomHa
         || is_valid_reset_button(runtime, handle)
         || is_button_input(runtime, handle)
         || runtime.dom_host().is_html_element_named(handle, "button")
+        || runtime
+            .dom_host()
+            .element(handle)
+            .is_some_and(Element::is_checkable_menu_item)
         || runtime.dom_host().is_html_element_named(handle, "summary")
 }
 
@@ -1019,6 +1023,7 @@ fn element_has_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) 
     };
     element.is_html_input()
         || element.is_html_button()
+        || element.is_checkable_menu_item()
         || element.is_html_label()
         || element.is_html_element("summary")
         || element_is_anchor_with_href(runtime, handle)
@@ -1472,6 +1477,22 @@ fn perform_click_default_action(
                 element.is_html_button() && element.button_type_state() == ButtonTypeState::Auto
             })
     {
+        return None;
+    }
+    if let Some(item) = runtime
+        .dom_host()
+        .element(handle)
+        .filter(|item| item.is_checkable_menu_item())
+    {
+        let checked = !item.checked();
+        let runtime = unsafe { &mut *runtime_ptr };
+        runtime.set_checked_state(scope, runtime_ptr, handle, checked);
+        let _ = runtime.queue_user_interaction_event_task(
+            scope,
+            crate::page_task_queue::RendererPageUserInteractionEventKind::MenuItemChecked,
+            handle,
+        );
+        super::super::popover::dismiss_menu_for_checked_item(scope, runtime_ptr, handle);
         return None;
     }
     if perform_button_command_default_action(scope, runtime_ptr, handle) {

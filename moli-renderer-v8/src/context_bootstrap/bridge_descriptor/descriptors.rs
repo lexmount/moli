@@ -680,6 +680,14 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         HTML_ELEMENT_GROUPS,
     ),
     descriptor(
+        web_api_interfaces::HTMLMenuItemCheckboxElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
+    descriptor(
+        web_api_interfaces::HTMLMenuItemRadioElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
+    descriptor(
         web_api_interfaces::HTMLMenuListElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
     ),

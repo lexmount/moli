@@ -302,7 +302,13 @@ impl ElementControlState {
         let is_html_control = namespace == "http://www.w3.org/1999/xhtml"
             && matches!(
                 local_name,
-                "input" | "textarea" | "option" | "audio" | "video"
+                "input"
+                    | "textarea"
+                    | "option"
+                    | "audio"
+                    | "video"
+                    | "menuitemradio"
+                    | "menuitemcheckbox"
             );
         let nonce = attributes
             .iter()
@@ -356,6 +362,8 @@ impl ElementControlState {
             state.selection_direction = Some(SelectionDirection::None);
         } else if local_name == "option" {
             state.selected = Some(attribute("selected").is_some());
+        } else if matches!(local_name, "menuitemcheckbox" | "menuitemradio") {
+            state.checked = Some(attribute("defaultchecked").is_some());
         } else if local_name == "audio" || local_name == "video" {
             state.media_paused = Some(true);
             state.media_preserves_pitch = true;
@@ -1148,7 +1156,7 @@ impl ElementControlState {
                 ));
                 self.editor_value = None;
             }
-            ("input", "checked") => {
+            ("input", "checked") | ("menuitemradio" | "menuitemcheckbox", "defaultchecked") => {
                 if !self.checked_dirty {
                     self.checked = Some(attribute_value.is_some());
                 }

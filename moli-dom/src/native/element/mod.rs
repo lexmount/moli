@@ -588,6 +588,10 @@ impl Element {
         self.is_html_element("input")
     }
 
+    pub fn is_checkable_menu_item(&self) -> bool {
+        self.is_html_element("menuitemradio") || self.is_html_element("menuitemcheckbox")
+    }
+
     pub fn is_html_button(&self) -> bool {
         self.is_html_element("button")
     }
@@ -1199,14 +1203,14 @@ impl Element {
     }
 
     pub fn set_checked(&mut self, checked: bool) -> bool {
-        if !self.is_html_input() {
+        if !self.is_html_input() && !self.is_checkable_menu_item() {
             return false;
         }
         self.control_state_mut().set_checked(checked)
     }
 
     pub fn set_checked_with_dirty(&mut self, checked: bool, dirty: bool) -> bool {
-        if !self.is_html_input() {
+        if !self.is_html_input() && !self.is_checkable_menu_item() {
             return false;
         }
         self.control_state_mut()
@@ -1904,7 +1908,9 @@ impl Element {
         source: AttributeMutationSource,
     ) {
         if !attribute_namespace.is_empty()
-            || (attribute_name == "selected" && self.is_html_option() && !presence_changed)
+            || (!presence_changed
+                && ((attribute_name == "selected" && self.is_html_option())
+                    || (attribute_name == "defaultchecked" && self.is_checkable_menu_item())))
         {
             return;
         }

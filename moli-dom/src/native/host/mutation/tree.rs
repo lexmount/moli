@@ -109,7 +109,7 @@ impl DomHost {
         let owner_document = self.owner_document_handle(child);
         let removed_tree_was_connected = self.is_connected(child);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
-        let radio_form_owners = self.checked_radio_form_owners_before_tree_change(
+        let radio_groups = self.checked_radio_groups_before_tree_change(
             parent,
             &[child],
             &parser_form_owner_resets,
@@ -154,10 +154,7 @@ impl DomHost {
                 self.normalize_selected_options_after_owner_select_changes(&snapshots, &[]);
             }
             let mut effects = DomMutationEffects::changed();
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &radio_form_owners,
-                &mut effects,
-            );
+            self.normalize_checked_radio_groups_after_owner_changes(&radio_groups, &mut effects);
             effects.record_textarea_value_change(
                 parent,
                 previous_textarea_value.as_ref(),
@@ -469,7 +466,7 @@ impl DomHost {
         let had_implicit_removal = removal_record.is_some();
         let parser_form_owner_resets =
             self.parser_form_owner_resets_for_removed_subtrees(&inserted_roots);
-        let radio_form_owners = self.checked_radio_form_owners_before_tree_change(
+        let radio_groups = self.checked_radio_groups_before_tree_change(
             parent,
             &inserted_roots,
             &parser_form_owner_resets,
@@ -594,10 +591,7 @@ impl DomHost {
             }
             let mut effects =
                 self.tree_insertion_effects(parent, child, &inserted_fragment_children);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &radio_form_owners,
-                &mut effects,
-            );
+            self.normalize_checked_radio_groups_after_owner_changes(&radio_groups, &mut effects);
             for (select, previous_selection) in option_selections_before_move {
                 let selection = self
                     .select_selected_option_elements(select)

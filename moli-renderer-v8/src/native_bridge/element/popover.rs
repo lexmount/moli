@@ -1198,6 +1198,26 @@ pub(crate) fn perform_popover_invoker_default_action(
     true
 }
 
+pub(super) fn dismiss_menu_for_checked_item(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    item: DomHandle,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let menu = std::iter::successors(dom.parent_node(item), |&parent| dom.parent_node(parent))
+        .find(|&parent| {
+            dom.is_html_element_named(parent, "menulist")
+                || dom.is_html_element_named(parent, "menubar")
+        });
+    if let Some(menu) = menu
+        && dom.is_html_element_named(menu, "menulist")
+        && popover_is_open(runtime, menu)
+    {
+        let _ = hide_popover(scope, runtime_ptr, menu, None, HidePopover::DIRECT);
+    }
+}
+
 pub(in crate::native_bridge::element) fn apply_popover_invoker_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

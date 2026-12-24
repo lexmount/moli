@@ -2973,6 +2973,9 @@ fn style_state_impact_for_attribute(name: &str) -> StyloElementState {
     if name == "popover" {
         return StyloElementState::POPOVER_OPEN;
     }
+    if name == "defaultchecked" {
+        return StyloElementState::CHECKED | StyloElementState::DEFAULT;
+    }
     if name == "checked" || name == "selected" {
         return StyloElementState::CHECKED
             | StyloElementState::DEFAULT

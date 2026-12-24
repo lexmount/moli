@@ -323,6 +323,7 @@ impl<'a> QueryElement<'a> {
         match self.element().local_name() {
             "option" => self.element().selected(),
             "input" => self.input_type().is_checkable() && self.element().checked(),
+            _ if self.element().is_checkable_menu_item() => self.element().checked(),
             _ => false,
         }
     }
@@ -449,6 +450,9 @@ impl<'a> QueryElement<'a> {
         match self.element().local_name() {
             "option" => self.element().selected(),
             "input" if self.input_type().is_checkable() => self.element().has_attribute("checked"),
+            _ if self.element().is_checkable_menu_item() => {
+                self.element().has_attribute("defaultchecked")
+            }
             "input" | "button" if self.host.is_submit_button(self.handle) => {
                 self.host
                     .form_control_owner(self.handle)

@@ -97,7 +97,15 @@ impl Element {
             || (self.namespace() == HTML_NS
                 && matches!(
                     self.local_name(),
-                    "button" | "input" | "select" | "textarea" | "option" | "optgroup" | "fieldset"
+                    "button"
+                        | "input"
+                        | "select"
+                        | "textarea"
+                        | "option"
+                        | "optgroup"
+                        | "fieldset"
+                        | "menuitemcheckbox"
+                        | "menuitemradio"
                 ))
     }
 }
@@ -219,7 +227,7 @@ impl NativeDom {
             (
                 HTML_NS,
                 "button" | "input" | "select" | "textarea" | "frame" | "iframe" | "dialog"
-                | "object",
+                | "object" | "menuitemcheckbox" | "menuitemradio",
             ) => true,
             (HTML_NS, "audio" | "video") => element.has_attribute_ns("", "controls"),
             (HTML_NS, "summary") => self.details_for_main_summary(node_id).is_some(),
