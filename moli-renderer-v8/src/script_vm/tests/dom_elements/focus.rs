@@ -547,6 +547,18 @@ fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
 }
 
 #[test]
+fn focused_subtree_removal_invalidates_shadow_host_dependent_styles() {
+    let mut vm = new_storage_test_vm("https://focus-removal-style.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/focus-removal-style.js"
+        ))
+        .expect("focus removal style fixture"),
+        ""
+    );
+}
+
+#[test]
 fn removing_an_ancestor_above_a_popover_clears_retained_focus_within() {
     let mut vm = new_rendered_test_vm(
         "https://example.com/",
