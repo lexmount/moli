@@ -1,5 +1,5 @@
 use super::selection::{
-    editing_character_target, editing_line_target, first_text_descendant, last_text_descendant,
+    editing_line_target, first_text_descendant, last_text_descendant, selection_step_target,
     text_length,
 };
 use super::*;
@@ -17,29 +17,37 @@ pub(super) fn selection_modify_target<'s>(
     granularity: &str,
 ) -> Option<(v8::Local<'s, v8::Object>, u32)> {
     let direction = normalized_modify_direction(direction)?;
-    if let Some(result) =
-        selection_modify_target_in_editing_host(scope, node, offset, direction, granularity)
-    {
-        return result;
-    }
-    let node_type = object_number_property(scope, node, "nodeType")? as u32;
-    if node_type == 3 {
-        let text = object_string_property(scope, node, "textContent").unwrap_or_default();
-        let len = text.chars().count() as u32;
-        let next_offset = match (direction, granularity) {
-            ("forward", "character") if offset < len => offset + 1,
-            ("backward", "character") if offset > 0 => offset - 1,
-            ("forward", "word") => next_word_forward(&text, offset as usize) as u32,
-            ("backward", "word") => next_word_backward(&text, offset as usize) as u32,
-            _ => {
-                return selection_modify_target_from_element_boundary(
-                    scope, node, offset, direction,
-                );
-            }
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let handle = callback_value_dom_handle(scope, node.into())?;
+    let runtime = unsafe { &*host_ptr };
+    let editing_host = contenteditable_editing_host(runtime, handle);
+    let (target, offset) = if matches!(granularity, "character" | "word") {
+        let root = editing_host.or_else(|| runtime.dom_host().root_node_handle(handle))?;
+        let point = SelectionBoundarySnapshot {
+            container: handle,
+            offset,
         };
-        return Some((node, next_offset.min(len)));
-    }
-    selection_modify_target_from_element_boundary(scope, node, offset, direction)
+        let next = selection_step_target(
+            runtime,
+            root,
+            point,
+            direction == "forward",
+            granularity == "word",
+        )?;
+        (next.container, next.offset)
+    } else if let Some(host) = editing_host {
+        native_selection_modify_target_in_editing_host(
+            runtime,
+            host,
+            handle,
+            offset,
+            direction,
+            granularity,
+        )?
+    } else {
+        return selection_modify_target_from_element_boundary(scope, node, offset, direction);
+    };
+    node_wrapper_from_handle(scope, target).map(|wrapper| (wrapper, offset))
 }
 
 fn normalized_modify_direction(direction: &str) -> Option<&'static str> {
@@ -48,32 +56,6 @@ fn normalized_modify_direction(direction: &str) -> Option<&'static str> {
         "backward" | "left" => Some("backward"),
         _ => None,
     }
-}
-
-fn selection_modify_target_in_editing_host<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    offset: u32,
-    direction: &str,
-    granularity: &str,
-) -> Option<Option<(v8::Local<'s, v8::Object>, u32)>> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let node_handle = callback_value_dom_handle(scope, node.into())?;
-    let target = {
-        let runtime = unsafe { &*host_ptr };
-        let editing_host = contenteditable_editing_host(runtime, node_handle)?;
-        native_selection_modify_target_in_editing_host(
-            runtime,
-            editing_host,
-            node_handle,
-            offset,
-            direction,
-            granularity,
-        )
-    };
-    Some(target.and_then(|(handle, offset)| {
-        node_wrapper_from_handle(scope, handle).map(|wrapper| (wrapper, offset))
-    }))
 }
 
 fn native_selection_modify_target_in_editing_host(
@@ -89,10 +71,6 @@ fn native_selection_modify_target_in_editing_host(
         offset,
     };
     let forward = direction == "forward";
-    if granularity.eq_ignore_ascii_case("character") {
-        let target = editing_character_target(runtime, editing_host, point, forward)?;
-        return Some((target.container, target.offset));
-    }
     let boundary = granularity.eq_ignore_ascii_case("lineboundary");
     if boundary || granularity.eq_ignore_ascii_case("line") {
         let target = editing_line_target(runtime, editing_host, point, forward, boundary)?;
@@ -131,18 +109,6 @@ fn native_selection_modify_target_in_editing_host(
                     .chars()
                     .count() as u32;
                 return Some((previous, offset.min(previous_len)));
-            }
-            ("forward", "word") => {
-                let next = next_word_forward(&text, offset as usize) as u32;
-                if next != offset.min(len) {
-                    return Some((node, next.min(len)));
-                }
-            }
-            ("backward", "word") => {
-                let next = next_word_backward(&text, offset as usize) as u32;
-                if next != offset.min(len) {
-                    return Some((node, next.min(len)));
-                }
             }
             _ => {}
         }
@@ -358,30 +324,6 @@ fn selection_modify_target_from_element_boundary<'s>(
         "backward" => previous_text_position_before_boundary(scope, node, offset),
         _ => None,
     }
-}
-
-fn next_word_forward(text: &str, offset: usize) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let mut index = offset.min(chars.len());
-    while index < chars.len() && chars[index].is_whitespace() {
-        index += 1;
-    }
-    while index < chars.len() && !chars[index].is_whitespace() {
-        index += 1;
-    }
-    index
-}
-
-fn next_word_backward(text: &str, offset: usize) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let mut index = offset.min(chars.len());
-    while index > 0 && chars[index - 1].is_whitespace() {
-        index -= 1;
-    }
-    while index > 0 && !chars[index - 1].is_whitespace() {
-        index -= 1;
-    }
-    index
 }
 
 fn next_text_position_after_boundary<'s>(

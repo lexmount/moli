@@ -80,13 +80,15 @@ pub(crate) fn keyboard_editing_caret(
     (next != focus || (!extend && selection.start != selection.end)).then_some(next)
 }
 
-pub(in crate::context_bootstrap) fn editing_character_target(
+pub(in crate::context_bootstrap) fn selection_step_target(
     runtime: &PageScriptHost,
-    host: DomHandle,
+    root: DomHandle,
     point: Boundary,
     forward: bool,
+    word: bool,
 ) -> Option<Boundary> {
-    let next = walk_line(runtime, host, point, forward, Walk::Step)?;
+    let movement = if word { Walk::Word } else { Walk::Step };
+    let next = walk_line(runtime, root, point, forward, movement)?;
     (next != point).then_some(next)
 }
 
@@ -130,6 +132,7 @@ pub(in crate::context_bootstrap) fn editing_line_target(
 
 enum Walk<'a> {
     Step,
+    Word,
     Edge,
     Measure(&'a mut usize),
     ToColumn(usize),
@@ -144,7 +147,7 @@ impl Walk<'_> {
         to: u32,
         collapse: ComputedWhiteSpaceCollapseKind,
     ) -> Option<u32> {
-        if matches!(self, Self::Edge | Self::Step) {
+        if !matches!(self, Self::Measure(_) | Self::ToColumn(_)) {
             return None;
         }
         let start = from.min(to) as usize;
@@ -186,8 +189,10 @@ fn walk_line(
     forward: bool,
     mut movement: Walk<'_>,
 ) -> Option<Boundary> {
-    let line_edge = !matches!(movement, Walk::Step);
+    let line_edge = !matches!(movement, Walk::Step | Walk::Word);
+    let mut in_word = false;
     let dom = runtime.dom_host();
+    let editing_host = dom.dom().contenteditable_editing_host(host);
     let block = editing_block(runtime, host, point.container);
     let mut result = point;
     let mut crossed_line = false;
@@ -215,6 +220,26 @@ fn walk_line(
                     };
                 }
                 if hard_break {
+                    break;
+                }
+            } else if matches!(movement, Walk::Word) && !crossed_line {
+                // Continue a word across inline wrappers. After crossing a hard
+                // break, land at the next visible caret just as a character step does.
+                let (offset, stop) = word_edge(
+                    &units,
+                    point.offset,
+                    forward,
+                    white_space(runtime, parent),
+                    in_word,
+                );
+                if offset != point.offset {
+                    result = Boundary {
+                        container: node,
+                        offset,
+                    };
+                    in_word = true;
+                }
+                if stop {
                     break;
                 }
             } else if let Some((from, to)) = adjacent_text_span(
@@ -269,7 +294,7 @@ fn walk_line(
                 continue;
             }
             if element.is_html_element("br") {
-                if line_edge {
+                if line_edge || in_word {
                     break;
                 }
                 if crossed_line {
@@ -286,8 +311,11 @@ fn walk_line(
             }
             if is_replaced_element(element)
                 || element.has_attribute("inert")
-                || dom.dom().contenteditable_editing_host(child) != Some(host)
+                || dom.dom().contenteditable_editing_host(child) != editing_host
             {
+                if in_word {
+                    break;
+                }
                 if crossed_line {
                     return Some(point);
                 }
@@ -322,7 +350,7 @@ fn walk_line(
                 continue;
             }
             if is_editing_block_display(style.display) {
-                if line_edge {
+                if line_edge || in_word {
                     break;
                 }
                 crossed_line = true;
@@ -335,7 +363,7 @@ fn walk_line(
             break;
         }
         if node == block {
-            if line_edge {
+            if line_edge || in_word {
                 break;
             }
             crossed_line = true;
@@ -343,6 +371,35 @@ fn walk_line(
         point = boundary_of_node(dom, node, forward)?;
     }
     Some(result)
+}
+
+// Return the end of the word in this run and whether the step is complete.
+// A whitespace-only run before the word contributes no stop of its own.
+// Scan UTF-16 directly: all Unicode whitespace is in the BMP.
+fn word_edge(
+    units: &[u16],
+    offset: u32,
+    forward: bool,
+    collapse: ComputedWhiteSpaceCollapseKind,
+    in_word: bool,
+) -> (u32, bool) {
+    let mut at = offset as usize;
+    let mut edge = offset;
+    while let Some(&unit) = if forward {
+        units.get(at)
+    } else {
+        at.checked_sub(1).and_then(|index| units.get(index))
+    } {
+        at = if forward { at + 1 } else { at - 1 };
+        if !char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace) {
+            edge = at as u32;
+        } else if in_word || edge != offset {
+            return (edge, true);
+        } else if matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit) {
+            return (at as u32, true);
+        }
+    }
+    (edge, false)
 }
 
 fn text_line_edge(
