@@ -79,6 +79,41 @@ fn stable_both_edges_preserve_numeric_layout_and_scroll_ranges() {
         "[[200,100,200,100,200,100],[200,100,200,100,200,100],[200,100,200,100,200,100],[200,100,400,200,400,200]]"
     );
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn design_mode_typing_does_not_replace_the_body_for_a_noneditable_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-typing.test/",
+        "<!doctype html><body><div></div><p contenteditable=false>read only</p></body>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const shadow = host.attachShadow({mode:"open"});
+        shadow.textContent = "outside";
+        const original = document.body.innerHTML;
+        document.designMode = "on";
+        document.body.focus();
+        getSelection().collapse(shadow.firstChild, 1);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("host.isConnected && shadow.textContent === 'outside' && document.body.innerHTML === original").unwrap(),
+        "true"
+    );
+    vm.eval("getSelection().collapse(document.querySelector('p').firstChild, 1);")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.body.innerHTML === original").unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn set_range_text_validates_range_before_clamping_offsets() {
     let mut vm = new_storage_test_vm("https://forms-selection-set-range-text-order.test/");
