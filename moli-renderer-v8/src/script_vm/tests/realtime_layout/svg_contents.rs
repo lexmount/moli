@@ -88,3 +88,56 @@ fn svg_measurements_recheck_outer_boxes_for_mixed_changes_and_empty_selectors() 
         );
     }
 }
+
+#[test]
+fn local_resize_updates_published_svg_geometry_and_preserves_the_child_document() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>body{margin:0}section{display:flow-root;overflow:hidden;width:200px;height:60px}
+        svg,iframe{display:block;width:100px;height:20px;border:0}</style>
+        <section><svg id="plot"><rect id="bar" width="50%" height="20"/></svg>
+        <iframe id="child"></iframe></section>
+        <svg><rect id="other" width="60%" height="20"/></svg>"#,
+    );
+    vm.eval(
+        r#"
+        const doc = child.contentDocument;
+        doc.body.style.margin = '0';
+        doc.body.innerHTML = '<div id="tile" style="width:50%;height:10px"></div>';
+        const tile = doc.getElementById('tile');
+        const read = () => [plot.getBoundingClientRect().width, bar.getBoundingClientRect().width,
+            document.elementFromPoint(65, 5).id, Math.round(other.getBoundingClientRect().width),
+            child.getBoundingClientRect().top, tile.offsetWidth].join(',');
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("read()").unwrap(), "100,50,plot,60,20,50");
+    // Geometry-only readers acquire the fragment index on their first
+    // scoped edit. Exercise a second update against that publication.
+    assert_eq!(
+        vm.eval("plot.style.width='110px';read()").unwrap(),
+        "110,55,plot,60,20,50"
+    );
+    #[cfg(feature = "devtools")]
+    let patches = {
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        move || host.borrow().fragment_updates_for_test()
+    };
+    #[cfg(feature = "devtools")]
+    let before = patches();
+    assert_eq!(
+        vm.eval("plot.style.width='160px';plot.style.height='25px';tile.style.width='75%';read()")
+            .unwrap(),
+        "160,80,bar,60,25,75",
+    );
+    #[cfg(feature = "devtools")]
+    assert_eq!(patches(), before + 1);
+    assert_eq!(
+        vm.eval("plot.style.width='100px';read()").unwrap(),
+        "100,50,plot,60,25,75"
+    );
+    assert_eq!(
+        vm.eval("child.style.width='120px';read()").unwrap(),
+        "100,50,plot,60,25,90"
+    );
+}

@@ -13,8 +13,8 @@ use taffy::{
 
 use crate::{
     LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutDisplay, LayoutElementCategory, LayoutError,
-    LayoutNamespace, LayoutReplacedKind, LayoutSource, LayoutWorld, ResolvedLayoutStyle,
-    style::LayoutOverflowMode, world::LayoutBoxes,
+    LayoutNamespace, LayoutSource, LayoutWorld, ResolvedLayoutStyle, style::LayoutOverflowMode,
+    world::LayoutBoxes,
 };
 
 use super::{
@@ -379,7 +379,7 @@ pub(crate) fn validate_scope_member<N>(layout_box: &LayoutBox<N>) -> Result<(), 
                 LayoutElementCategory::FormControl(_) | LayoutElementCategory::List(_)
             ) || element
                 .replaced
-                .is_some_and(|kind| kind != LayoutReplacedKind::Svg)
+                .is_some_and(|kind| !kind.is_viewport_owner())
         })
     {
         return Err(RelayoutRejection::UnsupportedMember);
@@ -514,9 +514,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if boundary_kind(world, root) != Some(snapshot.kind()) {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
-        // validate_scope_member excludes embedded frames in both the
-        // old and new subtree. Frames elsewhere keep their viewport, and
-        // still go through normal frame publication.
         // A table above the boundary could consume intrinsic cell measurements.
         // A sibling table has no such dependency and keeps its accepted geometry.
         let item = &world.boxes[root];

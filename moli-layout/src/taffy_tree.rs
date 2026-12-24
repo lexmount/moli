@@ -1885,10 +1885,19 @@ where
             return;
         }
         let id = LayoutBoxId::from_taffy(node_id);
-        if self.boxes[id].final_layout != *layout {
+        let old = self.boxes[id].final_layout;
+        if old != *layout {
             self.record_numeric_layout_touch(id);
+            self.boxes[id].final_layout = *layout;
+            if self.boxes[id].element_semantics().and_then(|s| s.replaced)
+                == Some(crate::LayoutReplacedKind::Svg)
+                && (old.size != layout.size
+                    || old.border != layout.border
+                    || old.padding != layout.padding)
+            {
+                self.svg_viewport_changed(id);
+            }
         }
-        self.boxes[id].final_layout = *layout;
     }
 }
 

@@ -11,6 +11,8 @@ pub(super) struct PlacementEdit {
     pub(super) origins: Vec<LayoutPoint>,
     pub(super) viewport_translation: Option<ScrollTranslation>,
     pub(super) retained_bytes: usize,
+    pub(super) frame_placements_changed: bool,
+    pub(super) resized_frames: HashMap<LayoutOutputBoxId, (usize, LayoutViewport)>,
 }
 
 impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
@@ -135,15 +137,6 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 work.push(parent.index());
             }
         }
-        // An unchanged frame may keep its published placement. The set now
-        // includes all descendants of moved ancestors. For a touched frame
-        // or viewport translation, validate the full candidate projection.
-        if previous
-            .embedded_frames()
-            .any(|frame| scroll_changed || ids.contains(&frame.parent_box().index()))
-        {
-            return None;
-        }
         // Split inline geometry lists both continuations and promoted blocks
         // in construction order. Reuse it only for wholly untouched groups.
         let splits = &previous.split_inline_boxes;
@@ -175,6 +168,8 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             placements: Vec::with_capacity(ids.len()),
             origins: Vec::with_capacity(ids.len()),
             retained_bytes: previous.box_allocations(),
+            frame_placements_changed: scroll_changed && previous.embedded_frames().next().is_some(),
+            resized_frames: HashMap::new(),
             viewport_translation: (shift != [0., 0.]).then_some(ScrollTranslation {
                 visual: shift,
                 untransformed: shift,
@@ -191,6 +186,24 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         }
         self.staging_cut = prefix;
         for &i in &ids {
+            // The set already includes descendants of moved ancestors. A
+            // parent can move a frame without resizing the child Document.
+            if !world.frame_owners.is_empty() && world.frame_owners.contains(world.boxes.id_at(i)) {
+                let owner = LayoutOutputBoxId::from_index(i);
+                let (slot, old) = previous.frame_slot(owner)?;
+                let (source, viewport) = world.frame_viewport(
+                    world.boxes.id_at(i),
+                    world.frame_owners.published?,
+                    self.viewport.device_pixel_ratio,
+                )?;
+                if old.source != source {
+                    return None;
+                }
+                if old.viewport != viewport {
+                    edit.resized_frames.insert(owner, (slot, viewport));
+                }
+                edit.frame_placements_changed = true;
+            }
             self.build_record(i, LayoutPoint::ZERO, overflow, &offset);
             edit.placements.push(placement(i).0);
             edit.origins.push(LayoutPoint::ZERO);
@@ -298,6 +311,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         &mut self,
         previous: &FrozenLayoutTree<N>,
         meta: &mut [BoxPaintMetadata],
+        mut changed_rects: Option<&mut Vec<(LayoutClipChainId, LayoutRect)>>,
     ) -> Option<()> {
         let world = self.world;
         let viewport = Some(LayoutClipChainId::from_index(0));
@@ -373,10 +387,26 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 let old = &previous.boxes[i];
                 if old.clip_chain != clip
                     || (meta[i].content_clip != clip) != clips
-                    || (id == world.root || clips)
-                        && old.scroll_extent.scrollport != b.scroll_extent.scrollport
+                    || (id == world.root
+                        && old.scroll_extent.scrollport != b.scroll_extent.scrollport)
                 {
                     return None;
+                }
+                // A resized viewport (including a clipped SVG) changes the
+                // local rectangle. All clip users can keep their existing ID
+                // if its owner, coordinate space and parent are unchanged.
+                if clips && old.scroll_extent.scrollport != b.scroll_extent.scrollport {
+                    let saved = meta[i].content_clip?;
+                    let node = &previous.clip_chain[saved.index()];
+                    if node.kind != LayoutClipKind::Overflow(b.id)
+                        || node.parent != clip
+                        || node.coordinate_space != b.geometry.coordinate_space
+                    {
+                        return None;
+                    }
+                    changed_rects
+                        .as_mut()?
+                        .push((saved, b.scroll_extent.scrollport));
                 }
             } else if clips {
                 return None;
@@ -418,9 +448,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let mut projection = OutputProjection::allocate(world, tree.viewport, true);
             let edit =
                 projection.stage_records(tree, &results, offset, paint, world.len(), &changed)?;
+            // This style-only path cannot notify the frame coordinator.
+            if edit.frame_placements_changed {
+                return None;
+            }
             // No boxes were inserted. Validate the existing clip chains
             // against the candidate styles without changing their ownership.
-            projection.stage_clips(tree, &mut paint.paint_metadata.boxes)?;
+            projection.stage_clips(tree, &mut paint.paint_metadata.boxes, None)?;
             let scroll = tree.scroll_projection.as_mut()?;
             let index = paint.paint_metadata.index.as_mut()?;
             tree.content_size = projection.document_content_size();

@@ -292,7 +292,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         );
         let overflow = LayoutResults::new(world, viewport);
         let mut projection = OutputProjection::new(world, viewport);
-        projection.build_boxes(&overflow, scroll_offset);
+        projection.build_boxes(&overflow, scroll_offset, |_| {});
         let mut scroll = projection
             .build_coordinate_spaces(false, true)
             .context("projection")?;
