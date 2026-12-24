@@ -109,3 +109,19 @@ fn touch_lists_protect_native_entries_and_validate_receivers() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn touch_constructor_retains_subclass_prototype_and_native_receiver_identity() {
+    let mut vm = new_storage_html_test_vm("https://native-touch.test/");
+    assert_eq!(vm.eval(r#"
+        (() => {
+          const TouchConstructor=Touch;
+          class ExtendedTouch extends TouchConstructor {}
+          Object.defineProperty(globalThis,'Touch',{configurable:true,get(){throw Error('author Touch')}});
+          const touch=new ExtendedTouch({identifier:7,target:document.body,clientX:11});
+          return Object.getPrototypeOf(touch)===ExtendedTouch.prototype &&
+            touch instanceof ExtendedTouch && touch instanceof TouchConstructor &&
+            touch.identifier===7 && touch.target===document.body && touch.clientX===11;
+        })()
+    "#).unwrap(), "true");
+}
