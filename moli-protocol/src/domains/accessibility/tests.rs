@@ -1812,6 +1812,12 @@ async fn get_full_ax_tree_returns_root_and_descendants() {
     assert!(nodes.len() >= 5);
     assert_eq!(nodes[0]["role"]["value"], "RootWebArea");
     renderer_backend_dom_node_id(&nodes[0]);
+    for node in nodes {
+        assert!(
+            node["childIds"].is_array(),
+            "missing childIds array: {node}"
+        );
+    }
     assert!(
         nodes[0]["childIds"]
             .as_array()
@@ -1890,11 +1896,11 @@ async fn get_full_ax_tree_exposes_basic_roles_and_document_name() {
             .iter()
             .any(|node| node["role"]["value"] == "link" && node["name"]["value"] == "Docs")
     );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"]["value"] == "image" && node["name"]["value"] == "Hero")
-    );
+    let image = nodes
+        .iter()
+        .find(|node| node["role"]["value"] == "image" && node["name"]["value"] == "Hero")
+        .expect("Hero image");
+    assert_eq!(image["childIds"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
