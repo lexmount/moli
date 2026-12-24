@@ -9,6 +9,46 @@ fn payload_events_derive_required_and_optional_native_payloads_before_state() {
 }
 
 #[test]
+fn pointer_event_sequence_conversion_preserves_iterator_errors() {
+    let mut vm = new_parsed_test_vm(
+        "https://pointer-event-sequence-conversion-preserves.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const [key, next] of [['coalescedEvents', 'height'], ['predictedEvents', 'pressure']]) {
+    const trace = [];
+    const marker = {};
+    const samples = {
+      *[Symbol.iterator]() {
+        trace.push('first');
+        yield new PointerEvent('pointermove');
+        trace.push('throw');
+        throw marker;
+      }
+    };
+    try {
+      new PointerEvent('pointermove', {
+        [key]: samples,
+        get [next]() { trace.push(next); return 1; }
+      });
+      return 'accepted';
+    } catch (e) {
+      if (e !== marker) throw e;
+    }
+    if (trace.join() !== 'first,throw') return key + ':' + trace;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("propagate PointerEvent sample iterator errors");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn rejection_event_retains_foreign_promises_without_reading_then() {
     let mut vm = new_parsed_test_vm(
         "https://reject.test/",
