@@ -118,6 +118,41 @@ fn same_document_navigation_precommit_redirect_updates_destination() {
 }
 
 #[test]
+fn window_stop_on_a_retired_window_preserves_replacement_requests() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://window-stop-retired-receiver.test/",
+        "<!doctype html><body>parent",
+        &loader,
+    );
+    vm.eval(
+        r#"
+const oldFrame = document.body.appendChild(document.createElement('iframe'));
+const retired = oldFrame.contentWindow;
+oldFrame.remove();
+const current = document.body.appendChild(document.createElement('iframe')).contentWindow;
+current.fetch('/pending-fetch');
+const xhr = new current.XMLHttpRequest();
+xhr.open('GET', '/pending-xhr'); xhr.send();
+"#,
+    )
+    .unwrap();
+    let (fetches, xhrs) = {
+        let host = vm._context_host.borrow();
+        (
+            host.active_window_fetch_contexts_for_test(),
+            host.pending_window_xhr_execution_contexts_for_test(),
+        )
+    };
+    assert_eq!(fetches.len(), 1);
+    assert_eq!(xhrs.len(), 1);
+    vm.eval("window.stop.call(retired)").unwrap();
+    let host = vm._context_host.borrow();
+    assert_eq!(host.active_window_fetch_contexts_for_test(), fetches);
+    assert_eq!(host.pending_window_xhr_execution_contexts_for_test(), xhrs);
+}
+
+#[test]
 fn precommit_redirect_resolves_and_commits_the_native_destination_url() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 
