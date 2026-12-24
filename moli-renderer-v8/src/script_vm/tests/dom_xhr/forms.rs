@@ -6443,6 +6443,46 @@ fn get_form_submit_dispatches_cancelable_navigate_event_with_source_element() {
         "prevented GET form navigate event should not queue a location navigation"
     );
 }
+
+#[test]
+fn pattern_validity_queries_and_validation_methods_have_distinct_invalid_event_behavior() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattern.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    const form = owner.document.createElement('form');
+    const input = form.appendChild(owner.document.createElement('input'));
+    let events = 0;
+    input.addEventListener('invalid', event => { events++; event.preventDefault(); });
+    for (const [pattern, value, mismatch] of [
+      [String.raw`\d+`, '123', false], [String.raw`\d+`, 'abc123', true],
+      [String.raw`\d+`, '123abc', true], [String.raw`\d+`, '', false],
+      ['', 'x', true], ['', '', false], ['[', 'x', false], [null, 'x', false],
+    ]) {
+      if (pattern === null) input.removeAttribute('pattern');
+      else input.pattern = pattern;
+      input.value = value;
+      events = 0;
+      const proto = callee.HTMLInputElement.prototype;
+      const state = Object.getOwnPropertyDescriptor(proto, 'validity').get.call(input);
+      if (state.patternMismatch !== mismatch || state.valid === mismatch ||
+          (input.validationMessage !== '') !== mismatch || events !== 0) throw Error('state ' + value);
+      if (proto.checkValidity.call(input) === mismatch || proto.reportValidity.call(input) === mismatch ||
+          callee.HTMLFormElement.prototype.checkValidity.call(form) === mismatch ||
+          events !== (mismatch ? 3 : 0)) throw Error('invalid events ' + value);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("pattern validity queries and validation methods have distinct invalid event behavior");
+    assert_eq!(result, "true");
+}
 #[test]
 fn form_top_and_parent_targets_queue_plain_top_level_navigation() {
     for target in ["_top", "_parent", "_ToP", "_PaReNt", "_SeLf"] {
