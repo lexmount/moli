@@ -145,15 +145,10 @@ moli fetch \
 For visual output, enable on-demand layout and write a viewport PNG, a full-document PNG, or a paginated PDF:
 
 ```bash
-moli fetch --layout --image --dump screenshot https://example.com > page.png
-moli fetch --layout --image --dump screenshot_full https://example.com > full-page.png
+moli fetch --layout --dump screenshot https://example.com > page.png
+moli fetch --layout --dump screenshot_full https://example.com > full-page.png
 moli fetch --layout --dump pdf https://example.com > page.pdf
 ```
-
-With `--image` or `--resource`, screenshot dumps run an initial layout when
-needed and wait for the images it reveals. This includes images whose
-`src` is set by an `IntersectionObserver`. Offscreen images can remain
-deferred even in a full-document screenshot.
 
 Use `--eval` or `--eval-file` to run a script once after the page is ready.
 Moli awaits the returned promise and follows any pending navigation before
