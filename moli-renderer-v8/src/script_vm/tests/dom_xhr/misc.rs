@@ -2583,6 +2583,35 @@ fn media_volume_rejects_out_of_range_values_without_mutating_state() {
 }
 
 #[test]
+fn moving_a_focused_controls_ancestor_preserves_focus_until_ordinary_reinsertion() {
+    let mut vm = new_parsed_test_vm(
+        "https://move-focused-ancestor.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const left = document.body.appendChild(document.createElement('div'));
+  const box = left.appendChild(document.createElement('section'));
+  const input = box.appendChild(document.createElement('input'));
+  const right = document.body.appendChild(document.createElement('div'));
+  input.focus();
+  const events = [];
+  input.onblur = () => events.push('blur');
+  right.moveBefore(box, null);
+  events.push(document.activeElement === input);
+  left.append(box);
+  events.push(document.activeElement === document.body);
+  return events.join('|');
+})()
+"#,
+        )
+        .expect("compare focus when moving and reinserting an ancestor");
+    assert_eq!(result, "true|blur|true");
+}
+
+#[test]
 fn node_move_before_preserves_focused_text_control_selection() {
     let mut vm = new_storage_html_test_vm("https://move-before-selection.test/");
     let result = vm
