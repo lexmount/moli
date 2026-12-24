@@ -2095,6 +2095,10 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 true,
             )
         } else {
+            #[cfg(feature = "webgpu")]
+            if !super::offscreen::require_attached_canvas(scope, source) {
+                return;
+            }
             let Some(storage) = canvas_like_pixels(scope, source) else {
                 return;
             };
