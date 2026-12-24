@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn detached_svg_id_lookup_follows_duplicate_tree_order_after_reordering() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-duplicate-id-reordering.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const first = root.appendChild(document.createElementNS(root.namespaceURI, 'circle'));
+  const second = root.appendChild(document.createElementNS(root.namespaceURI, 'rect'));
+  first.id = 'a';
+  second.id = 'a';
+  const results = [root.getElementById('a') === first];
+  root.insertBefore(second, first);
+  results.push(root.getElementById('a') === second);
+  second.id = 'b';
+  results.push(root.getElementById('a') === first, root.getElementById('b') === second);
+  first.remove();
+  results.push(root.getElementById('a') === null);
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("update duplicate ID lookup after reordering detached SVG children");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn svg_id_lookup_visits_html_descendants_but_stops_at_shadow_roots() {
     let mut vm = new_parsed_test_vm(
         "https://svg-id-lookup-visits-html.test/base.html",
