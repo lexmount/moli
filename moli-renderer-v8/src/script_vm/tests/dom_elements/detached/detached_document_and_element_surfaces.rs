@@ -155,6 +155,39 @@ fn template_contents_serialize_noscript_with_the_inert_node_document() {
 }
 
 #[test]
+fn html_import_preserves_raw_and_escaped_text_in_the_same_fragment() {
+    let mut vm = new_parsed_test_vm(
+        "https://html-import-preserves-raw-and.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const container = doc.createElement('div');
+  for (const tag of ['script', 'style', 'textarea', 'span']) {
+    const node = doc.createElement(tag);
+    node.textContent = '\u{1f31f}<&>';
+    container.append(node);
+  }
+  const raw = '\u{1f31f}<&>';
+  const escaped = '\u{1f31f}&lt;&amp;&gt;';
+  const expected = '<script>' + raw + '</script><style>' + raw + '</style>' +
+    '<textarea>' + escaped + '</textarea><span>' + escaped + '</span>';
+  for (const tree of [container, document.importNode(container, true)]) {
+    if (tree.innerHTML !== expected) return 'innerHTML: ' + tree.innerHTML;
+    if (tree.getHTML() !== expected) return 'getHTML: ' + tree.getHTML();
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve HTML text escaping contexts through import");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_document_write_preserves_existing_noscript_text() {
     let mut vm = new_storage_test_vm("https://detached-write-noscript-serialization.test/");
 
