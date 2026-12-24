@@ -55,6 +55,42 @@ fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_calle
 }
 
 #[test]
+fn svg_anchor_rel_list_tracks_tokens_and_rejects_invalid_batches() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-anchor-rel-list-tracks-tokens.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const anchor = svg("a");
+                anchor.rel = "one one two";
+                const list = anchor.relList;
+                check(list.length === 2 && list[0] === "one" && list[1] === "two", "ordered set");
+                list.add("three");
+                list.remove("one");
+                list.toggle("four", true);
+                list.replace("two", "five");
+                check(anchor.rel === "five three four" && anchor.relList === list, "live reflection");
+                const error = caught(() => list.add("six", "has space"));
+                check(error?.name === "InvalidCharacterError" && !list.contains("six"), "atomic validation");
+                check(anchor.rel === "five three four", "unchanged serialization");
+                check(["noopener", "noreferrer", "opener"].every(token => list.supports(token)) &&
+                      !list.supports("stylesheet"), "link relation vocabulary");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn token_list_raw_value_keeps_whitespace_and_duplicates_live() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
