@@ -716,6 +716,49 @@ fn node_core_accessors_live_on_node_prototype() {
 }
 
 #[test]
+fn attribute_node_arguments_reject_non_native_values_before_mutation() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://attribute-attr.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const rows = [];
+  const check = (name, body) => {
+    traps = 0;
+    try { if (!body()) throw Error(name); }
+    catch(error) { rows.push({name, error: String(error)}); }
+  };
+  const other = document.querySelector('#child').contentWindow;
+  const realms = [globalThis, other];
+  const element = doc => doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  let traps = 0;
+  const handler = {get() {traps++; throw Error('author get');}, getPrototypeOf() {traps++; throw Error('author prototype');}};
+  for (const [ci, callee] of realms.entries()) for (const [oi, owner] of realms.entries())
+  for (const flavor of ['live', 'html', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ?
+      owner.document.implementation.createHTMLDocument('attributes') : owner.document.implementation.createDocument(null, 'root');
+    const prefix = `${ci}/${oi}/${flavor}`;
+    const root = element(doc);
+    const proto = callee.Element.prototype;
+    const typeError = body => {try {body(); return false;} catch(error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}};
+    const attr = doc.createAttribute('data-x');
+    const revokedAttr = Proxy.revocable(attr, handler); revokedAttr.revoke();
+    const badAttrs = [undefined, null, 0, false, '', Symbol(), {}, root, doc.createTextNode(''),
+      Object.create(callee.Attr.prototype), Object.create(attr), new Proxy(attr, handler), revokedAttr.proxy];
+    for (const name of ['setAttributeNode', 'setAttributeNodeNS', 'removeAttributeNode'])
+      for (const [ai, value] of badAttrs.entries()) check(`${prefix}/${name}/argument/${ai}`, () =>
+      typeError(() => proto[name].call(root, value)) && root.attributes.length === 0 && traps === 0);
+  }
+  return JSON.stringify(rows);
+})()
+"#,
+        )
+        .expect("attribute node arguments reject non native values before mutation");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn dom_mixin_members_live_on_standard_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
