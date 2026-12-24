@@ -61,3 +61,98 @@ fn attribute_node_lookup_uses_native_metadata_and_namespace_identity() {
         "[]",
     );
 }
+
+#[test]
+fn attribute_node_lookup_preserves_native_namespaces_and_shared_identity() {
+    let mut vm = new_storage_test_vm("https://attribute-node-namespace.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ns = "http://www.w3.org/1999/xlink";
+  const secondary = document.implementation.createHTMLDocument("");
+  const results = [];
+  for (const doc of [document, secondary]) {
+    for (const nsFirst of [false, true]) {
+      const element = doc.createElementNS("http://www.w3.org/2000/svg", "script");
+      element.setAttributeNS(ns, "xlink:href", "initial");
+      element.getAttribute = element.getAttributeNS = () => { throw new Error("overridden getter"); };
+      const attr = nsFirst ? element.getAttributeNodeNS(ns, "href")
+        : element.getAttributeNode("xlink:href");
+      const identity = attr === element.getAttributeNodeNS(ns, "href") &&
+        attr === element.getAttributeNode("xlink:href") &&
+        attr === element.attributes.item(0) &&
+        attr === element.attributes.getNamedItem("xlink:href") &&
+        attr === element.attributes.getNamedItemNS(ns, "href");
+      const metadata = [attr.name, attr.localName, attr.prefix, attr.namespaceURI];
+      delete element.getAttribute;
+      delete element.getAttributeNS;
+      element.removeAttributeNode(attr);
+      element.setAttributeNode(attr);
+      attr.value = "changed";
+      results.push([metadata, identity, attr.ownerElement === element,
+        element.getAttributeNS(ns, "href"), element.attributes.length]);
+    }
+  }
+  return JSON.stringify(results);
+})()
+"#,
+        )
+        .expect("attribute node namespace checks should evaluate");
+    let expected = serde_json::json!([
+        [
+            "xlink:href",
+            "href",
+            "xlink",
+            "http://www.w3.org/1999/xlink"
+        ],
+        true,
+        true,
+        "changed",
+        1
+    ]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!([expected, expected, expected, expected])
+    );
+}
+
+#[test]
+fn attribute_node_cache_distinguishes_equal_qualified_names_in_different_namespaces() {
+    let mut vm = new_storage_test_vm("https://attribute-node-cache-namespace.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const secondary = document.implementation.createHTMLDocument("");
+  return JSON.stringify([document, secondary].map(doc => {
+    const element = doc.createElementNS("http://www.w3.org/2000/svg", "g");
+    element.setAttributeNS("urn:first", "same:name", "first");
+    element.setAttributeNS("urn:second", "same:name", "second");
+    const first = element.getAttributeNodeNS("urn:first", "name");
+    const second = element.getAttributeNodeNS("urn:second", "name");
+    const byName = element.getAttributeNode("same:name");
+    const indexed = [element.attributes[0], element.attributes[1]];
+    second.value = "updated";
+    return [first !== second, byName === first, indexed[0] === first, indexed[1] === second,
+      first.namespaceURI, second.namespaceURI, first.value, second.value];
+  }));
+})()
+"#,
+        )
+        .expect("namespace cache identity checks should evaluate");
+    let row = serde_json::json!([
+        true,
+        true,
+        true,
+        true,
+        "urn:first",
+        "urn:second",
+        "first",
+        "updated"
+    ]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!([row, row])
+    );
+}
