@@ -125,8 +125,8 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 v8 = "=158.1.0"
-anyrender = { git = "https://github.com/lexmount/anyrender", rev = "633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd" }
-anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd", default-features = false, features = ["filters"] }
+anyrender = { git = "https://github.com/lexmount/anyrender", rev = "52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a" }
+anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a", default-features = false, features = ["filters"] }
 
 glifo = { git = "https://github.com/lexmount/vello", rev = "34e7dcdbf7fc0c219c46c242b42f3447fdef2036", default-features = false }
 
