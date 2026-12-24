@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn usv_reflection_replaces_lone_surrogates_at_the_setter_boundary() {
+    let mut vm = new_parsed_test_vm(
+        "https://usv-reflection-replaces-lone-surrogates-at.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [tag, name, attr] of [["a", "ping", "ping"], ["area", "ping", "ping"],
+                                                  ["img", "srcset", "srcset"], ["source", "srcset", "srcset"],
+                                                  ["link", "imageSrcset", "imagesrcset"]]) {
+                    const node = document.createElement(tag);
+                    let conversions = 0;
+                    node[name] = {toString() { conversions++; return "a\ud800b\udc00c\ud83d\ude00"; }};
+                    const expected = "a\ufffdb\ufffdc\ud83d\ude00";
+                    check(conversions === 1 && node.getAttribute(attr) === expected, tag + " serialized");
+                    const sentinel = {};
+                    check(caught(() => { node[name] = {toString() { throw sentinel; }}; }) === sentinel, tag);
+                    check(node[name] === expected && node.getAttribute(attr) === expected, tag + " preserved");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn image_decoding_content_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-image-decoding-content-reflection.test/");
     let result = vm
