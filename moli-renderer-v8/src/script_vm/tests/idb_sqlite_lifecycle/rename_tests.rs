@@ -25,6 +25,54 @@ async fn idb_sqlite_schema_rename_freezes_finished_handles() {
 }
 
 #[tokio::test]
+async fn idb_sqlite_rename_abort_restores_existing_identity_and_keeps_created_names() {
+    let (mut vm, loader, backend) = fixture();
+    backend.upgrade(&mut vm);
+    vm.eval(
+        r#"
+        globalThis.store=upgrade.objectStore('records');
+        globalThis.index=store.index('unique');
+        store.name='moved'; index.name='moved-index';
+        globalThis.createdIndex=store.createIndex('unique','group');
+        createdIndex.name='created-index';
+        globalThis.createdStore=db.createObjectStore('records');
+        createdStore.name='created-store';
+        store.put({group:'discarded'}).onerror=e=>e.preventDefault();
+        upgrade.abort();
+        globalThis.rollbackNow=[store.name,index.name,createdStore.name,createdIndex.name,
+          Array.from(db.objectStoreNames).join(','),Array.from(upgrade.objectStoreNames).join(','),
+          Array.from(store.indexNames).join(','),createdStore.indexNames.length];
+        globalThis.deletedErrors=[];
+        for(const handle of [createdStore,createdIndex]) {
+          try {handle.name='forbidden';} catch(error) {deletedErrors.push(error.name);}
+        } 'aborting'
+    "#,
+    )
+    .unwrap();
+    let expected =
+        r#"["records","unique","created-store","created-index","records","records","unique",0]"#;
+    assert_eq!(vm.eval("JSON.stringify(rollbackNow)").unwrap(), expected);
+    assert_eq!(
+        vm.eval("JSON.stringify(deletedErrors)").unwrap(),
+        r#"["InvalidStateError","TransactionInactiveError"]"#
+    );
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(vm.eval("JSON.stringify([store.name,index.name,createdStore.name,createdIndex.name,Array.from(db.objectStoreNames).join(','),Array.from(upgrade.objectStoreNames).join(','),Array.from(store.indexNames).join(','),createdStore.indexNames.length])").unwrap(), expected);
+    let metadata = backend.client.committed().unwrap();
+    assert_eq!(metadata.version, 1);
+    assert_eq!(metadata.stores.len(), 1);
+    assert_eq!(
+        metadata.stores[&moli_indexeddb::IndexedDbName::from("records")]
+            .indexes
+            .len(),
+        1
+    );
+    vm.eval("globalThis.saved=-1;db.transaction('records').objectStore('records').count().onsuccess=e=>saved=e.target.result").unwrap();
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(vm.eval("String(saved)").unwrap(), "0");
+}
+
+#[tokio::test]
 async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
     fn register_proxy<'s>(
         scope: &mut v8::PinScope<'s, '_>,
