@@ -1,6 +1,6 @@
 use super::*;
 
-async fn evaluate_child_xml_probe(body: &str) -> Result<serde_json::Value> {
+async fn evaluate_child_markup_probe(body: &str) -> Result<serde_json::Value> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
     let mut page = browser.fetch(&server.url("/static")).await?;
@@ -31,13 +31,12 @@ async fn evaluate_child_xml_probe(body: &str) -> Result<serde_json::Value> {
         .evaluate_runtime_expression_with_await_async(&expression, true)
         .await?;
     server.shutdown().await;
-    serde_json::from_str(result["value"].as_str().expect("child XML markup probe"))
-        .map_err(Into::into)
+    serde_json::from_str(result["value"].as_str().expect("child markup probe")).map_err(Into::into)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_throw_without_side_effects() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const results = [];
         const operations = [['open'], ['open', 'text/html'], ['open', 'text/html', 'replace'],
           ['write'], ['write', '<p>replacement</p>'], ['writeln'],
@@ -102,7 +101,7 @@ async fn child_xml_document_stream_methods_throw_without_side_effects() -> Resul
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_write_converts_arguments_before_rejecting_xml() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const results = [];
         for (const method of ['write', 'writeln']) {
           const frame = await loadFrame('application/xhtml+xml');
@@ -137,7 +136,7 @@ async fn child_xml_document_write_converts_arguments_before_rejecting_xml() -> R
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_reject_during_parser_script() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('application/xhtml+xml',
           '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p id="before">before</p>' +
           '<script>' +
@@ -176,7 +175,7 @@ async fn child_xml_document_stream_methods_reject_during_parser_script() -> Resu
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_reject_during_unload() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('application/xhtml+xml');
         const doc = frame.contentDocument, win = frame.contentWindow;
         const root = doc.documentElement, errors = [];
@@ -212,7 +211,7 @@ async fn child_xml_document_stream_methods_reject_during_unload() -> Result<()> 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_document_write_converts_arguments_before_parser_constructor_guard() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('text/html');
         const doc = frame.contentDocument, win = frame.contentWindow, results = [];
         class MarkupProbe extends win.HTMLElement {
@@ -243,5 +242,36 @@ async fn child_document_write_converts_arguments_before_parser_constructor_guard
             "error": {"name": "InvalidStateError", "relevantRealm": true}
         })))
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn synthetic_unload_events_do_not_block_document_open() -> Result<()> {
+    for event in ["beforeunload", "pagehide", "visibilitychange", "unload"] {
+        let body = r#"
+            const frame = await loadFrame('text/html', '<!doctype html><body>original');
+            const doc = frame.contentDocument;
+            const root = doc.documentElement;
+            const type = '__EVENT__';
+            const target = type === 'visibilitychange' ? doc : frame.contentWindow;
+            let listenerCount = 0;
+            doc.addEventListener('probe', () => listenerCount++);
+            let result;
+            target.addEventListener(type, () => {
+                const returnedDocument = doc.open() === doc;
+                doc.dispatchEvent(new Event('probe'));
+                result = {returnedDocument, sameRoot: doc.documentElement === root, listenerCount};
+                doc.write('<body>finished');
+                doc.close();
+            }, {once: true});
+            target.dispatchEvent(new Event(type));
+            return result;
+        "#
+        .replace("__EVENT__", event);
+        let result = evaluate_child_markup_probe(&body).await?;
+        assert_eq!(result["returnedDocument"], true, "{event}: {result}");
+        assert_eq!(result["sameRoot"], false, "{event}: {result}");
+        assert_eq!(result["listenerCount"], 0, "{event}: {result}");
+    }
     Ok(())
 }
