@@ -95,6 +95,12 @@ pub(super) struct DocumentRuntimeDeclaration {
     )]
     fullscreen_enabled: (),
     #[webapi(
+        accessor_property = "fullscreen",
+        getter = native_bridge::fullscreen::document_fullscreen_getter,
+        setter = native_bridge::fullscreen::fullscreen_element_setter
+    )]
+    fullscreen: (),
+    #[webapi(
         accessor_property = "fullscreenElement",
         getter = native_bridge::fullscreen::fullscreen_element_getter,
         setter = native_bridge::fullscreen::fullscreen_element_setter

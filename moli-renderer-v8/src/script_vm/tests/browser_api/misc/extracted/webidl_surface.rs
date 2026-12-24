@@ -103,6 +103,42 @@ fn internal_dynamic_maps_ignore_object_prototype_pollution() {
     );
 }
 #[test]
+fn document_fullscreen_reflects_the_absence_of_a_fullscreen_element() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-fullscreen.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                "use strict";
+                const child = document.querySelector("iframe").contentWindow;
+                for (const realm of [window, child]) {
+                    const descriptor = Object.getOwnPropertyDescriptor(realm.Document.prototype, "fullscreen");
+                    if (!descriptor?.enumerable || !descriptor.configurable ||
+                        descriptor.get.length !== 0 || descriptor.set.length !== 1) return "descriptor";
+                    for (const doc of [document, child.document, new realm.Document(),
+                            realm.document.implementation.createHTMLDocument("")]) {
+                        if (doc.fullscreenElement !== null || descriptor.get.call(doc) !== false) return "value";
+                        doc.fullscreen = true;
+                        if (doc.fullscreen !== false || Object.hasOwn(doc, "fullscreen")) return "setter";
+                    }
+                    for (const accessor of [descriptor.get, descriptor.set]) {
+                        try { accessor.call(document.body, true); return "receiver"; }
+                        catch (e) { if (!(e instanceof realm.TypeError)) return "realm"; }
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn webidl_attribute_setters_preserve_undefined_and_replaceable_semantics() {
     let mut vm = new_storage_test_vm("https://webidl-attribute-setters.test/");
 
