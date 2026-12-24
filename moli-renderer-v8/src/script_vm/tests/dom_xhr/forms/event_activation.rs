@@ -293,6 +293,73 @@ fn keyboard_activation_follows_the_main_summary_on_press_and_release() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_summary_clicks_are_trusted_and_cancelable() {
+    let mut vm = new_parsed_test_vm(
+        "https://summary-activation.test/",
+        r#"<!doctype html>
+        <details id="panel">
+          <span>Details</span>
+          <summary id="primary">First</summary>
+          <summary id="other" tabindex="0">Other</summary>
+        </details>"#,
+    );
+    vm.eval(
+        r#"
+        const panel = document.getElementById('panel');
+        const primary = document.getElementById('primary');
+        const other = document.getElementById('other');
+        const clicks = [];
+        panel.onclick = e => clicks.push([e.target.id, e.isTrusted, panel.open]);
+        primary.focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", " ", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks])").unwrap(),
+        "[false,[]]"
+    );
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks])").unwrap(),
+        r#"[true,[["primary",true,false]]]"#
+    );
+
+    vm.eval("primary.focus()").unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    vm.eval("panel.prepend(other)").unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks.length])")
+            .unwrap(),
+        "[true,1]"
+    );
+
+    vm.eval("other.focus(); other.onclick = e => e.preventDefault()")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks.pop()])")
+            .unwrap(),
+        r#"[true,["other",true,true]]"#
+    );
+    vm.eval("other.onclick = null").unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks.pop()])")
+            .unwrap(),
+        r#"[false,["other",true,true]]"#
+    );
+}
+
 #[test]
 fn button_command_activation_dispatches_normalized_commands() {
     let mut vm = new_parsed_test_vm("https://command-activation.test/", "<!doctype html><body>");
