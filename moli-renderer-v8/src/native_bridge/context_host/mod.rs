@@ -1276,6 +1276,8 @@ pub(crate) struct PageScriptHost {
     #[cfg(feature = "devtools")]
     mouse_input: mouse_click::MouseInputState,
     #[cfg(feature = "devtools")]
+    pub(crate) touch_tap: Option<crate::script_vm::TouchTapState>,
+    #[cfg(feature = "devtools")]
     wheel_scroll_targets: RefCell<Vec<wheel_targets::WheelTargetWatch>>,
     lazy_media_load_candidates: HashSet<DomHandle>,
     canvas_resources: canvas_resources::CanvasResourceStore,

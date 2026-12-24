@@ -1034,8 +1034,6 @@ pub(super) struct ScriptVm {
     mouse_frame_captures: BTreeMap<i32, MouseFrameCapture>,
     active_touch_points: BTreeMap<i32, ActiveTouchPoint>,
     #[cfg(feature = "devtools")]
-    touch_tap: Option<TouchTapState>,
-    #[cfg(feature = "devtools")]
     suppress_next_keypress_after_canceled_raw_keydown: bool,
     suppress_compat_mouse_events: bool,
     active_scrollbar_drag: Option<ActiveScrollbarDrag>,
@@ -1121,6 +1119,8 @@ pub(super) enum TouchTapState {
 #[cfg(feature = "devtools")]
 #[derive(Clone, Copy)]
 pub(super) struct PendingTouchTap {
+    /// The pending deadline and the text node under the initial contact.
+    pub long_press: Option<(moli_time::TimerId, DomHandle)>,
     pub click_count: i32,
     pub id: i32,
     pub target: DomHandle,
@@ -2691,8 +2691,6 @@ impl ScriptVmDefaultWorldBootstrap {
             #[cfg(feature = "devtools")]
             mouse_frame_captures: BTreeMap::new(),
             active_touch_points: BTreeMap::new(),
-            #[cfg(feature = "devtools")]
-            touch_tap: None,
             #[cfg(feature = "devtools")]
             suppress_next_keypress_after_canceled_raw_keydown: false,
             suppress_compat_mouse_events: false,

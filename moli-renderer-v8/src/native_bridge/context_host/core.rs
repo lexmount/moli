@@ -589,6 +589,8 @@ impl PageScriptHost {
             #[cfg(feature = "devtools")]
             mouse_input: mouse_click::MouseInputState::default(),
             #[cfg(feature = "devtools")]
+            touch_tap: None,
+            #[cfg(feature = "devtools")]
             wheel_scroll_targets: RefCell::default(),
             lazy_media_load_candidates: HashSet::new(),
             canvas_resources: super::canvas_resources::CanvasResourceStore::new(

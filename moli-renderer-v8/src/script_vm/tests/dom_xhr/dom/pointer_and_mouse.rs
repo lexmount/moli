@@ -1372,7 +1372,7 @@ fn touch_compat_release_retargets_after_mousedown_removes_the_pressed_node() {
                 .unwrap(),
             "mousedown@tap mouseover@right/right mouseup@right"
         );
-        assert!(vm.touch_tap.is_none());
+        assert!(vm._context_host.borrow().touch_tap.is_none());
     }
 }
 

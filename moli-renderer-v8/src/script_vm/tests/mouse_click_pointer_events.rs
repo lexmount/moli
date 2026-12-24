@@ -233,6 +233,147 @@ fn tap_at(vm: &mut StandaloneScriptVmHarness, x: f64) {
         .unwrap();
 }
 
+fn touch_word_vm() -> (StandaloneScriptVmHarness, f64) {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-word.test/",
+        r#"<!doctype html><body style="margin:0;font:32px/60px monospace"><span id="word">🌿 middle end</span></body>"#,
+    );
+    let x = vm
+        .eval(
+            r#"
+            window.events = [];
+            for (const type of ["selectstart", "click"]) {
+                document.addEventListener(type, e => events.push(type), true);
+            }
+            // The contact stays on its original target even if selectstart detaches it.
+            word.addEventListener("touchend", e => events.push(e.type));
+            const rect = word.getBoundingClientRect();
+            String(rect.left + rect.width / 2)
+            "#,
+        )
+        .unwrap()
+        .parse()
+        .unwrap();
+    (vm, x)
+}
+
+fn fire_long_press(vm: &mut ScriptVm) {
+    let deadline = vm.next_timeout_deadline().expect("pending long press");
+    vm.promote_due_timeouts(deadline);
+    assert!(
+        vm.run_next_timeout_for_test()
+            .unwrap()
+            .consumed_ready_timer()
+    );
+}
+
+#[test]
+fn long_press_selects_the_original_word_before_touchend() {
+    let (mut vm, x) = touch_word_vm();
+    vm.eval(
+        r#"word.addEventListener("selectstart", e => {
+        events.push(e.target === word.firstChild && e.cancelable);
+        word.style.marginLeft = "300px";
+        word.style.fontSize = "52px";
+    })"#,
+    )
+    .unwrap();
+    vm.dispatch_touch_event_at_point(x, 30.0, "touchstart", false)
+        .unwrap();
+    let deadline = vm.next_timeout_deadline().unwrap();
+    vm.dispatch_touch_event_at_point(x + 1.0, 30.0, "touchmove", false)
+        .unwrap();
+    assert_eq!(vm.next_timeout_deadline(), Some(deadline));
+    assert_eq!(vm.eval("String(getSelection())").unwrap(), "");
+    fire_long_press(&mut vm);
+    assert_eq!(vm.eval("String(getSelection())").unwrap(), "middle");
+    vm.dispatch_touch_event_at_points(&[], "touchend", false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.join()").unwrap(),
+        "selectstart,true,touchend"
+    );
+    assert_eq!(vm.eval("String(getSelection())").unwrap(), "middle");
+}
+
+#[test]
+fn long_press_rechecks_selectability_and_respects_canceled_selectstart() {
+    for listener in [
+        "e.preventDefault()",
+        "word.remove()",
+        "word.style.userSelect = 'none'",
+        "word.textContent = 'new text'",
+    ] {
+        let (mut vm, x) = touch_word_vm();
+        vm.eval(&format!(
+            "word.addEventListener('selectstart', e => {{ {listener} }})"
+        ))
+        .unwrap();
+        vm.dispatch_touch_event_at_point(x, 30.0, "touchstart", false)
+            .unwrap();
+        fire_long_press(&mut vm);
+        vm.dispatch_touch_event_at_points(&[], "touchend", false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("events.join()").unwrap(),
+            "selectstart,touchend",
+            "{listener}"
+        );
+        assert_eq!(vm.eval("String(getSelection())").unwrap(), "", "{listener}");
+    }
+    let (mut vm, x) = touch_word_vm();
+    vm.dispatch_touch_event_at_point(x, 30.0, "touchstart", false)
+        .unwrap();
+    vm.eval("word.style.userSelect = 'none'").unwrap();
+    fire_long_press(&mut vm);
+    assert_eq!(vm.eval("events.join() + getSelection()").unwrap(), "");
+}
+
+#[test]
+fn long_press_is_disarmed_when_the_tap_ends_or_is_abandoned() {
+    use crate::runtime::RendererTouchPoint;
+    for action in [
+        "touchend",
+        "touchcancel",
+        "touchmove",
+        "multitouch",
+        "preventDefault",
+    ] {
+        let (mut vm, x) = touch_word_vm();
+        if action == "preventDefault" {
+            vm.eval(
+                "word.addEventListener('touchstart', e => e.preventDefault(), {passive:false})",
+            )
+            .unwrap();
+        }
+        vm.dispatch_touch_event_at_point(x, 30.0, "touchstart", false)
+            .unwrap();
+        match action {
+            "multitouch" => vm
+                .dispatch_touch_event_at_points(
+                    &[RendererTouchPoint { id: 1, x, y: 30.0 }],
+                    "touchstart",
+                    false,
+                )
+                .unwrap(),
+            "touchmove" => vm
+                .dispatch_touch_event_at_point(x + 50.0, 30.0, action, false)
+                .unwrap(),
+            "preventDefault" => {
+                assert!(vm.next_timeout_deadline().is_none());
+                continue;
+            }
+            _ => vm
+                .dispatch_touch_event_at_points(&[], action, false)
+                .unwrap(),
+        };
+        assert!(vm.next_timeout_deadline().is_none(), "{action}");
+        if action == "touchend" {
+            assert_eq!(vm.eval("events.join()").unwrap(), "touchend,click");
+        }
+    }
+}
+
 #[test]
 fn canceled_touch_pointerdown_keeps_double_click_without_compat_mouse_events() {
     let mut vm = click_test_vm();
@@ -288,10 +429,13 @@ fn touch_click_count_restarts_on_distance_cancel_expiration_and_target_change() 
     vm.dispatch_touch_event_at_points(&[], "touchcancel", false)
         .unwrap();
     tap_at(&mut vm, 100.0);
-    let Some(crate::script_vm::TouchTapState::Clicked { at, .. }) = &mut vm.touch_tap else {
-        panic!("expected a completed tap");
-    };
-    *at -= std::time::Duration::from_secs(2);
+    {
+        let mut host = vm._context_host.borrow_mut();
+        let Some(crate::script_vm::TouchTapState::Clicked { at, .. }) = &mut host.touch_tap else {
+            panic!("expected a completed tap");
+        };
+        *at -= std::time::Duration::from_secs(2);
+    }
     tap_at(&mut vm, 100.0);
     tap_at(&mut vm, 198.0);
     tap_at(&mut vm, 202.0);

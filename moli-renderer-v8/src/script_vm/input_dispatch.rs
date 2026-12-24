@@ -2054,9 +2054,12 @@ impl ScriptVm {
         wheel_scroll_target: Option<&WheelScrollTarget>,
     ) -> Result<RendererInputDispatchOutcome> {
         if event_name == "mousedown"
-            && matches!(self.touch_tap, Some(TouchTapState::Clicked { .. }))
+            && matches!(
+                self._context_host.borrow().touch_tap,
+                Some(TouchTapState::Clicked { .. })
+            )
         {
-            self.touch_tap = None;
+            self._context_host.borrow_mut().clear_touch_tap();
         }
         let PreparedMouseInputDispatch {
             button,
@@ -3347,15 +3350,16 @@ impl ScriptVm {
         let was_empty = self.active_touch_points.is_empty();
         let mut changed_points = Vec::new();
         for point in points {
-            let hit_handle = observable_input_hit_test(
+            let surface = input_surface_hit_test(
                 &self._context_host.borrow(),
                 self.document_runtime.document_handle(),
                 moli_layout::LayoutPoint::new(point.x as f32, point.y as f32),
-            )?
-            .map(|hit| hit.handle);
+                InputHitTestPolicy::INTERACTIVE,
+                InputHitTestMode::Dom,
+            )?;
             let previous = self.active_touch_points.get(&point.id).copied();
             let target = match event_name {
-                "touchstart" if previous.is_none() => hit_handle,
+                "touchstart" if previous.is_none() => surface.input.map(|hit| hit.handle),
                 "touchmove" if previous.is_some_and(|p| p.x != point.x || p.y != point.y) => {
                     previous.map(|p| p.target)
                 }
@@ -3363,15 +3367,19 @@ impl ScriptVm {
                 _ => None,
             };
             if let Some(target) = target {
-                let previous_contact = self.active_touch_points.get(&point.id).copied();
-                changed_points.push((*point, target, previous_contact, hit_handle));
+                changed_points.push((
+                    *point,
+                    target,
+                    previous,
+                    document_selection::painted_text(surface),
+                ));
             }
         }
         if changed_points.is_empty() {
             return Ok(input_dispatch_outcome(false));
         }
 
-        let previous = self.touch_tap.take();
+        let previous = self._context_host.borrow().touch_tap;
         let mut tap = match previous {
             Some(TouchTapState::Pending(tap)) => Some(tap),
             _ => None,
@@ -3386,6 +3394,7 @@ impl ScriptVm {
                 .owner_document_handle(*target)
         {
             tap = Some(PendingTouchTap {
+                long_press: None,
                 click_count: touch_tap::next_click_count(
                     previous, *target, document, point.x, point.y,
                 ),
@@ -3633,6 +3642,13 @@ impl ScriptVm {
                     tap = None;
                 }
             }
+            if event_name == "touchstart"
+                && let [(_, _, None, Some(source))] = changed_points.as_slice()
+                && let Some(candidate) = &mut tap
+                && touch_tap_is_live(unsafe { &*runtime_ptr }, *candidate)
+            {
+                candidate.schedule_long_press(scope, unsafe { &mut *runtime_ptr }, *source);
+            }
             if event_name == "touchend"
                 && let Some(candidate) = tap.take()
                 && let Some((point, ..)) =
@@ -3651,13 +3667,16 @@ impl ScriptVm {
                 host.finish_touch_pointer_input(touch_pointer_id(point.id));
             }
         }
-        self.touch_tap = tap
-            .filter(|candidate| {
-                self.active_touch_points.contains_key(&candidate.id)
-                    && touch_tap_is_live(&self._context_host.borrow(), *candidate)
-            })
-            .map(TouchTapState::Pending)
-            .or(completed_tap);
+        let mut host = self._context_host.borrow_mut();
+        if let Some(candidate) = tap.filter(|candidate| {
+            self.active_touch_points.contains_key(&candidate.id)
+                && touch_tap_is_live(&host, *candidate)
+        }) {
+            host.touch_tap = Some(TouchTapState::Pending(candidate));
+        } else {
+            host.clear_touch_tap();
+            host.touch_tap = completed_tap;
+        }
         result
     }
 
