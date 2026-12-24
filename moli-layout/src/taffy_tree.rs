@@ -1537,7 +1537,7 @@ where
         } else {
             let id = LayoutBoxId::from_taffy(node_id);
             if self.boxes[id].unrounded_layout != *layout {
-                self.record_numeric_layout_touch(id);
+                self.record_numeric_layout_touch(id, crate::world::NumericWrite::Unrounded);
             }
             self.boxes[id].unrounded_layout = *layout;
         }
@@ -1689,7 +1689,7 @@ where
                 // A cache miss may rebuild inline fragments without changing
                 // the outer numeric rectangle, so final-layout stores are also
                 // first-class overflow dependencies.
-                self.record_numeric_layout_touch(id);
+                self.record_numeric_layout_touch(id, crate::world::NumericWrite::Cache);
                 relayout_scope::observe_boundary_layout(self, id, inputs, &output);
             }
             self.numeric_cache_mut(id).store(inputs, output);
@@ -1887,7 +1887,7 @@ where
         let id = LayoutBoxId::from_taffy(node_id);
         let old = self.boxes[id].final_layout;
         if old != *layout {
-            self.record_numeric_layout_touch(id);
+            self.record_numeric_layout_touch(id, crate::world::NumericWrite::Final);
             self.boxes[id].final_layout = *layout;
             if self.boxes[id].element_semantics().and_then(|s| s.replaced)
                 == Some(crate::LayoutReplacedKind::Svg)

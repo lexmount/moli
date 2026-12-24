@@ -18,6 +18,14 @@ use crate::{
     inline::InlineFormattingContext, replaced::ReplacedContext, style::LayoutOverflowMode,
 };
 
+/// Multiple solver writes can target the same live box during one trial.
+#[derive(Clone, Copy)]
+pub(crate) enum NumericWrite {
+    Unrounded = 1,
+    Final = 2,
+    Cache = 4,
+}
+
 mod storage;
 mod svg_references;
 mod viewports;
@@ -664,7 +672,7 @@ where
     pub(crate) uncached_layout_calls: usize,
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
-    numeric_layout_touched_marks: Vec<bool>,
+    numeric_layout_touched_marks: Vec<u8>,
     retained_cache_reads: Option<Box<RetainedCacheReads>>,
 }
 
@@ -1101,7 +1109,7 @@ where
             uncached_layout_calls: 0,
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
-            numeric_layout_touched_marks: vec![false],
+            numeric_layout_touched_marks: vec![0],
             retained_cache_reads: None,
         };
         world.register_frame(root);
@@ -1526,18 +1534,21 @@ where
         );
         assert!(self.numeric_layout_touched.is_empty());
         self.numeric_layout_touched_marks
-            .resize(self.boxes.len(), false);
+            .resize(self.boxes.len(), 0);
         self.numeric_layout_tracking = true;
     }
 
-    pub(crate) fn record_numeric_layout_touch(&mut self, id: LayoutBoxId) {
-        if !self.numeric_layout_tracking
-            || self.numeric_layout_touched_marks[self.boxes.index_of(id)]
-        {
+    pub(crate) fn record_numeric_layout_touch(&mut self, id: LayoutBoxId, reason: NumericWrite) {
+        if !self.numeric_layout_tracking {
             return;
         }
-        self.numeric_layout_touched_marks[self.boxes.index_of(id)] = true;
-        self.numeric_layout_touched.push(id);
+        // Membership cannot change inside a solver trial. Keep the complete
+        // generational key in the queue and reuse the dense byte for reasons.
+        let mark = &mut self.numeric_layout_touched_marks[self.boxes.index_of(id)];
+        if *mark == 0 {
+            self.numeric_layout_touched.push(id);
+        }
+        *mark |= reason as u8;
     }
 
     pub(crate) fn finish_numeric_layout_tracking(&mut self) -> Vec<LayoutBoxId> {
@@ -1547,8 +1558,20 @@ where
         );
         self.numeric_layout_tracking = false;
         let touched = std::mem::take(&mut self.numeric_layout_touched);
-        for id in touched.iter().copied() {
-            self.numeric_layout_touched_marks[self.boxes.index_of(id)] = false;
+        let profile = moli_trace::cpu_profile_enabled();
+        let (mut unrounded, mut final_writes, mut cache_only) = (0usize, 0usize, 0usize);
+        for &id in &touched {
+            let flags =
+                std::mem::take(&mut self.numeric_layout_touched_marks[self.boxes.index_of(id)]);
+            if profile {
+                unrounded += usize::from(flags & NumericWrite::Unrounded as u8 != 0);
+                final_writes += usize::from(flags & NumericWrite::Final as u8 != 0);
+                cache_only += usize::from(flags == NumericWrite::Cache as u8);
+            }
+        }
+        if profile {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_numeric_writes",
+                candidates = touched.len(), unrounded, final_writes, cache_only);
         }
         touched
     }
@@ -1556,7 +1579,7 @@ where
     pub(crate) fn allocate(&mut self, layout_box: LayoutBox<N>) -> LayoutBoxId {
         let id = self.boxes.insert(layout_box);
         self.register_frame(id);
-        self.numeric_layout_touched_marks.push(false);
+        self.numeric_layout_touched_marks.push(0);
         id
     }
 
@@ -1698,7 +1721,7 @@ where
         self.compact_cache_slots();
         self.numeric_layout_touched_marks.clear();
         self.numeric_layout_touched_marks
-            .resize(self.boxes.len(), false);
+            .resize(self.boxes.len(), 0);
         if let Some(started) = started {
             tracing::info!(target: "moli_cpu_profile", stage="layout_box_retention",
                 total_us=started.elapsed().as_micros(), previous_len, live_count=self.boxes.len());
