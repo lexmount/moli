@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn blend_mode_reflects_reentrant_attribute_changes_during_numeric_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-blend-mode-reentrant-write.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const blend = document.createElementNS('http://www.w3.org/2000/svg', 'feBlend');
+  const mode = blend.mode;
+  let intermediate;
+  mode.baseVal = {
+    valueOf() {
+      blend.setAttribute('mode', 'screen');
+      intermediate = mode.animVal === blend.SVG_FEBLEND_MODE_SCREEN;
+      return blend.SVG_FEBLEND_MODE_MULTIPLY;
+    },
+  };
+  return [
+    intermediate, blend.getAttribute('mode'), mode === blend.mode,
+    mode.baseVal === blend.SVG_FEBLEND_MODE_MULTIPLY, mode.animVal === mode.baseVal,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("observe reentrant SVG blend mode changes during coercion");
+    assert_eq!(result, "true|multiply|true|true|true");
+}
+
+#[test]
 fn svg_filter_interfaces_preserve_native_inheritance_and_realm_contracts() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-interfaces.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
