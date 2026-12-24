@@ -428,6 +428,49 @@ host.attachShadow({ mode: 'open' }).innerHTML = `
 }
 
 #[test]
+fn borrowed_computed_map_methods_allocate_results_in_the_map_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-map-result-realms.test/base.html",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const el = child.document.body.appendChild(child.document.createElement('div'));
+  el.style.cssText = 'transition-duration: 1s, 2s; font-size: 23px';
+  const map = el.computedStyleMap();
+  const proto = StylePropertyMapReadOnly.prototype;
+  const durations = proto.getAll.call(map, 'transition-duration');
+  const entry = Array.from(proto.entries.call(map)).find(([key]) => key === 'font-size');
+  let delivered;
+  proto.forEach.call(map, (values, name) => {
+    if (name === 'font-size') delivered = values;
+  });
+  let callerError = false;
+  try { proto.get.call(map, 'not-a-property'); }
+  catch (error) { callerError = error instanceof TypeError; }
+  return [
+    durations instanceof child.Array, durations.length,
+    durations.every(v => v instanceof child.CSSUnitValue),
+    proto.get.call(map, 'font-size') instanceof child.CSSUnitValue,
+    entry instanceof child.Array, entry[1] instanceof child.Array,
+    entry[1][0] instanceof child.CSSUnitValue, delivered instanceof child.Array,
+    proto.keys.call(map) instanceof child.Object, proto.values.call(map) instanceof child.Object,
+    callerError,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("allocate borrowed computed map results in the map realm");
+    assert_eq!(
+        result,
+        "true|2|true|true|true|true|true|true|true|true|true"
+    );
+}
+
+#[test]
 fn borrowed_computed_style_map_uses_the_element_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-computed-style-map-uses-the-element-realm.test/",

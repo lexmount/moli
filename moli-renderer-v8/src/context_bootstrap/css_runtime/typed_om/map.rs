@@ -127,6 +127,11 @@ fn style_property_map_get_callback<'s>(
     let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
         return;
     };
+    // Convert the key in the method realm before allocating results in the map realm.
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let values = style_values_for_property(scope, style, &property);
     if let Some(value) = values.first() {
         rv.set((*value).into());
@@ -144,6 +149,10 @@ fn style_property_map_get_all_callback<'s>(
     let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
         return;
     };
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(style_values_array(scope, style, &property).into());
 }
 
@@ -190,6 +199,10 @@ fn style_property_map_entries_callback<'s>(
     let Some(names) = computed_style_property_names(scope, style) else {
         return;
     };
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let entries = names
         .into_iter()
         .map(|property| {
@@ -218,6 +231,10 @@ fn style_property_map_keys_callback<'s>(
     let Some(names) = computed_style_property_names(scope, style) else {
         return;
     };
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let keys = names
         .into_iter()
         .filter_map(|property| v8_string(scope, &property))
@@ -240,6 +257,10 @@ fn style_property_map_values_callback<'s>(
     let Some(names) = computed_style_property_names(scope, style) else {
         return;
     };
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let values = names
         .into_iter()
         .map(|property| style_values_array(scope, style, &property))
@@ -270,6 +291,10 @@ fn style_property_map_for_each_callback<'s>(
     let Some(names) = computed_style_property_names(scope, style) else {
         return;
     };
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let snapshot = names
         .into_iter()
         .filter_map(|property| {
