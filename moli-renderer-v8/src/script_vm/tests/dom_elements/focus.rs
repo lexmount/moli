@@ -1292,6 +1292,44 @@ fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
 }
 
 #[test]
+fn text_change_commit_can_redirect_a_pending_focus_transition() {
+    for (action, expected) in [
+        (
+            "",
+            "change:a:body:null|blur:a:body:b|focusout:a:body:b|focus:b:b:a|focusin:b:b:a;b",
+        ),
+        (
+            "c.focus()",
+            "change:a:body:null|focus:c:c:null|focusin:c:c:null|blur:a:c:b|focusout:a:c:null;c",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://focus-change-commit.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=a><input id=b><input id=c>';
+  const a = document.getElementById('a'), b = document.getElementById('b'), c = document.getElementById('c');
+  a.focus();
+  document.execCommand('insertText', false, 'edited');
+  const label = node => node?.id || node?.localName || 'null';
+  const events = [];
+  for (const node of [a, b, c]) for (const type of ['change', 'blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([type, label(e.target), label(document.activeElement), label(e.relatedTarget)].join(':')));
+  a.addEventListener('change', () => { /*ACTION*/ }, {once:true});
+  b.focus();
+  return events.join('|') + ';' + label(document.activeElement);
+})()
+"#.replace("/*ACTION*/", action);
+        assert_eq!(
+            vm.eval(&script).expect("text commit focus fixture"),
+            expected,
+            "{action}"
+        );
+    }
+}
+
+#[test]
 fn child_viewport_focus_is_retired_when_its_container_is_removed() {
     let mut vm = new_storage_test_vm("https://focus-viewport-retirement.test/");
     let result = vm
