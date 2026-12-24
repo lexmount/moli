@@ -595,6 +595,38 @@ fn realtime_child_animation_queries_observe_current_parent_viewport() {
 }
 
 #[test]
+fn realtime_cssom_horizontal_margins_follow_sampled_parent_width() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>body{margin:0}main{width:180px}div{width:64px;height:8px}
+        #end{margin-left:auto}#middle{margin:auto}#pct{margin-left:20%}
+        #pad{margin-left:auto;border:2px solid;padding-left:6px}
+        #wide{width:280px;margin-right:auto}</style>
+        <main id=box><div id=end></div><div id=middle></div><div id=pct></div>
+        <div id=pad></div><div id=wide></div></main>"#,
+    );
+    vm.eval(
+        r#"
+        window.motion = box.animate({width:['180px','260px']}, {duration:1000,fill:'both'});
+        motion.pause();
+        const [a,b,c,d,e] = Array.from(box.children, el => getComputedStyle(el));
+        window.readMargins = () => [a.marginLeft, b.marginRight, c.marginLeft,
+            d.marginLeft, e.marginRight, end.offsetLeft].join(',');
+    "#,
+    )
+    .unwrap();
+    for (seek, expected) in [
+        ("motion.currentTime=500", "156px,78px,44px,146px,-60px,156"),
+        ("motion.currentTime=250", "136px,68px,40px,126px,-80px,136"),
+        ("motion.cancel()", "116px,58px,36px,106px,-100px,116"),
+    ] {
+        assert_eq!(vm.eval(&format!("{seek};readMargins()")).unwrap(), expected);
+        let passes = vm.layout_pass_observability_for_test().1;
+        assert_eq!(vm.eval("readMargins()").unwrap(), expected);
+        assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+    }
+}
+
+#[test]
 fn realtime_cssom_grid_tracks_share_current_geometry() {
     let mut vm = realtime_vm(
         "<!doctype html><div id=target style='display:grid;width:200px;grid-template-columns:1fr 1fr'><div>A</div><div>B</div></div>",

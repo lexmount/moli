@@ -66,6 +66,16 @@ pub(super) fn used_size_from_layout_snapshot(
     lookup_size(runtime, size_document(runtime, handle)?, handle)
 }
 
+pub(super) fn used_horizontal_margins_from_layout_snapshot(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<(f32, f32)> {
+    let document = size_document(runtime, handle)?;
+    runtime.with_latest_layout_tree_for_document(document, |tree| {
+        tree.used_horizontal_margins_for_source(handle)
+    })?
+}
+
 fn size_document(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
     (runtime.layout_policy().uses_real_layout() && runtime.dom_host().is_connected(handle))
         .then(|| runtime.layout_document_for_source(handle))

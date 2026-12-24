@@ -218,6 +218,21 @@ where
         layout_box.used_size()
     }
 
+    /// Physical margins from the same untransformed layout as the used size.
+    /// An over-contracted margin box loses its right edge when clamped to zero.
+    pub fn used_horizontal_margins_for_source(&self, source: N) -> Option<(f32, f32)> {
+        let (_, item) = self.principal_box_for_source(source)?;
+        item.css_sizing?;
+        if item.margin_box.width == 0.0 {
+            return None;
+        }
+        let unzoom = CssomAbsoluteZoom::new(item.effective_zoom);
+        Some((
+            unzoom.scalar(item.border_box.x - item.margin_box.x),
+            unzoom.scalar(item.margin_box.right() - item.border_box.right()),
+        ))
+    }
+
     /// Derives all applicable sizing boxes in one pass. A batch consumer may
     /// collect this into an operation-local lookup; no index is retained by
     /// the frozen tree, and no DOM or style input is consulted.
