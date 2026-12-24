@@ -464,6 +464,39 @@ fn text_control_selection_accessors_use_owner_prototypes() {
 }
 
 #[test]
+fn same_value_writes_retain_backward_selection_after_blur() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-same-value-selection.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const name of ['input', 'textarea']) {
+    const control = document.body.appendChild(document.createElement(name));
+    control.value = 'apple';
+    const initialDirection = control.selectionDirection;
+    control.setSelectionRange(2, 4, 'backward');
+    control.focus();
+    control.blur();
+    const range = () => [control.selectionStart, control.selectionEnd, control.selectionDirection].join();
+    control.value = 'apple';
+    if (range() !== '2,4,backward') return name + ':same:' + range();
+    control.value = 'app';
+    if (range() !== '3,3,' + initialDirection) return name + ':short:' + range();
+    control.focus();
+    if (range() !== '3,3,' + initialDirection) return name + ':focus:' + range();
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve cached backward selections on equivalent value writes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_control_foreign_value_setters_preserve_selection_on_failure() {
     let mut vm = new_parsed_test_vm(
         "https://text-control-foreign-value-setters-preserve.test/",
