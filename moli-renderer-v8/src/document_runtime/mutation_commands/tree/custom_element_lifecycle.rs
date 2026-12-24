@@ -6,8 +6,8 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct DisabledFieldsetLegend {
-    fieldset: DomHandle,
+pub(super) struct DisabledGroupLegend {
+    group: DomHandle,
     first_legend: Option<DomHandle>,
 }
 
@@ -168,7 +168,7 @@ impl DocumentRuntime {
             .any(|handle| custom_elements::is_form_associated_custom_element_handle(host, handle))
     }
 
-    pub(super) fn tree_mutation_may_change_detached_fieldset_disabled_state(
+    pub(super) fn tree_mutation_may_change_detached_group_disabled_state(
         &self,
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
@@ -182,12 +182,12 @@ impl DocumentRuntime {
             .node(parent)
             .and_then(Node::as_element)
             .is_some_and(|element| {
-                element.is_html_fieldset()
+                element.is_html_form_control_group()
                     || self.dom_host.parent_node(parent).is_some_and(|ancestor| {
                         self.dom_host
                             .node(ancestor)
                             .and_then(Node::as_element)
-                            .is_some_and(|element| element.is_html_fieldset())
+                            .is_some_and(|element| element.is_html_form_control_group())
                     })
             })
         {
@@ -203,27 +203,27 @@ impl DocumentRuntime {
         })
     }
 
-    fn disabled_fieldset_legend(&self, fieldset: DomHandle) -> Option<DisabledFieldsetLegend> {
-        let element = self.dom_host.node(fieldset)?.as_element()?;
-        if !element.is_html_fieldset() || !element.has_attribute_ns("", "disabled") {
+    fn disabled_group_legend(&self, group: DomHandle) -> Option<DisabledGroupLegend> {
+        let element = self.dom_host.node(group)?.as_element()?;
+        if !element.is_html_form_control_group() || !element.has_attribute_ns("", "disabled") {
             return None;
         }
         let first_legend = self
             .dom_host
-            .child_handles(fieldset)
+            .child_handles(group)
             .find(|&child| self.dom_host.is_html_element_named(child, "legend"));
-        Some(DisabledFieldsetLegend {
-            fieldset,
+        Some(DisabledGroupLegend {
+            group,
             first_legend,
         })
     }
 
-    pub(super) fn disabled_fieldset_legends_before_insert(
+    pub(super) fn disabled_group_legends_before_insert(
         &self,
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
         roots: &[DomHandle],
-    ) -> Vec<DisabledFieldsetLegend> {
+    ) -> Vec<DisabledGroupLegend> {
         let mut legends = roots
             .iter()
             .copied()
@@ -238,51 +238,51 @@ impl DocumentRuntime {
         for legend in legends {
             if let Some(old_parent) = self.dom_host.parent_node(legend)
                 && old_parent != parent
-                && let Some(snapshot) = self.disabled_fieldset_legend(old_parent)
+                && let Some(snapshot) = self.disabled_group_legend(old_parent)
                 && snapshot.first_legend == Some(legend)
             {
                 snapshots.push(snapshot);
             }
         }
-        snapshots.extend(self.disabled_fieldset_legend(parent));
+        snapshots.extend(self.disabled_group_legend(parent));
         snapshots
     }
 
-    pub(super) fn disabled_fieldset_legend_before_remove(
+    pub(super) fn disabled_group_legend_before_remove(
         &self,
         host_ptr: *mut PageScriptHost,
         parent: DomHandle,
         root: DomHandle,
-    ) -> Option<DisabledFieldsetLegend> {
+    ) -> Option<DisabledGroupLegend> {
         if !self.dom_host.is_html_element_named(root, "legend")
             || unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent()
         {
             return None;
         }
-        self.disabled_fieldset_legend(parent)
+        self.disabled_group_legend(parent)
             .filter(|snapshot| snapshot.first_legend == Some(root))
     }
 
-    pub(super) fn enqueue_disabled_fieldset_legend_changes(
+    pub(super) fn enqueue_disabled_group_legend_changes(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        snapshots: impl IntoIterator<Item = DisabledFieldsetLegend>,
+        snapshots: impl IntoIterator<Item = DisabledGroupLegend>,
     ) {
         for before in snapshots {
-            let Some(after) = self.disabled_fieldset_legend(before.fieldset) else {
+            let Some(after) = self.disabled_group_legend(before.group) else {
                 continue;
             };
             if before.first_legend == after.first_legend {
                 continue;
             }
             // A moved legend also gets the normal subtree reactions in its new
-            // location. Recheck the two legend subtrees still in this fieldset.
+            // location. Recheck the two legend subtrees still in this group.
             for legend in [after.first_legend, before.first_legend]
                 .into_iter()
                 .flatten()
             {
-                if self.dom_host.parent_node(legend) == Some(before.fieldset) {
+                if self.dom_host.parent_node(legend) == Some(before.group) {
                     self.enqueue_custom_element_form_disabled_callbacks_in_subtree(
                         scope, host_ptr, legend,
                     );

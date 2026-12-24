@@ -637,6 +637,12 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         InstanceCleanup::None,
     ),
     specialized_descriptor(
+        web_api_interfaces::HTMLRangeGroupElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+        SpecializedTemplateInstaller::HtmlRangeGroupElement,
+        InstanceCleanup::None,
+    ),
+    specialized_descriptor(
         web_api_interfaces::HTMLFormElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         // Form elements cannot safely reuse the plain HTMLElement template. The runtime exposes

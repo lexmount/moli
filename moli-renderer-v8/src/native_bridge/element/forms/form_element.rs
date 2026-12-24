@@ -457,8 +457,7 @@ fn is_form_control_handle(
             }
             match element.local_name() {
                 "input" => include_image_inputs || element.input_type() != InputType::Image,
-                "button" | "fieldset" | "object" | "output" | "select" | "textarea" => true,
-                _ => false,
+                _ => moli_dom::native::is_builtin_reassociateable_form_associated_element(element),
             }
         })
 }

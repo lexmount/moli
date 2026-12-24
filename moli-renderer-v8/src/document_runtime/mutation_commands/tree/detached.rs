@@ -21,6 +21,7 @@ impl DocumentRuntime {
             parent: document,
             insertion_roots: roots,
             lifecycle_connected_roots_before_insert: Vec::new(),
+            disabled_group_legends: Vec::new(),
             adoption: Default::default(),
             focus_removal: Default::default(),
             live_range_plan: None,

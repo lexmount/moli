@@ -91,7 +91,16 @@ fn detached_is_form_associated_element<'s>(
 ) -> bool {
     matches!(
         detached_element_local_name(scope, element).as_deref(),
-        Some("button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea")
+        Some(
+            "button"
+                | "fieldset"
+                | "input"
+                | "object"
+                | "output"
+                | "rangegroup"
+                | "select"
+                | "textarea"
+        )
     )
 }
 

@@ -1245,6 +1245,7 @@ pub(super) fn install_shared_html_attributes<'s>(
         (HTMLDetailsElement, HtmlDetailsElement),
         (HTMLEmbedElement, HtmlEmbedElement),
         (HTMLFieldSetElement, HtmlFieldSetElement),
+        (HTMLRangeGroupElement, HtmlRangeGroupElement),
         (HTMLFrameElement, HtmlFrameElement),
         (HTMLIFrameElement, HtmlIFrameElement),
         (HTMLImageElement, HtmlImageElement),

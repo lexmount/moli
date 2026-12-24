@@ -18,6 +18,7 @@ pub(super) fn install_form_control_template_accessors<'s, 'i>(
         SpecializedTemplateInstaller::HtmlButtonElement
         | SpecializedTemplateInstaller::HtmlDataListElement
         | SpecializedTemplateInstaller::HtmlFieldSetElement
+        | SpecializedTemplateInstaller::HtmlRangeGroupElement
         | SpecializedTemplateInstaller::HtmlLegendElement
         | SpecializedTemplateInstaller::HtmlObjectElement
         | SpecializedTemplateInstaller::HtmlOutputElement

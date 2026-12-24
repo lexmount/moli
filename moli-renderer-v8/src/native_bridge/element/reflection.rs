@@ -44,6 +44,7 @@ pub(super) enum ElementReflectionInterface {
     HtmlDivElement,
     HtmlEmbedElement,
     HtmlFieldSetElement,
+    HtmlRangeGroupElement,
     HtmlFormElement,
     HtmlFrameElement,
     HtmlHeadingElement,
@@ -80,6 +81,7 @@ impl ElementReflectionInterface {
         Self::HtmlDivElement,
         Self::HtmlEmbedElement,
         Self::HtmlFieldSetElement,
+        Self::HtmlRangeGroupElement,
         Self::HtmlFormElement,
         Self::HtmlFrameElement,
         Self::HtmlHeadingElement,
@@ -115,6 +117,7 @@ impl ElementReflectionInterface {
             Self::HtmlDivElement => "HTMLDivElement",
             Self::HtmlEmbedElement => "HTMLEmbedElement",
             Self::HtmlFieldSetElement => "HTMLFieldSetElement",
+            Self::HtmlRangeGroupElement => "HTMLRangeGroupElement",
             Self::HtmlFormElement => "HTMLFormElement",
             Self::HtmlFrameElement => "HTMLFrameElement",
             Self::HtmlHeadingElement => "HTMLHeadingElement",
@@ -308,6 +311,10 @@ pub(super) enum DomStringReflection {
 
     FormTarget,
     FormWindowFeatures,
+
+    RangeGroupMin,
+    RangeGroupMax,
+    RangeGroupStepBetween,
 
     Count,
 }
@@ -1067,6 +1074,22 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
                 "HTMLFormElement",
                 "windowfeatures",
                 "windowFeatures",
+            ),
+        ),
+        (
+            DomStringReflection::RangeGroupMin,
+            DomStringReflectionDescriptor::new("HTMLRangeGroupElement", "min", "min"),
+        ),
+        (
+            DomStringReflection::RangeGroupMax,
+            DomStringReflectionDescriptor::new("HTMLRangeGroupElement", "max", "max"),
+        ),
+        (
+            DomStringReflection::RangeGroupStepBetween,
+            DomStringReflectionDescriptor::new(
+                "HTMLRangeGroupElement",
+                "stepbetween",
+                "stepBetween",
             ),
         ),
     ];

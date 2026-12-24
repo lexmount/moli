@@ -33,6 +33,7 @@ pub(crate) enum SpecializedTemplateInstaller {
     HtmlDataListElement,
     HtmlFormElement,
     HtmlFieldSetElement,
+    HtmlRangeGroupElement,
     HtmlLegendElement,
     HtmlLabelElement,
     HtmlLinkElement,
