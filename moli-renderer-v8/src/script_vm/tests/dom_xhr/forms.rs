@@ -7141,6 +7141,39 @@ fn required_select_recomputes_wrapped_placeholder_after_group_moves() {
 }
 
 #[test]
+fn select_value_chooses_the_first_duplicate_and_clears_unmatched_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-value-chooses-the-first.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const select = doc.createElement('select');
+  select.multiple = true;
+  for (const value of ['e\u0301', 'é', 'é']) {
+    const option = doc.createElement('option');
+    option.value = value;
+    option.selected = true;
+    select.append(option);
+  }
+  const selected = select.selectedOptions;
+  let calls = 0;
+  const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+  set.call(select, {toString() { calls++; return 'é'; }});
+  const result = [calls, select.selectedIndex, selected.length, selected[0] === select.options[1]];
+  set.call(select, 'missing');
+  return [...result, select.selectedIndex, selected.length].join('|');
+})()
+"#,
+        )
+        .expect("select the first matching duplicate after value coercion");
+    assert_eq!(result, "1|1|1|true|-1|0");
+}
+
+#[test]
 fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
     let mut vm = new_storage_html_test_vm("https://wrapped-select-placeholder.test/");
     let result = vm
