@@ -21,10 +21,20 @@ pub struct ViewportLayer {
     rows: Range<usize>,
     columns: Range<usize>,
     stride: usize,
+    split: Split,
+}
+
+// A later frame may animate a smaller suffix. It must not move the
+// previously captured pixels as a unit if its split no longer agrees.
+#[derive(PartialEq, Clone, Copy)]
+struct Split {
+    index: usize,
+    isolated: bool,
 }
 
 struct Change {
-    group: usize,
+    split: Split,
+    delta: [isize; 2],
     clip: Rect,
     opacity: f32,
 }
@@ -41,7 +51,6 @@ impl Change {
 
     fn between(old: &PaintSnapshot, new: &PaintSnapshot) -> Option<Self> {
         if old.fragments.len() != new.fragments.len()
-            || !matches!(new.fragments.last(), Some(PaintFragment::PopLayer))
             || old.surface != new.surface
             || old.viewport != new.viewport
             || old.viewport_to_surface != new.viewport_to_surface
@@ -55,12 +64,36 @@ impl Change {
         {
             return None;
         }
+        match new.fragments.last()? {
+            PaintFragment::PopLayer
+                if matches!(old.fragments.last(), Some(PaintFragment::PopLayer)) => {}
+            PaintFragment::Fill { .. } if old.fragments.last() != new.fragments.last() => {
+                let index = old
+                    .fragments
+                    .iter()
+                    .zip(&new.fragments)
+                    .position(|(a, b)| a != b)?;
+                // Direct source-over draws can only be flattened before
+                // compositing if the pixels they cover are fully opaque.
+                let delta = translation(old, new, index..new.fragments.len())?;
+                return Some(Self {
+                    split: Split {
+                        index,
+                        isolated: false,
+                    },
+                    clip: capture_bounds(new.surface).ok()?,
+                    delta,
+                    opacity: 1.,
+                });
+            }
+            _ => return None,
+        }
         let group = new
             .fragments
             .iter()
             .position(|f| matches!(f, PaintFragment::PushLayer { .. }))?;
         let (prefix, suffix) = new.fragments.split_at(group);
-        if old.fragments[..group] != *prefix || old.fragments[group + 1..] != suffix[1..] {
+        if old.fragments[..group] != *prefix {
             return None;
         }
         let PaintFragment::PushLayer { opacity: prior, .. } = &old.fragments[group] else {
@@ -77,11 +110,7 @@ impl Change {
         else {
             return None;
         };
-        if opacity == prior
-            || !filters.is_empty()
-            || !transform.is_finite()
-            || !(0.0..1.0).contains(opacity)
-        {
+        if !filters.is_empty() || !transform.is_finite() || !(0.0..1.0).contains(opacity) {
             return None;
         }
         let [1.0, 0.0, 0.0, 1.0, _, _] = transform.coefficients else {
@@ -93,12 +122,83 @@ impl Change {
         if !clip.is_finite() {
             return None;
         }
+        let body = group + 1..new.fragments.len() - 1;
+        let delta = if old.fragments[body.clone()] == new.fragments[body.clone()] {
+            if opacity == prior {
+                return None;
+            }
+            [0; 2]
+        } else {
+            translation(old, new, body)?
+        };
         Some(Self {
-            group,
+            split: Split {
+                index: group,
+                isolated: true,
+            },
+            delta,
             clip,
             opacity: *opacity,
         })
     }
+}
+
+// Only translate solid rectangles on an exact device grid. Path coverage,
+// glyph hinting and clip intersections need not be translation invariant.
+fn translation(old: &PaintSnapshot, new: &PaintSnapshot, body: Range<usize>) -> Option<[isize; 2]> {
+    use moli_layout::PaintBrush;
+    let scale = f64::from(new.surface.device_scale);
+    let output = capture_bounds(new.surface).ok()?;
+    let rect = |fragment: &PaintFragment| {
+        let PaintFragment::Fill {
+            shape: PaintShape::Rect(rect),
+            brush: PaintBrush::Solid(color),
+            transform,
+            ..
+        } = fragment
+        else {
+            return None;
+        };
+        let [1., 0., 0., 1., x, y] = transform.coefficients else {
+            return None;
+        };
+        if color.alpha != 1. {
+            return None;
+        }
+        let local = crate::geometry::to_backend_rect(*rect)?;
+        let bounds = device_transform(*transform, scale).transform_rect_bbox(local);
+        // Reject cancellation of large local offsets and fractional
+        // coordinates even when the bounding box happens to round to a pixel.
+        if [local.x0, local.x1, local.y0, local.y1, x, y]
+            .into_iter()
+            .any(|v| {
+                let value = v * scale;
+                !value.is_finite() || value.abs() > 65536. || value.fract() != 0.
+            })
+            || bounds.intersect(output) != bounds
+        {
+            return None;
+        }
+        Some((bounds, *color))
+    };
+    let mut delta = None;
+    for index in body {
+        let (before, old_color) = rect(&old.fragments[index])?;
+        let (after, color) = rect(&new.fragments[index])?;
+        let shift = [
+            (after.x0 - before.x0) as isize,
+            (after.y0 - before.y0) as isize,
+        ];
+        if color != old_color
+            || before.size() != after.size()
+            || shift == [0; 2]
+            || delta.is_some_and(|d| d != shift)
+        {
+            return None;
+        }
+        delta = Some(shift);
+    }
+    delta
 }
 
 // Refuse any operation reading outside its own plane. In particular, a clip
@@ -191,8 +291,12 @@ impl ViewportLayer {
         if layout != actual || depth != 0 {
             return None;
         }
-        let (prefix, suffix) = current.fragments.split_at(change.group);
-        let inside = suffix.get(1..suffix.len().checked_sub(1)?)?;
+        let (prefix, suffix) = current.fragments.split_at(change.split.index);
+        let inside = if change.split.isolated {
+            suffix.get(1..suffix.len().checked_sub(1)?)?
+        } else {
+            suffix
+        };
         if inside.is_empty() || !independent(prefix) || !independent(inside) {
             return None;
         }
@@ -222,12 +326,22 @@ impl ViewportLayer {
         }
         foreground.truncate((end - top) * span);
         foreground.shrink_to_fit();
+        if !change.split.isolated
+            && foreground
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] != 0 && p[3] != 255)
+        {
+            return None;
+        }
         let background = plane(current, layout, prefix, current.canvas_color)?;
         if background.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
             return None;
         }
         Some(Self {
             last: Arc::downgrade(current),
+            split: change.split,
             foreground: plane_image(foreground, columns.len() as u32, (end - top) as u32),
             clip: change.clip,
             background,
@@ -247,9 +361,28 @@ impl ViewportLayer {
         else {
             return false;
         };
-        if !change.covers(&self.columns, &self.rows) {
+        if change.split != self.split {
             return false;
         }
+        fn shifted(range: &Range<usize>, amount: isize, limit: usize) -> Option<Range<usize>> {
+            let end = range.end.checked_add_signed(amount)?;
+            (end <= limit).then_some(range.start.checked_add_signed(amount)?..end)
+        }
+        let Some(columns) = shifted(&self.columns, change.delta[0], self.stride / 4) else {
+            return false;
+        };
+        let Some(rows) = shifted(
+            &self.rows,
+            change.delta[1],
+            self.background.len() / self.stride,
+        ) else {
+            return false;
+        };
+        if !change.covers(&columns, &rows) {
+            return false;
+        }
+        self.columns = columns;
+        self.rows = rows;
         self.last = Arc::downgrade(next);
         self.opacity = change.opacity;
         self.clip = change.clip;
@@ -265,6 +398,29 @@ impl ViewportLayer {
     /// buffer from any point in the three-slot rotation.
     pub fn compose_bgra(&self, pixels: &mut [u8]) {
         pixels.copy_from_slice(&self.background);
+        if !self.split.isolated {
+            // The translation proof admits only pixel-aligned opaque fills.
+            let dst = &mut pixels[self.rows.start * self.stride..self.rows.end * self.stride];
+            let span = self.columns.len() * 4;
+            let data = self.foreground.image.data.data();
+            for (out, src) in dst
+                .chunks_exact_mut(self.stride)
+                .zip(data.chunks_exact(span))
+            {
+                let out = &mut out[self.columns.start * 4..self.columns.end * 4];
+                for (out, src) in out
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<4>().0)
+                {
+                    if src[3] == 255 {
+                        *out = *src;
+                    }
+                }
+            }
+            return;
+        }
         // Vello uses different fixed-point rounding in fully covered and
         // edge tiles. Preserve the original origin and clip and let the same
         // backend combine the two images. Neither display list is replayed.

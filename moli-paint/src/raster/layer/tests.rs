@@ -159,3 +159,69 @@ fn fractional_backdrop_edges_keep_the_original_shape_coverage() {
     .unwrap();
     check(&layer, &current);
 }
+
+fn moving(x: f32, y: f32, scale: f32, alpha: Option<f32>) -> Arc<PaintSnapshot> {
+    let mut s = scene(alpha.unwrap_or(1.), scale);
+    let fragments = &mut Arc::make_mut(&mut s).fragments;
+    fragments.truncate(if alpha.is_some() { 2 } else { 1 });
+    for (left, top, red) in [(4., 4., 0.3), (12., 12., 0.8)] {
+        let mut f = PaintFragment::solid_rect(
+            PaintRect::new(left, top, 20., 16.),
+            PaintColor::new(red, 0.2, 0.7, 1.),
+        );
+        let PaintFragment::Fill { transform, .. } = &mut f else {
+            unreachable!()
+        };
+        *transform = PaintTransform2D::translation(x, y);
+        fragments.push(f);
+    }
+    if alpha.is_some() {
+        fragments.push(PaintFragment::PopLayer);
+    }
+    s
+}
+
+#[test]
+fn integer_translations_reuse_the_same_foreground_at_multiple_scales() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for alpha in [None, Some(0.7)] {
+            let mut current = moving(4., 8., scale, alpha);
+            let layout = validate_dimensions(current.surface).unwrap();
+            let mut layer =
+                ViewportLayer::capture(&moving(0., 0., scale, alpha), &current, layout).unwrap();
+            check(&layer, &current);
+            let pixels = layer.foreground.image.data.data().as_ptr();
+            for (x, y, a) in [
+                (28., 20., 0.12),
+                (-4., -4., 0.41),
+                (0., 4., 0.54),
+                (0., 0., 0.88),
+            ] {
+                let next = moving(x, y, scale, alpha.map(|_| a));
+                assert!(layer.update(&next));
+                assert_eq!(pixels, layer.foreground.image.data.data().as_ptr());
+                check(&layer, &next);
+                current = next;
+            }
+            for (x, y) in [(-8., 0.), (0., -8.), (36., 0.), (0., 24.), (0.1, 0.)] {
+                assert!(!layer.update(&moving(x, y, scale, alpha)));
+            }
+            check(&layer, &current);
+        }
+    }
+}
+
+#[test]
+fn moving_just_one_of_the_promoted_rectangles_invalidates_the_layer() {
+    for alpha in [None, Some(0.5)] {
+        let current = moving(4., 4., 1., alpha);
+        let layout = validate_dimensions(current.surface).unwrap();
+        let mut layer =
+            ViewportLayer::capture(&moving(0., 0., 1., alpha), &current, layout).unwrap();
+        let mut next = moving(8., 4., 1., alpha);
+        let index = if alpha.is_some() { 2 } else { 1 };
+        Arc::make_mut(&mut next).fragments[index] = current.fragments[index].clone();
+        assert!(!layer.update(&next));
+        check(&layer, &current);
+    }
+}
