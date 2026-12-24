@@ -6,11 +6,67 @@ use crate::{
     page_task_queue::{
         PageImageLoadEventTargetEffect, RendererPageImageLoadEventKind,
         RendererPageImageLoadEventOwner, RendererPageImageLoadEventTaskId,
+        RendererPageRenderingUpdateTaskId,
     },
     runtime::AuthorizedCurrentPageImageLoadEvent,
 };
 
+/// One layout sample, its intersection notifications and the image loads
+/// admitted by that point. The page scheduler owns every callback and fetch.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ScreenshotImageWait {
+    #[default]
+    Layout,
+    Intersections(Option<RendererPageRenderingUpdateTaskId>),
+    Loads(u64),
+}
+
+impl ScreenshotImageWait {
+    pub(crate) fn poll(&mut self, vm: &mut ScriptVm) -> Result<bool> {
+        loop {
+            *self = match *self {
+                Self::Layout => Self::Intersections(vm.reveal_screenshot_images()?),
+                Self::Intersections(frame) => {
+                    let host = vm._context_host.borrow();
+                    // Wait only for the frame we requested, even on pages
+                    // with a continuous animation loop.
+                    if frame.is_some()
+                        && frame == host.current_rendering_opportunity().map(|(id, _)| id)
+                    {
+                        return Ok(false);
+                    }
+                    let Some(boundary) = host.screenshot_image_load_boundary() else {
+                        return Ok(false);
+                    };
+                    Self::Loads(boundary)
+                }
+                Self::Loads(boundary) => {
+                    return Ok(!vm._context_host.borrow().has_image_loads_before(boundary));
+                }
+            };
+        }
+    }
+}
+
 impl ScriptVm {
+    fn reveal_screenshot_images(&mut self) -> Result<Option<RendererPageRenderingUpdateTaskId>> {
+        let observes = crate::observer_runtime::has_active_realtime_intersection_observers(
+            &self._context_host.borrow(),
+        );
+        if !observes && !self._context_host.borrow().has_deferred_images() {
+            return Ok(None);
+        }
+        self.publish_layout()?;
+        // Lazy queues observer callbacks as microtasks. Realtime samples
+        // intersections during its scheduled frame and queues a Page task.
+        self.finish_event_loop_idle_checkpoint()?;
+        let host = self._context_host.borrow();
+        if observes && host.layout_policy().is_realtime() {
+            return Ok(host.current_rendering_opportunity().map(|(id, _)| id));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn apply_image_decode_ready(
         &mut self,
         id: ImageDecodeRequestId,

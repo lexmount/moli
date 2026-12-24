@@ -392,6 +392,7 @@ impl LivePagePendingNavigationCompletion {
             Self::ContinueIdle { state, .. } => match state {
                 PageVmIdleWaitState::Network { .. } => "waiting for networkidle",
                 PageVmIdleWaitState::EventLoop => "waiting for idle",
+                PageVmIdleWaitState::ScreenshotImages(_) => "waiting for screenshot images",
             },
             Self::ContinueDomStable { .. } => "waiting for domstable",
             Self::ContinueSubresourceResponse { .. } => "waiting for subresource response",

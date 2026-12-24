@@ -17,6 +17,7 @@ pub enum FetchTimeoutPhase {
     WaitingForSelector,
     WaitingForScript,
     WaitingForIdle,
+    WaitingForScreenshotImages,
 }
 
 impl FetchTimeoutPhase {
@@ -56,6 +57,7 @@ impl fmt::Display for FetchTimeoutPhase {
             Self::WaitingForSelector => "waiting for a selector",
             Self::WaitingForScript => "waiting for a script to become truthy",
             Self::WaitingForIdle => "waiting for idle",
+            Self::WaitingForScreenshotImages => "waiting for screenshot images",
         })
     }
 }

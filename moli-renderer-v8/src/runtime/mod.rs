@@ -872,6 +872,7 @@ pub(super) enum PageVmIdleWaitState {
         observed_activity_epoch: Option<u64>,
     },
     EventLoop,
+    ScreenshotImages(crate::script_vm::ScreenshotImageWait),
 }
 
 impl Default for PageVmIdleWaitState {
@@ -888,6 +889,9 @@ impl PageVmIdleWaitState {
         match mode {
             crate::RendererPageIdleWaitMode::Network => Self::default(),
             crate::RendererPageIdleWaitMode::EventLoop => Self::EventLoop,
+            crate::RendererPageIdleWaitMode::ScreenshotImages => {
+                Self::ScreenshotImages(Default::default())
+            }
         }
     }
 
@@ -895,6 +899,7 @@ impl PageVmIdleWaitState {
         match self {
             Self::Network { .. } => "networkidle",
             Self::EventLoop => "idle",
+            Self::ScreenshotImages(_) => "screenshot images",
         }
     }
 
@@ -902,6 +907,7 @@ impl PageVmIdleWaitState {
         match self {
             Self::Network { .. } => Self::default(),
             Self::EventLoop => Self::EventLoop,
+            Self::ScreenshotImages(_) => Self::ScreenshotImages(Default::default()),
         }
     }
 }

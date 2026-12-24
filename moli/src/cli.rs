@@ -677,6 +677,8 @@ pub struct CommonArgs {
     #[arg(short = 'P', long)]
     pub profile_dir: Option<String>,
 
+    /// Fetch network images. With --dump screenshot or screenshot_full,
+    /// wait for images revealed by the initial layout before capture.
     #[arg(long)]
     pub image: bool,
 

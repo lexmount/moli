@@ -688,6 +688,7 @@ mod frame_script_jobs;
 mod hash_change_delivery;
 mod history_traversal;
 mod image_load_event;
+pub(crate) use image_load_event::ScreenshotImageWait;
 mod indexed_db_task_body;
 #[cfg(feature = "devtools")]
 mod input_dispatch;

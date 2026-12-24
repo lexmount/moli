@@ -115,6 +115,31 @@ impl PageScriptHost {
         Some(pending)
     }
 
+    pub(crate) fn has_deferred_images(&self) -> bool {
+        self.image_loaders
+            .values()
+            .any(|loader| matches!(loader, ImageLoader::Deferred(_)))
+    }
+
+    /// Freeze the set of eligible loads after the frame's observer callbacks.
+    /// A later source change gets a fresh ID and cannot extend this wait.
+    pub(crate) fn screenshot_image_load_boundary(&self) -> Option<u64> {
+        if self
+            .intersection_observer_tasks
+            .as_ref()
+            .is_some_and(|tasks| !tasks.is_empty())
+        {
+            return None;
+        }
+        Some(self.next_image_load_event_id)
+    }
+
+    pub(crate) fn has_image_loads_before(&self, boundary: u64) -> bool {
+        self.image_loaders.values().any(|loader| {
+            matches!(loader, ImageLoader::Admitted(pending) if pending.id().get() < boundary)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn has_pending_image_load_event_for_test(&self, handle: DomHandle) -> bool {
         self.pending_image_load_event(handle).is_some()

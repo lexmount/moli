@@ -8,7 +8,7 @@
 //! not lose an early matching response.
 
 use super::redirect_navigation::fetch_with_redirect_wait;
-use crate::cli::{FetchArgs, FetchWaitUntil};
+use crate::cli::{DumpFormat, FetchArgs, FetchWaitUntil};
 use anyhow::{Context, Result, anyhow, bail};
 use moli_core::{
     page::{Page, SubresourceResponseWaitCriteria},
@@ -24,6 +24,7 @@ pub(super) struct ReadinessPlan {
     wait_until: RenderedDomWaitUntil,
     deadline: FetchDeadline,
     minimum_navigation_wait: Duration,
+    screenshot_images: bool,
     response: Option<SubresourceResponseWaitCriteria>,
     selector: Option<String>,
     script: Option<String>,
@@ -40,6 +41,10 @@ impl ReadinessPlan {
             deadline: FetchDeadline::new(Duration::from_millis(args.timeout))
                 .context("failed to create fetch readiness deadline")?,
             minimum_navigation_wait: Duration::from_millis(args.redirect_wait_ms),
+            screenshot_images: matches!(
+                args.dump,
+                Some(DumpFormat::Screenshot | DumpFormat::ScreenshotFull)
+            ),
             response,
             selector: args.wait_selector.clone(),
             script,
@@ -86,6 +91,14 @@ impl ReadinessPlan {
     }
 
     pub(super) async fn wait_for_page(&self, browser: &Browser, page: &mut Page) -> Result<()> {
+        // Let the first layout reveal lazy images before evaluating conditions
+        // that may depend on their URLs, dimensions or responses.
+        if self.screenshot_images {
+            browser
+                .prepare_screenshot_images(page, self.deadline)
+                .await?;
+        }
+
         if let Some(response) = self.response.clone() {
             browser
                 .wait_for_subresource_response_with_deadline(page, response, self.deadline)

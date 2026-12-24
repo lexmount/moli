@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use moli_renderer_v8::RendererPageIdleWaitMode;
 
 #[cfg(feature = "devtools")]
 use super::RendererCommandTurnOutput;
@@ -166,19 +167,8 @@ impl Page {
         loader: &ResourceRequestClient,
         timeout: Duration,
     ) -> Result<()> {
-        let loader = loader.clone();
-        let timeout_ms = timeout.as_millis().min(u128::from(u64::MAX)) as u64;
-        let (reply, page_state) = self
-            .handle
-            .wait_for_network_idle(timeout_ms, loader)
-            .await?;
-        self.replace_page_state(page_state);
-        expect_page_reply!(
-            reply,
-            "wait for network idle page command",
-            "a unit reply",
-            RendererPageReply::Unit => Ok(()),
-        )
+        self.wait_for_idle_mode(RendererPageIdleWaitMode::Network, loader, timeout)
+            .await
     }
 
     pub(crate) async fn wait_for_dom_stable(
@@ -198,20 +188,21 @@ impl Page {
         )
     }
 
-    pub(crate) async fn wait_for_idle(
+    pub(crate) async fn wait_for_idle_mode(
         &mut self,
+        mode: RendererPageIdleWaitMode,
         loader: &ResourceRequestClient,
         timeout: Duration,
     ) -> Result<()> {
         let timeout_ms = timeout.as_millis().min(u128::from(u64::MAX)) as u64;
         let (reply, page_state) = self
             .handle
-            .wait_for_idle(timeout_ms, loader.clone())
+            .wait_for_idle_with_mode(mode, timeout_ms, loader.clone())
             .await?;
         self.replace_page_state(page_state);
         expect_page_reply!(
             reply,
-            "wait for event loop idle page command",
+            "wait for idle page command",
             "a unit reply",
             RendererPageReply::Unit => Ok(()),
         )
