@@ -241,13 +241,17 @@ impl SelectionText<'_> {
         self.pending_breaks = self.pending_breaks.max(count);
     }
 
+    fn trim_collapsible_tail(&mut self) {
+        if self.collapsible_tail {
+            self.text.truncate(self.text.trim_end_matches(' ').len());
+        }
+    }
+
     fn flush_breaks(&mut self) {
         if self.pending_breaks == 0 {
             return;
         }
-        if self.collapsible_tail {
-            self.text.truncate(self.text.trim_end_matches(' ').len());
-        }
+        self.trim_collapsible_tail();
         append_newline_collapsed(&mut self.text);
         if self.pending_breaks == 2 {
             append_newline_allowing_double(&mut self.text);
@@ -276,6 +280,7 @@ fn append_selection_rendered_text(
             };
             let mut next_state = state;
             let mut trailing_breaks = 0;
+            let text_start = out.text.len();
             if let Some(element) = node.as_element() {
                 let Some(display) = selection_text_display(&mut out.styles, handle) else {
                     return Some(());
@@ -325,14 +330,17 @@ fn append_selection_rendered_text(
             for child in child_handles_between_offsets(scope, handle, 0, length)? {
                 append_selection_rendered_text(scope, runtime, child, bounds, next_state, out)?;
             }
-            // Ending inside the last text node and ending after its block
-            // select the same characters, but only the latter crosses the break.
-            if trailing_breaks != 0
-                && !out.text.is_empty()
-                && point_order_handles(scope, handle, length, bounds.end, bounds.end_offset)?
-                    == Ordering::Less
-            {
-                out.require_breaks(trailing_breaks);
+            if trailing_breaks != 0 && !out.text.is_empty() {
+                let end =
+                    point_order_handles(scope, handle, length, bounds.end, bounds.end_offset)?;
+                // Reaching the end of a block collapses trailing spaces.
+                // Only crossing the boundary also selects its line break.
+                if end != Ordering::Greater && out.text.len() > text_start {
+                    out.trim_collapsible_tail();
+                }
+                if end == Ordering::Less {
+                    out.require_breaks(trailing_breaks);
+                }
             }
         }
     }
