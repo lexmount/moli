@@ -1,6 +1,42 @@
 use crate::util::{get_private_value, set_private_value, v8str};
 use anyhow::{Context, Result, ensure};
 
+#[derive(crate::webidl::WebIdlArgs)]
+#[webidl(prefix = "console")]
+struct ConsoleLabelArgs {
+    #[webidl(
+        default = crate::webidl::DomString16("default".encode_utf16().collect()),
+        converter = "raw"
+    )]
+    label: crate::webidl::DomString16,
+}
+
+pub(crate) fn takes_label(method: &str) -> bool {
+    matches!(
+        method,
+        "count" | "countReset" | "time" | "timeLog" | "timeEnd"
+    )
+}
+
+pub(crate) fn forwarded_arguments<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    method: &str,
+) -> Option<Vec<v8::Local<'s, v8::Value>>> {
+    use moli_webapi_declare::WebApiValue;
+    if !takes_label(method) {
+        return Some((0..args.length()).map(|index| args.get(index)).collect());
+    }
+
+    // Coerce in the callee's realm, before the native counter or timer changes.
+    let parsed = crate::webidl::parse_args::<ConsoleLabelArgs>(scope, args)?;
+    let mut forwarded = vec![parsed.label.to_v8_value(scope)?];
+    if method == "timeLog" {
+        forwarded.extend((1..args.length()).map(|index| args.get(index)));
+    }
+    Some(forwarded)
+}
+
 pub(crate) trait ConsoleOverrides {
     const SLOT: &'static str;
     const METHODS: &'static [&'static str];

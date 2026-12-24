@@ -197,3 +197,22 @@ fn console_reporting_does_not_read_a_page_prepare_stack_trace_getter() {
         .unwrap();
     assert_eq!(result, "0|1");
 }
+
+#[test]
+fn console_labels_convert_once_and_preserve_exceptions_in_the_callee_realm() {
+    let mut vm = new_storage_html_test_vm("https://console-labels.test/");
+    let source = format!(
+        r#"(() => {{
+const probe = {};
+const iframe = document.createElement('iframe');
+document.body.appendChild(iframe);
+try {{
+  const results = [probe(globalThis), probe(iframe.contentWindow)];
+  if (results.some(rows => rows.length !== 70)) throw new Error('incomplete label matrix');
+  return JSON.stringify(results.flat().filter(row => !row.passed));
+}} finally {{ iframe.remove(); }}
+}})()"#,
+        include_str!("console_labels.js")
+    );
+    assert_eq!(vm.eval(&source).unwrap(), "[]");
+}
