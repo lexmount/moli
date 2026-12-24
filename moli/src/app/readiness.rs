@@ -23,7 +23,7 @@ use std::{path::Path, time::Duration};
 pub(super) struct ReadinessPlan {
     wait_until: RenderedDomWaitUntil,
     deadline: FetchDeadline,
-    minimum_navigation_wait: Duration,
+    redirect_wait_ms: Option<u64>,
     response: Option<SubresourceResponseWaitCriteria>,
     selector: Option<String>,
     script: Option<String>,
@@ -39,7 +39,7 @@ impl ReadinessPlan {
             wait_until: rendered_wait_until(args.wait_until),
             deadline: FetchDeadline::new(Duration::from_millis(args.timeout))
                 .context("failed to create fetch readiness deadline")?,
-            minimum_navigation_wait: Duration::from_millis(args.redirect_wait_ms),
+            redirect_wait_ms: args.redirect_wait_ms,
             response,
             selector: args.wait_selector.clone(),
             script,
@@ -65,7 +65,7 @@ impl ReadinessPlan {
                     request,
                     self.wait_until,
                     self.deadline,
-                    self.minimum_navigation_wait,
+                    self.redirect_wait_ms,
                     raw_document_policy,
                 )
                 .await

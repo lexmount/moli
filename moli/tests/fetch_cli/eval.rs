@@ -341,6 +341,57 @@ fn eval_submits_forms_once_and_keeps_the_original_value_without_dump() -> Result
 }
 
 #[test]
+fn explicit_redirect_wait_allows_a_200_page_to_navigate_before_eval() -> Result<()> {
+    let runtime = super::fixture_runtime()?;
+    let server = runtime.block_on(FixtureServer::spawn())?;
+    let url = server.url("/location-nav/post-load-cookie-reload-challenge");
+    let output = run_eval(
+        &url,
+        "Promise.resolve(document.title)",
+        &["--redirect-wait-ms", "5000"],
+    )?;
+    runtime.block_on(server.shutdown());
+
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    assert_eq!(clean_output(&output.stdout), "post-load challenge passed\n");
+    Ok(())
+}
+
+#[test]
+fn eval_reports_document_replacement_while_awaiting_without_replaying_the_script() -> Result<()> {
+    let runtime = super::fixture_runtime()?;
+    let server = runtime.block_on(FixtureServer::spawn())?;
+    let url = server.url("/static");
+    // Start navigation only once the expression is pending. A replay on the
+    // destination would succeed and incorrectly produce a value or a dump.
+    let script = r#"location.pathname === '/static'
+        ? new Promise(() => setTimeout(() => location.assign('/location-nav/target'), 0))
+        : 'replayed'"#;
+    let path = unique_temp_file_path("eval-replaced", "pending.js")?;
+    std::fs::write(&path, script)?;
+    let value = run_eval_file(&url, &path, &[])?;
+    std::fs::remove_file(path)?;
+    let dump = run_eval(&url, script, &["--dump", "html"])?;
+    runtime.block_on(server.shutdown());
+
+    for output in [value, dump] {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = clean_output(&output.stderr);
+        assert!(
+            stderr.contains("document was replaced during JavaScript evaluation"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("--redirect-wait-ms 5000"), "{stderr}");
+        assert!(
+            !stderr.contains("ScriptVm") && !stderr.contains("Runtime.evaluate"),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn eval_dumps_destination_after_interaction_navigation() -> Result<()> {
     let runtime = super::fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;

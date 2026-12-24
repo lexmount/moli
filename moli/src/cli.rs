@@ -211,19 +211,15 @@ pub struct FetchArgs {
     )]
     pub wait_until: FetchWaitUntil,
 
-    /// Minimum milliseconds from fetch start to allow an executable 3xx-5xx
-    /// Document to begin a client-side replacement navigation. Time spent
-    /// reaching the selected lifecycle stage counts toward this minimum. A
-    /// value of 0 disables additional waiting but still accepts a navigation
-    /// already pending when the stage result is inspected. If no replacement
-    /// starts in time, the current response is returned with its body.
+    /// Minimum milliseconds from fetch start to allow a client-side redirect.
+    /// By default, only executable 3xx-5xx pages get a 1000 ms window.
+    /// Set this option explicitly to also wait on an initial HTTP 200 page.
+    /// Loading counts toward the window. A value of 0 only follows a
+    /// navigation already pending at the selected stage. If no redirect
+    /// starts in time, fetch continues with the current page.
     /// This only applies to `domcontentloaded`, `load`, and `done` waits.
-    #[arg(
-        long,
-        value_name = "MILLISECONDS",
-        default_value_t = DEFAULT_REDIRECT_WAIT_MS
-    )]
-    pub redirect_wait_ms: u64,
+    #[arg(long, value_name = "MILLISECONDS")]
+    pub redirect_wait_ms: Option<u64>,
 
     #[arg(long)]
     pub wait_selector: Option<String>,
@@ -989,13 +985,13 @@ mod tests {
     }
 
     #[test]
-    fn fetch_defaults_keep_the_done_stage_and_one_second_redirect_window() {
+    fn fetch_defaults_keep_the_done_stage_and_leave_redirect_wait_unset() {
         let cli = Cli::parse_from(["moli", "fetch", "https://example.test/"]);
         let Commands::Fetch(args) = cli.command else {
             panic!("expected fetch command");
         };
         assert!(matches!(args.wait_until, FetchWaitUntil::Done));
-        assert_eq!(args.redirect_wait_ms, 1_000);
+        assert_eq!(args.redirect_wait_ms, None);
     }
 
     #[test]
@@ -1003,13 +999,13 @@ mod tests {
         let args = normalize_args_for_compat([
             "moli",
             "fetch",
-            "--redirect-wait-ms=1500",
+            "--redirect-wait-ms=1000",
             "https://example.test/",
         ]);
         let cli = Cli::parse_from(args);
 
         match cli.command {
-            Commands::Fetch(args) => assert_eq!(args.redirect_wait_ms, 1_500),
+            Commands::Fetch(args) => assert_eq!(args.redirect_wait_ms, Some(1_000)),
             other => panic!("expected fetch command, got {other:?}"),
         }
     }
@@ -1024,6 +1020,7 @@ mod tests {
         assert!(!help.contains("--redirect-time"));
         assert!(help.contains("Minimum milliseconds from fetch start"));
         assert!(help.contains("executable 3xx-5xx"));
+        assert!(help.contains("HTTP 200"));
         assert!(help.contains("Maximum total readiness time in milliseconds"));
         assert!(help.contains("response match, selector, and script waits share one absolute"));
     }

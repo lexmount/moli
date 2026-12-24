@@ -27,7 +27,13 @@ fn retired_runtime_evaluate_handle_cannot_poll_or_cancel_a_replacement_call() {
 
     assert_eq!(old.call_id, current.call_id);
     assert_ne!(old, current);
-    assert!(replacement.poll_pending_runtime_evaluate(old).is_err());
+    let Err(error) = replacement.poll_pending_runtime_evaluate(old) else {
+        panic!("a retired call must not poll the replacement document");
+    };
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(crate::runtime::RendererPageAccessError::DocumentReplaced)
+    ));
     replacement.cancel_pending_runtime_evaluate(old);
     assert!(matches!(
         replacement.poll_pending_runtime_evaluate(current).unwrap(),

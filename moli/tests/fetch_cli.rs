@@ -3500,8 +3500,10 @@ fn cli_slow_streaming_terminal_302_does_not_add_a_post_load_wait() -> Result<()>
 fn cli_http_redirect_with_location_does_not_consume_redirect_wait() -> Result<()> {
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;
-    let url = server.url("/redirect");
-    let final_url = server.url("/static");
+    // The script can navigate either side of load. Only the first document
+    // should wait, or the 60 s window would exceed the 30 s fetch budget.
+    let url = server.url("/redirect?to=/location-nav/search-async-source");
+    let final_url = server.url("/location-nav/search-async-source?from=search-async");
     let output = run_fetch_cli_with_dump_and_args(
         &url,
         "json",
@@ -3516,13 +3518,19 @@ fn cli_http_redirect_with_location_does_not_consume_redirect_wait() -> Result<()
 
     assert!(
         output.status.success(),
-        "an HTTP redirect with Location must finish at the network destination without a renderer grace: stdout={} stderr={}",
+        "expected the script destination without a second wait: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = clean_output(&output.stdout);
     let payload: Value = serde_json::from_str(&stdout)?;
     assert_json_dump_shape(&payload, &final_url, 200);
+    assert!(
+        payload["html"]
+            .as_str()
+            .unwrap()
+            .contains("location-target=search-async")
+    );
     Ok(())
 }
 
@@ -3803,8 +3811,12 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
         [1, 1, 1],
         "the shared deadline must reach the replacement's load wait"
     );
-    // Load the same resource with a fresh budget and the original release time.
-    let direct = run_fetch_cli_with_dump_and_args(&format!("{base}/replacement"), "html", &args)?;
+    // The direct 200 response only needs the fresh load budget, with no redirect wait.
+    let direct = run_fetch_cli_with_dump_and_args(
+        &format!("{base}/replacement"),
+        "html",
+        &["--timeout", &timeout_ms],
+    )?;
     assert!(
         direct.status.success(),
         "stderr={}",
