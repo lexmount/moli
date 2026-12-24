@@ -787,3 +787,59 @@ fn button_commands_validate_targets_and_apply_popover_actions_once() {
         r#"{"states":[true,false,true,true,false,true,true,false],"invalidCommandIgnored":true,"plainEvent":[true,"show-popover",true],"svgCommands":["--MiXeD"],"disconnectedSafe":true,"disconnectedOpen":false,"targetActionStates":[true,true,false]}"#
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn space_activates_a_focused_editable_control_but_types_in_a_nested_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://space-activation.test/",
+        r#"<!doctype html>
+        <button contenteditable>AB</button>
+        <details><summary contenteditable>AB</summary></details>
+        <button><span contenteditable>AB</span></button>"#,
+    );
+    vm.eval(
+        r#"
+        const events = [];
+        for (const type of ['keypress', 'beforeinput', 'input', 'click']) {
+            document.addEventListener(type, () => events.push(type));
+        }
+        function placeCaret(selector) {
+            events.length = 0;
+            const target = document.querySelector(selector);
+            target.focus();
+            getSelection().collapse(target.firstChild, 1);
+        }
+        "#,
+    )
+    .unwrap();
+    for target in ["button", "summary", "span"] {
+        vm.eval(&format!("placeCaret('{target}')")).unwrap();
+        if target == "summary" {
+            vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+                .unwrap();
+            vm.dispatch_key_event("keypress", " ", "Space", " ", 0, false, true)
+                .unwrap();
+        } else {
+            vm.dispatch_key_event("keydown", " ", "Space", " ", 0, false, true)
+                .unwrap();
+        }
+        vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+            .unwrap();
+        let actual = vm
+            .eval(&format!(
+                "JSON.stringify([document.querySelector('{target}').textContent, events])"
+            ))
+            .unwrap();
+        let expected = if target == "span" {
+            r#"["A B",["keypress","beforeinput","input"]]"#
+        } else {
+            r#"["AB",["keypress","click"]]"#
+        };
+        assert_eq!(actual, expected, "{target}");
+    }
+    assert_eq!(
+        vm.eval("document.querySelector('details').open").unwrap(),
+        "true"
+    );
+}
