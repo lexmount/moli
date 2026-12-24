@@ -16,6 +16,7 @@ struct LiveRangeRemoval {
 
 pub(super) struct LiveRangePreInsertPlan {
     removals: Vec<LiveRangeRemoval>,
+    pub(super) state_preserving_move: bool,
     pub(super) insertion_index: u32,
 }
 
@@ -84,6 +85,7 @@ impl DocumentRuntime {
         LiveRangePreInsertPlan {
             removals,
             insertion_index,
+            state_preserving_move: false,
         }
     }
 
@@ -118,6 +120,7 @@ impl DocumentRuntime {
             .unwrap_or(old_index as usize) as u32;
         Some(LiveRangePreInsertPlan {
             removals,
+            state_preserving_move: false,
             insertion_index,
         })
     }
@@ -132,7 +135,7 @@ impl DocumentRuntime {
             context_bootstrap::live_ranges_child_removal(
                 scope,
                 host_ptr,
-                &self.dom_host,
+                plan.state_preserving_move,
                 removal.parent,
                 removal.child,
                 removal.index,

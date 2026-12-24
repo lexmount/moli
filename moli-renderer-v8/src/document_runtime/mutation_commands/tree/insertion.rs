@@ -349,7 +349,7 @@ impl DocumentRuntime {
             Some(handles) => handles,
             None => std::slice::from_ref(&child),
         };
-        let insertion_plan = self.tree_insertion_plan(
+        let mut insertion_plan = self.tree_insertion_plan(
             parent,
             insertion_roots,
             host_ptr,
@@ -359,6 +359,9 @@ impl DocumentRuntime {
                 TreeInsertionSelectednessPolicy::CaptureAndRestore,
             ),
         );
+        if let Some(plan) = &mut insertion_plan.live_range_plan {
+            plan.state_preserving_move = is_atomic_move;
+        }
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
         if !is_atomic_move {
             self.reset_focus_for_non_preserving_connected_move_before_insert(
