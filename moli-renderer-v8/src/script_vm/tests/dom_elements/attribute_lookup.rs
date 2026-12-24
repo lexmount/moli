@@ -41,6 +41,34 @@ fn attribute_values_convert_before_name_validation() {
 }
 
 #[test]
+fn attribute_updates_keep_the_namespace_and_prefix_of_the_existing_node() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-updates-keep-the-namespace.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.createElement('div');
+  node.setAttributeNS('urn:foreign', 'p:item', 'before');
+  const original = node.getAttributeNodeNS('urn:foreign', 'item');
+  const observer = new MutationObserver(() => {});
+  observer.observe(node, {attributeOldValue: true});
+  let calls = 0;
+  node.setAttribute('p:item', {toString() { calls++; return 'after'; }});
+  const [record, extra] = observer.takeRecords();
+  return [calls, node.attributes.length, node.getAttributeNode('p:item') === original,
+          original.prefix, original.value, record.attributeName, record.attributeNamespace,
+          record.oldValue, extra === undefined].join('|');
+})()
+"#,
+        )
+        .expect("update a prefixed attribute through its qualified name");
+    assert_eq!(result, "1|1|true|p|after|item|urn:foreign|before|true");
+}
+
+#[test]
 fn attribute_node_lookup_uses_native_metadata_and_namespace_identity() {
     let mut vm = new_storage_test_vm("https://attribute-lookup.test/");
     assert_eq!(
