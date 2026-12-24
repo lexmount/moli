@@ -8,7 +8,7 @@ use moli_webapi_declare::{WebApiInstance, WebApiObjectTemplate};
 use std::rc::Rc;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
-use style::typed_om::TypedValue;
+use style::typed_om::{TypedValue, sum_value::canonical_unit};
 use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
@@ -112,7 +112,10 @@ impl<'s> StyleValueFactory<'s> {
                 return transforms::from_native_component(scope, &value, self);
             }
             StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
-                return self.expression(scope, &nodes, true);
+                return self.expression_with_units(scope, &nodes, true, |unit| {
+                    let (name, ratio) = canonical_unit(&unit.unit);
+                    (unit.value * ratio, name)
+                });
             }
             StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
                 return transforms::from_specified(scope, &ops, self);

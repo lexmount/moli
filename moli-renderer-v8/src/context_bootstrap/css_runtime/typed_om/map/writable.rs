@@ -144,10 +144,19 @@ fn delete_callback<'s>(
     if let Some((MapSource::Declared(owner), property)) =
         map_style_and_property(scope, instance, &args)
     {
-        owner.change(
-            scope,
-            Some(CssPropertyInput::cssom_by_id(&property.id, "", false)),
-        );
+        match owner {
+            source::Owner::Rule(rule) => {
+                crate::context_bootstrap::css_stylesheet_runtime::remove_rule_style_property(
+                    scope,
+                    rule,
+                    &property.name,
+                );
+            }
+            source::Owner::Inline(_) => owner.change(
+                scope,
+                Some(CssPropertyInput::cssom_by_id(&property.id, "", false)),
+            ),
+        }
     }
 }
 
@@ -179,7 +188,7 @@ fn mutate<'s>(
         throw_type_error(scope, "Invalid CSS property");
         return;
     };
-    if !name.starts_with("--")
+    if !property.name.starts_with("--")
         && let source::Owner::Rule(rule) = owner
         && crate::context_bootstrap::css_stylesheet_runtime::css_rule_current_stylo_rule_type_from_object(scope, rule)
             == Some(style::stylesheets::CssRuleType::Private)
@@ -188,6 +197,13 @@ fn mutate<'s>(
         return;
     }
     if append && input.values.is_empty() {
+        if !property
+            .id
+            .longhand_id()
+            .is_some_and(style::properties::LonghandId::accepts_typed_list)
+        {
+            throw_type_error(scope, "Cannot append to a non-list property");
+        }
         return;
     }
     // Web IDL has converted all user strings. Snapshot the native objects

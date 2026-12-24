@@ -27,8 +27,23 @@ impl<'s> values::StyleValueFactory<'s> {
         nodes: &[Node],
         retain_root_sum: bool,
     ) -> Option<v8::Local<'s, v8::Object>> {
+        self.expression_with_units(scope, nodes, retain_root_sum, |v| (v.value, &v.unit))
+    }
+
+    /// Project units while binding each operand so the shared expression stays immutable.
+    pub(in crate::context_bootstrap::css_runtime::typed_om) fn expression_with_units(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        nodes: &[Node],
+        retain_root_sum: bool,
+        project: impl Fn(&Unit) -> (f64, &str),
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let mut bind = |scope: &mut v8::PinScope<'s, '_>, v: &Unit| {
+            let (value, unit) = project(v);
+            self.borrowed_unit(scope, value, unit)
+        };
         if let [Node::Unit(v)] = nodes {
-            return self.borrowed_unit(scope, v.value, &v.unit);
+            return bind(scope, v);
         }
         let order = Node::postorder(nodes)
             .map_err(|e| conversion::throw(scope, e))
@@ -37,7 +52,7 @@ impl<'s> values::StyleValueFactory<'s> {
         let mut objects = vec![None; nodes.len()];
         for index in order {
             let object = match &nodes[index] {
-                Node::Unit(v) => self.borrowed_unit(scope, v.value, &v.unit)?,
+                Node::Unit(v) => bind(scope, v)?,
                 Node::Math(Kind::Sum, children)
                     if children.len() == 1 && !(index == 0 && retain_root_sum) =>
                 {

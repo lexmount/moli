@@ -342,21 +342,27 @@ fn css_style_property_maps_use_destination_numeric_grammars() {
   const count = new CSSMathSum(1, 2);
   const delay = new CSSMathSum(CSS.ms(5), CSS.s(1));
   for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
-    for (const [value, names] of [
+    // Declared math retains the operand tree with each compatible
+    // dimension converted separately to its canonical unit.
+    for (const [value, names, expected = value] of [
       [length, ["width", "stroke-width", "word-spacing", "background-size", "grid-template-columns"]],
       [count, ["column-count", "line-height"]],
-      [angle, ["offset-rotate"]],
-      [delay, ["transition-duration"]],
+      [angle, ["offset-rotate"], new CSSMathSum(CSS.deg(5), CSS.deg(90))],
+      [delay, ["transition-duration"], new CSSMathSum(CSS.s(0.005), CSS.s(1))],
+      [new CSSMathSum(CSS.s(0), CSS.ms(0)), ["transition-duration"], new CSSMathSum(CSS.s(0), CSS.s(0))],
     ]) {
       for (const name of names) {
         map.set(name, value);
-        if (!map.get(name).equals(value)) throw new Error(name + " lost its operands");
+        if (!map.get(name).equals(expected)) throw new Error(name + " lost its operands");
         const before = style.cssText;
         let error;
-        try { map.set(name, value === delay ? length : delay); } catch (e) { error = e; }
+        try { map.set(name, name === "transition-duration" ? length : delay); } catch (e) { error = e; }
         if (!(error instanceof TypeError) || style.cssText !== before) throw new Error(name + " invalid write");
       }
     }
+    if (!angle.equals(new CSSMathSum(CSS.deg(5), CSS.turn(0.25))) ||
+        !delay.equals(new CSSMathSum(CSS.ms(5), CSS.s(1))))
+      throw new Error("a write changed the input expression");
     for (const [name, v] of [
       ["font-weight", 0.99999999], ["font-weight", 1000.00001],
       ["initial-letter", 0.99999999], ["animation-iteration-count", -2.5],

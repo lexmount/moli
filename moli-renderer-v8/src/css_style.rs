@@ -99,7 +99,18 @@ impl<'a> CssPropertyInput<'a> {
     }
 
     pub(crate) fn reject(&self, scope: &mut v8::PinScope<'_, '_>) {
-        if matches!(self, Self::Typed { .. }) {
+        if let Self::Typed {
+            property: _,
+            values: [style::moli_declaration_block::TypedInput::Unparsed(_)],
+            append: false,
+        } = self
+        {
+            crate::webidl::throw_dom_exception(
+                scope,
+                "NotSupportedError",
+                "Cannot store this unparsed declaration",
+            );
+        } else if matches!(self, Self::Typed { .. }) {
             crate::util::throw_type_error(scope, "Invalid CSS value for property");
         }
     }

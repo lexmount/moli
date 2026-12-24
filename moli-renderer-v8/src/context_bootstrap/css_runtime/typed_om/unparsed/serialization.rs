@@ -18,6 +18,10 @@ pub(in super::super) fn snapshot<'s>(
         object,
         TypedInput::Unparsed,
         TypedInput::VariableReference,
+        |scope| {
+            throw_type_error(scope, "Cyclic CSSUnparsedValue");
+            None
+        },
     )
 }
 
@@ -25,12 +29,18 @@ pub(in super::super) fn serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    read(scope, object, std::convert::identity, |name| {
-        let mut css = String::new();
-        start_variable(&mut css, &name);
-        css.push(')');
-        css
-    })
+    read(
+        scope,
+        object,
+        std::convert::identity,
+        |name| {
+            let mut css = String::new();
+            start_variable(&mut css, &name);
+            css.push(')');
+            css
+        },
+        |_| Some(String::new()),
+    )
 }
 
 fn start_variable(text: &mut String, name: &str) {
@@ -46,6 +56,7 @@ fn read<'s, T>(
     object: v8::Local<'s, v8::Object>,
     from_text: fn(String) -> T,
     from_variable: fn(String) -> T,
+    on_cycle: fn(&mut v8::PinScope<'s, '_>) -> Option<T>,
 ) -> Option<T> {
     let mut stack = smallvec::SmallVec::<[Frame<'s>; 2]>::new();
     stack.push(Frame {
@@ -123,7 +134,9 @@ fn read<'s, T>(
             }
         };
         if ancestors.has(scope, fallback.into())? {
-            return Some(from_text(String::new()));
+            // Stringification yields the empty string. A style map write must
+            // reject the cycle before it is mistaken for an empty declaration.
+            return on_cycle(scope);
         }
         ancestors.add(scope, fallback.into())?;
         text.push(',');
