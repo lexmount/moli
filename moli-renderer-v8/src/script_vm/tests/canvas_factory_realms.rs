@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn borrowed_hit_queries_use_the_foreign_context_and_the_callee_error_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-cross-realm-path-hit.test/base.html",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const other = document.querySelector('iframe').contentWindow;
+  const hit = other.CanvasRenderingContext2D.prototype.isPointInPath;
+  const ctx = document.createElement('canvas').getContext('2d');
+  const path = new other.Path2D();
+  path.rect(0, 0, 4, 4);
+  ctx.translate(10, 0);
+  if (!hit.call(ctx, path, 11, 1) || hit.call(ctx, path, 1, 1)) return 'transform';
+  let reads = 0;
+  const x = {valueOf() { ++reads; return 11; }};
+  for (const receiver of [{}, ctx]) {
+    try {
+      hit.call(receiver, path, x, 1, 'bad');
+      return 'accepted';
+    } catch (error) {
+      if (!(error instanceof other.TypeError) || error instanceof TypeError) return 'realm';
+    }
+    if (reads !== Number(receiver === ctx)) return 'receiver';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("exercise borrowed hit queries with a foreign Path2D");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_factories_keep_the_canvas_realm_across_borrowed_calls_and_adoption() {
     let mut vm = new_parsed_test_vm(
         "https://canvas-factory-realms.test/",
