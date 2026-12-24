@@ -1,3 +1,4 @@
+mod document;
 mod dom;
 mod node_details;
 mod pdf;
@@ -45,6 +46,7 @@ fn layout_disabled_error(dump_mode: &str) -> anyhow::Error {
 pub(crate) enum RawDocumentOutputPolicy {
     Passthrough,
     Json,
+    Markdown,
     RequiresPage(DumpFormat),
 }
 
@@ -53,6 +55,7 @@ impl RawDocumentOutputPolicy {
         match command.dump_mode {
             None => Self::Passthrough,
             Some(DumpFormat::Json) => Self::Json,
+            Some(DumpFormat::Markdown) => Self::Markdown,
             Some(format) => Self::RequiresPage(format),
         }
     }
@@ -60,6 +63,9 @@ impl RawDocumentOutputPolicy {
     pub(crate) const fn fetch_policy(self) -> RawDocumentFetchPolicy {
         match self {
             Self::Passthrough | Self::Json => RawDocumentFetchPolicy::Materialize,
+            Self::Markdown => {
+                RawDocumentFetchPolicy::MaterializeSuccessfulTypes(document::MIME_TYPES)
+            }
             Self::RequiresPage(_) => RawDocumentFetchPolicy::RequirePage,
         }
     }
@@ -125,6 +131,10 @@ pub(crate) fn render_raw_document_output(
 ) -> Result<Vec<u8>> {
     match policy {
         RawDocumentOutputPolicy::Passthrough => Ok(raw.body_bytes().to_vec()),
+        RawDocumentOutputPolicy::Markdown if raw.body_bytes().is_empty() => {
+            Err(raw_document_requires_page_error(DumpFormat::Markdown))
+        }
+        RawDocumentOutputPolicy::Markdown => document::markdown(raw.body_bytes()),
         RawDocumentOutputPolicy::Json => {
             let redirect_chain = raw.navigation_redirect_chain().to_vec();
             let payload = dom::render_raw_json_payload(
@@ -154,7 +164,9 @@ fn raw_document_requires_page_error(format: DumpFormat) -> anyhow::Error {
         | DumpFormat::Pdf
         | DumpFormat::SemanticTree
         | DumpFormat::SemanticTreeText => {
-            anyhow!("raw download output only supports automatic output or --dump json")
+            anyhow!(
+                "raw download output only supports automatic output, --dump json, or --dump markdown for successful PDF and DOCX downloads"
+            )
         }
     }
 }

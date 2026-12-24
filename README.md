@@ -133,6 +133,13 @@ moli fetch \
   https://example.com
 ```
 
+For a direct PDF or DOCX download, `--dump markdown` extracts text locally
+from that response. PDF text follows page and content stream order. DOCX text
+includes table cells, footnotes, and endnotes. This mode does not perform OCR,
+reconstruct page layout, or follow links to other documents. It fails if no
+text can be extracted. Omit `--dump` to keep the original file bytes, or use
+`--dump json` to keep the response metadata and Base64 body.
+
 Or directly return a compact, model-friendly semantic tree:
 
 ```bash
