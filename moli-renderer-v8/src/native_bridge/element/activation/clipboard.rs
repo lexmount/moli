@@ -264,9 +264,10 @@ fn perform_clipboard_cut(
         return true;
     };
     let clipboard = runtime.browser_context_runtime();
-    if !is_writable_text_control(runtime, handle) {
-        return true;
-    } else if let Some(text) = selected_cut_text(runtime, handle) {
+    if is_writable_text_control(runtime, handle) {
+        let Some(text) = selected_cut_text(runtime, handle) else {
+            return true;
+        };
         clipboard.set_clipboard_snapshot(ClipboardSnapshot {
             representations: vec![("text/plain".to_owned(), native_clipboard_text_bytes(&text))],
             ..ClipboardSnapshot::default()
@@ -277,6 +278,45 @@ fn perform_clipboard_cut(
             handle,
             "",
             TextEditInputType::DeleteByCut,
+        );
+        return true;
+    }
+
+    use crate::native_bridge::document::{
+        DeletionSource, delete_in_editing_host, editing_host_for_input,
+    };
+    let Some(host) = editing_host_for_input(runtime, handle) else {
+        return true;
+    };
+    let Some(document) = runtime.dom_host().owner_document_handle(host) else {
+        return true;
+    };
+    if runtime.selection_has_select_boundary(document) {
+        return true;
+    }
+    // A cut listener can change the range. Capture it now, before
+    // beforeinput can cancel deletion or move the selection again.
+    let Some(snapshot) =
+        super::clipboard_copy::selection_clipboard_snapshot(scope, runtime, document)
+    else {
+        return true;
+    };
+    clipboard.set_clipboard_snapshot(snapshot);
+    let input_type = TextEditInputType::DeleteByCut;
+    if !dispatch_beforeinput(scope, runtime_ptr, host, input_type, None) {
+        return true;
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    if active_target(runtime).and_then(|target| editing_host_for_input(runtime, target))
+        == Some(host)
+    {
+        delete_in_editing_host(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            input_type,
+            DeletionSource::Keyboard,
         );
     }
     true

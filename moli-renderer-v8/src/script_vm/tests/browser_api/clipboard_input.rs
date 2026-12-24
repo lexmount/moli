@@ -290,6 +290,109 @@ fn clipboard_cut_uses_the_selection_at_each_event_boundary() {
 }
 
 #[test]
+fn clipboard_cut_serializes_rich_content_before_deleting_it_as_one_edit() {
+    let mut vm = clipboard_input_vm("textarea");
+    vm.eval(
+        r#"
+globalThis.host = document.body.appendChild(document.createElement('div'));
+host.contentEditable = 'true';
+host.innerHTML = '<b>rich</b>';
+host.focus();
+getSelection().selectAllChildren(host);
+host.addEventListener('cut', e => events.push([e.type, e.clipboardData.types.length]));
+function logInput(e) {
+  const ranges = e.getTargetRanges();
+  events.push([e.type, e.inputType, e.cancelable, e.data, e.dataTransfer,
+    ranges.length, host.textContent]);
+}
+host.addEventListener('beforeinput', logInput);
+host.addEventListener('input', logInput);
+'ready'
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    clipboard_key(&mut vm, "x");
+    let state = clipboard_input_state(&mut vm);
+    assert_eq!(state["clipboard"], "rich");
+    assert_eq!(
+        state["events"],
+        serde_json::json!([
+            ["cut", 0],
+            ["beforeinput", "deleteByCut", true, null, null, 1, "rich"],
+            ["input", "deleteByCut", false, null, null, 0, ""]
+        ])
+    );
+    assert_eq!(vm.eval("host.innerHTML").unwrap(), "<br>");
+    vm.eval(
+        r#"
+host.addEventListener('paste', e => {
+  globalThis.html = e.clipboardData.getData('text/html');
+  e.preventDefault();
+});
+"#,
+    )
+    .unwrap();
+    clipboard_key(&mut vm, "v");
+    assert_eq!(vm.eval("html").unwrap(), "<b>rich</b>");
+    assert_eq!(
+        vm.eval("document.execCommand('undo') && host.innerHTML")
+            .unwrap(),
+        "<b>rich</b>"
+    );
+}
+
+#[test]
+fn clipboard_cut_observes_live_editor_ranges_and_beforeinput_cancellation() {
+    for (listener, text, clipboard, expected) in [
+        ("cut", "abcd", "seed", "cut"),
+        ("beforeinput", "abcd", "bc", "cut,beforeinput"),
+        ("move-on-cut", "abc", "d", "cut,beforeinput,input"),
+        ("move-on-input", "abc", "bc", "cut,beforeinput,input"),
+        ("collapse", "abcd", "bc", "cut,beforeinput"),
+        ("detach", "abcd", "bc", "cut,beforeinput"),
+        ("empty", "abcd", "seed", "cut"),
+    ] {
+        let mut vm = clipboard_input_vm("input");
+        vm.eval(
+            &r#"
+globalThis.host = document.body.appendChild(document.createElement('div'));
+host.contentEditable = 'plaintext-only';
+host.textContent = 'abcd';
+host.focus();
+const s = getSelection(), node = host.firstChild;
+s.setBaseAndExtent(node, 3, node, '$ACTION' === 'empty' ? 3 : 1);
+for (const type of ['cut', 'beforeinput', 'input']) {
+  host.addEventListener(type, e => {
+    events.push(type);
+    if (type === '$ACTION') e.preventDefault();
+    if ((type === 'cut' && '$ACTION' === 'move-on-cut') ||
+        (type === 'beforeinput' && '$ACTION' === 'move-on-input')) {
+      s.setBaseAndExtent(node, 3, node, 4);
+    }
+    if (type !== 'beforeinput') return;
+    if ('$ACTION' === 'collapse') s.collapse(node, 2);
+    if ('$ACTION' === 'detach') host.remove();
+  });
+}
+'ready'
+"#
+            .replace("$ACTION", listener),
+        )
+        .unwrap();
+        vm.publish_layout_for_test().unwrap();
+        clipboard_key(&mut vm, "x");
+        assert_eq!(
+            clipboard_input_state(&mut vm)["clipboard"],
+            clipboard,
+            "{listener}"
+        );
+        assert_eq!(vm.eval("host.textContent").unwrap(), text, "{listener}");
+        assert_eq!(vm.eval("events.join(',')").unwrap(), expected, "{listener}");
+    }
+}
+
+#[test]
 fn clipboard_paste_data_is_read_only_and_items_are_disabled_after_dispatch() {
     let mut vm = clipboard_input_vm("input");
     vm.eval(
