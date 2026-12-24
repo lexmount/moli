@@ -57,6 +57,44 @@ fn svg_animated_value_native_receivers_reject_forgery_before_conversion_in_the_c
 }
 
 #[test]
+fn svg_marker_orient_keeps_angle_and_type_live() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-marker-orient-keeps-angle-and.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const marker = svg("marker");
+                const angle = marker.orientAngle;
+                const type = marker.orientType;
+                marker.orient = "90deg";
+                check(angle.baseVal.value === 90 && angle.animVal.value === 90, "degrees");
+                check(type.baseVal === 2 && type.animVal === 2, "angle type");
+                marker.setAttribute("orient", "200grad");
+                check(marker.orient === "200grad" && angle.baseVal.value === 180, "gradians");
+                marker.setOrientToAuto();
+                check(marker.orient === "auto" && type.baseVal === 1, "automatic");
+                const sentinel = {};
+                const error = caught(() => { marker.orient = {toString() { throw sentinel; }}; });
+                check(error === sentinel && marker.orient === "auto", "failed coercion");
+                marker.orient = "auto-start-reverse";
+                check(marker.orientType === type && type.baseVal === 3, "retained enumeration");
+                check(marker.orientAngle === angle, "retained angle");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_marker_orient_accepts_registered_native_proxies_before_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-marker-proxy.test/");
     vm.eval(
