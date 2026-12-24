@@ -462,6 +462,81 @@ fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text
     );
 }
 #[test]
+fn exec_command_select_all_uses_the_focused_control_in_its_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-controls.test/",
+        "<!doctype html><div contenteditable>left<input><textarea readonly></textarea>right</div><input type=password>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          let inputs = 0;
+          document.oninput = () => ++inputs;
+          const unexpected = () => { throw new Error("author method invoked"); };
+          document.getSelection = unexpected;
+          getSelection().selectAllChildren = unexpected;
+          const fields = document.querySelectorAll("input,textarea");
+          for (const field of fields) {
+            field.select = field.setSelectionRange = unexpected;
+            field.value = "a😀b";
+            field.focus();
+            field.selectionStart = 1;
+            field.selectionEnd = 3;
+            if (!document.queryCommandEnabled("selectAll") ||
+                !document.execCommand("selectAll") || !document.execCommand("selectAll") ||
+                field.selectionStart !== 0 || field.selectionEnd !== 4 ||
+                document.activeElement !== field || field.value !== "a😀b") return false;
+          }
+          const host = document.querySelector("div");
+          host.focus();
+          if (!document.execCommand("selectAll")) return false;
+          const range = getSelection().getRangeAt(0);
+          return range.startContainer === host && range.startOffset === 0 &&
+            range.endContainer === host && range.endOffset === host.childNodes.length && !inputs;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn exec_command_select_all_ignores_focus_in_other_documents() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-documents.test/",
+        "<!doctype html><div contenteditable>parent</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const frame = document.body.appendChild(document.createElement("iframe"));
+          const child = frame.contentDocument;
+          const root = child.documentElement || child.appendChild(child.createElement("html"));
+          const body = child.body || root.appendChild(child.createElement("body"));
+          body.innerHTML = "<p>before</p><input value=abc><p>after</p>";
+          const parentHost = document.querySelector("div");
+          const selectBody = doc => {
+            if (!doc.execCommand("selectAll")) return false;
+            const range = doc.getSelection().getRangeAt(0);
+            return range.startContainer === doc.body && range.startOffset === 0 &&
+              range.endContainer === doc.body && range.endOffset === doc.body.childNodes.length;
+          };
+          parentHost.focus();
+          if (!selectBody(child)) return false;
+          const field = body.querySelector("input");
+          field.focus();
+          field.setSelectionRange(1, 2);
+          return selectBody(document) && field.selectionStart === 1 && field.selectionEnd === 2;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_modify_skips_contenteditable_false_islands() {
     let mut vm = new_storage_test_vm("https://selection-modify-non-editable.test/");
 
