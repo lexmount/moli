@@ -629,6 +629,32 @@ document.body.innerHTML = '<iframe id=child></iframe>';
 }
 
 #[test]
+fn put_image_data_targets_the_bitmap_created_during_coordinate_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://put-image-data-targets-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  const ctx = canvas.getContext('2d');
+  ctx.fillRect(0, 0, 1, 1);
+  const source = ctx.createImageData(2, 1);
+  source.data.set([1, 2, 3, 255, 5, 6, 7, 255]);
+  const offset = {valueOf() { canvas.width = 3; return 1; }};
+  ctx.putImageData(source, offset, 0, 1, 0, 1, 1);
+  return ctx.getImageData(0, 0, 3, 1).data.join(',');
+})()
+"#,
+        )
+        .expect("resolve the putImageData bitmap after coordinate conversion");
+    assert_eq!(result, "0,0,0,0,0,0,0,0,5,6,7,255");
+}
+
+#[test]
 fn put_image_data_checks_overload_and_image_before_coordinate_conversions() {
     let mut vm = new_storage_html_test_vm("https://put-image-data-arguments.test/");
     let result = vm
