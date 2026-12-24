@@ -28,7 +28,7 @@ use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 #[cfg(feature = "molio")]
-pub use damage::{raster_damage_ranges, raster_damage_rows};
+pub use damage::{RasterScroll, raster_damage_ranges, raster_damage_rows, raster_scroll};
 use filters::{apply_software_color_filter, filter_input_bounds};
 use moli_layout::{
     PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,

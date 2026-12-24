@@ -8,6 +8,9 @@ use std::ops::Range;
 #[cfg(test)]
 mod tests;
 
+mod scroll;
+pub use scroll::{RasterScroll, raster_scroll};
+
 /// The smallest single row range enclosing all damage, or `0..0` if unchanged.
 pub fn raster_damage_rows(
     previous: &PaintSnapshot,

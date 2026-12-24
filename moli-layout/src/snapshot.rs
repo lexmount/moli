@@ -1200,6 +1200,9 @@ pub struct PaintSnapshot {
     pub(crate) retain_text_semantics: bool,
     /// Live CSS layout viewport used to build this snapshot.
     pub viewport: PaintViewport,
+    /// Root scroll used during projection. A reuse hint only: fixed content,
+    /// culling and unrelated edits can all change the resulting commands.
+    pub viewport_scroll: PaintPoint,
     /// Short-lived raster surface selected for this capture.
     pub surface: PaintCaptureSurface,
     /// Requested output when this snapshot includes a filter neighborhood.
@@ -1235,6 +1238,7 @@ impl PaintSnapshot {
         Self {
             retain_text_semantics: false,
             viewport,
+            viewport_scroll: PaintPoint::ZERO,
             surface: PaintCaptureSurface::for_viewport(viewport),
             raster_crop: None,
             viewport_to_surface: PaintTransform2D::IDENTITY,
