@@ -39,12 +39,26 @@ pub(super) fn resolved_transform(
 }
 
 impl ComputedStyleRead<'_> {
-    /// Estimate the source size before the first box is published and in mock
-    /// layout. This must not run inside the layout pass itself.
-    pub(in crate::native_bridge) fn image_auto_source_size(&self) -> Option<f64> {
+    /// Resolve sizes=auto without letting the selected image's own intrinsic
+    /// width feed back into candidate selection.
+    pub(in crate::native_bridge) fn image_auto_source_size(
+        &self,
+        published: Option<f64>,
+    ) -> Option<f64> {
         use style::values::{computed::length::MaxSize, generics::position::PreferredRatio};
         let style = self.computed_values()?;
         let resolution = self.resolution_context();
+        if let Some(width) = published {
+            // Definite widths and flex/grid items use the published content
+            // box. An intrinsically sized lazy image uses the UA fallback.
+            if !matches!(style.clone_width(), Size::Auto)
+                || flat_tree_element_parent(resolution.observation.runtime, self.handle)
+                    .and_then(|parent| resolution.sampled_values(parent))
+                    .is_some_and(|parent| parent.clone_display().is_item_container())
+            {
+                return Some(width);
+            }
+        }
         let length = |value: &LengthPercentage, axis| {
             css_length(&style, value, || {
                 containing_block_dimension(self.handle, resolution, axis, 0)

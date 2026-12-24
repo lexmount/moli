@@ -225,10 +225,15 @@ impl super::PageScriptHost {
         if self.layout_pass_active.get() {
             return None;
         }
-        self.published_image_width(element).or_else(|| {
-            crate::native_bridge::element::ComputedStyleRead::new(self, element)
-                .image_auto_source_size()
-        })
+        // A pending restyle can change a percentage base even before the
+        // next layout. Use the cascade for that interval without forcing layout.
+        let published = self
+            .layout_document_for_source(element)
+            .filter(|&document| !self.style_engine.has_screen_style_invalidation(document))
+            .and_then(|_| self.published_image_width(element));
+        crate::native_bridge::element::ComputedStyleRead::new(self, element)
+            .image_auto_source_size(published)
+            .or(published)
     }
 
     pub(in crate::native_bridge) fn published_image_width(
@@ -649,7 +654,7 @@ impl super::PageScriptHost {
             .unwrap_or_else(|| {
                 // The parser and deferred image loader may have selected a
                 // source before installing its resource slot.
-                crate::native_bridge::element::image_selected_request_key(self, element).is_some()
+                crate::native_bridge::element::image_has_request_source(self, element)
             })
     }
 
