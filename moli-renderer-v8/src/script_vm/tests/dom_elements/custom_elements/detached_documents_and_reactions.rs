@@ -889,6 +889,40 @@ fn failed_existing_upgrade_preserves_definition_prototype_and_clears_reactions()
 }
 
 #[test]
+fn removed_form_associated_element_loses_its_disabled_fieldset() {
+    let mut vm = new_parsed_test_vm(
+        "https://removed-form-associated-element-loses.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const events = [];
+  class Control extends HTMLElement {
+    static formAssociated = true;
+    constructor() { super(); this.internals = this.attachInternals(); }
+    disconnectedCallback() { events.push('disconnect'); }
+    formAssociatedCallback(owner) { events.push(owner ? 'owner' : 'lost'); }
+    formDisabledCallback(disabled) { events.push(disabled ? 'disabled' : 'enabled'); }
+  }
+  customElements.define('x-control', Control);
+  const form = document.body.appendChild(document.createElement('form'));
+  const fieldset = form.appendChild(document.createElement('fieldset'));
+  fieldset.disabled = true;
+  const control = fieldset.appendChild(new Control());
+  if (control.internals.form !== form) return 'setup';
+  events.length = 0;
+  control.remove();
+  return [...events, control.internals.form === null].join('|');
+})()
+"#,
+        )
+        .expect("observe disabled fieldset removal on a form-associated custom element");
+    assert_eq!(result, "disconnect|lost|enabled|true");
+}
+
+#[test]
 fn form_associated_custom_element_disabled_state_and_form_value() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
