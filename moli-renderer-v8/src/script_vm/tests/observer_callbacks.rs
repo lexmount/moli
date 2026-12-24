@@ -216,6 +216,40 @@ fn attribute_records_keep_old_values_across_removal_and_recreation() {
 }
 
 #[test]
+fn set_attribute_ns_preserves_value_exceptions_before_name_validation() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-value-before-validation.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement('div');
+  const order = [];
+  const token = {};
+  try {
+    el.setAttributeNS(
+      { toString() { order.push('ns'); return ''; } },
+      { toString() { order.push('name'); return 'x:bad name'; } },
+      { toString() {
+        order.push('value');
+        el.setAttribute('keep', 'yes');
+        throw token;
+      } }
+    );
+  } catch (error) {
+    order.push(error === token);
+  }
+  return [order.join(), el.attributes.length, el.getAttribute('keep')].join('|');
+})()
+"#,
+        )
+        .expect("propagate attribute value errors before namespace validation");
+    assert_eq!(result, "ns,name,value,true|1|yes");
+}
+
+#[test]
 fn same_value_meta_set_attribute_records_preserve_xml_case_and_namespace() {
     let mut vm = new_storage_html_test_vm("https://meta-attribute-identity.test/");
     let result = vm
