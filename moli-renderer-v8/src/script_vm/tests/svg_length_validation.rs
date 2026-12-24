@@ -57,6 +57,40 @@ fn svg_length_absolute_unit_roundtrips_preserve_float_precision() {
 }
 
 #[test]
+fn failed_svg_unit_conversion_keeps_reentrant_attribute_edits_visible() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-length-aborted-unit-coercion.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', '10px');
+  const length = rect.x.baseVal;
+  const marker = {};
+  let caught;
+  try {
+    length.convertToSpecifiedUnits({
+      valueOf() {
+        rect.setAttribute('x', '72pt');
+        throw marker;
+      },
+    });
+  } catch (error) { caught = error; }
+  return [
+    caught === marker, length.unitType === length.SVG_LENGTHTYPE_PT,
+    length.valueInSpecifiedUnits, rect.getAttribute('x'), rect.x.animVal.value,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain length edits made by a throwing unit converter");
+    assert_eq!(result, "true|true|72|72pt|96");
+}
+
+#[test]
 fn svg_length_unit_is_read_after_reentrant_numeric_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://svg-length-unit-is-read.test/base.html",

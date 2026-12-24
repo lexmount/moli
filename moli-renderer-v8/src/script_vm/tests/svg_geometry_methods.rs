@@ -92,6 +92,33 @@ fn svg_geometry_methods_use_registered_proxy_geometry_without_author_traps() {
 }
 
 #[test]
+fn path_distance_queries_refresh_after_data_edits_without_mutating_previous_points() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-path-distance-edit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M0 0 L3 4 L6 4');
+  const first = path.getPointAtLength(6);
+  path.setAttribute('d', 'M0 0 L0 20');
+  const second = path.getPointAtLength(6);
+  const near = (a, b) => Math.abs(a - b) < 1e-5;
+  return [
+    near(first.x, 4), near(first.y, 4), near(second.x, 0), near(second.y, 6),
+    near(path.getTotalLength(), 20), first !== second,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("refresh SVG distance queries after path data changes");
+    assert_eq!(result, "true|true|true|true|true|true");
+}
+
+#[test]
 fn svg_distance_queries_distinguish_empty_paths_from_zero_length_geometry() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-empty-paths.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
@@ -105,6 +132,35 @@ fn svg_distance_queries_distinguish_empty_paths_from_zero_length_geometry() {
             .unwrap(),
         "[]",
     );
+}
+
+#[test]
+fn mixed_absolute_line_units_use_one_coordinate_space_for_distance_clamping() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-line-mixed-unit-clamping.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const line = svg.appendChild(document.createElementNS(svg.namespaceURI, 'line'));
+  line.setAttribute('x1', '0.5in');
+  line.setAttribute('y1', '1pc');
+  line.setAttribute('x2', '1in');
+  line.setAttribute('y2', '12pt');
+  document.body.append(svg);
+  const mid = line.getPointAtLength(24);
+  return [
+    line.getTotalLength(), mid.x, mid.y,
+    line.getPointAtLength(-1).x, line.getPointAtLength(400).x,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("clamp line distances after converting mixed absolute SVG units");
+    assert_eq!(result, "48|72|16|48|96");
 }
 
 #[test]
