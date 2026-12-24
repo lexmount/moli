@@ -122,7 +122,7 @@ fn bind_node<'s>(
         (options.release, 0.25, 0.0, 1.0),
     ]
     .map(|(value, default, min, max)| {
-        let param = audio_param(scope, default, min, max);
+        let param = audio_param(scope, context, default, min, max);
         if let Some(value) = value {
             audio_param::set_value(scope, param, value);
         }

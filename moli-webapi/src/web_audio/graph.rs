@@ -47,12 +47,29 @@ pub fn initialize_node<'s>(
     node: v8::Local<'s, v8::Object>,
     context: v8::Local<'s, v8::Object>,
 ) {
-    set_private_value(scope, node, CONTEXT, context.into());
+    set_context(scope, node, context);
     node::initialize(scope, node);
     for slot in [INPUTS, OUTPUTS] {
         let array = v8::Array::new(scope, 0);
         set_private_value(scope, node, slot, array.into());
     }
+}
+
+pub(super) fn set_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    endpoint: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    set_private_value(scope, endpoint, CONTEXT, context.into());
+}
+
+pub(super) fn current_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    endpoint: v8::Local<'s, v8::Object>,
+) -> f64 {
+    let context =
+        web_audio_object_slot(scope, endpoint, CONTEXT).expect("audio graph endpoint context");
+    context::current_time(scope, context)
 }
 
 pub fn initialize_source<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {

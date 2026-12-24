@@ -205,13 +205,18 @@ pub fn current_time_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let context = instance.target();
+    rv.set_double(current_time(scope, instance.target()));
+}
+
+pub(super) fn current_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> f64 {
     #[cfg(feature = "audio-ext")]
     if let Some(time) = graph::realtime::current_time(scope, context) {
-        rv.set_double(time);
-        return;
+        return time;
     }
-    rv.set_double(web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT).unwrap_or(0.0));
+    web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT).unwrap_or(0.0)
 }
 
 pub fn state<'s>(
