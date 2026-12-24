@@ -463,8 +463,9 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         && html_element_constructor_name(&local_name).is_some();
     let svg_interface_like = namespace_uri.as_deref() == Some(SVG_NS)
         && svg_element_constructor_name(&local_name).is_some();
-    let mathml_interface_like =
-        namespace_uri.as_deref() == Some(crate::native_bridge::document::MATHML_NS);
+    let mathml_interface = (namespace_uri.as_deref()
+        == Some(crate::native_bridge::document::MATHML_NS))
+    .then(|| crate::dom::native::mathml_element_interface_name(&local_name));
     let node_name = if html_like {
         qualified.to_ascii_uppercase()
     } else {
@@ -474,10 +475,8 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         Some(html_element_to_string_tag(&local_name))
     } else if namespace_uri.as_deref() == Some(SVG_NS) {
         Some(svg_element_to_string_tag(&local_name))
-    } else if mathml_interface_like {
-        Some("MathMLElement")
     } else {
-        Some("Element")
+        mathml_interface.or(Some("Element"))
     };
     // For known element types, use a type-specific bridge prototype that
     // inherits from the constructor prototype (for instanceof) while carrying
@@ -486,10 +485,8 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
         html_element_constructor_name(&local_name)
     } else if svg_interface_like {
         svg_element_constructor_name(&local_name)
-    } else if mathml_interface_like {
-        Some("MathMLElement")
     } else {
-        None
+        mathml_interface
     };
     let mut object = if let Some(proto) =
         element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)

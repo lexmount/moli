@@ -765,6 +765,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::MathMLElement::DESCRIPTOR,
         ELEMENT_GROUPS,
     ),
+    descriptor(
+        web_api_interfaces::MathMLAnchorElement::DESCRIPTOR,
+        ELEMENT_GROUPS,
+    ),
     descriptor(web_api_interfaces::Text::DESCRIPTOR, CHARACTER_DATA_GROUPS),
     descriptor(
         web_api_interfaces::Comment::DESCRIPTOR,

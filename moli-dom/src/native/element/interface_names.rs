@@ -93,8 +93,11 @@ pub fn svg_element_interface_name(local_name: &str) -> &'static str {
     moli_svg::svg_descriptor_by_name(local_name).interface
 }
 
-pub fn mathml_element_interface_name(_local_name: &str) -> &'static str {
-    "MathMLElement"
+pub fn mathml_element_interface_name(local_name: &str) -> &'static str {
+    match local_name {
+        "a" => "MathMLAnchorElement",
+        _ => "MathMLElement",
+    }
 }
 
 pub fn is_mathml_namespace(namespace: &str) -> bool {

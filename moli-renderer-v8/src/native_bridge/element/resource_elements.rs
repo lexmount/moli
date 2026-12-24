@@ -57,6 +57,14 @@ fn area_href_setter_function<'s>(
     hyperlink_href_setter_function(scope, args, "HTMLAreaElement", &mut rv);
 }
 
+fn mathml_anchor_href_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    hyperlink_href_setter_function(scope, args, "MathMLAnchorElement", &mut rv);
+}
+
 fn base_href_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1559,140 +1567,136 @@ pub(super) struct SvgImageElementPrototypeDeclaration {
     fetch_priority: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable)]
-pub(super) struct HtmlAnchorElementUrlPrototypeDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = anchor_href_getter_function,
-        setter = anchor_href_setter_function
-    )]
-    href: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_host_getter_function,
-        setter = anchor_host_setter_function
-    )]
-    host: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_hostname_getter_function,
-        setter = anchor_hostname_setter_function
-    )]
-    hostname: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_port_getter_function,
-        setter = anchor_port_setter_function
-    )]
-    port: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_pathname_getter_function,
-        setter = anchor_pathname_setter_function
-    )]
-    pathname: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_search_getter_function,
-        setter = anchor_search_setter_function
-    )]
-    search: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_hash_getter_function,
-        setter = anchor_hash_setter_function
-    )]
-    hash: (),
-    #[webapi(accessor_property, getter = anchor_origin_getter_function)]
-    origin: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_protocol_getter_function,
-        setter = anchor_protocol_setter_function
-    )]
-    protocol: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_username_getter_function,
-        setter = anchor_username_setter_function
-    )]
-    username: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_password_getter_function,
-        setter = anchor_password_setter_function
-    )]
-    password: (),
+macro_rules! hyperlink_url_bindings {
+    ($name:ident, $interface:ident, $href_setter:ident $(, $stringifier:ident)?) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        pub(super) struct $name {
+            $(
+                #[webapi(method = "toString", length = 0, callback = $stringifier)]
+                to_string: (),
+            )?
+            #[webapi(
+                accessor_property,
+                getter = anchor_href_getter_function,
+                setter = $href_setter
+            )]
+            href: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_host_getter_function,
+                setter = anchor_host_setter_function
+            )]
+            host: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_hostname_getter_function,
+                setter = anchor_hostname_setter_function
+            )]
+            hostname: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_port_getter_function,
+                setter = anchor_port_setter_function
+            )]
+            port: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_pathname_getter_function,
+                setter = anchor_pathname_setter_function
+            )]
+            pathname: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_search_getter_function,
+                setter = anchor_search_setter_function
+            )]
+            search: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_hash_getter_function,
+                setter = anchor_hash_setter_function
+            )]
+            hash: (),
+            #[webapi(accessor_property, getter = anchor_origin_getter_function)]
+            origin: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_protocol_getter_function,
+                setter = anchor_protocol_setter_function
+            )]
+            protocol: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_username_getter_function,
+                setter = anchor_username_setter_function
+            )]
+            username: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_password_getter_function,
+                setter = anchor_password_setter_function
+            )]
+            password: (),
+        }
+    };
 }
 
+hyperlink_url_bindings!(
+    HtmlAnchorElementUrlPrototypeDeclaration,
+    HTMLAnchorElement,
+    anchor_href_setter_function
+);
+hyperlink_url_bindings!(
+    HtmlAreaElementUrlPrototypeDeclaration,
+    HTMLAreaElement,
+    area_href_setter_function,
+    area_to_string_callback
+);
+hyperlink_url_bindings!(
+    MathMlAnchorElementUrlPrototypeDeclaration,
+    MathMLAnchorElement,
+    mathml_anchor_href_setter_function
+);
+
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
-pub(super) struct HtmlAreaElementUrlPrototypeDeclaration {
-    #[webapi(method = "toString", length = 0, callback = area_to_string_callback)]
-    to_string: (),
+#[webapi(interface = web_api_interfaces::MathMLAnchorElement, enumerable)]
+pub(super) struct MathMlAnchorElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = anchor_href_getter_function,
-        setter = area_href_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorTarget
     )]
-    href: (),
+    target: (),
     #[webapi(
         accessor_property,
-        getter = anchor_host_getter_function,
-        setter = anchor_host_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorRel
     )]
-    host: (),
+    rel: (),
     #[webapi(
         accessor_property,
-        getter = anchor_hostname_getter_function,
-        setter = anchor_hostname_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorHreflang
     )]
-    hostname: (),
+    hreflang: (),
     #[webapi(
-        accessor_property,
-        getter = anchor_port_getter_function,
-        setter = anchor_port_setter_function
+        accessor_property = "type",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorType
     )]
-    port: (),
+    type_: (),
     #[webapi(
-        accessor_property,
-        getter = anchor_pathname_getter_function,
-        setter = anchor_pathname_setter_function
+        accessor_property = "relList",
+        getter = html_rel_list_getter_function,
+        setter = html_rel_list_setter_function,
+        setter_data = ElementReflectionInterface::MathMlAnchorElement
     )]
-    pathname: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_search_getter_function,
-        setter = anchor_search_setter_function
-    )]
-    search: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_hash_getter_function,
-        setter = anchor_hash_setter_function
-    )]
-    hash: (),
-    #[webapi(accessor_property, getter = anchor_origin_getter_function)]
-    origin: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_protocol_getter_function,
-        setter = anchor_protocol_setter_function
-    )]
-    protocol: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_username_getter_function,
-        setter = anchor_username_setter_function
-    )]
-    username: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_password_getter_function,
-        setter = anchor_password_setter_function
-    )]
-    password: (),
+    rel_list: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

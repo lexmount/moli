@@ -454,6 +454,7 @@ moli_webapi_declare::declare_web_api_catalog! {
 
     Location;
     MathMLElement: Element;
+    MathMLAnchorElement: MathMLElement;
     MediaCapabilities;
     MediaDeviceInfo;
     InputDeviceCapabilities;

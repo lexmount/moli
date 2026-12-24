@@ -65,6 +65,7 @@ pub(super) enum ElementReflectionInterface {
     HtmlTableRowElement,
     HtmlTableSectionElement,
     HtmlTextAreaElement,
+    MathMlAnchorElement,
     Count,
 }
 
@@ -100,6 +101,7 @@ impl ElementReflectionInterface {
         Self::HtmlTableRowElement,
         Self::HtmlTableSectionElement,
         Self::HtmlTextAreaElement,
+        Self::MathMlAnchorElement,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -134,6 +136,7 @@ impl ElementReflectionInterface {
             Self::HtmlTableRowElement => "HTMLTableRowElement",
             Self::HtmlTableSectionElement => "HTMLTableSectionElement",
             Self::HtmlTextAreaElement => "HTMLTextAreaElement",
+            Self::MathMlAnchorElement => "MathMLAnchorElement",
             Self::Count => panic!("ElementReflectionInterface::Count is not an interface"),
         }
     }
@@ -278,6 +281,10 @@ pub(super) enum DomStringReflection {
     SvgStyleMedia,
     SvgStyleTitle,
     SvgStyleType,
+    MathMlAnchorTarget,
+    MathMlAnchorRel,
+    MathMlAnchorHreflang,
+    MathMlAnchorType,
     SvgAnchorDownload,
     SvgAnchorRel,
     SvgAnchorHreflang,
@@ -922,6 +929,22 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::SvgStyleType,
             DomStringReflectionDescriptor::new("SVGStyleElement", "type", "type"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorTarget,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "target", "target"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorRel,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "rel", "rel"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorHreflang,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "hreflang", "hreflang"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorType,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "type", "type"),
         ),
         (
             DomStringReflection::SvgAnchorDownload,

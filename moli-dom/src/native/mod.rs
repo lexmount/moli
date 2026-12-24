@@ -23,7 +23,8 @@ pub use document::{
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
-    SvgGeometryRef, html_element_interface_name, svg_element_interface_name,
+    SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
+    svg_element_interface_name,
 };
 use host::StylesheetCandidateRegistries;
 pub use host::{
