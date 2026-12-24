@@ -361,6 +361,41 @@ fn canvas_continuing_a_closed_subpath_does_not_transform_its_start_again() {
 }
 
 #[test]
+fn round_rect_converts_the_entire_sequence_before_rejecting_its_size() {
+    let mut vm = new_parsed_test_vm(
+        "https://round-rect-converts-the-entire.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = new Path2D();
+  path.rect(0, 0, 2, 2);
+  const sentinel = {};
+  const order = [];
+  const last = {
+    get x() { order.push('x'); return 1; },
+    get z() { order.push('z'); throw sentinel; }
+  };
+  try {
+    path.roundRect(3, 0, 4, 4, [1, 1, 1, 1, last]);
+    return 'accepted';
+  } catch (error) {
+    if (error !== sentinel) return error.name;
+  }
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fill(path);
+  const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+  return [order.join(), alpha(0, 0), alpha(4, 1)].join('|');
+})()
+"#,
+        )
+        .expect("preserve conversion errors in overlong roundRect sequences");
+    assert_eq!(result, "x,z|255|0");
+}
+
+#[test]
 fn canvas_clear_rect_clears_the_entire_scaled_frame() {
     canvas_pixels(
         "ctx.setTransform(2,0,0,2,0,0);ctx.fillRect(0,0,48,48);ctx.globalAlpha=0;ctx.clearRect(0,0,48,48);",
