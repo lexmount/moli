@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn video_frame_prototype_lookup_precedes_conversion_and_transfer() {
+    let mut vm = new_parsed_test_vm(
+        "https://video-frame-prototype-lookup-precedes-conversion.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const pixels = new Uint8Array(16);
+                const log = [], sentinel = {};
+                const init = {
+                    format: "RGBA", codedWidth: 2, codedHeight: 2, transfer: [pixels.buffer],
+                    get timestamp() { log.push("timestamp"); return 2; },
+                };
+                const target = new Proxy(function() {}, {
+                    get(object, key, receiver) {
+                        if (key === "prototype") { log.push("prototype"); throw sentinel; }
+                        return Reflect.get(object, key, receiver);
+                    },
+                });
+                const error = caught(() => Reflect.construct(VideoFrame, [pixels, init], target));
+                check(error === sentinel && log.join() === "prototype", "constructor order");
+                check(pixels.byteLength === 16, "transfer has not started");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn video_frame_raw_planes_lifecycle_conversion_and_serialization() {
     for url in ["https://video-frame.test/", "http://video-frame.test/"] {
         let mut vm = new_storage_page_task_executor_test_vm(url);
