@@ -95,7 +95,7 @@ impl DomHost {
             "td" | "th" => matches!(name, "colspan" | "rowspan"),
             "col" | "colgroup" => name == "span",
             "input" | "textarea" | "select" | "button" | "option" | "optgroup" | "fieldset"
-            | "legend" | "output" | "progress" | "meter" => matches!(
+            | "rangegroup" | "legend" | "output" | "progress" | "meter" => matches!(
                 name,
                 "type"
                     | "value"

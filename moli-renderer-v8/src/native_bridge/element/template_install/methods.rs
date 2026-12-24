@@ -16,6 +16,7 @@ pub(super) fn install_specialized_template_methods<'s, 'i>(
         SpecializedTemplateInstaller::HtmlSelectElement
         | SpecializedTemplateInstaller::HtmlButtonElement
         | SpecializedTemplateInstaller::HtmlFieldSetElement
+        | SpecializedTemplateInstaller::HtmlRangeGroupElement
         | SpecializedTemplateInstaller::HtmlOutputElement => {}
         SpecializedTemplateInstaller::HtmlCanvasElement => {}
         SpecializedTemplateInstaller::HtmlTableElement => {}

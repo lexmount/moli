@@ -1875,7 +1875,7 @@ fn canonical_autocapitalize_value(raw: Option<&str>) -> &'static str {
 fn text_input_hint_inherits_from_form(local_name: &str) -> bool {
     matches!(
         local_name,
-        "button" | "fieldset" | "input" | "output" | "select" | "textarea"
+        "button" | "fieldset" | "input" | "output" | "rangegroup" | "select" | "textarea"
     )
 }
 

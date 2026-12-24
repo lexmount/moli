@@ -104,6 +104,7 @@ impl Element {
                         | "option"
                         | "optgroup"
                         | "fieldset"
+                        | "rangegroup"
                         | "menuitemcheckbox"
                         | "menuitemradio"
                 ))
@@ -249,8 +250,33 @@ impl NativeDom {
                 element.supports_disabled()
                     && (element.has_attribute("disabled")
                         || (element.is_html_option() && self.option_is_disabled(node_id))
-                        || self.disabled_fieldset_ancestor(node_id).is_some())
+                        || self.disabled_form_group_ancestor(node_id).is_some()
+                        || (element.is_html_element("rangegroup")
+                            && self.range_group_participants_disabled(node_id)))
             })
+    }
+
+    // Only range inputs belonging to this group participate. An aggregate
+    // disabled state applies to the group itself and never disables children.
+    fn range_group_participants_disabled(&self, group: NativeNodeId) -> bool {
+        let mut has_participant = false;
+        let mut pending: Vec<_> = self.child_ids_reversed(group).collect();
+        while let Some(id) = pending.pop() {
+            let Some(element) = self.node(id).and_then(Node::as_element) else {
+                continue;
+            };
+            if element.is_html_element("rangegroup") {
+                continue;
+            }
+            if element.is_html_input() && element.input_type() == InputType::Range {
+                if !self.is_disabled_form_control(id) {
+                    return false;
+                }
+                has_participant = true;
+            }
+            pending.extend(self.child_ids_reversed(id));
+        }
+        has_participant
     }
 
     pub fn form_associated_custom_element_will_validate(&self, node_id: NativeNodeId) -> bool {
@@ -259,7 +285,7 @@ impl NativeDom {
         };
         if element.has_attribute_ns("", "disabled")
             || element.has_attribute_ns("", "readonly")
-            || self.disabled_fieldset_ancestor(node_id).is_some()
+            || self.disabled_form_group_ancestor(node_id).is_some()
         {
             return false;
         }
@@ -273,14 +299,14 @@ impl NativeDom {
         true
     }
 
-    pub fn disabled_fieldset_ancestor(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+    pub fn disabled_form_group_ancestor(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         let mut current = self.parent_node(node_id);
         while let Some(parent) = current {
             if self
                 .node(parent)
                 .and_then(Node::as_element)
                 .is_some_and(|element| {
-                    element.is_html_fieldset() && element.has_attribute("disabled")
+                    element.is_html_form_control_group() && element.has_attribute("disabled")
                 })
             {
                 let legend = self

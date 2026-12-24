@@ -398,6 +398,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     HTMLElement: Element;
     HTMLEmbedElement: HTMLElement;
     HTMLFieldSetElement: HTMLElement;
+    HTMLRangeGroupElement: HTMLElement;
     HTMLFontElement: HTMLElement;
     HTMLFormControlsCollection: HTMLCollection;
     HTMLFormElement: HTMLElement;

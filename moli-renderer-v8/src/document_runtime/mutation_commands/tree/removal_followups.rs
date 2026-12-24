@@ -153,7 +153,7 @@ impl DocumentRuntime {
                 if removal_plan
                     .lifecycle_connected_roots_before_remove
                     .is_empty()
-                    && self.tree_mutation_may_change_detached_fieldset_disabled_state(
+                    && self.tree_mutation_may_change_detached_group_disabled_state(
                         host_ptr,
                         removal_plan.parent,
                         std::slice::from_ref(&removal_plan.root),
@@ -178,10 +178,10 @@ impl DocumentRuntime {
                     });
                 }
                 custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-                    self.enqueue_disabled_fieldset_legend_changes(
+                    self.enqueue_disabled_group_legend_changes(
                         scope,
                         host_ptr,
-                        removal_plan.disabled_fieldset_legend,
+                        removal_plan.disabled_group_legend,
                     );
                     self.enqueue_custom_element_form_association_callbacks_for_form_owner_subtrees(
                         scope,
@@ -252,7 +252,7 @@ impl DocumentRuntime {
                 if removal_plan
                     .lifecycle_connected_roots_before_remove
                     .is_empty()
-                    && self.tree_mutation_may_change_detached_fieldset_disabled_state(
+                    && self.tree_mutation_may_change_detached_group_disabled_state(
                         host_ptr,
                         removal_plan.parent,
                         std::slice::from_ref(&removal_plan.root),
@@ -264,10 +264,10 @@ impl DocumentRuntime {
                         removal_plan.root,
                     );
                 }
-                self.enqueue_disabled_fieldset_legend_changes(
+                self.enqueue_disabled_group_legend_changes(
                     scope,
                     host_ptr,
-                    removal_plan.disabled_fieldset_legend,
+                    removal_plan.disabled_group_legend,
                 );
             }
         }

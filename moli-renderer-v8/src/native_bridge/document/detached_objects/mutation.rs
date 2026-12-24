@@ -565,6 +565,7 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                         local_name.as_str(),
                         "button"
                             | "fieldset"
+                            | "rangegroup"
                             | "input"
                             | "object"
                             | "output"

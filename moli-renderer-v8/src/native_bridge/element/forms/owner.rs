@@ -51,7 +51,7 @@ pub(crate) fn form_control_is_effectively_disabled(
                 .node(handle)
                 .and_then(Node::as_element)
                 .is_some_and(|element| element.has_attribute("disabled"))
-                || dom.disabled_fieldset_ancestor(handle).is_some()))
+                || dom.disabled_form_group_ancestor(handle).is_some()))
 }
 
 pub(in crate::native_bridge) fn form_associated_form_getter_function<'s>(

@@ -82,7 +82,14 @@ pub fn is_builtin_reassociateable_form_associated_element(element: &Element) -> 
     element.namespace() == "http://www.w3.org/1999/xhtml"
         && matches!(
             element.local_name(),
-            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
+            "button"
+                | "fieldset"
+                | "input"
+                | "object"
+                | "output"
+                | "rangegroup"
+                | "select"
+                | "textarea"
         )
 }
 

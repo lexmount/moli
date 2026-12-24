@@ -4,6 +4,7 @@ mod blob_download;
 mod dialog;
 mod event_activation;
 mod named_lookup;
+mod range_group;
 mod select_state_styles;
 mod wrappers;
 

@@ -327,8 +327,10 @@ fn is_listed_form_control_element(element: &Element) -> bool {
 
     match element.local_name() {
         "input" => element.input_type() != InputType::Image,
-        "button" | "fieldset" | "object" | "output" | "select" | "textarea" => true,
-        _ => element.is_form_associated_custom_element(),
+        _ => {
+            is_builtin_reassociateable_form_associated_element(element)
+                || element.is_form_associated_custom_element()
+        }
     }
 }
 

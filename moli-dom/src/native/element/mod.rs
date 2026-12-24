@@ -608,6 +608,10 @@ impl Element {
         self.is_html_element("fieldset")
     }
 
+    pub fn is_html_form_control_group(&self) -> bool {
+        self.is_html_fieldset() || self.is_html_element("rangegroup")
+    }
+
     pub fn is_html_label(&self) -> bool {
         self.is_html_element("label")
     }
@@ -1699,7 +1703,14 @@ impl Element {
         if self.namespace() != "http://www.w3.org/1999/xhtml"
             || !matches!(
                 self.local_name.as_ref(),
-                "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
+                "button"
+                    | "fieldset"
+                    | "input"
+                    | "object"
+                    | "output"
+                    | "rangegroup"
+                    | "select"
+                    | "textarea"
             )
         {
             return false;

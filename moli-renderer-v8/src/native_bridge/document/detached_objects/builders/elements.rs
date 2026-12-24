@@ -612,7 +612,14 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     if html_like
         && matches!(
             local_name.as_str(),
-            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
+            "button"
+                | "fieldset"
+                | "input"
+                | "object"
+                | "output"
+                | "rangegroup"
+                | "select"
+                | "textarea"
         )
     {
         install_detached_form_associated_instance_properties(scope, object);
@@ -623,7 +630,14 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     if html_like
         && matches!(
             local_name.as_str(),
-            "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea"
+            "button"
+                | "fieldset"
+                | "input"
+                | "object"
+                | "output"
+                | "rangegroup"
+                | "select"
+                | "textarea"
         )
     {
         install_detached_form_control_instance_properties(scope, object);

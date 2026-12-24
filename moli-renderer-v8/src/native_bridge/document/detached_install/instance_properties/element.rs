@@ -36,6 +36,7 @@ pub(in crate::native_bridge::document) fn install_detached_element_instance_prop
             "value",
         ],
         "fieldset" => &["disabled", "type", "elements"],
+        "rangegroup" => &["disabled", "type", "min", "max", "stepBetween"],
         "datalist" => &["options"],
         "legend" => &["form"],
         "output" => &["type"],

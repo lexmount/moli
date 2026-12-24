@@ -22,7 +22,7 @@ pub(super) fn install_form_control_template_bindings<'s>(
     }
 
     members! {
-        HTMLButtonElement | HTMLFieldSetElement | HTMLInputElement
+        HTMLButtonElement | HTMLFieldSetElement | HTMLRangeGroupElement | HTMLInputElement
         | HTMLObjectElement | HTMLOutputElement | HTMLSelectElement | HTMLTextAreaElement => {
             #[webapi(accessor_property, getter = form_associated_form_getter_function)]
             form: (),
@@ -64,7 +64,7 @@ pub(super) fn install_form_control_template_bindings<'s>(
         }
     }
     members! {
-        HTMLButtonElement | HTMLFieldSetElement | HTMLInputElement
+        HTMLButtonElement | HTMLFieldSetElement | HTMLRangeGroupElement | HTMLInputElement
         | HTMLObjectElement | HTMLOutputElement | HTMLSelectElement | HTMLTextAreaElement => {
             #[webapi(accessor_property, getter = control_validity_getter_function)]
             validity: (),
@@ -95,6 +95,44 @@ pub(super) struct HtmlFieldSetElementPrototypeDeclaration {
     type_: (),
     #[webapi(accessor_property, getter = fieldset_elements_getter_function)]
     elements: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::HTMLRangeGroupElement, enumerable)]
+pub(super) struct HtmlRangeGroupElementPrototypeDeclaration {
+    #[webapi(accessor_property, getter = reflected_disabled_getter, setter = reflected_disabled_setter)]
+    disabled: (),
+    #[webapi(accessor_property = "type", getter = range_group_type_getter)]
+    type_: (),
+    #[webapi(
+        accessor_property,
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::RangeGroupMin
+    )]
+    min: (),
+    #[webapi(
+        accessor_property,
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::RangeGroupMax
+    )]
+    max: (),
+    #[webapi(
+        accessor_property,
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::RangeGroupStepBetween
+    )]
+    step_between: (),
+}
+
+fn range_group_type_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set(v8str(scope, "rangegroup").into());
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -232,7 +270,7 @@ macro_rules! checkable_menu_item {
         #[derive(WebApiFunctionTemplate)]
         #[webapi(interface = web_api_interfaces::$interface, enumerable)]
         pub(super) struct $name {
-            #[webapi(accessor_property, getter = menu_item_disabled_getter, setter = menu_item_disabled_setter)]
+            #[webapi(accessor_property, getter = reflected_disabled_getter, setter = reflected_disabled_setter)]
             disabled: (),
             #[webapi(accessor_property, getter = menu_item_default_checked_getter, setter = menu_item_default_checked_setter)]
             default_checked: (),
@@ -250,7 +288,7 @@ checkable_menu_item!(
     HTMLMenuItemRadioElement
 );
 
-fn menu_item_disabled_getter<'s>(
+fn reflected_disabled_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
@@ -258,7 +296,7 @@ fn menu_item_disabled_getter<'s>(
     boolean_attribute_property_getter_from_object_or_detached(scope, args.this(), "disabled", rv);
 }
 
-fn menu_item_disabled_setter<'s>(
+fn reflected_disabled_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,

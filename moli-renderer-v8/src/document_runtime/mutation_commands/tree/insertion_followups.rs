@@ -190,7 +190,7 @@ impl DocumentRuntime {
         }
         if !was_connected
             && !is_lifecycle_connected
-            && self.tree_mutation_may_change_detached_fieldset_disabled_state(
+            && self.tree_mutation_may_change_detached_group_disabled_state(
                 host_ptr,
                 insertion_plan.parent,
                 insertion_plan.insertion_roots,
@@ -202,10 +202,10 @@ impl DocumentRuntime {
                 insertion_plan.insertion_roots,
             );
         }
-        self.enqueue_disabled_fieldset_legend_changes(
+        self.enqueue_disabled_group_legend_changes(
             scope,
             host_ptr,
-            insertion_plan.disabled_fieldset_legends.iter().copied(),
+            insertion_plan.disabled_group_legends.iter().copied(),
         );
     }
 

@@ -151,8 +151,8 @@ pub(in crate::native_bridge) fn legend_form_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(fieldset) = detached_legend_fieldset_object(scope, args.this()) {
-        match detached_form_owner_object(scope, fieldset) {
+    if let Some(group) = detached_legend_group_object(scope, args.this()) {
+        match detached_form_owner_object(scope, group) {
             Some(form) => rv.set(form.into()),
             None => rv.set_null(),
         }
@@ -165,26 +165,31 @@ pub(in crate::native_bridge) fn legend_form_getter_function<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let form = legend_fieldset_ancestor(runtime, handle)
-        .and_then(|fieldset| runtime.dom_host().form_control_owner(fieldset));
+    let dom = runtime.dom_host();
+    let form = dom
+        .parent_node(handle)
+        .filter(|&parent| {
+            dom.node(parent)
+                .and_then(Node::as_element)
+                .is_some_and(Element::is_html_form_control_group)
+        })
+        .and_then(|group| dom.form_control_owner(group));
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), form);
 }
 
-fn detached_legend_fieldset_object<'s>(
+fn detached_legend_group_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     legend: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     if detached_element_local_name(scope, legend).as_deref() != Some("legend") {
         return None;
     }
-    let mut current = detached_parent_node_object(scope, legend);
-    while let Some(candidate) = current {
-        if detached_element_local_name(scope, candidate).as_deref() == Some("fieldset") {
-            return Some(candidate);
-        }
-        current = detached_parent_node_object(scope, candidate);
-    }
-    None
+    let parent = detached_parent_node_object(scope, legend)?;
+    matches!(
+        detached_element_local_name(scope, parent).as_deref(),
+        Some("fieldset" | "rangegroup")
+    )
+    .then_some(parent)
 }
 
 pub(in crate::native_bridge) fn fieldset_disabled_getter_function<'s>(
@@ -600,17 +605,6 @@ pub(in crate::native_bridge) fn output_default_value_setter_function<'s>(
         let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     }
     rv.set_undefined();
-}
-
-fn legend_fieldset_ancestor(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        if runtime.dom_host().is_html_element_named(parent, "fieldset") {
-            return Some(parent);
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    None
 }
 
 fn meter_values_for_receiver<'s>(

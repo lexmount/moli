@@ -1781,6 +1781,7 @@ pub(crate) fn install_element_template_bindings<'s>(
             HtmlMetaElementMediaPrototypeDeclaration,
         ),
         "HTMLFieldSetElement" => install!(HtmlFieldSetElementPrototypeDeclaration),
+        "HTMLRangeGroupElement" => install!(HtmlRangeGroupElementPrototypeDeclaration),
         "HTMLDataListElement" => install!(HtmlDataListElementPrototypeDeclaration),
         "HTMLLegendElement" => install!(HtmlLegendElementPrototypeDeclaration),
         "HTMLMeterElement" => install!(HtmlMeterElementPrototypeDeclaration),

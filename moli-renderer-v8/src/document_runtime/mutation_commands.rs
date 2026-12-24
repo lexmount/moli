@@ -1798,7 +1798,7 @@ impl DocumentRuntime {
             return Vec::new();
         };
         let include = match element.local_name() {
-            "fieldset" => is_disableable_descendant_for_fieldset,
+            "fieldset" | "rangegroup" => Element::supports_disabled,
             "select" => is_disableable_descendant_for_select,
             "optgroup" => is_disableable_descendant_for_optgroup,
             _ => return Vec::new(),
@@ -3062,10 +3062,6 @@ fn push_state_impact(
     } else {
         impacts.push((handle, state));
     }
-}
-
-fn is_disableable_descendant_for_fieldset(element: &Element) -> bool {
-    element.supports_disabled()
 }
 
 fn is_disableable_descendant_for_select(element: &Element) -> bool {

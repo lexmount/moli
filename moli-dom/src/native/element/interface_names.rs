@@ -36,6 +36,7 @@ pub fn html_element_interface_name(local_name: &str) -> &'static str {
         "dl" => "HTMLDListElement",
         "embed" => "HTMLEmbedElement",
         "fieldset" => "HTMLFieldSetElement",
+        "rangegroup" => "HTMLRangeGroupElement",
         "font" => "HTMLFontElement",
         "form" => "HTMLFormElement",
         "frame" => "HTMLFrameElement",
