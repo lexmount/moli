@@ -39,6 +39,43 @@ fn media_source_converts_end_of_stream_errors_before_checking_state() {
 }
 
 #[test]
+fn source_buffer_lists_keep_handler_order_and_identity() {
+    let mut vm = new_parsed_test_vm(
+        "https://source-buffer-lists-keep-handler.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = new MediaSource();
+  for (const list of [source.sourceBuffers, source.activeSourceBuffers]) {
+    for (const type of ['addsourcebuffer', 'removesourcebuffer']) {
+      const key = 'on' + type;
+      if (list[key] !== null) return 'initial ' + key;
+      const log = [];
+      list.addEventListener(type, () => log.push('first'));
+      list[key] = () => log.push('stale');
+      list.addEventListener(type, () => log.push('last'));
+      list[key] = function(event) {
+        log.push(this === list && event.target === list ? 'handler' : 'target');
+        return false;
+      };
+      if (list.dispatchEvent(new Event(type, {cancelable: true}))) return 'cancel ' + key;
+      list[key] = null;
+      list.dispatchEvent(new Event(type));
+      if (list[key] !== null || log.join() !== 'first,handler,last,first,last') return key + ':' + log;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("bind SourceBufferList event handler attributes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_source_buffer_interface_exposure_interfaces_have_realm_local_constructors_and_exposure() {
     for url in [
         "https://interface-exposure.test/",

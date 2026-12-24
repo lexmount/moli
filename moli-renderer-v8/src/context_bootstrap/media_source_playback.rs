@@ -74,6 +74,10 @@ struct BufferPrototype {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SourceBufferList, enumerable)]
 struct ListPrototype {
+    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onaddsourcebuffer"))]
+    onaddsourcebuffer: (),
+    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onremovesourcebuffer"))]
+    onremovesourcebuffer: (),
     #[webapi(accessor_property, getter = list_length)]
     length: (),
     #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
