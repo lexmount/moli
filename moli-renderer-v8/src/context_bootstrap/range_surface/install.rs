@@ -1,6 +1,6 @@
 use super::boundaries::{
-    range_clone_range_callback, range_collapse_callback, range_select_node_callback,
-    range_select_node_contents_callback, range_set_end_after_callback,
+    range_clone_range_callback, range_collapse_callback, range_expand_callback,
+    range_select_node_callback, range_select_node_contents_callback, range_set_end_after_callback,
     range_set_end_before_callback, range_set_end_callback, range_set_start_after_callback,
     range_set_start_before_callback, range_set_start_callback,
 };
@@ -45,6 +45,8 @@ struct RangePrototypeDeclaration {
     clone_contents: (),
     #[webapi(method, length = 0, resolved_callback = range_collapse_callback)]
     collapse: (),
+    #[webapi(method, length = 0, resolved_callback = range_expand_callback)]
+    expand: (),
     #[webapi(method, length = 1, resolved_callback = range_select_node_callback)]
     select_node: (),
     #[webapi(method, length = 1, resolved_callback = range_set_start_before_callback)]
