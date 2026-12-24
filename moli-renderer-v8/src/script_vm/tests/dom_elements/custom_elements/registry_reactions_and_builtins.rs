@@ -957,6 +957,38 @@ fn custom_element_registry_associations_survive_with_retained_detached_nodes() {
 }
 
 #[test]
+fn when_defined_publishes_the_definition_before_then_lookup() {
+    let mut vm = new_parsed_test_vm(
+        "https://when-defined-publishes-the-definition.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const registry = window.customElements;
+  const pending = registry.whenDefined('x-outer');
+  const log = [];
+  class Outer extends HTMLElement {}
+  Object.defineProperty(Outer, 'then', {get() {
+    const name = 'x-nested-' + log.length;
+    log.push(registry.get('x-outer') === Outer);
+    class Nested extends HTMLElement {}
+    registry.define(name, Nested);
+    log.push(registry.get(name) === Nested);
+    return undefined;
+  }});
+  registry.define('x-outer', Outer);
+  const ready = registry.whenDefined('x-outer');
+  return [pending !== ready, ...log].join('|');
+})()
+"#,
+        )
+        .expect("reenter custom element registration during whenDefined resolution");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn custom_elements_upgrade_fails_when_definition_disables_existing_shadow() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
