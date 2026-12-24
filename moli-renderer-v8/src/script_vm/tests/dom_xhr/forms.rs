@@ -8,6 +8,42 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn range_overflow_uses_the_same_effective_maximum_as_sanitization() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-overflow-effective-max.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.body.appendChild(document.createElement('input'));
+  input.type = 'range';
+  input.min = '10';
+  input.max = '5';
+  const read = () => [
+    input.value, input.validity.rangeOverflow, input.checkValidity(),
+    input.matches(':in-range'), input.matches(':out-of-range'),
+  ].join();
+  const results = [read()];
+  input.removeAttribute('min');
+  input.max = '-2';
+  results.push(read());
+  input.type = 'number';
+  input.value = '0';
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("use the effective range maximum for overflow checks");
+    assert_eq!(
+        result,
+        "10,false,true,true,false|0,false,true,true,false|0,true,false,false,true"
+    );
+}
+
+#[test]
 fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
     let mut vm = new_parsed_test_vm(
         "https://range-decimal-step-base.test/base.html",

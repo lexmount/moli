@@ -268,6 +268,14 @@ pub fn input_range_underflow(
         .is_some_and(|min| value < min)
 }
 
+// Range value sanitization and validity checks must use the same upper
+// bound, including when the declared maximum is below the minimum.
+pub(super) fn range_maximum(minimum: f64, max: Option<&str>) -> f64 {
+    max.and_then(parse_number_input_value)
+        .unwrap_or(100.0)
+        .max(minimum)
+}
+
 pub fn input_range_overflow(
     input_type: InputType,
     value: f64,
@@ -276,6 +284,10 @@ pub fn input_range_overflow(
 ) -> bool {
     if let Some((min, max)) = reversed_time_range(input_type, min, max) {
         return value > max && value < min;
+    }
+    if input_type == InputType::Range {
+        let minimum = min.and_then(parse_number_input_value).unwrap_or(0.0);
+        return value > range_maximum(minimum, max);
     }
     max.and_then(|max| parse_input_numeric_value(input_type, max))
         .is_some_and(|max| value > max)
