@@ -511,7 +511,7 @@ pub(super) fn preserves_newlines(runtime: &PageScriptHost, parent: DomHandle) ->
     )
 }
 
-fn ends_in_preserved_newline(runtime: &PageScriptHost, node: DomHandle) -> bool {
+pub(super) fn ends_in_preserved_newline(runtime: &PageScriptHost, node: DomHandle) -> bool {
     let dom = runtime.dom_host();
     if !is_text(runtime, node) {
         return false;
@@ -571,8 +571,25 @@ pub(super) fn collapses_white_space(collapse: ComputedWhiteSpaceCollapseKind, un
 fn adjacent_line_content(
     runtime: &PageScriptHost,
     host: DomHandle,
-    mut container: DomHandle,
+    container: DomHandle,
     offset: u32,
+    forward: bool,
+) -> Option<DomHandle> {
+    let next = super::adjacent_child(
+        runtime.dom_host(),
+        SelectionBoundarySnapshot { container, offset },
+        forward,
+    );
+    scan_line(runtime, Some(host), container, next, forward)
+}
+
+// An editing operation stops at noneditable content. When checking the
+// surrounding line of a host, that same content may keep the line open.
+fn scan_line(
+    runtime: &PageScriptHost,
+    editing_host: Option<DomHandle>,
+    mut container: DomHandle,
+    mut next: Option<DomHandle>,
     forward: bool,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
@@ -583,19 +600,16 @@ fn adjacent_line_content(
             dom.node(node)?.prev_sibling()
         }
     };
-    let mut next = super::adjacent_child(
-        dom,
-        SelectionBoundarySnapshot { container, offset },
-        forward,
-    );
     loop {
         let Some(handle) = next else {
-            if container == host
-                || !is_inline_container(
-                    ComputedStyleRead::new(runtime, container)
-                        .rendered_style_facts()?
-                        .display,
-                )
+            if Some(container) == editing_host {
+                return None;
+            }
+            let display = ComputedStyleRead::new(runtime, container)
+                .rendered_style_facts()?
+                .display;
+            if !is_inline_container(display)
+                || (editing_host.is_none() && display == ComputedDisplayKind::InlineAtomic)
             {
                 return None;
             }
@@ -607,7 +621,9 @@ fn adjacent_line_content(
         if let Some(element) = node.as_element() {
             let style = ComputedStyleRead::new(runtime, handle).rendered_style_facts()?;
             if style.display != ComputedDisplayKind::None && !style.hides_contents {
-                if element.content_editable_state() == ContentEditableState::False {
+                if editing_host.is_some()
+                    && element.content_editable_state() == ContentEditableState::False
+                {
                     return None;
                 }
                 match style.display {
@@ -648,17 +664,55 @@ fn adjacent_line_content(
     }
 }
 
+fn follows_line_boundary(runtime: &PageScriptHost, previous: Option<DomHandle>) -> bool {
+    previous.is_none_or(|node| {
+        runtime.dom_host().is_html_element_named(node, "br")
+            || ends_in_preserved_newline(runtime, node)
+    })
+}
+
 pub(super) fn starts_line(runtime: &PageScriptHost, block: DomHandle, node: DomHandle) -> bool {
-    let dom = runtime.dom_host();
-    let Some(before) = super::boundary_of_node(dom, node, false) else {
+    let Some(before) = super::boundary_of_node(runtime.dom_host(), node, false) else {
         return false;
     };
-    adjacent_line_content(runtime, block, before.container, before.offset, false).is_none_or(
-        |previous| {
-            dom.is_html_element_named(previous, "br")
-                || ends_in_preserved_newline(runtime, previous)
-        },
-    )
+    let previous = adjacent_line_content(runtime, block, before.container, before.offset, false);
+    follows_line_boundary(runtime, previous)
+}
+
+pub(super) fn inline_host_needs_break(runtime: &PageScriptHost, host: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    let Some(parent) = dom.parent_node(host) else {
+        return false;
+    };
+    if dom.first_child(host).is_some()
+        || !dom.element(host).is_some_and(allows_inline_editing_content)
+    {
+        return false;
+    }
+    let style = ComputedStyleRead::new(runtime, host);
+    if !style
+        .rendered_style_facts()
+        .is_some_and(|facts| facts.display == ComputedDisplayKind::Inline && !facts.hides_contents)
+    {
+        return false;
+    }
+    // Adding a child would also turn off an author's :empty placeholder.
+    use style::selector_parser::PseudoElement;
+    if [PseudoElement::Before, PseudoElement::After]
+        .iter()
+        .any(|pseudo| {
+            style.pseudo_computed_values(pseudo).is_some_and(|values| {
+                !values.clone_display().is_none() && !values.ineffective_content_property()
+            })
+        })
+    {
+        return false;
+    }
+
+    // A preceding BR starts a line. A following BR already holds it open.
+    let previous = scan_line(runtime, None, parent, dom.previous_sibling(host), false);
+    follows_line_boundary(runtime, previous)
+        && scan_line(runtime, None, parent, dom.next_sibling(host), true).is_none()
 }
 
 // A preserved newline can hold open the last empty line of a text node.

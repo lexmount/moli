@@ -7551,6 +7551,83 @@ fn exec_command_insert_text_preserves_visible_spaces_and_live_ranges() {
 }
 
 #[test]
+fn exec_command_delete_pads_an_empty_inline_editing_host_only_on_its_own_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-inline-editor.test/",
+        "<!doctype html><div></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [before, after, expected] of [
+    ["", "", "<br>"],
+    ["<br>", "<div>after</div>", "<br>"],
+    ["<div>before</div>", "", "<br>"],
+    ["<i style='white-space:pre'>a\n</i>", "<b hidden>b</b>", "<br>"],
+    ["<!--before-->", "<br>", ""],
+    ["a", "", ""],
+    ["", "<b>b</b>", ""],
+    ["<i contenteditable=false>x</i>", "", ""],
+    ["", "<img>", ""],
+  ]) {
+    for (const command of ["delete", "forwardDelete"]) {
+      for (const initial of ["x", "x<br>", "x\n"]) {
+        box.innerHTML = before + "<em><span contenteditable></span></em>" + after;
+        const editor = box.querySelector("span");
+        editor.innerHTML = initial;
+        if (initial.endsWith("\n")) editor.style.whiteSpace = "pre";
+        if (initial === "x") {
+          selection.collapse(editor.firstChild, command === "delete" ? 1 : 0);
+        } else {
+          selection.selectAllChildren(editor);
+        }
+        if (!document.execCommand(command) || editor.innerHTML !== expected
+            || !selection.isCollapsed || selection.anchorNode !== editor || selection.anchorOffset !== 0)
+          failures.push([before, after, command, initial, editor.innerHTML]);
+        if (!document.execCommand("insertText", false, "z") || editor.innerHTML !== "z")
+          failures.push(["typing", before, after, command, initial, editor.innerHTML]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
+fn exec_command_delete_respects_inline_selection_boundaries_and_generated_placeholders() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-inline-placeholder.test/",
+        "<!doctype html><style>.before:empty::before,.after:empty::after {content:'Type here'}\
+         .suppressed::before {content:none}</style><p contenteditable=false><span contenteditable></span></p>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("span");
+  const selection = getSelection();
+  const results = [];
+  for (const direction of ["delete", "forwardDelete"]) {
+    for (const mode of ["boundary", "text", "before", "after", "suppressed"]) {
+      editor.className = mode;
+      editor.textContent = "x";
+      const offset = direction === "delete" ? 1 : 0;
+      if (mode === "boundary") selection.collapse(editor, offset);
+      else if (mode === "text") selection.setBaseAndExtent(editor.firstChild, 0, editor.firstChild, 1);
+      else selection.collapse(editor.firstChild, offset);
+      document.execCommand(direction);
+      results.push(editor.innerHTML);
+    }
+  }
+  return JSON.stringify(results);
+})()
+"#).unwrap();
+    assert_eq!(result, r#"["","","","","<br>","","","","","<br>"]"#);
+}
+
+#[test]
 fn exec_command_delete_keeps_the_last_line_after_a_preserved_newline() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-delete-newline.test/",

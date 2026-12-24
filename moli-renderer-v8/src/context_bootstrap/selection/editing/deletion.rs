@@ -256,6 +256,18 @@ pub(crate) fn delete_editable_selection(
         }
         return Some(true);
     }
+    // Preserve the line of a text caret or a selected final line break.
+    // Removing text from a child boundary or selecting just the text does
+    // not require creating a new line in an otherwise empty inline host.
+    let preserve_inline_line = if order.is_eq() {
+        is_text(runtime, start.container)
+    } else {
+        dom.dom().last_child(host).is_some_and(|last| {
+            (end.container == host || end.container == last)
+                && (dom.is_html_element_named(last, "br")
+                    || super::line_break::ends_in_preserved_newline(runtime, last))
+        })
+    };
     let mut whitespace_changed = false;
     let mut preparation = whitespace::Preparation::Trim;
     let mut start = start;
@@ -679,7 +691,14 @@ pub(crate) fn delete_editable_selection(
             &is_editable,
         );
         if removed_line_content || other_blocks.is_some() {
-            pad_empty_line(scope, runtime_ptr, document, host, caret);
+            pad_empty_line(
+                scope,
+                runtime_ptr,
+                document,
+                host,
+                caret,
+                preserve_inline_line,
+            );
         }
         let runtime = unsafe { &*runtime_ptr };
         if is_editable(runtime, caret.container) {
@@ -2960,6 +2979,7 @@ fn pad_empty_line(
     document: DomHandle,
     host: DomHandle,
     caret: Boundary,
+    preserve_inline_line: bool,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
@@ -2973,7 +2993,11 @@ fn pad_empty_line(
     if is_text(runtime, caret.container) {
         return;
     }
-    if !is_rendered_block(runtime, editing_block(runtime, host, caret.container)) {
+    if !is_rendered_block(runtime, editing_block(runtime, host, caret.container))
+        && (!preserve_inline_line
+            || caret.container != host
+            || !super::line_break::inline_host_needs_break(runtime, host))
+    {
         return;
     }
     let next = adjacent_child(dom, caret, true);
