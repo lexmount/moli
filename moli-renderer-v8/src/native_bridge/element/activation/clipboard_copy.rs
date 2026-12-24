@@ -86,6 +86,25 @@ fn copy_selection_text(
     selection_text_for_clipboard(scope).filter(|text| !text.is_empty())
 }
 
+pub(super) fn selection_clipboard_snapshot(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> Option<ClipboardSnapshot> {
+    let text = copy_selection_text(scope, runtime, document)?;
+    let mut representations = vec![("text/plain".to_owned(), native_clipboard_text_bytes(&text))];
+    if runtime.document_selected_text_control(document).is_none()
+        && let Some(selection) = runtime.document_selection_snapshot(document)
+        && let Some(html) = selected_html(runtime, document, selection)
+    {
+        representations.push(("text/html".to_owned(), html.into_bytes()));
+    }
+    Some(ClipboardSnapshot {
+        representations,
+        ..ClipboardSnapshot::default()
+    })
+}
+
 pub(crate) fn run_document_copy_command(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -138,21 +157,10 @@ pub(crate) fn run_document_copy_command(
             return true;
         }
         let runtime = unsafe { &*runtime_ptr };
-        if let Some(text) = copy_selection_text(scope, runtime, document) {
-            let mut representations =
-                vec![("text/plain".to_owned(), native_clipboard_text_bytes(&text))];
-            if runtime.document_selected_text_control(document).is_none()
-                && let Some(selection) = runtime.document_selection_snapshot(document)
-                && let Some(html) = selected_html(runtime, document, selection)
-            {
-                representations.push(("text/html".to_owned(), html.into_bytes()));
-            }
+        if let Some(snapshot) = selection_clipboard_snapshot(scope, runtime, document) {
             runtime
                 .browser_context_runtime()
-                .set_clipboard_snapshot(ClipboardSnapshot {
-                    representations,
-                    ..ClipboardSnapshot::default()
-                });
+                .set_clipboard_snapshot(snapshot);
         }
     }
     true

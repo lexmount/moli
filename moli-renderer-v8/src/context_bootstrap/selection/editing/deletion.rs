@@ -203,11 +203,17 @@ pub(crate) fn delete_editable_selection(
     source: DeletionSource,
     is_editable: impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<bool> {
-    let forward = input_type.deletion_direction()?;
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let selection = runtime.document_editing_selection(document)?;
     let (start, end) = (selection.start, selection.end);
+    // Cut deletes only the live range. If beforeinput collapsed it, do
+    // not fall through to deleting a character next to the new caret.
+    let forward = match input_type {
+        #[cfg(feature = "devtools")]
+        TextEditInputType::DeleteByCut if start != end => false,
+        _ => input_type.deletion_direction()?,
+    };
     if !is_editable(runtime, start.container) || !is_editable(runtime, end.container) {
         return None;
     }
