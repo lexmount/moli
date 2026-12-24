@@ -42,12 +42,21 @@ async function waitForWorkflowArtifacts({
   const params = { ...context.repo, run_id: run.id };
   const { actions } = github.rest;
   const deadline = now() + EARLY_REPORT_WINDOW_MS;
+  const eventHead = run.pull_requests?.[0]?.head?.sha;
 
   while (true) {
     const current = run.status === 'completed'
       ? run
       : (await actions.getWorkflowRun(params)).data;
     if (current.conclusion === 'cancelled') {
+      break;
+    }
+
+    // The run keeps its original head_sha, but GitHub can refresh the PR
+    // association on the event or during polling after another push.
+    const currentHead = current.pull_requests?.[0]?.head?.sha;
+    if ((eventHead && eventHead !== run.head_sha) || (currentHead && currentHead !== run.head_sha)) {
+      core.notice(`Skipping workflow run ${run.id} for an older PR head.`);
       break;
     }
 
