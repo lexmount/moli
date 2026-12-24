@@ -984,6 +984,38 @@ fn event_subclass_constructors_expose_legacy_keyboard_codes_and_validate_view() 
 }
 
 #[test]
+fn mouse_event_rejects_related_target_before_later_members() {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-event-rejects-related-target.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  const proxy = new Proxy(document.body, {
+    get() { log.push('get'); },
+    getPrototypeOf() { log.push('prototype'); return EventTarget.prototype; }
+  });
+  try {
+    new MouseEvent('mouseout', {
+      get clientX() { log.push('clientX'); return 1; },
+      get relatedTarget() { log.push('target'); return proxy; },
+      get screenX() { log.push('screenX'); return 2; }
+    });
+    return 'accepted';
+  } catch (error) {
+    return [...log, error.name].join('|');
+  }
+})()
+"#,
+        )
+        .expect("stop MouseEventInit at an invalid relatedTarget");
+    assert_eq!(result, "clientX|target|TypeError");
+}
+
+#[test]
 fn mouse_event_exposes_pointer_lock_movement_dictionary_members() {
     let mut vm = new_storage_test_vm("https://mouse-event-movement.test/");
 
