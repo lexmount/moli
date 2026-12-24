@@ -787,6 +787,45 @@ fn detached_domparser_node_adoption_matches_chromium_parent_and_connected_semant
 }
 
 #[test]
+fn replace_child_validates_before_adopting_foreign_input() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-child-validates-before-adopting-foreign.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const source = document.implementation.createHTMLDocument("");
+                const input = source.body.appendChild(source.createElement("input"));
+                const parent = document.createElement("div");
+                const old = parent.appendChild(document.createElement("span"));
+                const observer = new MutationObserver(() => {});
+                observer.observe(source.body, {childList: true});
+                observer.observe(parent, {childList: true});
+                for (const [target, node, expected] of [
+                    [parent, document.createComment("absent"), "NotFoundError"],
+                    [document.createTextNode("leaf"), old, "HierarchyRequestError"],
+                    [parent, null, "TypeError"],
+                ]) {
+                    const error = caught(() => target.replaceChild(input, node));
+                    check(error?.name === expected, expected);
+                    check(input.ownerDocument === source && input.parentNode === source.body, "source intact");
+                    check(parent.firstChild === old && !observer.takeRecords().length, "destination intact");
+                }
+                observer.disconnect();
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn detached_document_append_child_returns_materialized_child() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
