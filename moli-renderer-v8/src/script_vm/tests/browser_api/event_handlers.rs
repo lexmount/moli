@@ -201,6 +201,136 @@ fn parser_merging_body_attributes_registers_only_new_handlers_in_order() {
 }
 
 #[test]
+fn child_frameset_event_handler_property_reflects_on_its_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-frameset-window-handler.test/",
+        "<!doctype html><iframe id='child'></iframe>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.getElementById("child");
+  const childWindow = frame.contentWindow;
+  const childDocument = frame.contentDocument;
+  const frameset = childDocument.createElement("frameset");
+  childDocument.documentElement.replaceChild(frameset, childDocument.body);
+  const errorCalls = [];
+  const errorHandler = function (...args) {
+    errorCalls.push([
+      args.length,
+      this === childWindow,
+      args[0],
+      args[1],
+      args[2],
+      args[3],
+      args[4]
+    ]);
+    return true;
+  };
+  frameset.onerror = errorHandler;
+  const reflectedErrorHandler =
+    frameset.onerror === errorHandler && childWindow.onerror === errorHandler;
+  const error = new ErrorEvent("error", {
+    bubbles: true,
+    cancelable: true,
+    message: "message",
+    filename: "source",
+    lineno: 3,
+    colno: 4,
+    error: "reason"
+  });
+  frameset.dispatchEvent(error);
+
+  const ordinaryCalls = [];
+  const ordinaryHandler = function (...args) {
+    ordinaryCalls.push([args.length, this === childWindow, args[0].type]);
+    return true;
+  };
+  frameset.onerror = ordinaryHandler;
+  const reflectedOrdinaryHandler =
+    frameset.onerror === ordinaryHandler && childWindow.onerror === ordinaryHandler;
+  const ordinary = new Event("error", { bubbles: true, cancelable: true });
+  frameset.dispatchEvent(ordinary);
+
+  return JSON.stringify({
+    reflectedErrorHandler,
+    reflectedOrdinaryHandler,
+    mainWindowUntouched: window.onerror === null,
+    errorCalls,
+    errorDefaultPrevented: error.defaultPrevented,
+    ordinaryCalls,
+    ordinaryDefaultPrevented: ordinary.defaultPrevented
+  });
+})()
+"#,
+        )
+        .expect("child frameset Window event handler probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"reflectedErrorHandler":true,"reflectedOrdinaryHandler":true,"mainWindowUntouched":true,"errorCalls":[[5,true,"message","source",3,4,"reason"]],"errorDefaultPrevented":true,"ordinaryCalls":[[1,true,"error"]],"ordinaryDefaultPrevented":false}"#,
+    );
+}
+
+#[test]
+fn window_reflecting_handlers_share_listener_registration_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://window-event-handler-order.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  globalThis.__bodyErrorOrder = [];
+  window.addEventListener("error", () => __bodyErrorOrder.push("ONE"));
+  document.body.setAttribute("onerror", "__bodyErrorOrder.push('TWO'); return true");
+  window.addEventListener("error", () => __bodyErrorOrder.push("THREE"));
+  window.dispatchEvent(new ErrorEvent("error"));
+
+  globalThis.__bodyLoadOrder = [];
+  window.addEventListener("load", () => __bodyLoadOrder.push("ONE"));
+  document.body.setAttribute("onload", "__bodyLoadOrder.push('TWO')");
+  window.addEventListener("load", () => __bodyLoadOrder.push("THREE"));
+  window.dispatchEvent(new Event("load"));
+
+  globalThis.__bodyMessageErrorOrder = [];
+  window.addEventListener("messageerror", () => __bodyMessageErrorOrder.push("ONE"));
+  document.body.setAttribute(
+    "onmessageerror",
+    "__bodyMessageErrorOrder.push('TWO')"
+  );
+  window.addEventListener("messageerror", () => __bodyMessageErrorOrder.push("THREE"));
+  window.dispatchEvent(new Event("messageerror"));
+
+  const rejectionOrder = [];
+  window.addEventListener("unhandledrejection", () => rejectionOrder.push("ONE"));
+  window.onunhandledrejection = () => rejectionOrder.push("TWO");
+  window.addEventListener("unhandledrejection", () => rejectionOrder.push("THREE"));
+  const promise = Promise.resolve();
+  window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise }));
+
+  return JSON.stringify({
+    bodyError: __bodyErrorOrder,
+    bodyLoad: __bodyLoadOrder,
+    bodyMessageError: __bodyMessageErrorOrder,
+    rejection: rejectionOrder
+  });
+})()
+"#,
+        )
+        .expect("window-reflecting event handler ordering probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"bodyError":["ONE","TWO","THREE"],"bodyLoad":["ONE","TWO","THREE"],"bodyMessageError":["ONE","TWO","THREE"],"rejection":["ONE","TWO","THREE"]}"#,
+    );
+}
+
+#[test]
 fn parser_inserted_frameset_window_event_handlers_reflect_on_window() {
     let mut vm = new_storage_test_vm("https://parser-frameset-window-handlers.test/");
 
