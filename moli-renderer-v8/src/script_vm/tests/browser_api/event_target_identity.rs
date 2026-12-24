@@ -270,3 +270,108 @@ fn borrowed_listener_methods_preserve_domstring_identity_across_native_wrappers(
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn dom_event_worlds_use_native_slots_and_reuse_retained_views_on_redispatch() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<button id=target></button>';
+        globalThis.target = document.getElementById('target');
+        globalThis.original = new UIEvent('probe', {view: window, detail: 3, cancelable: true});
+        globalThis.reads = 0;
+        for (const name of ['view', 'target', 'currentTarget', 'type', 'detail'])
+            Object.defineProperty(original, name, {get() { reads++; throw new Error('author shadow'); }});
+        globalThis.pageFacts = [];
+        target.addEventListener('reused', event => {
+            pageFacts.push(event === original,
+                Object.getOwnPropertyDescriptor(Event.prototype, 'type').get.call(event) === 'reused');
+            event.preventDefault();
+        });
+        'ready'
+    "#).unwrap();
+    let isolated = vm.create_isolated_world("dom-native-slots", false).unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        globalThis.target = document.getElementById('target');
+        globalThis.retained = null;
+        globalThis.facts = [];
+        const NativeUIEvent = UIEvent;
+        target.addEventListener('probe', event => {
+            retained = event;
+            facts.push(event instanceof NativeUIEvent, event.view === window, event.detail === 3,
+                event.target === target, event.currentTarget === target, event.type === 'probe');
+        });
+        // Rewrapping uses the intrinsic interface, even if authors replace a global constructor.
+        globalThis.UIEvent = function() { throw new Error('author constructor'); };
+        'ready'
+    "#,
+    )
+    .unwrap();
+    vm.eval("target.dispatchEvent(original); 'dispatched'")
+        .unwrap();
+    assert_eq!(vm.eval_in_isolated_context(isolated, r#"
+        retained.initUIEvent('reused', false, true, window, 9);
+        target.addEventListener('reused', event => facts.push(event === retained, event.defaultPrevented));
+        facts.push(target.dispatchEvent(retained), retained.defaultPrevented,
+            retained.currentTarget === null, retained.view === window, retained.detail === 9);
+        JSON.stringify(facts)
+    "#).unwrap(), "[true,true,true,true,true,true,true,true,false,true,true,true,true]");
+    assert_eq!(
+        vm.eval("JSON.stringify([reads, pageFacts, original.defaultPrevented])")
+            .unwrap(),
+        "[0,[true,true],true]"
+    );
+}
+
+#[test]
+fn dom_event_worlds_do_not_root_unobserved_foreign_event_wrappers() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<button id=target></button>';
+        globalThis.keptEvent = new CustomEvent('probe', {detail: {value: 7}});
+        'ready'
+    "#,
+    )
+    .unwrap();
+    let isolated = vm.create_isolated_world("dom-event-gc", false).unwrap();
+    vm.eval_in_isolated_context(isolated, "document.getElementById('target').addEventListener('probe', event => { globalThis.view = event; }, {once: true}); 'ready'")
+        .unwrap();
+    vm.eval("document.getElementById('target').dispatchEvent(keptEvent); 'dispatched'")
+        .unwrap();
+    let context_ptr = &vm
+        .page_isolated_world_contexts
+        .context(isolated)
+        .unwrap()
+        .context as *const _;
+    let view = vm
+        .with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+            let global = scope.get_current_context().global(scope);
+            let value = global
+                .get(scope, crate::util::v8str(scope, "view").into())
+                .unwrap();
+            Ok(v8::Weak::new(
+                scope,
+                v8::Local::<v8::Object>::try_from(value).unwrap(),
+            ))
+        })
+        .unwrap();
+    vm.eval_in_isolated_context(isolated, "view = null; 'released'")
+        .unwrap();
+    vm.renderer_document_isolate
+        .with_entered_renderer_document_isolate(|isolate| {
+            isolate.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        assert!(
+            view.to_local(scope).is_none(),
+            "a retained original event must not root its foreign wrapper"
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval("String(keptEvent.detail.value)").unwrap(), "7");
+}
