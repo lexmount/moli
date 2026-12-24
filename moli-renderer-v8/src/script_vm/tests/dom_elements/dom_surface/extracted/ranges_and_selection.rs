@@ -885,6 +885,125 @@ fn selection_modify_extend_word_updates_focus_and_associated_range() {
     );
 }
 #[test]
+fn selection_modify_steps_through_visible_table_text_in_both_directions() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-table.test/",
+        "<!doctype html><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const s = getSelection();
+  box.innerHTML = `<p>before</p>
+    <table>
+      <colgroup>
+        <col><col>
+      </colgroup>
+      <tr><td>one</td><td>two</td></tr>
+    </table>
+    <p>after</p>`;
+  const [before, one, two, after] = Array.from(box.querySelectorAll("p, td"), el => el.firstChild);
+  for (const editable of [false, true]) {
+    box.contentEditable = editable;
+    for (const direction of ["forward", "backward"]) {
+      const forward = direction === "forward";
+      const start = forward ? before : after;
+      const end = forward ? after : before;
+      for (const unit of ["word", "character"]) {
+        s.collapse(start, forward ? start.length : 0);
+        const stops = [];
+        for (let i = 0; i < 12; ++i) {
+          s.modify("move", direction, unit);
+          const node = s.focusNode;
+          if (!s.isCollapsed || ![one, two, end].includes(node))
+            return [editable, direction, unit, node.nodeName, node.data, s.focusOffset].join(":");
+          stops.push(node.data + s.focusOffset);
+          if (node === end) break;
+        }
+        const cells = unit === "word" ? [0, 3] : [0, 1, 2, 3];
+        const expected = [one, two].flatMap(node => cells.map(i => node.data + i));
+        if (!forward) expected.reverse();
+        expected.push(end.data + (forward ? 0 : end.length));
+        if (stops.join() !== expected.join()) return [editable, direction, unit, stops].join(":");
+      }
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_modify_counts_a_hard_break_as_one_character_in_plain_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-break.test/",
+        "<!doctype html><pre>one\n<br>\ntwo</pre>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const pre = document.querySelector("pre");
+  const a = pre.firstChild, b = pre.lastChild;
+  const s = getSelection();
+  for (const forward of [true, false]) {
+    const from = forward ? a : b, to = forward ? b : a;
+    for (const [node, offset] of [[from, forward ? from.length : 0], [pre, forward ? 1 : 2]]) {
+      s.collapse(node, offset);
+      s.modify("extend", forward ? "forward" : "backward", "character");
+      if (s.anchorNode !== node || s.anchorOffset !== offset ||
+          s.focusNode !== to || s.focusOffset !== (forward ? 0 : to.length))
+        return [forward, node.nodeName, s.focusNode.nodeName, s.focusOffset].join(":");
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_modify_word_crosses_inline_runs_and_uses_utf16_offsets() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-word.test/",
+        "<!doctype html><div><b>ab</b><span hidden>skip</span><i>cd   𐐀x</i><br>tail</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div"), s = getSelection();
+  const first = host.firstChild.firstChild, second = host.querySelector("i").firstChild;
+  const tail = host.lastChild;
+  for (const editable of [false, true]) {
+    host.contentEditable = editable;
+    s.collapse(first, 0);
+    for (const [dir, node, offset] of [
+      ["right", second, 2], ["right", second, 8], ["right", tail, 0],
+      ["left", second, 8], ["left", second, 5], ["left", first, 0]
+    ]) {
+      s.modify("extend", dir, "word");
+      if (s.anchorNode !== first || s.anchorOffset !== 0 ||
+          s.focusNode !== node || s.focusOffset !== offset)
+        return [editable, dir, s.focusNode.data, s.focusOffset, node.data, offset].join(":");
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text() {
     let mut vm = new_storage_test_vm("https://selection-modify-line-paragraph.test/");
 
