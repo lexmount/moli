@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn url_pattern_optional_path_segment_keeps_an_undefined_group_when_absent() {
+    let mut vm = new_parsed_test_vm(
+        "https://urlpattern-optional-segment.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const pattern = new URLPattern({ pathname: '/docs/:lang?/index.html' });
+  const absent = pattern.exec('https://a.test/docs/index.html');
+  const present = pattern.exec('https://a.test/docs/en/index.html');
+  return [
+    Object.hasOwn(absent.pathname.groups, 'lang'),
+    absent.pathname.groups.lang === undefined,
+    present.pathname.groups.lang,
+    pattern.test('https://a.test/docs/en/x/index.html'),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain the capture slot of an absent optional path segment");
+    assert_eq!(result, "true|true|en|false");
+}
+
+#[test]
 fn url_pattern_preserves_native_matching_conversion_and_realm_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://url-pattern.test/",
