@@ -57,6 +57,34 @@ fn svg_length_absolute_unit_roundtrips_preserve_float_precision() {
 }
 
 #[test]
+fn svg_length_unit_is_read_after_reentrant_numeric_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-length-unit-is-read.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  element.setAttribute('x', '12px');
+  const {baseVal, animVal} = element.x;
+  let reads = 0;
+  baseVal.valueInSpecifiedUnits = {valueOf() {
+    reads++;
+    element.setAttribute('x', '3cm');
+    return 8;
+  }};
+  return [reads, element.getAttribute('x'), baseVal.valueAsString, animVal.valueAsString,
+          baseVal.unitType === SVGLength.SVG_LENGTHTYPE_CM].join('|');
+})()
+"#,
+        )
+        .expect("resolve retained length units after numeric conversion");
+    assert_eq!(result, "1|8cm|8cm|8cm|true");
+}
+
+#[test]
 fn svg_length_unit_conversion_keeps_finite_text_beyond_float_range() {
     let mut vm = new_parsed_test_vm(
         "https://svg-length-unit-overflow.test/",
