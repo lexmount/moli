@@ -1166,6 +1166,50 @@ async fn javascript_form_actions_execute_without_serializing_the_entry_list() {
 }
 
 #[test]
+fn form_submission_inherits_the_base_target_only_for_missing_attributes() {
+    for kind in ["form", "button", "input"] {
+        for (form_target, submitter_target, expected_popups) in [
+            (None, None, 1),
+            (Some(""), None, 0),
+            (Some("_self"), None, 0),
+            (Some("_blank"), Some(""), 0),
+            (Some("_self"), Some("_blank"), 1),
+        ] {
+            if kind == "form" && submitter_target.is_some() {
+                continue;
+            }
+            let mut vm = new_storage_html_test_vm("https://target-presence.test/source");
+            vm.eval(&format!(
+                r#"
+              const base = document.head.appendChild(document.createElement("base"));
+              base.target = "_blank";
+              const form = document.body.appendChild(document.createElement("form"));
+              form.action = "/submitted";
+              const kind = {kind:?}, formTarget = {form_target}, override = {submitter_target};
+              if (formTarget !== null) form.target = formTarget;
+              if (kind === "form") {{
+                form.submit();
+              }} else {{
+                const control = form.appendChild(document.createElement(kind));
+                control.type = "submit";
+                if (override !== null) control.formTarget = override;
+                control.click();
+              }}
+            "#,
+                form_target = serde_json::to_string(&form_target).unwrap(),
+                submitter_target = serde_json::to_string(&submitter_target).unwrap()
+            ))
+            .unwrap();
+            assert_eq!(
+                vm.take_pending_popup_activations().len(),
+                expected_popups,
+                "{kind}, target={form_target:?}, formtarget={submitter_target:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn form_target_blank_reloads_rel_opener_policy_for_each_submission() {
     for (rel, expected_exposes_opener) in [
         ("", false),
