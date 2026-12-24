@@ -1477,7 +1477,7 @@ async fn initial_isolated_popup_commit_keeps_its_performance_clock() {
     send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
     navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &format!("{base}/opener")).await;
 
-    let (_, mut child) = open_auxiliary_with_url(
+    let child_id = open_auxiliary_target(
         addr,
         &mut opener,
         &format!("{base}/child"),
@@ -1498,7 +1498,12 @@ async fn initial_isolated_popup_commit_keeps_its_performance_clock() {
         "#,
     )
     .await;
+    // Page.enable can start the navigation and wait for the gated response.
+    // Release it after the opener has sampled the initial Window.
+    let mut child = connect_dynamic_page(addr, &child_id).await;
+    send_cdp_command_without_wait(&mut child, 1, "Page.enable", None, json!({})).await;
     response_gate.notify_one();
+    recv_until_id(&mut child, 1).await;
     wait_for_value(
         &mut child,
         "document.getElementById('committed')?.textContent",
