@@ -573,12 +573,17 @@ pub(in crate::native_bridge) fn submit_form_default_action(
 
     let (target_name, action, source_document) = {
         let runtime = unsafe { &*runtime_ptr };
-        // A present but empty formtarget selects the source browsing context.
+        let source_document = runtime.dom_host().owner_document_handle(form_handle);
+        // Only missing attributes inherit the document's base target. An
+        // explicitly empty formtarget or target selects the source context.
         let target_name =
             submission_attribute(runtime, form_handle, submitter, "formtarget", "target")
+                .or_else(|| {
+                    source_document
+                        .and_then(|doc| runtime.dom_host().document_base_target_for_handle(doc))
+                })
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
-        let source_document = runtime.dom_host().owner_document_handle(form_handle);
         (
             target_name,
             resolve_form_submission_action(runtime, form_handle, submitter),
