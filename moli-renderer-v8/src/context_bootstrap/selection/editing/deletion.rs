@@ -2034,7 +2034,22 @@ fn keep_list_line(
     {
         return true;
     }
-    if source != DeletionSource::Keyboard || !is_deeper_list_item(dom, host, right, left) {
+    if source != DeletionSource::Keyboard {
+        return false;
+    }
+    // Pulling a definition or list item from another list into an emptied
+    // term would turn the surviving line into a term.
+    if dom.is_html_element_named(left, "dt")
+        && let Some(terms) = dom.parent_node(left)
+        && dom.is_html_element_named(terms, "dl")
+        && let Some(list) = dom.parent_node(right)
+        && list != terms
+        && allows_list_item(dom, list, right)
+        && !dom.is_html_element_named(right, "dt")
+    {
+        return dom.first_child(right).is_some();
+    }
+    if !is_deeper_list_item(dom, host, right, left) {
         return false;
     }
     // A sublist inside a sibling item keeps its own caret line even when

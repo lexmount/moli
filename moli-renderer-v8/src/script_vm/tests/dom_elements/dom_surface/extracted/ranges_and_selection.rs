@@ -3634,6 +3634,91 @@ fn keyboard_deletion_joins_only_the_first_line_of_a_multiline_list_item() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_keeps_the_item_after_a_fully_selected_term() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://delete-term.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r#"
+            const host = document.querySelector("div");
+            const selection = getSelection();
+            host.focus();
+            let item, start;
+            const events = [];
+            host.onbeforeinput = event => {
+              const [range] = event.getTargetRanges();
+              events.push(range.startContainer === start && range.startOffset === 0 &&
+                          range.endContainer === item && range.endOffset === 0);
+            };
+            host.oninput = () => events.push("input");
+            function selectTerm(before, after) {
+              host.innerHTML = before + after;
+              start = host.firstChild.lastChild.firstChild;
+              item = host.lastChild.firstChild;
+              events.length = 0;
+              selection.setBaseAndExtent(item, 0, start, 0);
+            }
+            function result() {
+              return [events.join(), host.innerHTML, item === host.lastChild.firstChild,
+                      selection.isCollapsed && selection.anchorNode === item.firstChild &&
+                      selection.anchorOffset === 0].join("|");
+            }
+            "#,
+        )
+        .unwrap();
+        let press = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+        };
+        for (before, after, expected) in [
+            (
+                "<dl><dt>A</dt><dt>B</dt></dl>",
+                "<dl><dd>C</dd><dt>D</dt></dl>",
+                "<dl><dt>A</dt></dl><dl><dd>C</dd><dt>D</dt></dl>",
+            ),
+            (
+                "<dl><dt>B</dt></dl>",
+                "<ol><li>C</li></ol>",
+                "<ol><li>C</li></ol>",
+            ),
+            (
+                "<dl><dt>B</dt></dl>",
+                "<ul><li>C</li></ul>",
+                "<ul><li>C</li></ul>",
+            ),
+        ] {
+            vm.eval(&format!("selectTerm('{before}', '{after}')"))
+                .unwrap();
+            press(&mut vm);
+            assert_eq!(
+                vm.eval("result()").unwrap(),
+                format!("true,input|{expected}|true|true"),
+                "{key} {after}"
+            );
+            vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+                .unwrap();
+            assert_eq!(vm.eval("item.textContent").unwrap(), "xC", "{key} {after}");
+        }
+        vm.eval(
+            r#"
+            selectTerm("<dl><dt>AB</dt></dl>", "<dl><dd>C</dd></dl>");
+            selection.setBaseAndExtent(start, 1, item, 0);
+            "#,
+        )
+        .unwrap();
+        press(&mut vm);
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            "<dl><dt>AC</dt></dl>",
+            "{key}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_clears_the_selected_final_list_item() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
