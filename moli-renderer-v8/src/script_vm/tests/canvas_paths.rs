@@ -439,6 +439,35 @@ fn canvas_clear_rect_ignores_empty_nonfinite_and_singular_rectangles() {
 }
 
 #[test]
+fn canvas_hit_testing_rejects_boundaries_cancelled_by_the_fill_rule() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-cancelled-boundaries.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const rect = new Path2D();
+  rect.rect(1, 1, 10, 10);
+  const doubled = new Path2D(rect);
+  doubled.addPath(rect);
+  const reversed = new Path2D(rect);
+  reversed.rect(11, 1, -10, 10);
+  const query = (p, rule) => [1, 4].map(x => ctx.isPointInPath(p, x, 5, rule)).join();
+  return [
+    query(doubled, 'nonzero'), query(doubled, 'evenodd'),
+    query(reversed, 'nonzero'), query(rect, 'evenodd')
+  ].join('|');
+})()
+"#,
+        )
+        .expect("distinguish filled edges from coincident paths with no interior");
+    assert_eq!(result, "true,true|false,false|false,false|true,true");
+}
+
+#[test]
 fn fill_hit_testing_uses_the_supplied_path_and_winding_rule() {
     let mut vm = new_parsed_test_vm(
         "https://fill-hit-testing-uses-the.test/base.html",
