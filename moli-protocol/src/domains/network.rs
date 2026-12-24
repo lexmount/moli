@@ -919,6 +919,10 @@ fn network_page_configuration_will_be_replayed(
     owner_still_exists && current_attachment != Some(dispatched_attachment)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("NetworkBodyCompletionMismatch")]
+struct NetworkBodyCompletionMismatch;
+
 #[cfg(test)]
 mod status_text_tests {
     use super::http_status_text;
@@ -928,7 +932,3 @@ mod status_text_tests {
         assert_eq!(http_status_text(203), "Non-Authoritative Information");
     }
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("NetworkBodyCompletionMismatch")]
-struct NetworkBodyCompletionMismatch;

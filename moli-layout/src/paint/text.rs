@@ -306,10 +306,10 @@ impl TextRunPaint {
             ))
         };
         if decoration.underline {
-            let y = decoration.underline_offset.map_or_else(
-                || baseline - metrics.underline_offset + thickness * 0.5,
-                |offset| baseline + offset + thickness * 0.5,
-            );
+            let offset = decoration
+                .underline_offset
+                .unwrap_or(-metrics.underline_offset);
+            let y = baseline + offset + thickness * 0.5;
             if let Some(fragment) = decoration_fragment(y) {
                 snapshot.push_fragment(fragment);
             }

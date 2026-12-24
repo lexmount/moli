@@ -65,148 +65,6 @@ pub(super) async fn materialize_bidi_channel_argument_proxies_using(
     Ok(listeners)
 }
 
-#[cfg(test)]
-mod workflow_tests {
-    use super::*;
-    use crate::conn::{BrowserContext, ProtocolWorkflowDriver};
-    use crate::testing::TestContext;
-
-    #[tokio::test]
-    async fn unpublished_channel_arguments_release_proxy_groups_without_starting_listeners() {
-        for invalid_second in [false, true] {
-            let mut fixture = TestContext::new();
-            let mut browser = BrowserContext::new("BID-staged-runtime".into());
-            browser.set_active_target_id("TID-staged-runtime");
-            browser.attach_active_session("SID-staged-runtime");
-            fixture.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser));
-            fixture
-                .install_navigation_fixture_for_session_owner(
-                    "about:blank",
-                    Some("SID-staged-runtime"),
-                )
-                .await;
-            let access = fixture.handle();
-            let mut command = DevToolsCallFunctionCommand {
-                context: AutomationContext {
-                    protocol: FrontendProtocol::WebDriverBidi,
-                    target_id: Some("TID-staged-runtime".into()),
-                    session_id: None,
-                    browser_context_id: Some("BID-staged-runtime".into()),
-                },
-                realm_id: None,
-                world_name: None,
-                object_id: None,
-                this_parameter: None,
-                function_declaration: "function() {}".into(),
-                arguments: Vec::new(),
-                await_promise: false,
-                user_gesture: false,
-                webdriver_bidi_file_prompt_handler: None,
-                result_ownership: DevToolsResultOwnership::None,
-                object_group: None,
-                preserve_remote_metadata: false,
-                materialize_bidi_script_result: false,
-                serialization_options: None,
-            };
-            command.arguments = vec![
-                json!({"type":"channel","value":{"channel":"first"}}),
-                if invalid_second {
-                    json!({"type":"channel","value":null})
-                } else {
-                    json!({"type":"channel","value":{"channel":"second"}})
-                },
-            ];
-            let (context, _) = crate::conn::CommandWorkflowContext::take_from(
-                &mut crate::conn::CommandDispatchContext::default(),
-                None,
-                None,
-            );
-            let mut workflow =
-                RuntimeWorkflow::new(ProtocolWorkflowDriver::new(access.clone()), context, 99);
-            let target = fixture
-                .drive_owned_wait(devtools_runtime_context_target_using(
-                    &mut workflow,
-                    &DevToolsTargetId::from("TID-staged-runtime"),
-                    None,
-                ))
-                .await
-                .unwrap();
-            let execution = fixture
-                .drive_owned_wait(devtools_runtime_realm_for_target_using(
-                    &mut workflow,
-                    &target,
-                ))
-                .await
-                .unwrap();
-            let staged = fixture
-                .drive_owned_wait(materialize_bidi_channel_argument_proxies_using(
-                    &mut workflow,
-                    &target,
-                    Some(&execution),
-                    &mut command,
-                ))
-                .await;
-            assert_eq!(staged.is_err(), invalid_second);
-            let handles = command
-                .arguments
-                .iter()
-                .filter_map(|argument| argument["handle"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
-            assert_eq!(handles.len(), if invalid_second { 1 } else { 2 });
-            drop(staged);
-            let work = fixture.with_fixture(|conn| {
-                assert!(
-                    !conn
-                        .has_pending_inspector_awaits_for_session_owner(Some("SID-staged-runtime"))
-                );
-                let work = conn.take_published_protocol_work();
-                assert!(work.iter().all(|work| work.bidi_channel_owner_action_kind()
-                    == Some(crate::conn::BidiChannelOwnerActionKind::ReleaseObjectGroup)));
-                work
-            });
-            assert_eq!(work.len(), handles.len());
-            for work in work {
-                let pending = workflow
-                    .driver
-                    .with_state(move |state| state.try_start_owned_protocol_scheduler_work(work))
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                let completed = fixture.drive_owned_wait(pending.wait()).await;
-                workflow
-                    .driver
-                    .with_state(move |state| {
-                        state.complete_owned_protocol_scheduler_work(completed)
-                    })
-                    .unwrap();
-            }
-            fixture.with_fixture(|conn| {
-                assert!(
-                    !conn
-                        .has_pending_inspector_awaits_for_session_owner(Some("SID-staged-runtime"))
-                );
-            });
-            for handle in handles {
-                let response = fixture
-                    .drive_owned_wait(workflow.helper(
-                        CommandOwnerScope::for_session("SID-staged-runtime"),
-                        "Runtime.getProperties",
-                        json!({"objectId":handle}),
-                    ))
-                    .await
-                    .unwrap();
-                assert!(
-                    matches!(
-                        response,
-                        BackgroundCommandResponsePayload::Error { code: -32000, .. }
-                    ),
-                    "the original Native object must be released, not only its protocol registry entry: {response:?}"
-                );
-            }
-        }
-    }
-}
-
 pub(super) async fn materialize_bidi_channel_value_using(
     workflow: &mut RuntimeWorkflow,
     target: &DevToolsRuntimeTarget,
@@ -597,4 +455,146 @@ pub(super) fn hex_bytes(bytes: &[u8]) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    use crate::conn::{BrowserContext, ProtocolWorkflowDriver};
+    use crate::testing::TestContext;
+
+    #[tokio::test]
+    async fn unpublished_channel_arguments_release_proxy_groups_without_starting_listeners() {
+        for invalid_second in [false, true] {
+            let mut fixture = TestContext::new();
+            let mut browser = BrowserContext::new("BID-staged-runtime".into());
+            browser.set_active_target_id("TID-staged-runtime");
+            browser.attach_active_session("SID-staged-runtime");
+            fixture.with_fixture(|conn| conn.install_browser_context_fixture_for_test(browser));
+            fixture
+                .install_navigation_fixture_for_session_owner(
+                    "about:blank",
+                    Some("SID-staged-runtime"),
+                )
+                .await;
+            let access = fixture.handle();
+            let mut command = DevToolsCallFunctionCommand {
+                context: AutomationContext {
+                    protocol: FrontendProtocol::WebDriverBidi,
+                    target_id: Some("TID-staged-runtime".into()),
+                    session_id: None,
+                    browser_context_id: Some("BID-staged-runtime".into()),
+                },
+                realm_id: None,
+                world_name: None,
+                object_id: None,
+                this_parameter: None,
+                function_declaration: "function() {}".into(),
+                arguments: Vec::new(),
+                await_promise: false,
+                user_gesture: false,
+                webdriver_bidi_file_prompt_handler: None,
+                result_ownership: DevToolsResultOwnership::None,
+                object_group: None,
+                preserve_remote_metadata: false,
+                materialize_bidi_script_result: false,
+                serialization_options: None,
+            };
+            command.arguments = vec![
+                json!({"type":"channel","value":{"channel":"first"}}),
+                if invalid_second {
+                    json!({"type":"channel","value":null})
+                } else {
+                    json!({"type":"channel","value":{"channel":"second"}})
+                },
+            ];
+            let (context, _) = crate::conn::CommandWorkflowContext::take_from(
+                &mut crate::conn::CommandDispatchContext::default(),
+                None,
+                None,
+            );
+            let mut workflow =
+                RuntimeWorkflow::new(ProtocolWorkflowDriver::new(access.clone()), context, 99);
+            let target = fixture
+                .drive_owned_wait(devtools_runtime_context_target_using(
+                    &mut workflow,
+                    &DevToolsTargetId::from("TID-staged-runtime"),
+                    None,
+                ))
+                .await
+                .unwrap();
+            let execution = fixture
+                .drive_owned_wait(devtools_runtime_realm_for_target_using(
+                    &mut workflow,
+                    &target,
+                ))
+                .await
+                .unwrap();
+            let staged = fixture
+                .drive_owned_wait(materialize_bidi_channel_argument_proxies_using(
+                    &mut workflow,
+                    &target,
+                    Some(&execution),
+                    &mut command,
+                ))
+                .await;
+            assert_eq!(staged.is_err(), invalid_second);
+            let handles = command
+                .arguments
+                .iter()
+                .filter_map(|argument| argument["handle"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            assert_eq!(handles.len(), if invalid_second { 1 } else { 2 });
+            drop(staged);
+            let work = fixture.with_fixture(|conn| {
+                assert!(
+                    !conn
+                        .has_pending_inspector_awaits_for_session_owner(Some("SID-staged-runtime"))
+                );
+                let work = conn.take_published_protocol_work();
+                assert!(work.iter().all(|work| work.bidi_channel_owner_action_kind()
+                    == Some(crate::conn::BidiChannelOwnerActionKind::ReleaseObjectGroup)));
+                work
+            });
+            assert_eq!(work.len(), handles.len());
+            for work in work {
+                let pending = workflow
+                    .driver
+                    .with_state(move |state| state.try_start_owned_protocol_scheduler_work(work))
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let completed = fixture.drive_owned_wait(pending.wait()).await;
+                workflow
+                    .driver
+                    .with_state(move |state| {
+                        state.complete_owned_protocol_scheduler_work(completed)
+                    })
+                    .unwrap();
+            }
+            fixture.with_fixture(|conn| {
+                assert!(
+                    !conn
+                        .has_pending_inspector_awaits_for_session_owner(Some("SID-staged-runtime"))
+                );
+            });
+            for handle in handles {
+                let response = fixture
+                    .drive_owned_wait(workflow.helper(
+                        CommandOwnerScope::for_session("SID-staged-runtime"),
+                        "Runtime.getProperties",
+                        json!({"objectId":handle}),
+                    ))
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(
+                        response,
+                        BackgroundCommandResponsePayload::Error { code: -32000, .. }
+                    ),
+                    "the original Native object must be released, not only its protocol registry entry: {response:?}"
+                );
+            }
+        }
+    }
 }

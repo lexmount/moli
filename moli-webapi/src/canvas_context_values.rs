@@ -237,6 +237,27 @@ impl CanvasContextKind {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::IntoStaticStr, webidl::WebIdlEnum,
+)]
+#[webidl(name = "ImageSmoothingQuality", parse_with = Self::parse)]
+#[strum(serialize_all = "lowercase")]
+pub enum ImageSmoothingQuality {
+    Low,
+    Medium,
+    High,
+}
+
+impl ImageSmoothingQuality {
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::from_str(value).ok()
+    }
+
+    pub fn label(self) -> &'static str {
+        self.into()
+    }
+}
+
 #[cfg(test)]
 mod canvas_context_kind_tests {
     use super::CanvasContextKind;
@@ -264,26 +285,5 @@ mod canvas_context_kind_tests {
             CanvasContextKind::parse("webgpu"),
             Some(CanvasContextKind::WebGpu)
         );
-    }
-}
-
-#[derive(
-    Clone, Copy, Debug, Eq, PartialEq, strum::EnumString, strum::IntoStaticStr, webidl::WebIdlEnum,
-)]
-#[webidl(name = "ImageSmoothingQuality", parse_with = Self::parse)]
-#[strum(serialize_all = "lowercase")]
-pub enum ImageSmoothingQuality {
-    Low,
-    Medium,
-    High,
-}
-
-impl ImageSmoothingQuality {
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::from_str(value).ok()
-    }
-
-    pub fn label(self) -> &'static str {
-        self.into()
     }
 }

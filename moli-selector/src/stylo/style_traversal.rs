@@ -406,7 +406,7 @@ impl StyloDomStyleAdapter {
         let mut documents = self.state.query_container_sizes.borrow_mut();
         if documents
             .get(&document)
-            .map_or_else(|| sizes.is_empty(), |current| *current == sizes)
+            .map_or(sizes.is_empty(), |current| *current == sizes)
         {
             return None;
         }
