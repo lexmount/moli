@@ -1311,6 +1311,31 @@ async fn popup_held_computed_style_wrapper_is_empty_after_loaded_navigation() {
 }
 
 #[test]
+fn css_keyword_serialization_escapes_identifiers_without_rewriting_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-keyword-identifier-escaping.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const keyword = new CSSKeywordValue('two words');
+  const check = raw => keyword.value === raw && String(keyword) === CSS.escape(raw);
+  if (!check('two words')) return 'constructor';
+  for (const raw of ['3', '-4', '--x', 'a,b', 'a\\b']) {
+    keyword.value = raw;
+    if (!check(raw)) return 'setter ' + raw;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("serialize CSSKeywordValue as a CSS identifier");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_register_property_updates_var_substitution_computed_value() {
     let mut vm = new_storage_test_vm("https://css-register-property-var-cascade.test/");
 
