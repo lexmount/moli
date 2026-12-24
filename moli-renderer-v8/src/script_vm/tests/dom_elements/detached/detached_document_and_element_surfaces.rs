@@ -253,6 +253,42 @@ fn obsolete_document_and_window_event_methods_are_branded_noops() {
 }
 
 #[test]
+fn adjacent_element_checks_position_before_node_and_tree() {
+    let mut vm = new_parsed_test_vm(
+        "https://adjacent-element-checks-position-before-node.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const insert = child.Element.prototype.insertAdjacentElement;
+                const doc = document.implementation.createHTMLDocument("");
+                const parent = doc.createElement("div");
+                const target = parent.appendChild(doc.createElement("span"));
+                const sentinel = {};
+                const position = {toString() { throw sentinel; }};
+                check(caught(() => insert.call(target, position, null)) === sentinel, "position converted first");
+                for (const [where, key] of [["beforebegin", "previousSibling"], ["afterbegin", "firstChild"],
+                                            ["beforeend", "lastChild"], ["afterend", "nextSibling"]]) {
+                    const node = doc.createElement("b");
+                    check(insert.call(target, where, node) === node && target[key] === node, where);
+                    node.remove();
+                }
+                check(parent.childNodes.length === 1 && !target.firstChild, "no extra insertion");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn detached_domparser_query_and_element_collections_use_native_handles() {
     let mut vm = new_storage_test_vm("https://detached-domparser-query.test/");
 
