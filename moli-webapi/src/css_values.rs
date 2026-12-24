@@ -264,8 +264,11 @@ fn css_style_value_to_string_callback<'s>(
         return;
     }
     if let Some(keyword) = css_keyword_value(scope, args.this()) {
-        if let Some(keyword) = v8_string(scope, &keyword) {
-            rv.set(keyword.into());
+        let mut text = String::with_capacity(keyword.len());
+        cssparser::serialize_identifier(&keyword, &mut text)
+            .expect("writing to a String cannot fail");
+        if let Some(value) = v8_string(scope, &text) {
+            rv.set(value.into());
         }
         return;
     }
