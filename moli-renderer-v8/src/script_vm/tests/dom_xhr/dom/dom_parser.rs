@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn doctype_identifiers_survive_clone_import_and_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://doctype-identifiers-survive-clone-import.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const original = document.implementation.createDocumentType('root', 'p"😀', "s'🌿");
+  const target = document.implementation.createDocument(null, 'other');
+  const copy = original.cloneNode(true);
+  const imported = target.importNode(original, false);
+  const adopted = target.adoptNode(copy);
+  if (copy !== adopted || original === imported || original.ownerDocument !== document) return 'source';
+  for (const node of [adopted, imported]) {
+    if (node.ownerDocument !== target || node.name !== 'root' || node.nodeName !== 'root' ||
+        node.publicId !== 'p"😀' || node.systemId !== "s'🌿") return 'fields';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("keep DocumentType identifiers across native copies");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_parser_parse_from_string_parses_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://dom-parser-webidl-args.test/");
 
