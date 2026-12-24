@@ -2631,3 +2631,50 @@ fn automatic_option_deselection_preserves_only_existing_dirty_flags() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn input_value_setter_reflects_both_default_modes_without_dirtying_the_control() {
+    let mut vm = new_storage_html_test_vm("https://input-value-reflection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const type of ['hidden', 'submit', 'image', 'reset', 'button', 'checkbox', 'radio']) {
+    const input = document.createElement('input');
+    input.type = type;
+    const observer = new MutationObserver(() => {});
+    observer.observe(input, {attributes: true, attributeOldValue: true});
+    input.value = 'first';
+    if (input.getAttribute('value') !== 'first' || input.defaultValue !== 'first')
+      return type + ' reflection';
+    const records = observer.takeRecords();
+    if (records.length !== 1 || records[0].attributeName !== 'value' || records[0].oldValue !== null)
+      return type + ' mutation';
+    input.setAttribute('value', 'second');
+    if (input.value !== 'second') return type + ' stale value';
+    input.removeAttribute('value');
+    const fallback = type === 'checkbox' || type === 'radio' ? 'on' : '';
+    if (input.value !== fallback) return type + ' missing attribute';
+    observer.disconnect();
+
+    const edited = document.createElement('input');
+    edited.value = 'old text';
+    edited.type = type;
+    edited.value = 'new value';
+    if (edited.value !== 'new value' || edited.defaultValue !== 'new value')
+      return type + ' dirty replacement';
+    edited.defaultValue = 'new default';
+    if (edited.value !== 'new default') return type + ' dirty reflection';
+    edited.removeAttribute('value');
+    if (edited.value !== fallback) return type + ' dirty fallback';
+  }
+  const text = document.createElement('input');
+  text.value = 'edited';
+  text.defaultValue = 'default';
+  return text.value === 'edited' && text.getAttribute('value') === 'default' ? 'ok' : 'text';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

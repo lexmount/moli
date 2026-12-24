@@ -176,10 +176,7 @@ pub(in crate::native_bridge) fn input_value_setter_function<'s>(
         .and_then(Node::as_element)
         .map(Element::input_type)
         .unwrap_or_default();
-    if input_type.is_checkable() {
-        // Checkbox and radio inputs use the HTML default/on value mode. Their
-        // IDL setter reflects the content attribute instead of creating a
-        // dirty, non-attribute value.
+    if input_type.value_mode().reflects_content_attribute() {
         set_reflected_attribute(scope, runtime_ptr, handle, "value", &next_value);
         rv.set_undefined();
         return;
