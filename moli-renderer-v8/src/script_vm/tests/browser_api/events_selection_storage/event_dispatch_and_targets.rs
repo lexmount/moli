@@ -414,6 +414,35 @@ fn dispatch_event_rejects_uninitialized_and_non_event_objects() {
 }
 
 #[test]
+fn drag_event_retains_the_original_transfer_through_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://drag-event-retains-the-original.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const transfer = new DataTransfer();
+  transfer.setData('text/plain', 'first');
+  const event = new DragEvent('dragover', {dataTransfer: transfer, clientX: 7});
+  const log = [];
+  for (const target of [document.body, document.createElement('div')]) {
+    target.addEventListener('dragover', e => {
+      log.push(e.dataTransfer === transfer, e.dataTransfer.getData('text/plain'), e.clientX);
+      e.dataTransfer.setData('text/plain', 'next');
+    });
+    target.dispatchEvent(event);
+  }
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("retain a DragEvent data store across dispatch and redispatch");
+    assert_eq!(result, "true|first|7|true|next|7");
+}
+
+#[test]
 fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
     let mut vm = new_storage_test_vm("https://synthetic-transfer.test/");
     assert_eq!(
