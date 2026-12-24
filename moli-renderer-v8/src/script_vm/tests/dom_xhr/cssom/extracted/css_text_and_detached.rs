@@ -335,6 +335,39 @@ fn reentrant_custom_element_style_reactions_keep_the_latest_declarations() {
 }
 
 #[test]
+fn cssom_style_reactions_preserve_nested_attribute_records() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-style-reactions-preserve-nested.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const seen = [];
+  class StyleProbe extends HTMLElement {
+    static get observedAttributes() { return ['style']; }
+    attributeChangedCallback() {
+      seen.push(this.style.width);
+      if (seen.length === 1) this.style.width = '75px';
+    }
+  }
+  customElements.define('x-style-probe', StyleProbe);
+  const node = document.createElement('x-style-probe');
+  const observer = new MutationObserver(() => {});
+  observer.observe(node, {attributeOldValue: true});
+  node.style.setProperty('width', '25px');
+  const records = observer.takeRecords();
+  return [...seen, records.length, records[0].oldValue === null, records[1].oldValue,
+          node.getAttribute('style')].join('|');
+})()
+"#,
+        )
+        .expect("retain both style records across a reentrant custom element write");
+    assert_eq!(result, "25px|75px|2|true|width: 25px;|width: 75px;");
+}
+
+#[test]
 fn inline_style_noop_preserves_attribute_text_and_custom_element_reactions() {
     let mut vm = new_storage_html_test_vm("https://cssom-noop.test/");
     assert_eq!(
