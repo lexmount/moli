@@ -760,3 +760,46 @@ fn resource_timing_initiator_url_stays_readonly_and_is_omitted_from_json() {
 })()
 "#).unwrap(), r#"["get initiatorUrl",0,true,true,true,false,"",false,false,3]"#);
 }
+
+#[test]
+fn legacy_navigation_timing_truncates_the_event_epoch_after_adding_elapsed_time() {
+    for materialize in [false, true] {
+        let mut vm = new_storage_test_vm("https://performance-boundary.test/");
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host| {
+            let window = scope.get_current_context().global(scope);
+            crate::context_bootstrap::bind_window_performance_seed(
+                scope, window, "navigate", 1000.09,
+            )
+        })
+        .unwrap();
+        if materialize {
+            vm.eval("performance.timing").unwrap();
+        }
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host| {
+            // Both samples are below 1 ms, but only the second crosses the
+            // next integer epoch millisecond relative to the native origin.
+            crate::context_bootstrap::project_document_lifecycle_timing(
+                scope,
+                [Some(0.45), Some(0.55), Some(0.90), Some(0.92)],
+            );
+            Ok(())
+        })
+        .unwrap();
+        let result = vm
+            .eval(
+                r#"
+                (() => {
+                    const timing = performance.timing;
+                    const navigation = performance.getEntriesByType("navigation")[0];
+                    return JSON.stringify([timing.navigationStart, timing.loadEventStart,
+                        timing.loadEventEnd, navigation.loadEventStart, navigation.loadEventEnd]);
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result, "[1000,1000,1001,0.9,1]",
+            "materialize = {materialize}"
+        );
+    }
+}
