@@ -189,6 +189,37 @@ fn round_rect_records_the_transform_after_radius_conversion() {
 }
 
 #[test]
+fn path2d_append_snapshots_geometry_after_matrix_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-addpath-conversion.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = new Path2D();
+  const target = new Path2D();
+  source.rect(0, 0, 2, 2);
+  target.addPath(source, {
+    get e() {
+      source.rect(4, 0, 2, 2);
+      return 10;
+    }
+  });
+  source.rect(8, 0, 2, 2);
+  const ctx = document.createElement('canvas').getContext('2d');
+  const hit = (path, x) => ctx.isPointInPath(path, x, 1);
+  return [hit(target, 1), hit(target, 11), hit(target, 15),
+          hit(target, 19), hit(source, 9)].join('|');
+})()
+"#,
+        )
+        .expect("capture Path2D geometry after reading the append transform");
+    assert_eq!(result, "false|true|true|false|true");
+}
+
+#[test]
 fn draw_image_snapshots_transform_after_coordinate_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://draw-image-snapshots-transform-after-coordinate.test/",
