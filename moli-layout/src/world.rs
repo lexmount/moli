@@ -304,6 +304,9 @@ pub struct LayoutBox<N> {
     pub(crate) inline_formatting_context: bool,
     /// One-based index into the owning world's compact numeric cache storage.
     cache_slot: Option<NonZeroU32>,
+    /// Set on a Taffy size-only store. Eviction inside Taffy may leave this
+    /// conservative until the next explicit cache clear.
+    pub(crate) has_intrinsic_measurement: bool,
     pub(crate) table_measure_cache: Option<Box<crate::taffy_tree::CompleteMeasureCache>>,
     pub(crate) unrounded_layout: Layout,
     pub(crate) final_layout: Layout,
@@ -1143,6 +1146,7 @@ where
     pub(crate) fn clear_measurement_caches(&mut self, id: LayoutBoxId) {
         self.note_retained_cache_access(id, false);
         let layout_box = &mut self.boxes[id];
+        layout_box.has_intrinsic_measurement = false;
         if let Some(slot) = layout_box.cache_slot {
             self.box_caches[(slot.get() - 1) as usize].clear();
         }
@@ -1160,6 +1164,7 @@ where
             cache.clear();
         }
         for layout_box in self.boxes.values_mut() {
+            layout_box.has_intrinsic_measurement = false;
             if let Some(cache) = &mut layout_box.table_measure_cache {
                 cache.clear();
             }
@@ -1218,6 +1223,7 @@ where
         self.vacant_caches = Vec::new();
         for layout_box in self.boxes.values_mut() {
             layout_box.cache_slot = None;
+            layout_box.has_intrinsic_measurement = false;
         }
     }
 
@@ -2127,6 +2133,7 @@ where
             collapsed_table_border_part: false,
             inline_formatting_context: false,
             cache_slot: None,
+            has_intrinsic_measurement: false,
             table_measure_cache: None,
             unrounded_layout: Layout::with_order(0),
             final_layout: Layout::with_order(0),

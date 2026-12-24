@@ -2,7 +2,8 @@ use super::*;
 use crate::taffy_tree::{
     DocumentLayoutMode, NumericTree,
     relayout_scope::{
-        RelayoutRejection, RelayoutScope, is_block_owner, scope_members, validate_scope_member,
+        RelayoutRejection, RelayoutScope, collect_members, is_block_owner, is_flow_trial,
+        scope_members, validate_scope_member,
     },
 };
 use crate::{
@@ -516,6 +517,7 @@ where
     for change in changes {
         let node = change.node();
         let mut candidates = Vec::new();
+        let mut flow_trial = None;
         let mut ancestor = node;
         // A native child-list mutation is reported on its parent. Include
         // that node as a candidate, then verify its own inputs below.
@@ -527,12 +529,23 @@ where
             if let Some(id) = world.source_box(ancestor)
                 && layouts.get(id).is_some()
             {
-                candidates.push(id);
+                if is_flow_trial(&world.boxes[id]) {
+                    if ancestor != node && matches!(change, LayoutSourceChange::ElementStyle(_)) {
+                        flow_trial.get_or_insert(id);
+                    }
+                } else {
+                    candidates.push(id);
+                }
             }
             if ancestor == source.root() {
                 break;
             }
             ancestor = source.flat_parent(ancestor)?;
+        }
+        // An existing isolated boundary still has priority. Speculate only
+        // at the nearest ordinary parent on an otherwise open path.
+        if candidates.is_empty() {
+            candidates.extend(flow_trial);
         }
         let outer = candidates.last().copied();
         // The resolver can report style damage from an intermediate
@@ -831,7 +844,11 @@ where
         return Err(RelayoutRejection::ExternalInputsChanged);
     }
     let needs_block_constraints = snapshot.needs_block_constraints(item);
-    let members = scope_members(world, root);
+    let members = if is_flow_trial(item) {
+        collect_members(world, root, world.len() / 2)?
+    } else {
+        scope_members(world, root)
+    };
     // Moves can leave an old contribution elsewhere in the formatting
     // tree even if all the current paths meet at this boundary.
     if members.iter().any(|&id| {

@@ -59,6 +59,7 @@ fn realtime_ro_broadcast_distinguishes_removal_from_state_preserving_moves() {
     run_page_vm_large_stack_async_test("realtime-ro-broadcast-moves", || async move {
         for movement in [
             "style",
+            "isolated-style",
             "remove-append",
             "append",
             "ancestor",
@@ -73,6 +74,7 @@ fn realtime_ro_broadcast_distinguishes_removal_from_state_preserving_moves() {
                     document.body.innerHTML='<div id=a style="width:100px;height:20px"></div><div id=wrapper><div id=b style="width:100px;height:20px"></div></div><div id=destination></div>';
                     const a=document.getElementById('a'),b=document.getElementById('b');
                     const wrapper=document.getElementById('wrapper'),destination=document.getElementById('destination');
+                    if('{movement}'==='isolated-style')wrapper.style.cssText='width:300px;height:50px;overflow:hidden';
                     if('{movement}'==='shadow')wrapper.attachShadow({{mode:'open'}}).append(b);
                     window.log=[];window.changed=false;
                     window.first=new ResizeObserver(()=>{{
@@ -95,7 +97,7 @@ fn realtime_ro_broadcast_distinguishes_removal_from_state_preserving_moves() {
                     page.vm_mut().eval("JSON.stringify(log)").unwrap(),
                     if force {
                         r#"["first",200]"#
-                    } else if matches!(movement, "style" | "moveBefore") {
+                    } else if matches!(movement, "style" | "isolated-style" | "moveBefore") {
                         r#"["first",100,200]"#
                     } else {
                         r#"["first",0,200]"#

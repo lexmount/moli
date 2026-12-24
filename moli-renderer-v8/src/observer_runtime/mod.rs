@@ -29,11 +29,12 @@ pub(crate) use dom_access::{
     did_publish_realtime_resize_observer_layout, discard_realtime_resize_observer_document_boxes,
     discard_realtime_resize_observer_tree_boxes, ensure_realtime_resize_observer_controller,
     has_active_realtime_resize_observers, has_pending_realtime_resize_observers,
-    prune_realtime_resize_observers, realtime_resize_observer_box_was_removed,
-    rebind_resize_observer_document, register_realtime_resize_observer,
-    request_realtime_resize_observer_checks, request_realtime_resize_observer_document,
-    resize_observer_sampling_sources, retire_realtime_resize_observer_controller,
-    retire_resize_observer_document, take_realtime_resize_observers,
+    is_sampling_realtime_resize_observers, prune_realtime_resize_observers,
+    realtime_resize_observer_box_was_removed, rebind_resize_observer_document,
+    register_realtime_resize_observer, request_realtime_resize_observer_checks,
+    request_realtime_resize_observer_document, resize_observer_sampling_sources,
+    retire_realtime_resize_observer_controller, retire_resize_observer_document,
+    take_realtime_resize_observers,
 };
 
 use crate::web_api_interfaces;

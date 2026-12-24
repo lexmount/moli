@@ -1695,6 +1695,8 @@ where
                 // first-class overflow dependencies.
                 self.record_numeric_layout_touch(id, crate::world::NumericWrite::Cache);
                 relayout_scope::observe_boundary_layout(self, id, inputs, &output);
+            } else if inputs.run_mode == RunMode::ComputeSize {
+                self.boxes[id].has_intrinsic_measurement = true;
             }
             self.numeric_cache_mut(id).store(inputs, output);
         }
