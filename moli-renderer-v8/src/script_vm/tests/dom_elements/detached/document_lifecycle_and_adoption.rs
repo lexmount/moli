@@ -740,6 +740,41 @@ fn detached_html_document_class_list_internal_slots_are_not_visible_to_js() {
 }
 
 #[test]
+fn current_script_recovers_the_outer_script_after_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://current-script-recovers-the-outer.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const other = document.implementation.createHTMLDocument('');
+  const outer = document.createElement('script');
+  const inner = document.createElement('script');
+  const log = [];
+  window.runInner = () => {
+    log.push(document.currentScript === inner);
+    other.adoptNode(inner);
+    log.push(document.currentScript === inner, other.currentScript === null);
+  };
+  window.runOuter = () => {
+    inner.text = 'runInner()';
+    document.body.append(inner);
+    log.push(document.currentScript === outer);
+  };
+  outer.text = 'runOuter()';
+  document.body.append(outer);
+  log.push(document.currentScript === null);
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("restore the active script after nested script adoption");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn detached_domparser_node_adoption_matches_chromium_parent_and_connected_semantics() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
