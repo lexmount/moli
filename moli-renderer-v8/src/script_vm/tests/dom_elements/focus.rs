@@ -1235,6 +1235,69 @@ fn focus_skips_controls_inside_svg_definition_trees() {
 }
 
 #[test]
+fn tabindex_integer_parsing_controls_focus_across_html_svg_and_mathml() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tabindex-tab.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const reset = body.appendChild(document.createElement('input'));
+  const failures = [];
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const mathNS = 'http://www.w3.org/1998/Math/MathML';
+  function check(condition, description) {
+    if (!condition) failures.push(description);
+  }
+  function checkFocus(element, expected, description) {
+    reset.focus();
+    element.focus({preventScroll: true});
+    check((document.activeElement === element) === expected, description);
+  }
+  const tokens = [
+    [null, -1, false], ['', -1, false], ['invalid', -1, false],
+    ['\u00a00', -1, false], ['\u000b0', -1, false], ['+ 1', -1, false],
+    ['2147483648', -1, false], ['-2147483649', -1, false],
+    ['99999999999999999999999', -1, false],
+    ['0', 0, true], ['-1', -1, true], ['+1tail', 1, true],
+    [' \t\n\r\f0tail', 0, true],
+    ['2147483647', 2147483647, true], ['-2147483648', -2147483648, true]
+  ];
+  for (const [namespace, containerTag, tag] of [
+    ['http://www.w3.org/1999/xhtml', 'div', 'div'],
+    [svgNS, 'svg', 'rect'], [mathNS, 'math', 'mrow']
+  ]) {
+    const container = body.appendChild(document.createElementNS(namespace, containerTag));
+    const element = container.appendChild(document.createElementNS(namespace, tag));
+    for (const [value, tabIndex, focusable] of tokens) {
+      if (value === null) element.removeAttribute('tabindex');
+      else element.setAttribute('tabindex', value);
+      check(element.tabIndex === tabIndex, `${tag} tabIndex ${JSON.stringify(value)}`);
+      checkFocus(element, focusable, `${tag} focus ${JSON.stringify(value)}`);
+    }
+    element.tabIndex = 0;
+    const events = [];
+    reset.focus();
+    for (const type of ['focus', 'focusin', 'blur', 'focusout']) {
+      element.addEventListener(type, () => events.push(type));
+    }
+    element.focus();
+    check(element.matches(':focus'), `${tag} :focus after focus`);
+    element.blur();
+    check(document.activeElement === body && !element.matches(':focus'), `${tag} blur`);
+    check(events.join(',') === 'focus,focusin,blur,focusout', `${tag} events: ${events}`);
+    container.remove();
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("tabindex integer parsing controls focus across html svg and mathml");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
     // The old element blurs while its Document still has the focused viewport.
     // Moving between Documents does not expose relatedTarget across them.
