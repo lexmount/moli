@@ -65,6 +65,38 @@ fn event_target_retained_target_dispatch_uses_callback_realm_lifetime() {
 }
 
 #[test]
+fn media_query_listener_registration_shares_callback_identity() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-query-listener-registration-shares.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const query = matchMedia('all');
+  const seen = [];
+  function listener(e) { seen.push(this === query && e.currentTarget === query); }
+  const fire = () => query.dispatchEvent(new MediaQueryListEvent('change', {matches: true}));
+  query.addListener(listener);
+  query.addEventListener('change', listener);
+  fire();
+  query.removeEventListener('change', listener);
+  fire();
+  query.addEventListener('change', listener);
+  query.addListener(listener);
+  fire();
+  query.removeListener(listener);
+  fire();
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("share listener identity across legacy media query methods");
+    assert_eq!(result, "true|true");
+}
+
+#[test]
 fn registered_media_query_lists_share_legacy_listener_identity() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(
