@@ -13,6 +13,36 @@ fn legacy_event_initializers_preserve_creation_state_and_convert_before_dispatch
 }
 
 #[test]
+fn composition_reinitialization_converts_data_but_cannot_mutate_a_dispatching_event() {
+    let mut vm = new_parsed_test_vm(
+        "https://composition-dispatch-guard.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const event = new CompositionEvent('before', { data: 'old', bubbles: true });
+  const target = new EventTarget();
+  const log = [];
+  target.addEventListener('before', () => {
+    event.initCompositionEvent('after', false, false, null, {
+      toString() { log.push('convert'); return 'new'; },
+    });
+    log.push(event.type, event.data, event.bubbles);
+  });
+  target.dispatchEvent(event);
+  event.initCompositionEvent('after', false, false, null, 'new');
+  log.push(event.type, event.data, event.bubbles);
+  return log.join();
+})()
+"#,
+        )
+        .expect("check composition data conversion during active dispatch");
+    assert_eq!(result, "convert,before,old,true,after,new,false");
+}
+
+#[test]
 fn composition_event_converts_inherited_members_before_data() {
     let mut vm = new_parsed_test_vm(
         "https://composition-event-converts-inherited-members.test/base.html",
