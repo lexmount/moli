@@ -149,6 +149,42 @@ fn document_open_immediately_empties_document_and_reports_one_removal_batch() {
 // Ported from WPT opening-the-input-stream/active.window.js. A script-created
 // document parser mutates the live Document as each write is consumed; waiting
 // until close() and swapping in a completed foreign tree is observably wrong.
+
+#[test]
+fn borrowed_document_stream_methods_check_receivers_before_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://borrowed-document-stream-methods-check-receivers.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const mainRoot = document.documentElement, otherRoot = child.document.documentElement;
+                let reads = 0;
+                const arg = {toString() { reads++; throw Error("argument converted"); }};
+                for (const method of ["open", "write", "writeln", "close"]) {
+                    const invoke = child.Document.prototype[method];
+                    for (const value of [{}, Object.create(document), document.body, new Proxy(document, {})]) {
+                        const error = caught(() => invoke.call(value, arg, arg, arg));
+                        check(error instanceof child.TypeError, method + " callee realm");
+                    }
+                }
+                check(reads === 0, "receiver before conversion");
+                check(document.documentElement === mainRoot && child.document.documentElement === otherRoot,
+                      "no document replacement");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
 #[test]
 fn document_write_incrementally_updates_the_live_document_before_close() {
     let mut vm = new_parsed_test_vm(
