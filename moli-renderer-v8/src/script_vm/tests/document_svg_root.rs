@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn svg_id_lookup_visits_html_descendants_but_stops_at_shadow_roots() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-id-lookup-visits-html.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const root = document.body.appendChild(svg('svg'));
+  const foreign = root.appendChild(svg('foreignObject'));
+  const host = foreign.appendChild(document.createElement('div'));
+  host.id = 'inside';
+  const shadow = host.attachShadow({mode: 'open'});
+  const rect = shadow.appendChild(svg('rect'));
+  rect.id = 'shape';
+  const found = [root.getElementById('inside') === host, root.getElementById('shape') === null];
+  host.append(rect);
+  found.push(root.getElementById('shape') === rect);
+  foreign.remove();
+  found.push(root.getElementById('inside') === null, root.getElementById('shape') === null);
+  return found.join('|');
+})()
+"#,
+        )
+        .expect("scope ID lookup across foreignObject and shadow trees");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn document_svg_root_tracks_native_document_root_across_realms_and_mutations() {
     let mut vm = new_storage_page_task_executor_test_vm("https://document-svg-root.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
