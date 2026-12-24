@@ -7106,7 +7106,7 @@ document.getElementById('query').focus();
 
 #[cfg(feature = "devtools")]
 #[test]
-fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
+fn non_text_inputs_can_activate_the_default_button_without_blocking_implicit_submission() {
     let mut vm = new_parsed_test_vm(
         "https://implicit-input-types.test/",
         r#"<!doctype html><form><input id="query"><input id="other"><button id="go">Go</button></form>"#,
@@ -7135,7 +7135,16 @@ fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
     )
     .unwrap();
 
-    for kind in ["checkbox", "radio", "range"] {
+    for kind in [
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+        "checkbox",
+        "radio",
+        "range",
+    ] {
         for (target, button, expected) in [
             ("query", false, "beforeinput:query,submit:none"),
             ("other", false, ""),
@@ -7152,6 +7161,12 @@ fn enter_on_checkboxes_radios_and_ranges_only_activates_a_default_button() {
             );
         }
     }
+
+    vm.eval("prepare('text', query, true); query.onbeforeinput = () => { query.type = 'date' }")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("events.join()").unwrap(), "beforeinput:query");
 }
 
 #[cfg(feature = "devtools")]
