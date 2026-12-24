@@ -526,6 +526,31 @@ fn canvas_curves_are_transformed_when_recorded() {
 }
 
 #[test]
+fn path2d_add_path_snapshots_the_source_when_appending_to_itself() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-add-path-snapshots-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = new Path2D();
+  path.rect(0, 0, 2, 2);
+  path.addPath(path, {e: 4});
+  path.addPath(path, {f: 4});
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fill(path);
+  const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+  return [0, 2, 4, 8].map(y => [0, 2, 4, 8].map(x => alpha(x, y)).join()).join('|');
+})()
+"#,
+        )
+        .expect("cover transformed Path2D self-appends");
+    assert_eq!(result, "255,0,255,0|0,0,0,0|255,0,255,0|0,0,0,0");
+}
+
+#[test]
 fn path2d_add_path_rejects_conflicting_aliases_atomically() {
     let mut vm = new_parsed_test_vm(
         "https://path2d-add-path-rejects-conflicting-aliases.test/",
