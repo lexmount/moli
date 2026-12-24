@@ -27,6 +27,36 @@ fn css_font_feature_map_receivers_preserve_cross_realm_native_operations() {
 }
 
 #[test]
+fn font_face_set_distinguishes_generic_and_quoted_families() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-face-set-distinguishes-generic-and.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const fonts = document.fonts;
+                for (const name of ["serif", "sans-serif", "monospace"]) {
+                    const face = new FontFace(name, 'local("MoliAbsentFontQuery_4912")');
+                    fonts.add(face);
+                    check(fonts.check("16px " + name), name + " generic");
+                    check(!fonts.check("16px " + JSON.stringify(name)), name + " literal");
+                    check(face.status === "unloaded", "no implicit load");
+                    fonts.delete(face);
+                    check(fonts.check("16px " + JSON.stringify(name)), "removed face");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn css_font_face_rule_style_exposes_font_descriptors() {
     let mut vm = new_storage_test_vm("https://css-font-face-rule-style.test/");
 
