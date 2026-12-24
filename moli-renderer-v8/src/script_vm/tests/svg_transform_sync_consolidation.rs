@@ -28,6 +28,43 @@ fn svg_transform_consolidation_releases_the_previous_items() {
 }
 
 #[test]
+fn transform_factory_copies_a_matrix_and_detaches_writeback_after_clear() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-matrix-factory-writeback.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const group = document.createElementNS(svg.namespaceURI, 'g');
+  const list = group.transform.baseVal;
+  const source = svg.createSVGMatrix();
+  source.e = 3;
+  const item = list.createSVGTransformFromMatrix(source);
+  const matrix = item.matrix;
+  source.e = 12;
+  list.appendItem(item);
+  const result = [matrix.e, item.matrix === matrix, group.getAttribute('transform')];
+  matrix.f = 7;
+  result.push(item.matrix.f, group.getAttribute('transform'));
+  list.clear();
+  const cleared = group.getAttribute('transform');
+  matrix.f = 10;
+  result.push(group.getAttribute('transform') === cleared, list.numberOfItems, item.matrix.f);
+  return result.join('|');
+})()
+"#,
+        )
+        .expect("track matrix writeback from transform creation through list clearing");
+    assert_eq!(
+        result,
+        "3|true|matrix(1 0 0 1 3 0)|7|matrix(1 0 0 1 3 7)|true|0|10"
+    );
+}
+
+#[test]
 fn svg_transform_sync_retains_members_and_reflects_windowless_mutations() {
     let mut vm = new_parsed_test_vm(
         "https://svg_transform_sync_consolidation.test/",
