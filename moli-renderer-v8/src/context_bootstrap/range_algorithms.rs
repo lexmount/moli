@@ -20,6 +20,7 @@ use crate::native_bridge::element::{
 };
 
 mod contents;
+mod expand;
 mod geometry;
 mod mutation;
 mod ordering;
@@ -29,6 +30,7 @@ mod tree_ops;
 pub(super) use contents::{
     range_clone_contents, range_delete_contents, range_extract_contents, range_surround_contents,
 };
+pub(super) use expand::{ExpansionUnit, expanded_range};
 pub(super) use geometry::{
     new_dom_rect_zero, range_geometry_client_rects, range_geometry_dom_rect,
 };
