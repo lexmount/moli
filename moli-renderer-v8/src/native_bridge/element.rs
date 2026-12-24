@@ -1526,6 +1526,10 @@ pub(crate) fn install_element_template_bindings<'s>(
         "SVGStyleElement" => install!(SvgStyleElementPrototypeDeclaration),
         "HTMLTableElement" => install!(HtmlTableElementPrototypeDeclaration),
         "HTMLHtmlElement" => install!(HtmlHtmlElementPrototypeDeclaration),
+        "MathMLAnchorElement" => install!(
+            MathMlAnchorElementUrlPrototypeDeclaration,
+            MathMlAnchorElementPrototypeDeclaration,
+        ),
         "HTMLAnchorElement" => {
             install!(
                 HtmlAnchorElementUrlPrototypeDeclaration,

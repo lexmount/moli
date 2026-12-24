@@ -90,7 +90,7 @@ fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &
             .dom_host()
             .node(handle)
             .and_then(|node| node.as_element())
-            .is_some_and(|element| element.is_svg_element("a"))
+            .is_some_and(|element| element.is_svg_element("a") || element.is_mathml_element("a"))
     {
         NAVIGATION_REL_LIST_SUPPORTED_TOKENS
     } else {

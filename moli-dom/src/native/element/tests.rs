@@ -386,7 +386,9 @@ fn svg_text_content_role_covers_text_tspan_and_text_path() {
 }
 
 #[test]
-fn mathml_element_interface_name_uses_mathml_element() {
+fn mathml_element_interface_name_distinguishes_lowercase_anchors() {
+    assert_eq!(mathml_element_interface_name("a"), "MathMLAnchorElement");
+    assert_eq!(mathml_element_interface_name("A"), "MathMLElement");
     assert_eq!(mathml_element_interface_name("math"), "MathMLElement");
     assert_eq!(mathml_element_interface_name("mrow"), "MathMLElement");
 }

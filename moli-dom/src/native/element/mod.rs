@@ -400,6 +400,10 @@ impl Element {
         self.is_html_element("img") || (self.is_html_element("a") && self.has_attribute("href"))
     }
 
+    pub fn is_mathml_element(&self, local_name: &str) -> bool {
+        is_mathml_namespace(self.namespace()) && self.local_name() == local_name
+    }
+
     pub fn is_svg_element(&self, local_name: &str) -> bool {
         self.namespace() == moli_svg::SVG_NAMESPACE && self.local_name() == local_name
     }
