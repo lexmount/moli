@@ -1619,6 +1619,41 @@ fn detached_option_element_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn input_value_modes_diverge_after_attribute_updates() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-value-modes-diverge-after-attribute.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+                    for (const type of ["text", "hidden", "checkbox", "radio"]) {
+                        const input = doc.createElement("input");
+                        input.type = type;
+                        const reflected = type !== "text";
+                        input.setAttribute("value", "seed");
+                        input.value = "written";
+                        check(input.defaultValue === (reflected ? "written" : "seed"), type + " default");
+                        input.setAttribute("value", "follow");
+                        const expected = reflected ? "follow" : "written";
+                        check(input.value === expected && input.defaultValue === "follow", type + " mutation");
+                        const copy = input.cloneNode(true);
+                        check(copy.value === expected && copy.defaultValue === "follow", type + " clone");
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn detached_input_element_accessors_use_owner_prototype() {
     let mut vm =
         new_storage_test_vm("https://detached-input-accessor-prototypes.test/base/page.html");
