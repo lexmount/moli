@@ -228,6 +228,32 @@ fn registered_form_data_iterators_keep_live_file_entries() {
 }
 
 #[test]
+fn form_data_filename_override_preserves_metadata_without_mutating_the_source() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-file-rename-metadata.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const file = new File(['abc'], 'old', { type: 'TEXT/PLAIN', lastModified: 7 });
+  const data = new FormData();
+  data.append('x', file);
+  data.append('x', file, 'renamed');
+  const [same, renamed] = data.getAll('x');
+  return [
+    same === file, renamed !== file, renamed.name, file.name,
+    renamed.size, renamed.type, renamed.lastModified,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("preserve File metadata across FormData filename overrides");
+    assert_eq!(result, "true|true|renamed|old|3|text/plain|7");
+}
+
+#[test]
 fn url_search_params_form_data_initializers_convert_file_values_through_the_iterator() {
     let mut vm = new_storage_test_vm("https://form-data-initializer.test/");
     let result = vm.eval(r#"
@@ -1902,6 +1928,37 @@ fn url_search_params_methods_parse_webidl_arguments() {
         result,
         r#"{"allA":"2","hasANull":false,"hasBNull":true,"nullValue":"undefined","serialized":"a=2&b=null&null=undefined&c=3","seen":["ctx:a:2:true","ctx:b:null:true","ctx:null:undefined:true","ctx:c:3:true"],"getSymbol":"throw:TypeError","appendMissingValue":"throw:TypeError","deleteSymbolValue":"throw:TypeError","hasSymbolName":"throw:TypeError","forEachMissing":"throw:TypeError"}"#
     );
+}
+
+#[test]
+fn form_data_set_uses_the_entry_order_after_converting_a_filename() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-reentrant-set-filename.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const data = new FormData();
+  const file = new File(['ab'], 'a');
+  data.append('x', file);
+  data.append('y', 'keep');
+  data.append('x', file);
+  const name = {
+    toString() {
+      data.delete('x');
+      data.append('x', 'nested');
+      return 'final';
+    },
+  };
+  data.set('x', file, name);
+  return [...data].map(([key, value]) => key + '=' + (value.name || value)).join('|');
+})()
+"#,
+        )
+        .expect("resolve FormData.set positions after filename conversion");
+    assert_eq!(result, "y=keep|x=final");
 }
 
 #[test]

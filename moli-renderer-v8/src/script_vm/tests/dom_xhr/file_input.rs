@@ -48,6 +48,40 @@ fn input_files_accepts_genuine_cross_realm_lists_without_copying() {
 }
 
 #[test]
+fn form_data_keeps_selected_files_across_reset_to_the_empty_file_entry() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-file-snapshot-clear.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<input type=file name=p multiple>';
+  const input = form.firstChild;
+  const transfer = new DataTransfer();
+  const a = new File(['a'], 'a');
+  const b = new File(['b'], 'b');
+  transfer.items.add(a);
+  transfer.items.add(b);
+  input.files = transfer.files;
+  const data = new FormData(form);
+  input.value = '';
+  const empty = new FormData(form).get('p');
+  const files = data.getAll('p');
+  return [
+    files.length, files[0] === a, files[1] === b, empty instanceof File,
+    empty.name, empty.type, empty.size,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("snapshot selected files before clearing a multiple file input");
+    assert_eq!(result, "2|true|true|true||application/octet-stream|0");
+}
+
+#[test]
 fn input_files_uses_internal_file_list_and_file_payloads() {
     let mut vm = new_parsed_test_vm(
         "https://input-files-payload.test/",
