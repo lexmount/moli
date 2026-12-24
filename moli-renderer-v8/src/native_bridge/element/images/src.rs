@@ -662,60 +662,52 @@ struct SelectedImageSource {
     density: f64,
 }
 
-fn image_selected_source_candidate(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<SelectedImageSource> {
-    let node = runtime.dom_host().node(handle)?;
-    let element = node.as_element()?;
+// Layout can ask whether an image has a source while Stylo is resolving the
+// tree. Collect candidates here, but defer reading sizes and style until the
+// loader actually needs a URL and density.
+enum ImageSources<'a> {
+    Single(String),
+    Responsive {
+        candidates: Vec<SrcsetCandidate>,
+        sizes: Option<&'a str>,
+    },
+}
+
+fn image_sources(runtime: &PageScriptHost, handle: DomHandle) -> Option<ImageSources<'_>> {
+    let element = runtime.dom_host().element(handle)?;
     if element.is_svg_element("image") {
         return element
             .svg_href()
             .map(str::trim)
             .filter(|href| image_source_is_fetchable(href))
-            .map(|href| SelectedImageSource {
-                url: href.to_owned(),
-                density: 1.0,
-            });
+            .map(|href| ImageSources::Single(href.to_owned()));
     }
     if let Some((url, _)) = runtime.embedded_image_resource(handle) {
-        return Some(SelectedImageSource {
-            url: url.to_string(),
-            density: 1.0,
-        });
+        return Some(ImageSources::Single(url.to_string()));
     }
     if !element.is_html_element("img") {
         return None;
     }
-    if let Some(source) = image_selected_picture_source(runtime, handle) {
-        return Some(source);
+    if let Some(sources) = picture_sources(runtime, handle) {
+        return Some(sources);
     }
     let src = element
         .attribute("src")
         .map(str::trim)
         .filter(|src| image_source_is_fetchable(src));
-    if let Some(srcset) = element.attribute("srcset")
-        && let Some(candidate) = selected_srcset_candidate(
-            srcset,
-            src,
-            element.attribute("sizes"),
-            || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
-            image_allows_auto_sizes(runtime, handle),
-            image_selection_viewport(runtime, handle),
-        )
-    {
-        return Some(candidate);
+    if let Some(srcset) = element.attribute("srcset") {
+        let candidates = srcset_candidates(srcset, src);
+        if !candidates.is_empty() {
+            return Some(ImageSources::Responsive {
+                candidates,
+                sizes: element.attribute("sizes"),
+            });
+        }
     }
-    src.map(|src| SelectedImageSource {
-        url: src.to_owned(),
-        density: 1.0,
-    })
+    src.map(|src| ImageSources::Single(src.to_owned()))
 }
 
-fn image_selected_picture_source(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<SelectedImageSource> {
+fn picture_sources(runtime: &PageScriptHost, handle: DomHandle) -> Option<ImageSources<'_>> {
     let parent = runtime.dom_host().node(handle)?.parent_node()?;
     let image_element = runtime.dom_host().node(handle)?.as_element()?;
     let parent_element = runtime.dom_host().node(parent)?.as_element()?;
@@ -748,22 +740,35 @@ fn image_selected_picture_source(
         {
             continue;
         }
-        if let Some(srcset) = source.attribute("srcset")
-            && let Some(candidate) = selected_srcset_candidate(
-                srcset,
-                None,
-                source
-                    .attribute("sizes")
-                    .or_else(|| image_element.attribute("sizes")),
-                || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
-                image_allows_auto_sizes(runtime, handle),
-                image_selection_viewport(runtime, handle),
-            )
-        {
-            return Some(candidate);
+        if let Some(srcset) = source.attribute("srcset") {
+            let candidates = srcset_candidates(srcset, None);
+            if !candidates.is_empty() {
+                return Some(ImageSources::Responsive {
+                    candidates,
+                    sizes: source
+                        .attribute("sizes")
+                        .or_else(|| image_element.attribute("sizes")),
+                });
+            }
         }
     }
     None
+}
+
+fn image_selected_source_candidate(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<SelectedImageSource> {
+    match image_sources(runtime, handle)? {
+        ImageSources::Single(url) => Some(SelectedImageSource { url, density: 1.0 }),
+        ImageSources::Responsive { candidates, sizes } => select_candidate(
+            candidates,
+            sizes,
+            || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
+            image_allows_auto_sizes(runtime, handle),
+            image_selection_viewport(runtime, handle),
+        ),
+    }
 }
 
 fn image_source_for_load(runtime: &PageScriptHost, handle: DomHandle) -> String {
@@ -833,15 +838,17 @@ fn image_selected_resource(
     Some(selected)
 }
 
-pub(crate) fn image_selected_request_key(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<ImageRequestKey> {
+enum ImageSelection {
+    Complete(Option<ImageRequestKey>),
+    Pending,
+}
+
+fn image_selection(runtime: &PageScriptHost, handle: DomHandle) -> ImageSelection {
     if let Some(pending) = runtime.pending_image_load_event(handle)
         && runtime.pending_image_load_event_is_current(handle, &pending)
         && (pending.is_deferred() || pending.request_key().is_some())
     {
-        return pending.request_key().cloned();
+        return ImageSelection::Complete(pending.request_key().cloned());
     }
     if runtime
         .dom_host()
@@ -849,9 +856,26 @@ pub(crate) fn image_selected_request_key(
         .and_then(Node::as_element)
         .is_some_and(|element| element.is_html_element("img") && element.image_load_dispatched())
     {
-        return runtime.current_image_request(handle).cloned();
+        return ImageSelection::Complete(runtime.current_image_request(handle).cloned());
     }
-    select_image_request_key(runtime, handle)
+    ImageSelection::Pending
+}
+
+pub(crate) fn image_has_request_source(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    match image_selection(runtime, handle) {
+        ImageSelection::Complete(request) => request.is_some(),
+        ImageSelection::Pending => image_sources(runtime, handle).is_some(),
+    }
+}
+
+pub(crate) fn image_selected_request_key(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<ImageRequestKey> {
+    match image_selection(runtime, handle) {
+        ImageSelection::Complete(request) => request,
+        ImageSelection::Pending => select_image_request_key(runtime, handle),
+    }
 }
 
 fn select_image_request_key(
@@ -1245,14 +1269,7 @@ struct SrcsetCandidate {
     descriptor: SrcsetDescriptor,
 }
 
-fn selected_srcset_candidate(
-    srcset: &str,
-    default_src: Option<&str>,
-    sizes: Option<&str>,
-    auto_source_size: impl FnOnce() -> Option<f64>,
-    allows_auto_sizes: bool,
-    viewport: ImageSelectionViewport,
-) -> Option<SelectedImageSource> {
+fn srcset_candidates(srcset: &str, default_src: Option<&str>) -> Vec<SrcsetCandidate> {
     let mut candidates = parse_srcset_candidates(srcset);
     candidates.retain(|candidate| image_source_is_fetchable(&candidate.url));
     let has_width = candidates
@@ -1270,6 +1287,19 @@ fn selected_srcset_candidate(
         });
     }
 
+    candidates
+}
+
+fn select_candidate(
+    mut candidates: Vec<SrcsetCandidate>,
+    sizes: Option<&str>,
+    auto_source_size: impl FnOnce() -> Option<f64>,
+    allows_auto_sizes: bool,
+    viewport: ImageSelectionViewport,
+) -> Option<SelectedImageSource> {
+    let has_width = candidates
+        .iter()
+        .any(|candidate| candidate.descriptor.width.is_some());
     let source_size = if has_width {
         source_size_for_sizes_attribute(sizes, auto_source_size, allows_auto_sizes, &viewport)
     } else {
@@ -1402,7 +1432,7 @@ fn source_size_for_sizes_attribute(
     let sizes = viewport.media.source_sizes(sizes, viewport.quirks_mode);
     if allows_auto_sizes && sizes.leading_auto {
         // Measuring the parent can reenter style resolution.
-        return auto_source_size().unwrap_or(300.0).max(1.0);
+        return auto_source_size().unwrap_or(300.0);
     }
     let device = viewport
         .media
@@ -1458,6 +1488,23 @@ fn image_current_src_value_for_handle(runtime: &PageScriptHost, handle: DomHandl
 
 #[cfg(test)]
 mod tests {
+    fn selected_srcset_candidate(
+        srcset: &str,
+        default_src: Option<&str>,
+        sizes: Option<&str>,
+        auto_source_size: impl FnOnce() -> Option<f64>,
+        allows_auto_sizes: bool,
+        viewport: ImageSelectionViewport,
+    ) -> Option<SelectedImageSource> {
+        select_candidate(
+            srcset_candidates(srcset, default_src),
+            sizes,
+            auto_source_size,
+            allows_auto_sizes,
+            viewport,
+        )
+    }
+
     use super::*;
 
     fn test_viewport(dpr: f64) -> ImageSelectionViewport {
