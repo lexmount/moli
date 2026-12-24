@@ -96,9 +96,16 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             )
         };
         let mut descendants = Vec::new();
+        let mut parents = Vec::new();
         for &i in &ids {
-            if i < prefix && placement(i).0 != scroll.placements[i] {
+            let current = placement(i).0;
+            if i < prefix && current != scroll.placements[i] {
                 descendants.push(i);
+            }
+            if let Some(parent) = current.parent
+                && !ids.contains(&parent.index())
+            {
+                parents.push(parent.index());
             }
         }
         if scroll_changed {
@@ -107,16 +114,32 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         }
         let mut visited = HashSet::new();
         while let Some(i) = descendants.pop() {
+            if ids.insert(i)
+                && let Some(parent) = placement(i).0.parent
+            {
+                parents.push(parent.index());
+            }
+            let children = overflow.children_of(world.boxes.id_at(i));
+            // The owner plus its unique overflow children is a lower bound
+            // regardless of overlap with other changed branches. Reject a
+            // wide expansion before reading or allocating its child IDs.
+            if ids.len() > record_limit || children.len() >= record_limit {
+                stats.reason = if children.len() >= record_limit {
+                    "placement_fanout"
+                } else {
+                    "placement_budget"
+                };
+                stats.placement_added = ids.len() - before_placement;
+                stats.collect_us = PublicationProfile::micros(collecting);
+                return None;
+            }
+            if children.is_empty()
+                && world.boxes[i].layout_children.is_empty()
+                && !crate::table::is_table_structural(world.boxes[i].kind)
+            {
+                continue;
+            }
             if visited.insert(i) {
-                ids.insert(i);
-                // One relocated sibling can move a whole subtree that never
-                // needed numeric layout. Bound staging before sorting records.
-                if ids.len() > record_limit {
-                    stats.reason = "placement_budget";
-                    stats.placement_added = ids.len() - before_placement;
-                    stats.collect_us = PublicationProfile::micros(collecting);
-                    return None;
-                }
                 // Rows and cells follow their sticky section even though
                 // their overflow contributes directly to the table.
                 if crate::table::is_table_structural(world.boxes[i].kind) {
@@ -136,22 +159,19 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                         .filter(|&&id| world.boxes[id].style.is_fixed_positioned())
                         .map(|&id| world.boxes.index_of(id)),
                 );
-                descendants.extend(
-                    overflow
-                        .children_of(world.boxes.id_at(i))
-                        .iter()
-                        .map(|&child| world.boxes.index_of(child)),
-                );
+                descendants.extend(children.iter().map(|&child| world.boxes.index_of(child)));
             }
         }
         stats.placement_added = ids.len() - before_placement;
         let before_ancestors = ids.len();
-        let mut work: Vec<_> = ids.iter().copied().collect();
-        while let Some(i) = work.pop() {
-            if let Some(parent) = placement(i).0.parent
-                && ids.insert(parent.index())
-            {
-                work.push(parent.index());
+        while let Some(i) = parents.pop() {
+            if ids.insert(i) {
+                if ids.len() > record_limit {
+                    break;
+                }
+                if let Some(parent) = placement(i).0.parent {
+                    parents.push(parent.index());
+                }
             }
         }
         stats.ancestors_added = ids.len() - before_ancestors;

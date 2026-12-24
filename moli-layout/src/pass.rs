@@ -1247,6 +1247,12 @@ where
     })
 }
 
+// Paired retained projections still won at 60% on 5k and 50k blocks.
+// Above that point sorting and coordinate remapping can cost a full pass.
+fn document_record_limit(boxes: usize) -> usize {
+    boxes.saturating_mul(3) / 5
+}
+
 fn measure_document_layout<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
@@ -1301,7 +1307,7 @@ where
             !crate::table::is_table_root(item.kind) && item.has_stable_inline_order()
         });
         if let Some(output) = &mut scoped_output {
-            output.record_limit = world.len() / 2;
+            output.record_limit = document_record_limit(world.len());
         }
     }
     let request = prepared.request;
@@ -1349,7 +1355,7 @@ where
         || (stable_order
             && numeric_metrics.reused_tree
             && numeric_metrics.reused_overflow_projection
-            && numeric_metrics.affected_count * 2 < world.len())
+            && numeric_metrics.affected_count <= document_record_limit(world.len()))
     {
         ProjectionPlan::Scoped(scoped_output.filter(|_| numeric_metrics.reused_overflow_projection))
     } else {
