@@ -266,6 +266,48 @@ fn custom_state_set_invalidates_shadow_source_scopes() {
 }
 
 #[test]
+fn moving_form_associated_elements_publishes_owner_loss_before_reconnection() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-owner-move-reactions.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  class Associated extends HTMLElement {
+    static formAssociated = true;
+    constructor() { super(); this.internals = this.attachInternals(); }
+    formAssociatedCallback(owner) { log.push(owner ? owner.id : 'none'); }
+    connectedCallback() { log.push('connected'); }
+    disconnectedCallback() { log.push('disconnected'); }
+  }
+  customElements.define('x-form-item', Associated);
+  const a = document.createElement('form');
+  const b = document.createElement('form');
+  a.id = 'first';
+  b.id = 'second';
+  document.body.append(a, b);
+  for (const explicit of [false, true]) {
+    const field = document.createElement('x-form-item');
+    if (explicit) field.setAttribute('form', a.id);
+    a.append(field);
+    log.length = 0;
+    b.append(field);
+    const owner = explicit ? a : b;
+    if (log.join() !== 'disconnected,none,connected,' + owner.id) return log.join();
+    if (field.internals.form !== owner) return 'form owner';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("trace owner changes when moving form-associated custom elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_associated_custom_element_resolves_form_owner_and_listed_collections() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
