@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn websocket_error_converts_reason_before_validating_close_code() {
+    let mut vm = new_parsed_test_vm(
+        "https://websocket-error-converts-reason-before-validating.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const trace = [], sentinel = {};
+                const failure = caught(() => new WebSocketError({
+                    toString() { trace.push("message"); return "message"; },
+                }, {
+                    get closeCode() { trace.push("code"); return 999; },
+                    get reason() { trace.push("reason"); throw sentinel; },
+                }));
+                check(failure === sentinel && trace.join() === "message,code,reason", "dictionary before validation");
+                trace.length = 0;
+                const error = caught(() => new WebSocketError("", {
+                    get closeCode() { trace.push("code"); return Symbol(); },
+                    get reason() { trace.push("reason"); return ""; },
+                }));
+                check(error instanceof TypeError && trace.join() === "code", "conversion stops at closeCode");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn websocket_stream_derived_options_convert_before_url_validation() {
     let mut vm = new_storage_html_test_vm("https://websocket-options-dictionary.test/");
     assert_eq!(
