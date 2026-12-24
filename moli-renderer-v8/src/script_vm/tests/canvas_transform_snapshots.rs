@@ -92,6 +92,43 @@ fn canvas_transform_snapshots_accept_registered_native_proxies_and_share_paint_s
 }
 
 #[test]
+fn draw_image_snapshots_transform_after_coordinate_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://draw-image-snapshots-transform-after-coordinate.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const source = new OffscreenCanvas(1, 1);
+                const paint = source.getContext("2d");
+                paint.fillStyle = "red";
+                paint.fillRect(0, 0, 1, 1);
+                for (const canvas of [document.createElement("canvas"), new OffscreenCanvas(8, 8)]) {
+                    const ctx = canvas.getContext("2d");
+                    const pixel = (x, y) => ctx.getImageData(x, y, 1, 1).data.join();
+                    ctx.drawImage(source, {valueOf() { ctx.translate(4, 3); return 0; }}, 0);
+                    check(pixel(4, 3) === "255,0,0,255" && pixel(0, 0) === "0,0,0,0", "translation");
+                    const sentinel = {};
+                    const error = caught(() => ctx.drawImage(source,
+                        {valueOf() { ctx.resetTransform(); return 0; }},
+                        {valueOf() { throw sentinel; }}));
+                    check(error === sentinel, "conversion exception");
+                    check(pixel(4, 3) === "255,0,0,255" && pixel(0, 0) === "0,0,0,0", "no partial draw");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn draw_image_maps_destination_after_translation_and_scale() {
     let mut vm = new_storage_html_test_vm("https://draw-image-axis-transform.test/");
     let result = vm
