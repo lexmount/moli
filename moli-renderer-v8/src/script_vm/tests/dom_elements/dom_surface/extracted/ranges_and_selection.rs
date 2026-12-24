@@ -1439,6 +1439,33 @@ fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
 }
 
 #[test]
+fn splitting_cdata_across_a_surrogate_pair_preserves_the_xml_tree_and_code_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-cdata-split-utf16.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = new DOMParser().parseFromString('<root><end/></root>', 'application/xml');
+  const root = doc.documentElement;
+  const left = doc.createCDATASection('a\u{1f600}b');
+  root.prepend(left);
+  const right = left.splitText(2);
+  return [
+    right.nodeType === Node.CDATA_SECTION_NODE, right.ownerDocument === doc,
+    left.data.charCodeAt(1), right.data.charCodeAt(0), left.nextSibling === right,
+    right.nextSibling.localName, root.textContent === 'a\u{1f600}b',
+  ].join('|');
+})()
+"#,
+        )
+        .expect("split XML CDATA inside a surrogate pair");
+    assert_eq!(result, "true|true|55357|56832|true|end|true");
+}
+
+#[test]
 fn partial_ranges_preserve_isolated_code_units_and_live_endpoints() {
     let mut vm = new_storage_html_test_vm("https://range-code-unit-slices.test/");
     let result = vm.eval(r##"

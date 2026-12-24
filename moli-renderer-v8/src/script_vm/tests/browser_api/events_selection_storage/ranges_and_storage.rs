@@ -39,6 +39,46 @@ fn range_clone_contents_returns_fragment_for_ancestor_to_descendant_boundary() {
 }
 
 #[test]
+fn range_extraction_moves_whole_descendants_but_copies_partial_ancestors() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-partial-tree-node-reuse.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.body.appendChild(document.createElement('div'));
+  host.innerHTML = '<b>ab<i>cd</i></b><em>middle</em><u><i>ef</i>gh</u>';
+  const [left, middle, right] = host.children;
+  const selected = [left.lastChild, middle, right.firstChild];
+  const range = new Range();
+  range.setStart(left.firstChild, 1);
+  range.setEnd(right.lastChild, 1);
+  function identity(fragment) {
+    const [first, center, last] = fragment.children;
+    return [
+      first !== left && last !== right,
+      first.lastChild === selected[0], center === selected[1], last.firstChild === selected[2],
+    ].join(',');
+  }
+  const cloned = range.cloneContents();
+  const extracted = range.extractContents();
+  return [
+    identity(cloned), identity(extracted), cloned.textContent, extracted.textContent,
+    host.innerHTML, range.collapsed, range.startContainer === host, range.startOffset,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("exercise node identity across recursive Range extraction");
+    assert_eq!(
+        result,
+        "true,false,false,false|true,true,true,true|bcdmiddleefg|bcdmiddleefg|<b>a</b><u>h</u>|true|true|1"
+    );
+}
+
+#[test]
 fn range_clone_contents_preserves_partial_boundary_structure() {
     let mut vm = new_storage_test_vm("https://range-clone-partial-boundaries.test/");
 

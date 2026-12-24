@@ -97,6 +97,37 @@ fn document_clone_base_uri_retains_source_override_after_base_removal() {
 }
 
 #[test]
+fn deep_document_clones_resolve_relative_links_against_independent_base_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://clone-base-element-isolation.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = new DOMParser().parseFromString(
+    '<!doctype html><base href="https://one.example/a/"><a href="next">link</a>', 'text/html');
+  const clone = source.cloneNode(true);
+  const link = source.querySelector('a');
+  const copy = clone.querySelector('a');
+  source.querySelector('base').href = 'https://two.example/b/';
+  const before = copy.href;
+  clone.querySelector('base').href = 'https://three.example/c/';
+  return [
+    before, copy.href, link.href, link.ownerDocument === source, copy.ownerDocument === clone,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("isolate base element changes across deep document clones");
+    assert_eq!(
+        result,
+        "https://one.example/a/next|https://three.example/c/next|https://two.example/b/next|true|true"
+    );
+}
+
+#[test]
 fn document_clone_preserves_inherited_about_base_url_for_relative_base_elements() {
     let mut vm = new_parsed_test_vm(
         "https://document-clone-about-base.test/path/page.html",
