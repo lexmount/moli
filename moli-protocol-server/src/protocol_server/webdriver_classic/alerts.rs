@@ -11,7 +11,7 @@ use moli_protocol_webdriver_classic::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use super::super::AppState;
+use super::super::SharedAppState;
 use super::{
     classic_browsing_context, classic_error_into_response, classic_json_body,
     classic_success_into_response,
@@ -19,7 +19,7 @@ use super::{
 
 pub(in crate::protocol_server) async fn webdriver_classic_get_alert_text(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match state
         .classic_session_registry
@@ -42,21 +42,21 @@ pub(in crate::protocol_server) async fn webdriver_classic_get_alert_text(
 
 pub(in crate::protocol_server) async fn webdriver_classic_accept_alert(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     handle_alert(session_id, state, true).await
 }
 
 pub(in crate::protocol_server) async fn webdriver_classic_dismiss_alert(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     handle_alert(session_id, state, false).await
 }
 
 pub(in crate::protocol_server) async fn webdriver_classic_send_alert_text(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -101,7 +101,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_send_alert_text(
     }
 }
 
-async fn handle_alert(session_id: String, state: AppState, accept: bool) -> Response {
+async fn handle_alert(session_id: String, state: SharedAppState, accept: bool) -> Response {
     let binding = match state
         .classic_session_registry
         .lock()

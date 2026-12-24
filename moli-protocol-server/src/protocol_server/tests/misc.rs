@@ -38,6 +38,17 @@ fn protocol_server_constructor_preserves_subframe_loading_policy() {
 }
 
 #[test]
+fn registering_routes_does_not_multiply_runtime_config_owners() {
+    let state = test_state();
+    let config = Arc::downgrade(&state.navigation_runtime_config);
+    let owners = config.strong_count();
+    let router = build_router(state);
+    assert_eq!(config.strong_count(), owners);
+    drop(router);
+    assert!(config.upgrade().is_none());
+}
+
+#[test]
 fn serve_preserves_the_complete_runtime_config() {
     let partition = Arc::new(StoragePartitionState::open(None).unwrap());
     let mask = OptionalResourceFetchMask::FONT | OptionalResourceFetchMask::IMAGE;
@@ -45,7 +56,8 @@ fn serve_preserves_the_complete_runtime_config() {
     fetch.set_user_agent("Moli realtime runtime configuration test");
     fetch.set_tls_verify_host(false);
     let config = NavigationRuntimeConfig::new(fetch, mask, false, LayoutPolicy::Realtime)
-        .with_scrollbars_hidden(true);
+        .with_scrollbars_hidden(true)
+        .with_document_start_scripts(vec!["window.startup = true".to_owned()]);
     let server = ProtocolServer::new_with_storage_partition_and_runtime_config(
         ServerConfig::default(),
         partition.clone(),
@@ -68,6 +80,8 @@ fn serve_preserves_the_complete_runtime_config() {
         &state.navigation_runtime_config,
         &state_clone.navigation_runtime_config,
     ] {
+        assert!(Arc::ptr_eq(config, &server.navigation_runtime_config));
+        assert_eq!(config.document_start_scripts(), ["window.startup = true"]);
         assert_eq!(
             config.fetch_config().user_agent(),
             "Moli realtime runtime configuration test"

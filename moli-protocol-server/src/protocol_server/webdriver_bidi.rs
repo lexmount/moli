@@ -56,17 +56,19 @@ use crate::cdp_scheduler::{
 };
 
 use super::webdriver_files::selected_files_from_paths;
-use super::{AppState, BrowserInstanceControl, protocol_local_executor::spawn_protocol_local_task};
+use super::{
+    BrowserInstanceControl, SharedAppState, protocol_local_executor::spawn_protocol_local_task,
+};
 
 pub(super) async fn ws_bidi_session_upgrade_handler(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let initial_storage_partition = state.initial_storage_partition();
-    let web_socket_url = state.bidi_ws_url;
-    let session_registry = state.bidi_session_registry;
-    let control = state.control;
-    let navigation_runtime_config = state.navigation_runtime_config;
+    let web_socket_url = state.bidi_ws_url.clone();
+    let session_registry = state.bidi_session_registry.clone();
+    let control = state.control.clone();
+    let navigation_runtime_config = state.navigation_runtime_config.as_ref().clone();
     ws.on_upgrade(move |socket| {
         handle_bidi_session_socket(
             socket,
@@ -82,7 +84,7 @@ pub(super) async fn ws_bidi_session_upgrade_handler(
 pub(super) async fn ws_bidi_existing_session_upgrade_handler(
     ws: WebSocketUpgrade,
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     if !state.classic_session_registry.has_session(&session_id) {
         return StatusCode::NOT_FOUND.into_response();
@@ -104,8 +106,10 @@ pub(super) async fn ws_bidi_existing_session_upgrade_handler(
         return StatusCode::NOT_FOUND.into_response();
     };
     let web_socket_url = format!("{}/{}", state.bidi_ws_url.trim_end_matches('/'), session_id);
+    let control = state.control.clone();
+    let session_registry = state.bidi_session_registry.clone();
     ws.on_upgrade(move |socket| async move {
-        let Some(_connection) = state.control.connection() else {
+        let Some(_connection) = control.connection() else {
             return;
         };
         if !runtime
@@ -114,7 +118,7 @@ pub(super) async fn ws_bidi_existing_session_upgrade_handler(
                 web_socket_url,
                 session_id,
                 unhandled_prompt_behavior,
-                state.bidi_session_registry,
+                session_registry,
             )
             .await
         {

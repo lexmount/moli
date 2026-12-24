@@ -48,7 +48,7 @@ struct CdpOwnerRecord {
 struct CdpOwnerRuntimeConfig {
     directory: SharedCdpAgentHostDirectory,
     storage_partition: Arc<StoragePartitionState>,
-    navigation_runtime_config: NavigationRuntimeConfig,
+    navigation_runtime_config: Arc<NavigationRuntimeConfig>,
     screencast_interval_ms: u32,
     instance_control: BrowserInstanceControl,
 }
@@ -66,7 +66,7 @@ impl SharedCdpOwnerRegistry {
     pub(super) fn new(
         directory: SharedCdpAgentHostDirectory,
         storage_partition: Arc<StoragePartitionState>,
-        navigation_runtime_config: NavigationRuntimeConfig,
+        navigation_runtime_config: Arc<NavigationRuntimeConfig>,
         screencast_interval_ms: u32,
         instance_control: BrowserInstanceControl,
     ) -> Self {
@@ -125,7 +125,7 @@ impl SharedCdpOwnerRegistry {
         let owner_finished_rx = spawn_owner_task(
             receivers,
             initial_storage_partition,
-            self.inner.config.navigation_runtime_config.clone(),
+            self.inner.config.navigation_runtime_config.as_ref().clone(),
             self.inner.config.screencast_interval_ms,
             Some(CdpTargetHostIntegration::new(lifecycle_observer)),
             Some(CdpOwnerActorLifecycle {

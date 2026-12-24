@@ -326,7 +326,10 @@ async fn run_cli_with_transport<W: Write>(
             finalize_fetch_browser(browser, args.cookie_jar.as_deref(), stdout, result)
                 .map_err(|error| with_fetch_context(error, &args.url))?;
         }
-        Commands::Serve(args) => {
+        Commands::Serve(mut args) => {
+            // Only the export path is needed after parsing the server options.
+            let cookie_jar = args.cookie_jar.take();
+            drop(args);
             let additional_cookies = cookie_header_from_args(&config)?;
             config
                 .browser
@@ -344,7 +347,7 @@ async fn run_cli_with_transport<W: Write>(
             let storage_partition =
                 Arc::new(StoragePartitionState::open(config.browser.profile_dir())?);
             storage_partition.import_cookies(load_cookie_state_cookies(&config)?)?;
-            if args.cookie_jar.is_some() {
+            if cookie_jar.is_some() {
                 // serve() drains cookie producers and closes the databases.
                 // Load the jar while SQLite is open so the final export can
                 // snapshot its in-memory state after that drain, even if the
@@ -354,10 +357,12 @@ async fn run_cli_with_transport<W: Write>(
                     .context("failed to prepare cookie jar export")?;
             }
             let server = ProtocolServer::new_with_storage_partition_and_runtime_config(
-                config.server.clone(),
+                config.server,
                 Arc::clone(&storage_partition),
                 NavigationRuntimeConfig::from(&config.browser),
             );
+            // Do not retain the CLI's copy of startup scripts for the lifetime of the listener.
+            drop(config.browser);
             let result = match transport {
                 #[cfg(unix)]
                 ServeTransport::Pipe(input, output) => server
@@ -366,7 +371,7 @@ async fn run_cli_with_transport<W: Write>(
                     .context("protocol pipe failed"),
                 ServeTransport::Tcp => server.serve().await.context("protocol server failed"),
             };
-            finalize_serve_cookies(&storage_partition, args.cookie_jar.as_deref(), stdout);
+            finalize_serve_cookies(&storage_partition, cookie_jar.as_deref(), stdout);
             result?;
         }
         Commands::Import(args) => {
