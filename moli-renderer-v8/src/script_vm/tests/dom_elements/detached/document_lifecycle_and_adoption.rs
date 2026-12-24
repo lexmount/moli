@@ -258,6 +258,37 @@ fn detached_document_lifecycle_methods_use_document_prototype_brand_checks() {
 }
 
 #[test]
+fn native_character_data_copies_remain_independent_across_documents() {
+    let mut vm = new_parsed_test_vm(
+        "https://native-character-data-copies-remain.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createDocument(null, 'root');
+  const target = document.implementation.createDocument(null, 'target');
+  const value = 'a\0😀b';
+  for (const node of [doc.createTextNode(value), doc.createComment(value),
+                      doc.createProcessingInstruction('example', value)]) {
+    const clone = node.cloneNode();
+    const imported = target.importNode(node);
+    const adopted = target.adoptNode(node);
+    adopted.replaceData(2, 2, 'x');
+    if (adopted !== node || adopted.data !== 'a\0xb' || imported.length !== 5 ||
+        imported.data !== value || clone.data !== value || clone.ownerDocument !== doc ||
+        imported.ownerDocument !== target) return node.nodeName;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("retain CharacterData code units after import and adoption");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_character_data_reads_native_value_after_data_projection_tamper() {
     let mut vm = new_storage_test_vm("https://detached-character-data-native.test/");
 
