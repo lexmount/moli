@@ -212,6 +212,26 @@ fn mouse_dispatch_emits_pointer_event_properties() {
 }
 
 #[test]
+fn transfer_receiver_validation_precedes_argument_conversion() {
+    let mut vm = new_storage_test_vm("https://transfer-receiver.test/");
+    assert_eq!(vm.eval(r#"
+      const dt=new DataTransfer(); dt.setData('text/plain','value');
+      const classes=[DataTransfer,DataTransferItemList,DataTransferItem];
+      const objects=[dt,dt.items,dt.items[0]];
+      let conversions=0; const format={toString(){conversions++; return 'text/plain';}};
+      const failures=[];
+      for(let i=0;i<classes.length;i++) {
+        const proto=classes[i].prototype;
+        for(const receiver of [{},Object.create(objects[i]),new Proxy(objects[i],{})]) {
+          const method=i===0?()=>proto.getData.call(receiver,format):i===1?()=>proto.remove.call(receiver,{valueOf(){conversions++;return 0;}}):()=>proto.getAsString.call(receiver,{});
+          try {method(); failures.push(false);} catch(e) {failures.push(e instanceof TypeError);}
+        }
+      }
+      JSON.stringify([failures.every(Boolean),conversions])
+    "#).unwrap(), "[true,0]");
+}
+
+#[test]
 fn canceled_pointerdown_suppresses_compat_mouse_events_but_keeps_click() {
     let mut vm = new_rendered_test_vm(
         "https://pointerdown-suppresses-compat-mouse.test/",
