@@ -67,8 +67,11 @@ async fn realtime_audio_decodes_mixes_and_retires_buffer_sources() {
                 const clip = await decoded;
                 if (clip !== success || clip.length !== 1024 || clip.numberOfChannels !== 1)
                     throw Error("invalid buffer");
-                const bad = await ctx.decodeAudioData(new ArrayBuffer(10)).catch(e => e.name);
-                if (bad !== "EncodingError") throw Error("invalid input did not reject");
+                let failure;
+                const onFailure = new Proxy(error => { failure = error; }, {});
+                const bad = await ctx.decodeAudioData(new ArrayBuffer(10), null, onFailure).catch(e => e);
+                if (bad?.name !== "EncodingError" || bad !== failure)
+                    throw Error("decode rejection and error callback disagree");
                 const gain = ctx.createGain();
                 gain.gain.value = 0;
                 gain.connect(ctx.destination);
