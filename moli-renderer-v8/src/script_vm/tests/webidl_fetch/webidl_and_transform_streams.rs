@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn utf8_decoder_reprocesses_invalid_continuations_and_flushes_an_incomplete_tail() {
+    let mut vm = new_parsed_test_vm(
+        "https://decoder-invalid-prefix-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const decoder = new TextDecoder();
+  const read = (...bytes) => decoder.decode(Uint8Array.of(...bytes), { stream: true });
+  return [
+    read(0xe0), read(0x80, 0x41), read(0xf0, 0x9f),
+    decoder.decode(), decoder.decode(Uint8Array.of(0x42)),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("distinguish invalid UTF-8 continuations from an incomplete tail");
+    assert_eq!(result, "|��A||�|B");
+}
+
+#[test]
 fn registered_text_decoder_shares_a_partially_consumed_utf8_sequence() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(
@@ -21,6 +44,29 @@ fn registered_text_decoder_shares_a_partially_consumed_utf8_sequence() {
         return 'ok';
     })()"###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn iso_2022_jp_keeps_shift_state_across_empty_chunks_and_returns_to_ascii() {
+    let mut vm = new_parsed_test_vm(
+        "https://iso2022jp-pending-shift.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const decoder = new TextDecoder('iso-2022-jp');
+  const read = (...bytes) => decoder.decode(Uint8Array.of(...bytes), { stream: true });
+  return [
+    read(0x1b, 0x24, 0x42, 0x24), read(), read(0x22),
+    read(0x1b, 0x28, 0x42, 0x41), decoder.decode(), decoder.decode(Uint8Array.of(0x42)),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("keep ISO-2022-JP shift state across an empty chunk");
+    assert_eq!(result, "||あ|A||B");
 }
 
 #[test]
@@ -752,6 +798,30 @@ fn text_decoder_stream_fatal_errors_reject_write_and_read() {
         settled,
         r#"["read:TypeError:The encoded data was not valid.","write:TypeError:The encoded data was not valid."]"#
     );
+}
+
+#[test]
+fn utf8_bom_is_ignored_once_per_stream_even_when_split_at_both_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://decoder-bom-new-sequence.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const decoder = new TextDecoder();
+  const read = (...bytes) => decoder.decode(Uint8Array.of(...bytes), { stream: true });
+  const start = read(0xef) + read(0xbb) + read(0xbf, 65);
+  const inside = read(0xef, 0xbb, 0xbf, 66);
+  const end = decoder.decode();
+  const next = decoder.decode(Uint8Array.of(0xef, 0xbb, 0xbf, 67));
+  return [start, inside.charCodeAt(0), inside.slice(1), end, next].join('|');
+})()
+"#,
+        )
+        .expect("reset UTF-8 BOM handling only after flushing the stream");
+    assert_eq!(result, "A|65279|B||C");
 }
 
 #[test]
@@ -1880,6 +1950,31 @@ fn text_encoder_stream_preserves_utf16_chunk_boundaries() {
 }
 
 #[test]
+fn utf16_decoder_carries_split_bom_and_surrogate_pair_across_data_views() {
+    let mut vm = new_parsed_test_vm(
+        "https://decoder-split-utf16be-views.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const decoder = new TextDecoder('utf-16be');
+  const bytes = Uint8Array.of(0, 0xfe, 0xff, 0xd8, 0x3d, 0xde, 0, 0);
+  const read = (offset, length, stream) =>
+    decoder.decode(new DataView(bytes.buffer, offset, length), { stream });
+  const bom = read(1, 1, true);
+  const high = read(2, 3, true);
+  const end = read(5, 2, false);
+  return [bom.length, high.length, end.length, end.codePointAt(0)].join('|');
+})()
+"#,
+        )
+        .expect("carry a split UTF-16 BOM and surrogate pair across DataViews");
+    assert_eq!(result, "0|0|2|128512");
+}
+
+#[test]
 fn text_decoder_resets_fatal_stream_state_and_bom_handling() {
     let mut vm = new_storage_test_vm("https://text-decoder-fatal-recovery.test/");
     vm.eval(include_str!(
@@ -1902,6 +1997,28 @@ fn text_decoder_resets_fatal_stream_state_and_bom_handling() {
         .collect::<Vec<_>>();
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(checks.len(), 30);
+}
+
+#[test]
+fn gb18030_keeps_three_pending_bytes_across_an_empty_stream_chunk() {
+    let mut vm = new_parsed_test_vm(
+        "https://gb18030-empty-middle-chunk.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const decoder = new TextDecoder('gb18030');
+  const read = (...bytes) => decoder.decode(Uint8Array.of(...bytes), { stream: true });
+  const partial = [read(0x90), read(0x30, 0x81), read()];
+  const value = read(0x30);
+  return [...partial, value.length, value.codePointAt(0), decoder.decode()].join('|');
+})()
+"#,
+        )
+        .expect("preserve a pending four-byte GB18030 sequence across an empty chunk");
+    assert_eq!(result, "|||2|65536|");
 }
 
 #[test]
