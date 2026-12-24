@@ -1641,3 +1641,43 @@ fn registered_node_iterator_follows_reference_removal_and_direction_changes() {
     })()"###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn node_normalize_keeps_comments_and_cdata_as_text_run_boundaries() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://node-runs.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  const xml = document.implementation.createDocument(null, 'root');
+  for (const doc of [document, child.document, document.implementation.createHTMLDocument(''), xml]) {
+    for (const method of [Node.prototype.normalize, child.Node.prototype.normalize]) {
+      const parent = doc.createElement('container');
+      const left = parent.appendChild(doc.createTextNode('a'));
+      parent.append(doc.createTextNode(''), doc.createTextNode('b'));
+      const boundary = parent.appendChild(doc.createComment(''));
+      const nested = parent.appendChild(doc.createElement('nested'));
+      nested.append(doc.createTextNode('x'), doc.createTextNode('y'));
+      const right = parent.appendChild(doc.createTextNode('z'));
+      method.call(parent);
+      if (parent.childNodes.length !== 4 || parent.firstChild !== left || left.data !== 'ab' ||
+          left.nextSibling !== boundary || nested.childNodes.length !== 1 ||
+          nested.textContent !== 'xy' || parent.lastChild !== right || right.data !== 'z') throw Error('text run');
+      if (doc === xml) {
+        const split = doc.createElement('split');
+        const section = doc.createCDATASection('');
+        split.append(doc.createTextNode('a'), section, doc.createTextNode('b'));
+        method.call(split);
+        if (split.childNodes.length !== 3 || split.childNodes[1] !== section) throw Error('CDATA boundary');
+      }
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("node normalize keeps comments and cdata as text run boundaries");
+    assert_eq!(result, "true");
+}
