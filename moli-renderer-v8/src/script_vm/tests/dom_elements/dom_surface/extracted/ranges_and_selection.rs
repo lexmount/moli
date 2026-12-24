@@ -780,6 +780,39 @@ fn selection_preserves_non_breaking_and_typographic_spaces_during_collapse() {
 }
 
 #[test]
+fn selection_to_string_preserves_a_space_at_a_partial_range_end() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-partial-space.test/",
+        "<!doctype html><div></div>",
+    );
+    vm.eval(
+        r#"
+const block = document.querySelector("div");
+block.innerHTML = "one <span>two</span> ";
+const selection = getSelection();
+selection.selectAllChildren(block);
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one two");
+    assert_eq!(
+        vm.eval("String(selection.getRangeAt(0))").unwrap(),
+        "one two "
+    );
+    vm.eval("selection.extend(block.firstChild, 4)").unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one ");
+    vm.eval("selection.setBaseAndExtent(block.firstChild, 4, block, 0)")
+        .unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one ");
+
+    vm.eval("block.style.whiteSpace = 'pre-wrap'; selection.selectAllChildren(block)")
+        .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one two ");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",
