@@ -407,6 +407,38 @@ fn structured_clone_preserves_geometry_interfaces_and_internal_values() {
     assert_eq!(result, "true|true|true|true|true|true|true");
 }
 
+#[cfg(feature = "webgpu")]
+#[test]
+fn resizing_a_transferred_canvas_cannot_transfer_it_again_or_detach_a_later_buffer() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-repeat-transfer-resize.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sender = new OffscreenCanvas(3, 2);
+  const receiver = structuredClone(sender, {transfer: [sender]});
+  sender.width = 4;
+  sender.height = 6;
+  const buffer = new ArrayBuffer(3);
+  let failure;
+  try {
+    structuredClone([buffer, sender], {transfer: [sender, buffer]});
+  } catch (error) {
+    failure = error.name;
+  }
+  return [
+    failure, sender.width, sender.height, receiver.width, receiver.height, buffer.byteLength,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("reject a repeated OffscreenCanvas transfer after a resize");
+    assert_eq!(result, "DataCloneError|4|6|3|2|3");
+}
+
 #[test]
 fn transferred_canvas_aliases_observe_resizing_during_serialization() {
     let mut vm = new_parsed_test_vm(
