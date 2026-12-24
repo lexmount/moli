@@ -226,6 +226,38 @@ fn style_sheet_refreshes_for_direct_character_data_replacement() {
 }
 
 #[test]
+fn outline_priority_preserves_nonconflicting_shorthand_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://outline-priority-preserves-nonconflicting-shorthand.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement('div');
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('div {}');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    for (const text of ['outline-color: red !important; outline: solid 2px blue;',
+                        'outline: solid 2px blue; outline-color: red !important;']) {
+      style.cssText = text;
+      if (style.outlineColor !== 'red' || style.getPropertyPriority('outline-color') !== 'important')
+        return 'winner ' + text;
+      style.outlineColor = 'green';
+      if (style.getPropertyPriority('outline-color') || style.outlineColor !== 'green' ||
+          style.outlineStyle !== 'solid' || style.outlineWidth !== '2px') return 'write ' + text;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve outline components across mixed declaration priorities");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn mask_composite_owner_initialization_preserves_other_attribute_shorthand_priorities() {
     let mut vm = new_storage_html_test_vm("https://mask-composite-owner.test/");
     let result = vm
