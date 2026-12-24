@@ -101,6 +101,7 @@ mod host_environment;
 mod host_loads;
 mod html_serialization;
 mod image_decodes;
+pub(in crate::native_bridge) use image_decodes::reject_image_decode;
 mod image_loads;
 mod image_resources;
 pub(crate) use image_resources::{
@@ -569,13 +570,19 @@ enum PendingImageDecodeRequestState {
 
 struct PendingImageDecodeRequest {
     id: ImageDecodeRequestId,
+    relevant_context: WindowExecutionContextBinding,
+    resolver: v8::Global<v8::PromiseResolver>,
+    source: Option<ImageDecodeSource>,
+    state: PendingImageDecodeRequestState,
+}
+
+/// Identity captured by decode(). A missing source still has a promise and
+/// a position in the microtask queue, but cannot acquire a later request.
+struct ImageDecodeSource {
     element: DomHandle,
     owner_document_handle: DomHandle,
     element_owner: FrameDocumentTaskOwner,
-    relevant_context: WindowExecutionContextBinding,
-    resolver: v8::Global<v8::PromiseResolver>,
     request_key: ImageRequestKey,
-    state: PendingImageDecodeRequestState,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
