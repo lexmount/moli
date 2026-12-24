@@ -264,7 +264,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         for (id, enabled) in screen.pointer_events {
             tree.boxes[self.world.output_id(id).index()]
                 .geometry
-                .pointer_events = enabled;
+                .set_hit_test_state(self.world.boxes[id].style.is_visible(), enabled);
         }
         // A successful batch keeps the measured CSS viewports. Paint, DOM
         // geometry and hit testing must all observe the same new SVG scene.
@@ -513,14 +513,28 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 world.boxes[id].style.order(),
             )
         };
+        let mut rebuild_inline_order = false;
         let mut stage_hit = |id: LayoutBoxId, style: &ResolvedLayoutStyle| -> anyhow::Result<()> {
-            let enabled = style.accepts_pointer_events();
-            if enabled != world.boxes[id].style.accepts_pointer_events() {
+            let old = &world.boxes[id];
+            let visibility = style.is_visible() != old.style.is_visible();
+            if visibility || style.accepts_pointer_events() != old.style.accepts_pointer_events() {
                 screen
                     .as_mut()
                     .context("missing_hit_publication")?
                     .pointer_events
-                    .push((id, enabled));
+                    .push((id, style.accepts_pointer_events()));
+            }
+            if visibility {
+                // InlineOrder can split a paragraph into individual paint
+                // events for visible runs, even though shaping is unchanged.
+                let has_objects = |owner: LayoutBoxId| {
+                    world.boxes[owner]
+                        .inline_layout
+                        .as_ref()
+                        .is_some_and(|context| !context.objects.is_empty())
+                };
+                rebuild_inline_order |=
+                    has_objects(id) || old.inline_context_owner.is_some_and(has_objects);
             }
             Ok(())
         };
@@ -544,8 +558,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     style.establishes_fixed_containing_block(root, css_box, eligible),
                 )
             };
-            // Starting or ending a transform changes placement, but it
-            // only changes numeric constraints for positioned descendants.
+            // A transform or filter can establish a containing block.
+            // Only positioned descendants consume its new constraints.
             if containing_role(&old.style) != containing_role(next)
                 && (!reproject
                     || world.is_document_element(id)
@@ -587,6 +601,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         }
         // Preserve the local placement path for mixed paint and geometry
         // updates. Check all changed owners together, including pseudos.
+        reproject |= rebuild_inline_order;
         let owners: Vec<_> = if reproject {
             replacements.keys().copied().collect()
         } else {
@@ -596,14 +611,20 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         for (&id, replacement) in &mut replacements {
             std::mem::swap(&mut world.boxes[id].style, replacement);
         }
-        let same_order = owners
-            .iter()
-            .zip(before)
-            .all(|(&id, old)| role(world, id) == old);
+        // Split runs and selection highlights read their text source's
+        // visibility while the new paint order is being built.
+        for (id, replacement) in &mut text_styles {
+            std::mem::swap(&mut world.boxes[*id].style, replacement);
+        }
+        let same_order = !rebuild_inline_order
+            && owners
+                .iter()
+                .zip(before)
+                .all(|(&id, old)| role(world, id) == old);
         let result = match project(self, &owners, same_order) {
             Ok(result) => result,
             Err(error) => {
-                for (id, original) in replacements {
+                for (id, original) in replacements.into_iter().chain(text_styles) {
                     self.world.boxes[id].style = original;
                 }
                 return Err(error);
@@ -621,9 +642,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             if let Some(numeric) = &mut world.inline_numeric_reuse {
                 numeric.discard_owner(id);
             }
-        }
-        for (id, replacement) in text_styles {
-            world.boxes[id].style = replacement;
         }
         for (id, update) in brush_updates {
             let item = &mut world.boxes[id];
