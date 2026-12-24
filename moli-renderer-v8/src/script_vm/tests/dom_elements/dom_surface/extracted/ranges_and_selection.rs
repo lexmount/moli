@@ -5016,7 +5016,7 @@ fn deletion_target_ranges_include_inline_wrappers_emptied_by_the_key() {
 
 #[cfg(feature = "devtools")]
 #[test]
-fn keyboard_deletes_the_padding_break_and_horizontal_rule_together() {
+fn keyboard_deletion_reports_padding_and_trimmed_spaces_around_horizontal_rules() {
     let mut vm = new_parsed_test_vm(
         "https://delete-horizontal-rule.test/",
         "<!doctype html><div contenteditable></div>",
@@ -5028,18 +5028,26 @@ fn keyboard_deletes_the_padding_break_and_horizontal_rule_together() {
         let line, cancel, events, anchor, offset;
         editor.onbeforeinput = event => {
           const [r] = event.getTargetRanges();
-          if (r.startContainer !== line || r.endContainer !== line)
-            throw Error("expected boundaries in the parent");
-          events.push(r.startOffset + "-" + r.endOffset);
+          function point(node, offset) {
+            if (node === line) return String(offset);
+            if (node === line.firstChild) return "left:" + offset;
+            if (node === line.lastChild) return "right:" + offset;
+            throw Error("unexpected boundary");
+          }
+          events.push(point(r.startContainer, r.startOffset) + "-" + point(r.endContainer, r.endOffset));
           if (cancel) event.preventDefault();
         };
         editor.oninput = () => events.push("input");
         function prepare(content, forward) {
           editor.innerHTML = "<div>" + content + "</div>";
           line = editor.firstChild;
-          if (!forward) sel.collapse(line.lastChild, 0);
-          else if (line.firstChild.nodeType === 3) sel.collapse(line.firstChild, line.firstChild.length);
-          else sel.collapse(line, 1);
+          if (!forward) {
+            sel.collapse(line.lastChild, line.lastChild.data.search(/\S/));
+          } else if (line.firstChild.nodeType === 3) {
+            sel.collapse(line.firstChild, line.firstChild.data.trimEnd().length);
+          } else {
+            sel.collapse(line, 1);
+          }
           anchor = sel.anchorNode;
           offset = sel.anchorOffset;
           events = [];
@@ -5047,6 +5055,12 @@ fn keyboard_deletes_the_padding_break_and_horizontal_rule_together() {
         }
     "#).unwrap();
     for (key, initial, bounds, expected) in [
+        ("Backspace", "abc <hr>def", "left:3-2", "abcdef"),
+        ("Backspace", "abc<hr> def", "1-right:1", "abcdef"),
+        ("Backspace", "a😀  <hr>  def", "left:3-right:2", "a😀def"),
+        ("Backspace", "abc&nbsp;<hr>def", "1-2", "abc&nbsp;def"),
+        ("Delete", "abc <hr>def", "1-2", "abcdef"),
+        ("Delete", "abc<hr> def", "1-2", "abcdef"),
         ("Delete", "abc<br><hr>def", "1-3", "abcdef"),
         ("Backspace", "abc<br><hr>def", "1-3", "abcdef"),
         ("Delete", "<img><br><hr>def", "1-3", "<img>def"),

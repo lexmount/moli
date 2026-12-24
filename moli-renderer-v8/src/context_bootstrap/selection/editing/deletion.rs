@@ -2344,7 +2344,7 @@ pub(super) fn editing_block(
         .unwrap_or(host)
 }
 
-fn is_rendered_block(runtime: &PageScriptHost, node: DomHandle) -> bool {
+pub(super) fn is_rendered_block(runtime: &PageScriptHost, node: DomHandle) -> bool {
     ComputedStyleRead::new(runtime, node)
         .rendered_style_facts()
         .is_some_and(|style| is_editing_block_display(style.display))
