@@ -92,6 +92,33 @@ fn canvas_transform_snapshots_accept_registered_native_proxies_and_share_paint_s
 }
 
 #[test]
+fn round_rect_records_the_transform_after_radius_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://round-rect-records-the-transform.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const reads = [];
+  ctx.roundRect(0, 0, 6, 6, {
+    get x() { reads.push('x'); ctx.translate(10, 0); return 1; },
+    get y() { reads.push('y'); return 1; }
+  });
+  ctx.resetTransform();
+  ctx.fill();
+  const alpha = x => ctx.getImageData(x, 2, 1, 1).data[3];
+  return [reads.join(), alpha(2), alpha(12)].join('|');
+})()
+"#,
+        )
+        .expect("observe transforms changed by roundRect radius getters");
+    assert_eq!(result, "x,y|0|255");
+}
+
+#[test]
 fn draw_image_snapshots_transform_after_coordinate_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://draw-image-snapshots-transform-after-coordinate.test/",
