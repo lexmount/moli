@@ -100,7 +100,7 @@ mod reflection;
 mod rendered_state;
 pub(crate) use rendered_state::{
     ElementRenderedStyle, element_is_being_rendered, rendered_element_ignores_dom_children,
-    rendered_text_sources,
+    rendered_text_sources, text_source_is_in_rendered_content,
 };
 mod script_execution;
 mod shadow_dom;
