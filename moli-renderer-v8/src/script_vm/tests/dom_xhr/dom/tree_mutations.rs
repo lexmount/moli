@@ -164,6 +164,42 @@ fn live_node_replace_child_rejects_non_child_with_not_found_error() {
 }
 
 #[test]
+fn parent_node_children_stay_live_through_borrowed_replace_children_calls() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://parent-livefrag.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    const doc = owner.document.implementation.createHTMLDocument('');
+    for (const kind of ['DocumentFragment', 'Element']) {
+      const root = kind === 'Element' ? doc.createElement('div') : doc.createDocumentFragment();
+      const proto = callee[kind].prototype;
+      const get = name => Object.getOwnPropertyDescriptor(proto, name).get.call(root);
+      const children = get('children');
+      const a = doc.createElement('a');
+      const b = doc.createElement('b');
+      proto.replaceChildren.call(root, a);
+      if (children !== get('children') || children.length !== 1 || children[0] !== a) throw Error(kind + ' initial');
+      proto.replaceChildren.call(root, doc.createComment('ignore'), b);
+      if (children.length !== get('childElementCount') || children.length !== 1 ||
+          get('firstElementChild') !== b || get('lastElementChild') !== b || children[0] !== b)
+        throw Error(kind + ' replacement');
+      proto.replaceChildren.call(root);
+      if (children.length || get('firstElementChild') || get('lastElementChild')) throw Error(kind + ' clear');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("parent node children stay live through borrowed replace children calls");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn detached_document_fragment_inserts_children_and_empties_fragment() {
     let mut vm = new_storage_test_vm("https://detached-document-fragment.test/");
 
