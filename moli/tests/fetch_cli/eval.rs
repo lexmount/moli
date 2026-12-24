@@ -432,7 +432,10 @@ fn eval_can_use_realtime_audio_oscillator_and_analyser_shims() -> Result<()> {
           const oscillator = context.createOscillator();
           const analyser = context.createAnalyser();
           oscillator.type = 'triangle';
-          oscillator.frequency.setValueAtTime(880, context.currentTime);
+          // The realtime clock may advance before any quantum has rendered.
+          // Initialize the value at zero so readback is independent of that clock.
+          const now = context.currentTime;
+          const scheduled = oscillator.frequency.setValueAtTime(880, 0);
           analyser.fftSize = 32;
           const connected = oscillator.connect(analyser).connect(context.destination);
           // Before starting the source, the analyser must be silent. Reading
@@ -441,12 +444,14 @@ fn eval_can_use_realtime_audio_oscillator_and_analyser_shims() -> Result<()> {
           const readResult = analyser.getFloatFrequencyData(frequencies);
           const waveform = new Uint8Array(analyser.fftSize);
           analyser.getByteTimeDomainData(waveform);
-          const startResult = oscillator.start(0);
+          const startResult = oscillator.start(now);
           oscillator.disconnect();
           analyser.disconnect();
           await context.close();
           return {
             oscillator: oscillator instanceof OscillatorNode,
+            validClock: Number.isFinite(now) && now >= 0,
+            scheduled: scheduled === oscillator.frequency,
             frequency: oscillator.frequency.value,
             analyser: analyser instanceof AnalyserNode,
             connected: connected === context.destination,
@@ -467,6 +472,8 @@ fn eval_can_use_realtime_audio_oscillator_and_analyser_shims() -> Result<()> {
         value,
         serde_json::json!({
             "oscillator": true,
+            "validClock": true,
+            "scheduled": true,
             "frequency": 880,
             "analyser": true,
             "connected": true,

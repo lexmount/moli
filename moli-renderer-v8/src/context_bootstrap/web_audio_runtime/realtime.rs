@@ -2,6 +2,9 @@
 
 use super::*;
 use crate::context_bootstrap::{OwnerPromiseResult, owner_promise::OwnerPromiseSink};
+use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
+use crate::webidl::WebIdlConverter;
+use crate::webidl_callback_execution::PreparedWebIdlCallbackExecution;
 use moli_audio::{decode, dsp::realtime::Completion};
 use moli_webapi::web_audio::{audio_context_sample_rate, buffer, graph::realtime};
 
@@ -95,13 +98,19 @@ fn decode_audio_data<'s>(
         if callback.is_null_or_undefined() {
             continue;
         }
-        if !callback.is_function() {
+        let Ok(callback) = webidl::WebIdlCallbackFunction::convert(
+            scope,
+            callback,
+            webidl::Context::argument("BaseAudioContext.decodeAudioData", index as usize + 1),
+            &(),
+        ) else {
             if let Some(error) = type_error_value(scope, "Expected an audio decode callback.") {
                 let _ = resolver.reject(scope, error);
             }
             return;
-        }
-        set_private_value(scope, resolver.into(), key, callback);
+        };
+        let carrier = V8TracedWebIdlCallbackFunction::new(scope, callback).into_object();
+        set_private_value(scope, resolver.into(), key, carrier.into());
     }
     let backing = input.get_backing_store();
     if input.was_detached() || !input.is_detachable() || input.detach(None) != Some(true) {
@@ -194,10 +203,16 @@ impl Reply {
                 (FAILURE, error)
             }
         };
-        if let Some(callback) = get_private_value(scope, resolver.into(), key)
-            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        if let Some(carrier) = web_audio_object_slot(scope, resolver.into(), key)
+            && let Some(callback) = PreparedWebIdlCallbackExecution::from_traced(scope, carrier)
         {
-            let _ = callback.call(scope, v8::undefined(scope).into(), &[value]);
+            callback.invoke_and_report(
+                scope,
+                "decodeAudioData",
+                "decodeAudioData callback",
+                v8::undefined(scope).into(),
+                &[value],
+            );
         }
     }
 }
