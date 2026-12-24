@@ -38,6 +38,8 @@ pub(super) enum Preparation {
     // Insertion and deletion rebalance only the affected text after the
     // edit. Beforehand, remove just the spaces that already collapse.
     Trim,
+    // Normalize collapsed tabs and segment breaks at a void element.
+    BeforeVoid { trailing_marker: bool },
     // At a visible BR the preceding word separator can stay on the
     // joined line. The leading indentation on the next line still collapses.
     JoinAtBreak,
@@ -581,7 +583,8 @@ pub(super) fn prepare_for_image<'s>(
 fn visible_spaces(spans: &[SpaceSpan], at_start: bool, at_end: bool) -> Vec<Option<u16>> {
     let mut units = spans
         .iter()
-        .flat_map(|span| span.units.iter().copied().map(Some))
+        .flat_map(|span| &span.units)
+        .map(|&unit| Some(if unit == NBSP { NBSP } else { SPACE }))
         .collect::<Vec<_>>();
 
     let mut collapse_next = at_start;
@@ -612,15 +615,29 @@ fn edits_at(
     preparation: Preparation,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Vec<SpaceEdit> {
+    let accepts = |collapse, unit| {
+        is_editing_space(collapse, unit)
+            || (matches!(preparation, Preparation::BeforeVoid { .. })
+                && collapses_white_space(collapse, unit))
+    };
     let Some(SpaceRun {
-        spans,
+        mut spans,
+        split,
         at_start,
-        at_end,
-        ..
-    }) = spaces_around(runtime, host, point, is_editable, is_editing_space)
+        mut at_end,
+    }) = spaces_around(runtime, host, point, is_editable, accepts)
     else {
         return Vec::new();
     };
+    if let Preparation::BeforeVoid {
+        trailing_marker: true,
+    } = preparation
+    {
+        // A trailing marker does not keep spaces visible. The caret can
+        // precede other empty wrappers. Leave their whitespace untouched.
+        spans.truncate(split);
+        at_end = true;
+    }
     let mut units = visible_spaces(
         &spans,
         at_start,

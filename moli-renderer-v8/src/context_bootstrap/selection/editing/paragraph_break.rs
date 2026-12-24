@@ -679,17 +679,6 @@ enum ParagraphTail {
     Placeholder(DomHandle),
 }
 
-// A word break opportunity and an embed with no resource or type
-// provide no content to keep a line open. Preserve the nodes on split.
-fn is_empty_inline_marker(node: &Node) -> bool {
-    node.is_html_element_named("wbr")
-        || node.as_element().is_some_and(|element| {
-            element.is_html_element("embed")
-                && element.attribute("src").is_none()
-                && element.attribute("type").is_none()
-        })
-}
-
 fn paragraph_tail(
     dom: &DomHost,
     mut point: SelectionBoundarySnapshot,
@@ -712,7 +701,7 @@ fn paragraph_tail(
             .skip(point.offset as usize)
             .filter(|&child| !is_empty_node(dom, child))
         {
-            if is_empty_inline_marker(dom.node(child)?) && is_editable(child) {
+            if super::is_empty_inline_marker(dom.node(child)?) && is_editable(child) {
                 continue;
             }
             if !matches!(tail, ParagraphTail::Empty)
@@ -865,7 +854,7 @@ fn pad_empty_paragraph<'s>(
             continue;
         }
         if node.node_type() == NodeType::Comment
-            || is_empty_inline_marker(node) && is_editable(runtime, child)
+            || super::is_empty_inline_marker(node) && is_editable(runtime, child)
         {
             continue;
         }
