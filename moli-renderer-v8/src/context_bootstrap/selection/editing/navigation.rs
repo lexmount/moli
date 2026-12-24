@@ -3,7 +3,9 @@ use super::deletion::{
 };
 use super::line_break::{collapses_white_space, white_space};
 use super::{adjacent_child, boundary_of_node, editing_boundary_length, is_text};
-use crate::context_bootstrap::selection::editing_caret::is_replaced_element;
+use crate::context_bootstrap::selection::editing_caret::{
+    adjacent_inline_content, is_replaced_element,
+};
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 #[cfg(feature = "devtools")]
@@ -82,14 +84,38 @@ pub(crate) fn keyboard_editing_caret(
     (next != focus || (!extend && selection.start != selection.end)).then_some(next)
 }
 
+pub(in crate::context_bootstrap) enum SelectionStep {
+    Character,
+    Word,
+    HardLine,
+    HardLineBoundary,
+    ExtendToParagraphBoundary,
+}
+
 pub(in crate::context_bootstrap) fn selection_step_target(
     runtime: &PageScriptHost,
     root: DomHandle,
     point: Boundary,
     forward: bool,
-    word: bool,
+    step: SelectionStep,
 ) -> Option<Boundary> {
-    let movement = if word { Walk::Word } else { Walk::Step };
+    let movement = match step {
+        SelectionStep::Character => Walk::Step,
+        SelectionStep::Word => Walk::Word,
+        SelectionStep::HardLine => return adjacent_hard_line(runtime, root, point, forward),
+        SelectionStep::HardLineBoundary => {
+            return walk_line(runtime, root, point, forward, Walk::Edge);
+        }
+        SelectionStep::ExtendToParagraphBoundary => {
+            return walk_line(
+                runtime,
+                root,
+                point,
+                forward,
+                Walk::ExtendToParagraphBoundary,
+            );
+        }
+    };
     let next = walk_line(runtime, root, point, forward, movement)?;
     (next != point).then_some(next)
 }
@@ -97,16 +123,12 @@ pub(in crate::context_bootstrap) fn selection_step_target(
 // A line can span several text nodes or contain only a placeholder BR.
 // Count grapheme clusters up to the caret, then walk the adjacent hard
 // line from its start. Soft wrapping requires layout information.
-pub(in crate::context_bootstrap) fn editing_line_target(
+fn adjacent_hard_line(
     runtime: &PageScriptHost,
     host: DomHandle,
     point: Boundary,
     forward: bool,
-    boundary: bool,
 ) -> Option<Boundary> {
-    if boundary {
-        return walk_line(runtime, host, point, forward, Walk::Edge);
-    }
     let mut column = 0;
     let start = walk_line(runtime, host, point, false, Walk::Measure(&mut column))?;
     let edge = if forward {
@@ -136,6 +158,7 @@ enum Walk<'a> {
     Step,
     Word,
     Edge,
+    ExtendToParagraphBoundary,
     Measure(&'a mut usize),
     ToColumn(usize),
 }
@@ -206,7 +229,18 @@ fn walk_line(
             if line_edge {
                 let units = data.utf16_units();
                 let collapse = white_space(runtime, parent);
-                let (offset, hard_break) = text_line_edge(collapse, &units, point.offset, forward);
+                let (mut offset, hard_break) =
+                    text_line_edge(collapse, &units, point.offset, forward);
+                // A space at a text node's edge can still occupy a column
+                // between words split across inline elements.
+                let edge = if forward { units.len() as u32 } else { 0 };
+                if !hard_break
+                    && offset != edge
+                    && matches!(movement, Walk::Measure(_) | Walk::ToColumn(_))
+                    && adjacent_inline_content(runtime, node, forward)
+                {
+                    offset = edge;
+                }
                 if offset != point.offset
                     && let Some(offset) =
                         movement.text_column(&units, point.offset, offset, collapse)
@@ -311,31 +345,38 @@ fn walk_line(
                 point = exit;
                 continue;
             }
-            if is_replaced_element(element)
-                || element.has_attribute("inert")
-                || dom.dom().contenteditable_editing_host(child) != editing_host
-            {
+            let editing_boundary = element.has_attribute("inert")
+                || dom.dom().contenteditable_editing_host(child) != editing_host;
+            if is_replaced_element(element) || editing_boundary {
                 if word.started() {
                     break;
                 }
                 if crossed_line {
                     return Some(point);
                 }
-                if !line_edge {
-                    // Prefer a text boundary on the far side of the island.
+                // A caret can move across an editing boundary. Extending to
+                // the paragraph edge stops on the anchor's side instead.
+                let stop_here =
+                    editing_boundary && matches!(movement, Walk::ExtendToParagraphBoundary);
+                if !line_edge || stop_here {
+                    let (edge, side) = if stop_here {
+                        (point, !forward)
+                    } else {
+                        (exit, forward)
+                    };
                     if let Some(text) =
-                        adjacent_child(dom, exit, forward).filter(|&n| is_text(runtime, n))
+                        adjacent_child(dom, edge, side).filter(|&n| is_text(runtime, n))
                     {
                         return Some(Boundary {
                             container: text,
-                            offset: if forward {
+                            offset: if side {
                                 0
                             } else {
                                 editing_boundary_length(dom, dom.node(text)?, text) as u32
                             },
                         });
                     }
-                    return Some(exit);
+                    return Some(edge);
                 }
                 match &mut movement {
                     Walk::Measure(count) => **count += 1,

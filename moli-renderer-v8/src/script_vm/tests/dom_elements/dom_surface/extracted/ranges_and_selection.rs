@@ -1179,6 +1179,90 @@ fn exec_command_select_all_ignores_focus_in_other_documents() {
 }
 
 #[test]
+fn selection_modify_moves_by_paragraph_across_inline_and_editing_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-paragraph.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.body.appendChild(document.createElement("div"));
+  host.style.fontFamily = "monospace";
+  host.innerHTML = "<p>abcd</p>\n  <p><b>ef</b><i>gh</i></p>";
+  const first = host.firstChild.firstChild;
+  const last = host.querySelector("i").firstChild;
+  const s = getSelection();
+  function move(from, offset, direction, to, expected) {
+    s.collapse(from, offset);
+    s.modify("move", direction, "paragraph");
+    if (!s.isCollapsed || s.focusNode !== to || s.focusOffset !== expected) {
+      throw new Error(direction + " got " + s.focusNode.nodeValue + ":" + s.focusOffset);
+    }
+  }
+  for (const editable of [false, true]) {
+    host.contentEditable = editable;
+    if (editable) host.focus();
+    move(first, 3, "forward", last, 1);
+    move(last, 1, "backward", first, 3);
+  }
+  host.innerHTML = "<p>abcdef</p><p>a<b>cd</b> ef</p>";
+  move(host.lastChild.lastChild, 3, "backward", host.firstChild.firstChild, 6);
+  host.innerHTML = "<p>abcdef</p><p>a <b>cd</b> <i>ef</i></p>";
+  move(host.firstChild.firstChild, 5, "forward", host.lastChild.childNodes[2], 1);
+  host.innerHTML = "<p>a\u0301cd</p><p><i>q</i>ab</p>";
+  move(host.lastChild.firstChild.firstChild, 1, "backward", host.firstChild.firstChild, 2);
+  host.innerHTML = "<p>P1</p>\n  <p>Line <span contenteditable=false>link</span> <b>end</b></p>";
+  const link = host.querySelector("span");
+  const end = host.querySelector("b").firstChild;
+  for (const editable of [false, true]) {
+    link.contentEditable = editable;
+    move(end, 3, "backward", host.firstChild.firstChild, 2);
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("paragraph movement should retain a column across inline runs");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_modify_paragraph_boundary_distinguishes_moving_from_extending() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-paragraph-boundary.test/",
+        "<!doctype html><body><div contenteditable>first<br>this <a contenteditable=false>link</a> after<br>last</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  host.focus();
+  const before = host.childNodes[2], after = host.childNodes[4];
+  const s = getSelection();
+  s.collapse(after, after.length);
+  s.modify("move", "backward", "paragraphboundary");
+  if (s.focusNode !== before || s.focusOffset !== 0) return "wrong start";
+  s.modify("move", "forward", "paragraphboundary");
+  if (s.focusNode !== after || s.focusOffset !== after.length) return "wrong end";
+  s.modify("extend", "backward", "paragraphboundary");
+  if (s.anchorNode !== after || s.anchorOffset !== after.length) return "anchor moved";
+  if (s.focusNode !== after || s.focusOffset !== 0) return "extended into link";
+  host.querySelector("a").contentEditable = true;
+  s.collapse(after, after.length);
+  s.modify("extend", "backward", "paragraphboundary");
+  if (s.focusNode !== before || s.focusOffset !== 0) return "did not cross editable link";
+  return "ok";
+})()
+"#,
+        )
+        .expect("paragraph boundaries should stop at hard breaks");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_stops_at_hard_lines_and_empty_paragraphs() {
     let mut vm = new_parsed_test_vm(
         "https://selection-modify-lines.test/",

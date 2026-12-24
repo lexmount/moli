@@ -1,6 +1,5 @@
 use super::selection::{
-    editing_line_target, first_text_descendant, last_text_descendant, selection_step_target,
-    text_length,
+    SelectionStep, first_text_descendant, last_text_descendant, selection_step_target, text_length,
 };
 use super::*;
 use crate::document_runtime::DomHandle;
@@ -15,34 +14,36 @@ pub(super) fn selection_modify_target<'s>(
     offset: u32,
     direction: &str,
     granularity: &str,
+    extend: bool,
 ) -> Option<(v8::Local<'s, v8::Object>, u32)> {
     let direction = normalized_modify_direction(direction)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let handle = callback_value_dom_handle(scope, node.into())?;
     let runtime = unsafe { &*host_ptr };
     let editing_host = contenteditable_editing_host(runtime, handle);
-    let (target, offset) = if matches!(granularity, "character" | "word") {
+    // Paragraph movement uses hard breaks in either a document or an
+    // editing host. Editors also use these stops for line navigation.
+    let step = match granularity {
+        "character" => Some(SelectionStep::Character),
+        "word" => Some(SelectionStep::Word),
+        "paragraph" => Some(SelectionStep::HardLine),
+        "paragraphboundary" if extend => Some(SelectionStep::ExtendToParagraphBoundary),
+        "paragraphboundary" => Some(SelectionStep::HardLineBoundary),
+        "line" if editing_host.is_some() => Some(SelectionStep::HardLine),
+        "lineboundary" if editing_host.is_some() => Some(SelectionStep::HardLineBoundary),
+        _ => None,
+    };
+    let (target, offset) = if let Some(step) = step {
         let root = editing_host.or_else(|| runtime.dom_host().root_node_handle(handle))?;
         let point = SelectionBoundarySnapshot {
             container: handle,
             offset,
         };
-        let next = selection_step_target(
-            runtime,
-            root,
-            point,
-            direction == "forward",
-            granularity == "word",
-        )?;
+        let next = selection_step_target(runtime, root, point, direction == "forward", step)?;
         (next.container, next.offset)
     } else if let Some(host) = editing_host {
-        native_selection_modify_target_in_editing_host(
-            runtime,
-            host,
-            handle,
-            offset,
-            direction,
-            granularity,
+        native_selection_modify_target_from_editing_boundary(
+            runtime, host, handle, offset, direction,
         )?
     } else {
         return selection_modify_target_from_element_boundary(scope, node, offset, direction);
@@ -56,70 +57,6 @@ fn normalized_modify_direction(direction: &str) -> Option<&'static str> {
         "backward" | "left" => Some("backward"),
         _ => None,
     }
-}
-
-fn native_selection_modify_target_in_editing_host(
-    runtime: &PageScriptHost,
-    editing_host: DomHandle,
-    node: DomHandle,
-    offset: u32,
-    direction: &str,
-    granularity: &str,
-) -> Option<(DomHandle, u32)> {
-    let point = SelectionBoundarySnapshot {
-        container: node,
-        offset,
-    };
-    let forward = direction == "forward";
-    let boundary = granularity.eq_ignore_ascii_case("lineboundary");
-    if boundary || granularity.eq_ignore_ascii_case("line") {
-        let target = editing_line_target(runtime, editing_host, point, forward, boundary)?;
-        return Some((target.container, target.offset));
-    }
-    if runtime
-        .dom_host()
-        .node(node)
-        .is_some_and(|node| node.node_type() == NodeType::Text)
-    {
-        let text = runtime.dom_host().text_content(node).unwrap_or_default();
-        let len = text.chars().count() as u32;
-        match (direction, granularity) {
-            ("forward", "paragraph") => {
-                let next =
-                    next_editable_text_position_after_boundary(runtime, editing_host, node, len)?;
-                let next_len = runtime
-                    .dom_host()
-                    .text_content(next)
-                    .unwrap_or_default()
-                    .chars()
-                    .count() as u32;
-                return Some((next, offset.min(next_len)));
-            }
-            ("backward", "paragraph") => {
-                let previous = previous_editable_text_position_before_boundary(
-                    runtime,
-                    editing_host,
-                    node,
-                    0,
-                )?;
-                let previous_len = runtime
-                    .dom_host()
-                    .text_content(previous)
-                    .unwrap_or_default()
-                    .chars()
-                    .count() as u32;
-                return Some((previous, offset.min(previous_len)));
-            }
-            _ => {}
-        }
-    }
-    native_selection_modify_target_from_editing_boundary(
-        runtime,
-        editing_host,
-        node,
-        offset,
-        direction,
-    )
 }
 
 fn native_selection_modify_target_from_editing_boundary(

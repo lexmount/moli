@@ -26,7 +26,7 @@ pub(crate) use editing::{
     toggle_editable_selection_inline_style, toggle_editable_selection_list,
     unlink_editable_selection,
 };
-pub(super) use editing::{beforeinput_target_range, editing_line_target, selection_step_target};
+pub(super) use editing::{SelectionStep, beforeinput_target_range, selection_step_target};
 #[cfg(feature = "devtools")]
 pub(crate) use editing::{empty_editing_caret, keyboard_editing_caret};
 pub(crate) use focus::focus_element_selection;
