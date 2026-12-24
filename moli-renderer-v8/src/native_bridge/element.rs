@@ -153,6 +153,8 @@ use self::base_prototypes::*;
 mod resource_elements;
 use self::resource_elements::*;
 mod form_controls;
+#[cfg(feature = "devtools")]
+pub(crate) mod range_input;
 use self::form_controls::*;
 mod embedded_elements;
 use self::embedded_elements::*;

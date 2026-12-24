@@ -176,17 +176,47 @@ fn trim_ascii_whitespace(units: &[u16]) -> &[u16] {
 }
 
 fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>) -> String {
-    let parsed_min = context.min.and_then(parse_valid_range_number);
+    normalized_range_value(
+        context.min,
+        context.max,
+        context.step,
+        context.value_attribute.map(DomStringValue::as_str_lossy),
+        |min, max| parse_valid_range_number(value).unwrap_or(min / 2.0 + max / 2.0),
+    )
+}
+
+/// Map the position along the slider's inline axis onto its allowed values.
+pub fn range_value_from_user_input(
+    state: super::InputStepState<'_>,
+    fraction: f64,
+) -> Option<String> {
+    if state.input_type != InputType::Range || !fraction.is_finite() {
+        return None;
+    }
+    let fraction = fraction.clamp(0.0, 1.0);
+    Some(normalized_range_value(
+        state.min,
+        state.max,
+        state.step,
+        state.value_attribute,
+        |min, max| min * (1.0 - fraction) + max * fraction,
+    ))
+}
+
+fn normalized_range_value(
+    min: Option<&str>,
+    max: Option<&str>,
+    step: Option<&str>,
+    value_attribute: Option<&str>,
+    candidate: impl FnOnce(f64, f64) -> f64,
+) -> String {
+    let parsed_min = min.and_then(parse_valid_range_number);
     let minimum = parsed_min.unwrap_or(0.0);
-    let maximum = super::numeric::range_maximum(minimum, context.max);
+    let maximum = super::numeric::range_maximum(minimum, max);
     let step_base = parsed_min
-        .or_else(|| {
-            context
-                .value_attribute
-                .and_then(|value| parse_valid_range_number(value.as_str_lossy()))
-        })
+        .or_else(|| value_attribute.and_then(parse_valid_range_number))
         .unwrap_or(0.0);
-    let step = match context.step {
+    let step = match step {
         Some(step) if step.eq_ignore_ascii_case("any") => None,
         Some(step) => Some(
             parse_valid_range_number(step)
@@ -196,7 +226,7 @@ fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>)
         None => Some(1.0),
     };
 
-    let value = parse_valid_range_number(value).unwrap_or(minimum / 2.0 + maximum / 2.0);
+    let value = candidate(minimum, maximum);
     serialize_range_number(clamp_range_value(value, minimum, maximum, step_base, step))
 }
 
