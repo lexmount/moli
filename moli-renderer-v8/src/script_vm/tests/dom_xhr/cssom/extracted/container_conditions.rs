@@ -179,3 +179,28 @@ fn media_lists_use_the_realm_of_the_sheet_or_rule_on_first_access() {
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_container_rule_style_queries_reject_unknown_bare_operands() {
+    let mut vm = new_storage_html_test_vm("https://container-conditions.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('section'));
+  parent.style.setProperty('--mode', 'wide');
+  const target = parent.appendChild(document.createElement('span'));
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = `
+    @container style((--mode: narrow) or (--mode: wide)) { span { --valid: yes; } }
+    @container style((unknown) or (--mode: wide)) { span { --leading: yes; } }
+    @container style((--mode: wide) or (unknown)) { span { --trailing: yes; } }
+  `;
+  const computed = getComputedStyle(target);
+  return ['--valid', '--leading', '--trailing'].map(name => computed.getPropertyValue(name)).join('|');
+})()
+"#,
+        )
+        .expect("evaluate style queries in a live sheet");
+    assert_eq!(result, "yes||");
+}
