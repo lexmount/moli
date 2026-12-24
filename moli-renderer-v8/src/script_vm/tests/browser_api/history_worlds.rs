@@ -1642,3 +1642,43 @@ fn fragment_navigation_snapshots_state_before_navigate_callbacks() {
         .expect("fragment state should be observable before and after navigation");
     assert_eq!(result, "9|9|11");
 }
+
+#[tokio::test]
+async fn event_worlds_precommit_controllers_expire_after_navigation_settles() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_test_vm_with_loader("https://example.com/base", &loader);
+    let isolated = vm.create_isolated_world("precommit-state", false).unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r##"
+        globalThis.handlers = 0;
+        navigation.addEventListener('navigate', event => {
+            event.intercept({precommitHandler(controller) {
+                globalThis.savedController = controller;
+                controller.addHandler(() => { handlers++; });
+            }});
+        }, {once: true});
+        'ready'
+    "##,
+    )
+    .unwrap();
+    vm.eval("navigation.navigate('#next'); 'started'").unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            isolated,
+            r#"
+        (() => {
+            let errorName = '';
+            try { savedController.addHandler(() => {}); }
+            catch (error) { errorName = error.name; }
+            return JSON.stringify([location.hash, handlers, errorName]);
+        })()
+    "#
+        )
+        .unwrap(),
+        r##"["#next",1,"InvalidStateError"]"##
+    );
+}
