@@ -3,7 +3,6 @@
 use super::*;
 use crate::context_bootstrap::{OwnerPromiseResult, owner_promise::OwnerPromiseSink};
 use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
-use crate::webidl::WebIdlConverter;
 use crate::webidl_callback_execution::PreparedWebIdlCallbackExecution;
 use moli_audio::{decode, dsp::realtime::Completion};
 use moli_webapi::web_audio::{audio_context_sample_rate, buffer, graph::realtime};
@@ -77,41 +76,40 @@ fn change_state<'s>(
     }
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "BaseAudioContext.decodeAudioData")]
+struct DecodeArgs<'s> {
+    #[webidl(required)]
+    audio_data: v8::Local<'s, v8::ArrayBuffer>,
+    #[webidl(nullable, converter = "callback_function")]
+    success_callback: Option<webidl::WebIdlCallbackFunction>,
+    #[webidl(nullable, converter = "callback_function")]
+    error_callback: Option<webidl::WebIdlCallbackFunction>,
+}
+
 fn decode_audio_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
+    let Some(parsed) = webidl::parse_args::<DecodeArgs>(scope, &args) else {
+        return;
+    };
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
     rv.set(resolver.get_promise(scope).into());
-    let Ok(input) = v8::Local::<v8::ArrayBuffer>::try_from(args.get(0)) else {
-        if let Some(error) = type_error_value(scope, "decodeAudioData requires an ArrayBuffer.") {
-            let _ = resolver.reject(scope, error);
+    for (key, callback) in [
+        (SUCCESS, parsed.success_callback),
+        (FAILURE, parsed.error_callback),
+    ] {
+        if let Some(callback) = callback {
+            let carrier = V8TracedWebIdlCallbackFunction::new(scope, callback).into_object();
+            set_private_value(scope, resolver.into(), key, carrier.into());
         }
-        return;
-    };
-    for (index, key) in [(1, SUCCESS), (2, FAILURE)] {
-        let callback = args.get(index);
-        if callback.is_null_or_undefined() {
-            continue;
-        }
-        let Ok(callback) = webidl::WebIdlCallbackFunction::convert(
-            scope,
-            callback,
-            webidl::Context::argument("BaseAudioContext.decodeAudioData", index as usize + 1),
-            &(),
-        ) else {
-            if let Some(error) = type_error_value(scope, "Expected an audio decode callback.") {
-                let _ = resolver.reject(scope, error);
-            }
-            return;
-        };
-        let carrier = V8TracedWebIdlCallbackFunction::new(scope, callback).into_object();
-        set_private_value(scope, resolver.into(), key, carrier.into());
     }
+    let input = parsed.audio_data;
     let backing = input.get_backing_store();
     if input.was_detached() || !input.is_detachable() || input.detach(None) != Some(true) {
         let error = new_dom_exception_value(
