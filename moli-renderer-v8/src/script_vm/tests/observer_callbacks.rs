@@ -815,6 +815,34 @@ async fn intersection_entries_project_targets_into_the_isolated_callback_world()
 }
 
 #[test]
+fn serialized_default_namespace_resets_are_local_to_the_nested_branch() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-default-namespace-reset.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createDocument('urn:root', 'root');
+  const root = doc.documentElement;
+  const clear = root.appendChild(doc.createElementNS(null, 'clear'));
+  clear.appendChild(doc.createElementNS('urn:root', 'inner'));
+  root.appendChild(doc.createElementNS('urn:root', 'last'));
+  const xml = new XMLSerializer().serializeToString(doc);
+  const copy = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+  return [
+    copy.namespaceURI, copy.firstChild.namespaceURI === null,
+    copy.firstChild.firstChild.namespaceURI, copy.lastChild.localName, copy.lastChild.namespaceURI,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("round-trip nested default namespace resets across siblings");
+    assert_eq!(result, "urn:root|true|urn:root|last|urn:root");
+}
+
+#[test]
 fn observer_callback_exceptions_are_reported_to_the_callback_relevant_window() {
     let mut vm = observer_callback_test_vm("https://observer-callback-exception-realm.test/");
 
