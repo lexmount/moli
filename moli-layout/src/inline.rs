@@ -37,9 +37,9 @@ use crate::{
     text::{DocumentLayoutServices, InlineFontMetrics},
 };
 
-mod line_clamp;
+mod ellipsis;
 mod numeric_reuse;
-use line_clamp::InlineLineClamp;
+pub(crate) use ellipsis::{InlineEllipsis, TextCut};
 pub(crate) use numeric_reuse::{
     ComparisonLengths, InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse,
 };
@@ -216,7 +216,7 @@ pub(crate) struct InlineFormattingContext {
     /// kept separate from the reusable measurement layout so a later intrinsic
     /// probe cannot overwrite the last accepted line layout.
     pub(crate) laid_out: Option<Layout<TextBrush>>,
-    pub(crate) line_clamp: Option<Box<InlineLineClamp>>,
+    pub(crate) ellipsis: Option<Box<InlineEllipsis>>,
     /// Pass-local memo for intrinsic widths of a pure-text paragraph. Numeric
     /// positioning buffers intentionally remain probe-local: retaining their
     /// capacity on every IFC increases the peak footprint of the fresh layout
@@ -531,17 +531,20 @@ pub(crate) struct InlineRepaint {
 
 impl InlineFormattingContext {
     pub(crate) fn visible_lines(&self, total: usize) -> usize {
-        self.line_clamp
+        self.ellipsis
             .as_ref()
-            .map_or(total, |clamp| total.min(clamp.limit))
+            .and_then(|ellipsis| ellipsis.limit())
+            .map_or(total, |limit| total.min(limit))
     }
 
-    pub(crate) fn clamp_marker(
-        &self,
-        layout: &Layout<TextBrush>,
-        placements: &[InlineLinePlacement],
-    ) -> Option<(&Layout<TextBrush>, crate::PaintPoint)> {
-        self.line_clamp.as_ref()?.marker_layout(layout, placements)
+    pub(crate) fn text_cut(&self) -> Option<TextCut> {
+        self.ellipsis.as_ref()?.text_cut()
+    }
+
+    pub(crate) fn ellipsis_marker(&self) -> Option<(&Layout<TextBrush>, crate::PaintPoint)> {
+        self.ellipsis
+            .as_ref()?
+            .marker_layout(self.laid_out.as_ref()?, &self.line_placements)
     }
 
     /// Validate all retained construction IDs before transferring an IFC into
@@ -579,7 +582,7 @@ impl InlineFormattingContext {
     pub(crate) fn needs_line_layout_for_paint(&self) -> bool {
         !self.fragments.boxes.is_empty()
             || (self.laid_out.is_some()
-                && (!self.text.is_empty() || self.selection.is_some() || self.line_clamp.is_some()))
+                && (!self.text.is_empty() || self.selection.is_some() || self.ellipsis.is_some()))
     }
 
     /// Retain the shaped paragraph. Numeric reuse and repaint can each require
@@ -662,9 +665,9 @@ impl InlineFormattingContext {
                 Err(index) => updates.insert(index, (slot, current)),
             }
         }
-        // A clamped line's marker paints with the root style, even when
+        // An ellipsis paints with the root style, even when
         // all the visible glyph runs belong to descendants.
-        if self.line_clamp.is_some()
+        if self.ellipsis.is_some()
             && let Some(next) = replacements.get(&self.root_style)
         {
             bounds_changed |= TextInk::from_brush(&root.parley_text_style().brush)
@@ -692,7 +695,7 @@ impl InlineFormattingContext {
         }
         if update.bounds_changed {
             let marker = self
-                .line_clamp
+                .ellipsis
                 .is_some()
                 .then(|| root.parley_text_style().brush);
             self.refresh_paint_bounds(marker.as_ref());
@@ -727,7 +730,7 @@ impl InlineFormattingContext {
         finish_line_paint_bounds(
             &mut self.fragments.lines,
             visible,
-            self.line_clamp.as_deref(),
+            self.ellipsis.as_deref(),
             layout,
             &self.line_placements,
             root_brush,
@@ -1196,7 +1199,7 @@ pub(crate) fn build_inline_fragments(
     finish_line_paint_bounds(
         &mut fragments.lines,
         context.visible_lines(layout.len()),
-        context.line_clamp.as_deref(),
+        context.ellipsis.as_deref(),
         layout,
         line_placements,
         None,
@@ -1265,7 +1268,7 @@ pub(crate) fn build_inline_fragments(
 fn finish_line_paint_bounds(
     lines: &mut [InlineLineFragment],
     visible_lines: usize,
-    clamp: Option<&InlineLineClamp>,
+    ellipsis: Option<&InlineEllipsis>,
     layout: &Layout<TextBrush>,
     line_placements: &[InlineLinePlacement],
     root_brush: Option<&TextBrush>,
@@ -1273,7 +1276,7 @@ fn finish_line_paint_bounds(
     for hidden in &mut lines[visible_lines..] {
         hidden.paint_bounds = InlinePaintBounds::Empty;
     }
-    if let Some((marker, origin)) = clamp.and_then(|c| c.marker_layout(layout, line_placements))
+    if let Some((marker, origin)) = ellipsis.and_then(|e| e.marker_layout(layout, line_placements))
         && let Some(line) = lines.get_mut(visible_lines.saturating_sub(1))
         && let Some(style) = marker.styles().first()
     {
@@ -1408,9 +1411,9 @@ pub(crate) fn break_inline_lines(
         return false;
     };
     let marker = context
-        .line_clamp
+        .ellipsis
         .as_ref()
-        .and_then(|clamp| clamp.marker_reservation(layout, width));
+        .and_then(|ellipsis| ellipsis.marker_reservation(layout, width));
 
     // Parley hangs an overflowing U+0020 on the preceding line. That is
     // correct for normal whitespace but not for `break-spaces`, where every
@@ -3036,18 +3039,13 @@ impl InlineBuildInput {
                 }
             });
         }
-        let line_clamp = self
-            .objects
-            .iter()
-            .all(|(_, object, _)| {
-                matches!(
-                    object.role,
-                    InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
-                )
-            })
-            .then(|| InlineLineClamp::new(root_style, parley))
-            .flatten()
-            .map(Box::new);
+        let can_clamp = self.objects.iter().all(|(_, object, _)| {
+            matches!(
+                object.role,
+                InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
+            )
+        });
+        let ellipsis = InlineEllipsis::new(root_style, can_clamp, parley).map(Box::new);
         let objects = self
             .objects
             .drain(..)
@@ -3059,7 +3057,7 @@ impl InlineBuildInput {
             measurement_layout: Some(layout),
             laid_out: None,
             relative_height_is_definite: false,
-            line_clamp,
+            ellipsis,
             content_widths: InlineContentWidthsMemo::default(),
             text_spans: self.spans,
             source_map: self.source_map,
@@ -4362,7 +4360,7 @@ mod tests {
             measurement_layout: Some(layout.clone()),
             laid_out: None,
             relative_height_is_definite: false,
-            line_clamp: None,
+            ellipsis: None,
             content_widths: InlineContentWidthsMemo::default(),
             text_spans: Vec::new(),
             source_map: Vec::new(),
@@ -4481,7 +4479,7 @@ mod tests {
                     measurement_layout: None,
                     laid_out: None,
                     relative_height_is_definite: false,
-                    line_clamp: None,
+                    ellipsis: None,
                     content_widths: InlineContentWidthsMemo::default(),
                     text_spans: Vec::new(),
                     source_map,

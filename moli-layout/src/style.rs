@@ -1653,6 +1653,8 @@ impl ResolvedLayoutStyle {
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events
+            // Switching between clip and ellipsis changes the shaped marker.
+            && self.end_ellipsis() == next.end_ellipsis()
             && self.scrollbar_width == next.scrollbar_width
             && self.scrollbar_colors == next.scrollbar_colors
             && self.scroll_chaining_axes() == next.scroll_chaining_axes()
@@ -1687,7 +1689,25 @@ impl ResolvedLayoutStyle {
             && self.vertical_align == next.vertical_align
             && self.text_projection_deferred == next.text_projection_deferred
             && self.legacy_line_clamp() == next.legacy_line_clamp()
+            && self.end_ellipsis() == next.end_ellipsis()
             && self.parley_text_style() == next.parley_text_style()
+    }
+
+    pub(crate) fn end_ellipsis(&self) -> bool {
+        self.uses_horizontal_writing_mode()
+            && self.direction == InlineDirection::Ltr
+            && matches!(
+                self.overflow_x,
+                LayoutOverflowMode::Hidden | LayoutOverflowMode::Clip
+            )
+            && self.stylo_computed_values().is_some_and(|computed| {
+                computed.get_inherited_text().text_wrap_mode
+                    == style::computed_values::text_wrap_mode::T::Nowrap
+                    && matches!(
+                        computed.get_text().text_overflow.second,
+                        style::values::specified::text::TextOverflowSide::Ellipsis
+                    )
+            })
     }
 
     pub(crate) fn legacy_line_clamp(&self) -> Option<usize> {
