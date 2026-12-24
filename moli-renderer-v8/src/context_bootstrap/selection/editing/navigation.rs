@@ -11,7 +11,9 @@ use crate::native_bridge::DocumentSelectionSnapshot;
 use crate::native_bridge::element::ComputedStyleRead;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
+use crate::word_movement::WordRun;
 use icu_segmenter::GraphemeClusterSegmenter;
+use unicode_segmentation::UnicodeSegmentation;
 
 // A hit on an empty editor descendant has no text fragment and therefore
 // no UTF-16 offset. Its DOM caret is before the optional padding break.
@@ -190,7 +192,7 @@ fn walk_line(
     mut movement: Walk<'_>,
 ) -> Option<Boundary> {
     let line_edge = !matches!(movement, Walk::Step | Walk::Word);
-    let mut in_word = false;
+    let mut word = WordRun::default();
     let dom = runtime.dom_host();
     let editing_host = dom.dom().contenteditable_editing_host(host);
     let block = editing_block(runtime, host, point.container);
@@ -200,8 +202,9 @@ fn walk_line(
         let node = point.container;
         if is_text(runtime, node) {
             let parent = dom.parent_node(node)?;
-            let units = dom.node(node)?.character_data_value()?.utf16_units();
+            let data = dom.node(node)?.character_data_value()?;
             if line_edge {
+                let units = data.utf16_units();
                 let collapse = white_space(runtime, parent);
                 let (offset, hard_break) = text_line_edge(collapse, &units, point.offset, forward);
                 if offset != point.offset
@@ -226,18 +229,17 @@ fn walk_line(
                 // Continue a word across inline wrappers. After crossing a hard
                 // break, land at the next visible caret just as a character step does.
                 let (offset, stop) = word_edge(
-                    &units,
+                    data.as_str_lossy(),
                     point.offset,
                     forward,
                     white_space(runtime, parent),
-                    in_word,
+                    &mut word,
                 );
                 if offset != point.offset {
                     result = Boundary {
                         container: node,
                         offset,
                     };
-                    in_word = true;
                 }
                 if stop {
                     break;
@@ -246,7 +248,7 @@ fn walk_line(
                 runtime,
                 node,
                 parent,
-                &units,
+                &data.utf16_units(),
                 point.offset,
                 if forward {
                     TextStep::CaretForward
@@ -294,7 +296,7 @@ fn walk_line(
                 continue;
             }
             if element.is_html_element("br") {
-                if line_edge || in_word {
+                if line_edge || word.started() {
                     break;
                 }
                 if crossed_line {
@@ -313,7 +315,7 @@ fn walk_line(
                 || element.has_attribute("inert")
                 || dom.dom().contenteditable_editing_host(child) != editing_host
             {
-                if in_word {
+                if word.started() {
                     break;
                 }
                 if crossed_line {
@@ -350,7 +352,7 @@ fn walk_line(
                 continue;
             }
             if is_editing_block_display(style.display) {
-                if line_edge || in_word {
+                if line_edge || word.started() {
                     break;
                 }
                 crossed_line = true;
@@ -363,7 +365,7 @@ fn walk_line(
             break;
         }
         if node == block {
-            if line_edge || in_word {
+            if line_edge || word.started() {
                 break;
             }
             crossed_line = true;
@@ -375,28 +377,44 @@ fn walk_line(
 
 // Return the end of the word in this run and whether the step is complete.
 // A whitespace-only run before the word contributes no stop of its own.
-// Scan UTF-16 directly: all Unicode whitespace is in the BMP.
+// Scan whole graphemes, keeping the DOM offsets in UTF-16. The lossy
+// string view uses one replacement character per unpaired surrogate.
 fn word_edge(
-    units: &[u16],
+    text: &str,
     offset: u32,
     forward: bool,
     collapse: ComputedWhiteSpaceCollapseKind,
-    in_word: bool,
+    word: &mut WordRun,
 ) -> (u32, bool) {
-    let mut at = offset as usize;
-    let mut edge = offset;
-    while let Some(&unit) = if forward {
-        units.get(at)
+    let mut clusters = text.graphemes(true);
+    let mut at = if forward {
+        0
     } else {
-        at.checked_sub(1).and_then(|index| units.get(index))
+        text.encode_utf16().count() as u32
+    };
+    let mut edge = offset;
+    while let Some(cluster) = if forward {
+        clusters.next()
+    } else {
+        clusters.next_back()
     } {
-        at = if forward { at + 1 } else { at - 1 };
-        if !char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace) {
-            edge = at as u32;
-        } else if in_word || edge != offset {
+        let len = cluster.encode_utf16().count() as u32;
+        at = if forward { at + len } else { at - len };
+        if (forward && at <= offset) || (!forward && at >= offset) {
+            continue;
+        }
+        let base = cluster.chars().next().expect("a grapheme is non-empty");
+        if base.is_whitespace() {
+            if word.started() {
+                return (edge, true);
+            }
+            if matches!(base, '\r' | '\n') && !collapses_white_space(collapse, base as u16) {
+                return (at, true);
+            }
+        } else if word.push(base) {
+            edge = at;
+        } else {
             return (edge, true);
-        } else if matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit) {
-            return (at as u32, true);
         }
     }
     (edge, false)

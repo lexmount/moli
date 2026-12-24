@@ -1,3 +1,4 @@
+use crate::word_movement::WordRun;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,14 +31,20 @@ fn keyboard_word_segments(value: &str) -> impl Iterator<Item = &str> {
         }
         // Unicode word breaks keep "abc.def" and "a:b" together. Browser
         // navigation stops at these separators but preserves decimal numbers.
-        let end = match rest
-            .match_indices(['.', ':'])
-            .find(|&(i, _)| !rest[..i].ends_with(char::is_numeric))
-        {
-            Some((0, _)) => rest.graphemes(true).next()?.len(),
-            Some((i, _)) => i,
-            None => rest.len(),
-        };
+        let mut run = WordRun::default();
+        let end = rest
+            .grapheme_indices(true)
+            .find_map(|(i, cluster)| {
+                let base = cluster.chars().next()?;
+                if !run.push(base) {
+                    return Some(i);
+                }
+                if matches!(base, '.' | ':') && !rest[..i].ends_with(char::is_numeric) {
+                    return Some(if i == 0 { cluster.len() } else { i });
+                }
+                None
+            })
+            .unwrap_or(rest.len());
         let (segment, remaining) = rest.split_at(end);
         rest = remaining;
         Some(segment)
@@ -128,6 +135,27 @@ mod tests {
                 expected,
                 "{value:?} at {offset}"
             );
+        }
+    }
+
+    #[test]
+    fn word_movement_stops_between_hangul_and_other_text() {
+        for (text, boundary) in [
+            ("희진DJ", 2),
+            ("DJ희진", 2),
+            ("123한글", 3),
+            ("한X", 3),
+            ("e\u{301}한", 2),
+            ("한\u{301}e", 2),
+            ("𐐀가", 2),
+        ] {
+            let end = text.encode_utf16().count() as u32;
+            for mode in [StopAtEnd, SkipTrailingSpaces] {
+                assert_eq!(word_boundary(text, 0, true, mode), boundary, "{text}");
+                assert_eq!(word_boundary(text, end, false, mode), boundary, "{text}");
+                assert_eq!(word_boundary(text, boundary, true, mode), end, "{text}");
+                assert_eq!(word_boundary(text, boundary, false, mode), 0, "{text}");
+            }
         }
     }
 
