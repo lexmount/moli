@@ -689,6 +689,41 @@ fn live_input_pattern_uses_native_regexp_after_global_mutation() {
 }
 
 #[test]
+fn input_pattern_unicode_sets_and_captures_leave_regexp_statics_intact() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://input-mark.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const realm of [window, child]) {
+    const input = realm.document.createElement('input');
+    for (const [pattern, value, mismatch] of [
+      [String.raw`([a-z])\1`, 'aa', false], [String.raw`([a-z])\1`, 'ab', true],
+      ['(?=.*[0-9]).+', 'abc1', false], ['(?=.*[0-9]).+', 'abc', true],
+      [String.raw`[\p{ASCII}&&\p{Letter}]+`, 'abc', false],
+      [String.raw`[\p{ASCII}&&\p{Letter}]+`, 'é', true],
+      [String.raw`[\q{ab|cd}]`, 'ab', false], [String.raw`[\q{ab|cd}]`, 'a', true],
+      [String.raw`\p{Emoji}`, '😀', false],
+    ]) {
+      input.pattern = pattern;
+      input.value = value;
+      const sentinel = new realm.RegExp('(sentinel)');
+      sentinel.exec('a-sentinel-b');
+      if (input.validity.patternMismatch !== mismatch || input.checkValidity() === mismatch ||
+          realm.RegExp.$1 !== 'sentinel' || realm.RegExp.input !== 'a-sentinel-b') throw Error(pattern + '/' + value);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("input pattern unicode sets and captures leave regexp statics intact");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
     let mut vm = new_storage_test_vm("https://email-pattern-whitespace.test/");
     let result = vm
