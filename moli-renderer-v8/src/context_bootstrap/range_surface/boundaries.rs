@@ -3,6 +3,8 @@ use super::super::selection::{
     selection_range_update_states, selection_sync_associated_range,
 };
 use super::*;
+use crate::context_bootstrap::range_algorithms::{ExpansionUnit, expanded_range};
+use crate::util::node_wrapper_from_handle;
 use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -147,6 +149,52 @@ pub(super) fn range_select_node_contents_callback<'s>(
     set_range_boundary(scope, range, RangeBoundarySide::Start, node, 0);
     set_range_boundary(scope, range, RangeBoundarySide::End, node, end_offset);
     range_sync_selection_to_current_range(scope, selection_updates, range);
+    rv.set_undefined();
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Range.expand")]
+struct RangeExpandArgs {
+    #[webidl(default = "")]
+    unit: String,
+}
+
+pub(super) fn range_expand_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<RangeExpandArgs>(scope, &args) else {
+        return;
+    };
+    let unit = match parsed.unit.as_str() {
+        "word" => ExpansionUnit::Word,
+        "sentence" => ExpansionUnit::Sentence,
+        "block" => ExpansionUnit::Block,
+        "document" => ExpansionUnit::Document,
+        _ => return,
+    };
+    let range = instance.target();
+    let Some(bounds) = expanded_range(scope, range, unit) else {
+        return;
+    };
+    let (Some(start), Some(end)) = (
+        node_wrapper_from_handle(scope, bounds.start.container),
+        node_wrapper_from_handle(scope, bounds.end.container),
+    ) else {
+        return;
+    };
+    let updates = selection_range_update_states(scope, range);
+    set_range_boundary(
+        scope,
+        range,
+        RangeBoundarySide::Start,
+        start,
+        bounds.start.offset,
+    );
+    set_range_boundary(scope, range, RangeBoundarySide::End, end, bounds.end.offset);
+    range_sync_selection_to_current_range(scope, updates, range);
     rv.set_undefined();
 }
 

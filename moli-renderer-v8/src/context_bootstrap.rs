@@ -207,6 +207,7 @@ pub(crate) use range_algorithms::{
 mod range_live;
 pub(crate) use range_surface::create_value_range_callback;
 mod range_surface;
+mod rendered_text;
 mod resize_observer_runtime;
 #[cfg(test)]
 pub(crate) use resize_observer_runtime::resize_observer_measurements_for_test;
