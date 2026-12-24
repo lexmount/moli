@@ -2625,6 +2625,38 @@ fn select_setters_only_make_the_matching_option_dirty() {
 }
 
 #[test]
+fn options_selected_index_uses_the_list_after_numeric_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://options-index-reentrant-removal.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.createElement('select');
+  select.innerHTML = '<option>a</option><option>b</option><option>c</option>';
+  const options = select.options;
+  const chosen = select.selectedOptions;
+  const last = options[2];
+  let conversions = 0;
+  options.selectedIndex = {valueOf() {
+    ++conversions;
+    select.firstElementChild.remove();
+    return 1;
+  }};
+  const before = [conversions, options.selectedIndex, select.selectedIndex,
+                  select.value, chosen.length, chosen[0] === last];
+  options.selectedIndex = 8;
+  return [...before, select.selectedIndex, options.selectedIndex, chosen.length].join('|');
+})()
+"#,
+        )
+        .expect("resolve the live option index after valueOf removes an option");
+    assert_eq!(result, "1|1|1|c|1|true|-1|-1|0");
+}
+
+#[test]
 fn select_options_length_uses_the_select_owner_document() {
     let mut vm = new_storage_test_vm("https://select-options-owner.test/");
     let result = vm
