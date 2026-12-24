@@ -36,6 +36,46 @@ fn simple_event_target_listener_storage_is_private_and_separate_for_each_instanc
 }
 
 #[test]
+fn media_key_handlers_keep_listener_order_until_reactivated() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-key-handlers-keep-listener-order.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                for (const [tag, type] of [["video", "encrypted"], ["audio", "waitingforkey"]]) {
+                    const media = document.createElement(tag);
+                    const name = "on" + type, order = [];
+                    media.addEventListener(type, () => order.push("before"));
+                    media[name] = () => order.push("old");
+                    media.addEventListener(type, () => order.push("after"));
+                    media[name] = function(event) {
+                        check(this === media && event.currentTarget === media, "handler target");
+                        order.push("replacement");
+                        return false;
+                    };
+                    const event = new Event(type, {cancelable: true});
+                    check(!media.dispatchEvent(event) && event.defaultPrevented, "cancellation");
+                    check(order.join() === "before,replacement,after", "stable position");
+                    order.length = 0;
+                    media[name] = null;
+                    media[name] = () => { order.push("new"); return 0; };
+                    check(media.dispatchEvent(new Event(type, {cancelable: true})), "only false cancels");
+                    check(order.join() === "before,after,new", "new listener position");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn indexed_db_handlers_share_synthetic_and_native_listener_order() {
     let mut vm = new_storage_page_task_executor_test_vm("https://idb-handler-order.test/");
     vm.exec(PROBE, None).unwrap();
