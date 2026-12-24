@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn canvas_fill_rect_observes_reentrant_composite_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-fill-rect-observes-reentrant-composite.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const canvas of [document.createElement("canvas"), new OffscreenCanvas(2, 2)]) {
+                    const ctx = canvas.getContext("2d");
+                    const pixel = () => ctx.getImageData(0, 0, 1, 1).data.join();
+                    ctx.fillStyle = "red";
+                    ctx.fillRect(0, 0, 1, 1);
+                    const sentinel = {};
+                    const error = caught(() => ctx.fillRect(
+                        {valueOf() { ctx.globalCompositeOperation = "clear"; return 0; }},
+                        {valueOf() { throw sentinel; }}, 1, 1));
+                    check(error === sentinel && pixel() === "255,0,0,255", "no composition on error");
+                    ctx.globalCompositeOperation = "source-over";
+                    ctx.fillRect({valueOf() {
+                        ctx.globalCompositeOperation = "copy";
+                        ctx.globalAlpha = 0;
+                        Object.defineProperty(ctx, "globalCompositeOperation", {get() { throw sentinel; }});
+                        return 0;
+                    }}, 0, 1, 1);
+                    check(pixel() === "0,0,0,0", "composite with the converted state");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn canvas_fill_rect_uses_native_receivers_transforms_and_alpha_across_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-fill-rect.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
