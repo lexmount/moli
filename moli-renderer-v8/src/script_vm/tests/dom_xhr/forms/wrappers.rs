@@ -247,6 +247,38 @@ fn form_wrappers_popup_submission_respects_cancellation_and_closed_documents() {
 }
 
 #[test]
+fn option_missing_and_empty_attributes_have_different_fallbacks() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-missing-and-empty-attributes.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const option = document.createElement('option');
+  option.textContent = '  first \n second ';
+  option.setAttributeNS('urn:option', 'x:value', 'foreign');
+  const seen = [option.label, option.value];
+  option.label = '';
+  option.value = '';
+  const copy = option.cloneNode(true);
+  option.removeAttribute('label');
+  option.removeAttribute('value');
+  seen.push(copy.label, copy.value, option.label, option.value,
+            option.getAttributeNS('urn:option', 'value'));
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("restore option label and value fallbacks after removal");
+    assert_eq!(
+        result,
+        "first second|first second|||first second|first second|foreign"
+    );
+}
+
+#[test]
 fn option_text_setter_preserves_text_node_code_units_and_conversion_order() {
     let mut vm = new_storage_html_test_vm("https://option-text-code-units.test/");
     let result = vm.eval(r##"
