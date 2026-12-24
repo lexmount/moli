@@ -89,7 +89,7 @@ pub(super) fn update_live_ranges_for_child_insertion(
 pub(super) fn update_live_ranges_for_child_removal(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    _dom_host: &crate::dom::native::DomHost,
+    state_preserving_move: bool,
     parent: DomHandle,
     removed_child: DomHandle,
     index: u32,
@@ -105,7 +105,7 @@ pub(super) fn update_live_ranges_for_child_removal(
     selection_update_composed_boundaries_for_child_removal(
         scope,
         host_ptr,
-        _dom_host,
+        state_preserving_move,
         parent,
         removed_child,
         index,

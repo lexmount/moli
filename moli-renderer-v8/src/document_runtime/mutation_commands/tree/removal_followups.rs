@@ -55,7 +55,7 @@ impl DocumentRuntime {
             context_bootstrap::live_ranges_child_removal(
                 scope,
                 host_ptr,
-                &self.dom_host,
+                false,
                 removal_plan.parent,
                 removal_plan.root,
                 removal_index,

@@ -2445,3 +2445,105 @@ fn document_domain_setter_respects_the_original_hosts_public_suffix() {
         );
     }
 }
+
+#[test]
+fn selection_releases_a_removed_shadow_caret_but_keeps_the_live_range() {
+    let mut vm = new_storage_test_vm("https://shadow-caret-removal.test/");
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      const container = document.createElement("section");
+      (document.body || document.documentElement || document).appendChild(container);
+      const sel = getSelection();
+      const mutations = {
+        remove: (host) => host.remove(),
+        ancestor: (_, wrapper) => wrapper.remove(),
+        replaceWith: (host) => host.replaceWith(host),
+        replaceChild: (host) => host.parentNode.replaceChild(host, host),
+        reinsert: (host) => { host.remove(); container.append(host); },
+      };
+      for (const mode of ["open", "closed"]) {
+        for (const [name, remove] of Object.entries(mutations)) {
+          const wrapper = container.appendChild(document.createElement("div"));
+          const host = wrapper.appendChild(document.createElement("div"));
+          const root = host.attachShadow({mode});
+          const text = root.appendChild(document.createTextNode("abc"));
+          sel.collapse(text, 2);
+          const saved = sel.getRangeAt(0);
+          const label = mode + " " + name;
+          remove(host, wrapper);
+          if (sel.rangeCount || sel.anchorNode || sel.focusNode || sel.type !== "None" ||
+              !sel.isCollapsed || sel.getComposedRanges().length) return label + " selection";
+          try {
+            sel.getRangeAt(0);
+            return label + " stale range";
+          } catch (e) {
+            if (e.name !== "IndexSizeError") return label + " " + e.name;
+          }
+          if (saved.startContainer !== text || saved.startOffset !== 2 || !saved.collapsed)
+            return label + " saved range";
+          text.insertData(0, "x");
+          if (saved.startOffset !== 3) return label + " live range";
+          saved.selectNodeContents(container);
+          if (sel.rangeCount) return label + " reassociation";
+          const next = document.createRange();
+          next.selectNodeContents(container);
+          sel.addRange(next);
+          if (sel.getRangeAt(0) !== next) return label + " new range";
+          sel.removeAllRanges();
+          container.replaceChildren();
+        }
+      }
+      return "ok";
+    })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[tokio::test]
+async fn selectionchange_for_removed_shadow_caret_targets_the_owner_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://child-shadow-caret.test/",
+        &loader,
+    );
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      const body = document.body || document.documentElement || document;
+      const frame = body.appendChild(document.createElement("iframe"));
+      const child = frame.contentDocument;
+      const host = child.body.appendChild(child.createElement("div"));
+      const outer = host.attachShadow({mode: "open"});
+      const inner = outer.appendChild(child.createElement("div")).attachShadow({mode: "closed"});
+      const text = inner.appendChild(child.createTextNode("abc"));
+      const sel = frame.contentWindow.getSelection();
+      getSelection().collapse(body, 0);
+      sel.collapse(text, 1);
+      const saved = sel.getRangeAt(0);
+      const destination = child.body.appendChild(child.createElement("div"));
+      destination.moveBefore(host, null);
+      if (sel.getRangeAt(0) !== saved || sel.anchorNode !== text ||
+          sel.getComposedRanges({shadowRoots:[inner]})[0].startContainer !== text) return "move";
+      globalThis.events = [];
+      document.addEventListener("selectionchange", () => events.push("parent"));
+      child.addEventListener("selectionchange", () => events.push("child:" + sel.rangeCount));
+      Element.prototype.remove.call(host);
+      if (sel.rangeCount || getSelection().anchorNode !== body) return "ownership";
+      return JSON.stringify(events);
+    })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[]");
+    assert!(
+        vm.run_one_user_interaction_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(vm.eval("events.join(',')").unwrap(), "child:0");
+}
