@@ -8,6 +8,36 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-decimal-step-base.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = '0.1';
+  input.max = '0.9';
+  input.step = '0.2';
+  input.value = '0.4';
+  const read = () => input.value + ':' + input.validity.stepMismatch;
+  const up = [read()];
+  input.stepUp();
+  up.push(read());
+  input.stepDown(3);
+  up.push(read());
+  return up.join('|');
+})()
+"#,
+        )
+        .expect("step fractional range controls from a nonzero minimum");
+    assert_eq!(result, "0.5:false|0.7:false|0.1:false");
+}
+
+#[test]
 fn disabled_fieldset_clicks_follow_the_first_legend_after_reordering() {
     let mut vm = new_storage_html_test_vm("https://disabled-fieldset-legend.test/");
     let result = vm.eval(r##"
