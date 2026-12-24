@@ -1219,6 +1219,33 @@ fn detached_nested_iframe_window_get_computed_style_uses_iframe_width() {
 }
 
 #[test]
+fn computed_style_map_keeps_returned_unit_values_as_snapshots() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-style-map-keeps-returned.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('section'));
+  const child = parent.appendChild(document.createElement('span'));
+  parent.style.fontSize = '12px';
+  child.style.marginLeft = '2em';
+  const map = child.computedStyleMap();
+  const before = map.get('margin-left');
+  parent.style.fontSize = '15px';
+  const after = map.get('margin-left');
+  return [map === child.computedStyleMap(), before.value, before.unit,
+          after.value, after.unit, getComputedStyle(child).marginLeft].join('|');
+})()
+"#,
+        )
+        .expect("distinguish live style maps from returned unit values");
+    assert_eq!(result, "true|24|px|30|px|30px");
+}
+
+#[test]
 fn live_iframe_computed_style_keeps_pseudo_and_target_identity() {
     let mut vm = new_storage_test_vm("https://detached-iframe-computed-pseudo.test/");
 
