@@ -93,21 +93,34 @@ pub(super) fn resolve_moli_computed_style_value(
     {
         return line_height;
     }
-    // Horizontal used-value resolution recursively reads the containing block
-    // and the element's own width from this exact retained observation.
-    if matches!(property, "margin-left" | "margin-right")
-        && let Some(margin) = resolve_computed_horizontal_auto_margin(
+    if matches!(property, "margin-left" | "margin-right") {
+        // Layout has already resolved these against the sampled containing
+        // block. Its canonical width can differ while it is animated.
+        if (value == "auto" || value.contains('%'))
+            && let Some((left, right)) =
+                used_horizontal_margins_from_layout_snapshot(runtime, handle)
+        {
+            let margin = if property == "margin-left" {
+                left
+            } else {
+                right
+            };
+            // An over-constrained block can report a negative trailing
+            // auto margin even when layout distributed no free space.
+            if value != "auto" || margin != 0.0 {
+                return format_css_px(f64::from(margin));
+            }
+        }
+        if let Some(margin) = resolve_computed_horizontal_auto_margin(
             runtime, handle, property, value, context, resolution,
         )
-    {
-        return margin;
-    }
-    if matches!(property, "margin-left" | "margin-right")
-        && let Some(margin) = resolve_computed_horizontal_margin_with_inline_fallback(
-            runtime, handle, property, value, context, resolution,
-        )
-    {
-        return margin;
+        .or_else(|| {
+            resolve_computed_horizontal_margin_with_inline_fallback(
+                runtime, handle, property, value, context, resolution,
+            )
+        }) {
+            return margin;
+        }
     }
     if matches!(property, "left" | "right" | "top" | "bottom")
         && let Some(inset) = resolve_computed_inset(runtime, handle, property, value, resolution)
@@ -999,8 +1012,15 @@ fn resolve_computed_horizontal_auto_margin(
     if !value.eq_ignore_ascii_case("auto") {
         return None;
     }
-    let parent_width =
-        containing_block_width_with_resolution(runtime, handle, context, resolution, 0)?;
+    let parent_width = resolution
+        .observation
+        .and_then(|read| {
+            let parent = runtime.dom_host().node(handle)?.parent_node()?;
+            Some(f64::from(read.used_size(parent)?.width))
+        })
+        .or_else(|| {
+            containing_block_width_with_resolution(runtime, handle, context, resolution, 0)
+        })?;
     let own_width = parse_css_px(&resolution.computed_property(runtime, handle, "width"))?;
     let other_property = if property == "margin-left" {
         "margin-right"
