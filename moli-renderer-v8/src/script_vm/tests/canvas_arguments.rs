@@ -530,6 +530,36 @@ fn stroke_rect_validates_the_whole_rectangle_before_painting() {
 }
 
 #[test]
+fn image_data_distinguishes_invalid_pixel_counts_from_dimension_mismatches() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-imagebad.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    for (const [length, width, height, expected] of [
+      [0, 1, 1, 'InvalidStateError'], [3, 1, 1, 'InvalidStateError'], [5, 1, 1, 'InvalidStateError'],
+      [8, 0, undefined, 'IndexSizeError'], [8, 3, undefined, 'IndexSizeError'],
+      [8, 2, 2, 'IndexSizeError'], [8, 1, 1, 'IndexSizeError'],
+    ]) {
+      const view = new owner.Uint8ClampedArray(length);
+      let error;
+      try { new callee.ImageData(view, width, height); } catch (e) { error = e; }
+      if (!(error instanceof callee.DOMException) || error.name !== expected)
+        throw Error([length, width, height, error].join());
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("image data distinguishes invalid pixel counts from dimension mismatches");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn put_image_data_checks_overload_and_image_before_coordinate_conversions() {
     let mut vm = new_storage_html_test_vm("https://put-image-data-arguments.test/");
     let result = vm
