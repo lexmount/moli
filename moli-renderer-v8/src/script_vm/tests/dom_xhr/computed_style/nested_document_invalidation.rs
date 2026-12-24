@@ -1024,7 +1024,6 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
 (() => {
   const root = document.documentElement || document.appendChild(document.createElement('html'));
   const body = document.body || root.appendChild(document.createElement('body'));
-  const summarize = style => `${style.length}:${style.color}`;
 
   const detached = document.createElement('div');
 
@@ -1032,6 +1031,13 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
   host.innerHTML = '<div id="non-slotted"><span id="non-slotted-descendant"></span></div>';
   body.appendChild(host);
   host.attachShadow({ mode: 'open' });
+  const connectedNames = Array.from(getComputedStyle(host));
+  const summarize = style => {
+    const sameNames = connectedNames.includes('color') &&
+      style.length === connectedNames.length &&
+      connectedNames.every((name, i) => style.item(i) === name);
+    return `${sameNames ? 'all' : style.length}:${style.color}`;
+  };
 
   const detachedHost = document.createElement('div');
   const detachedShadow = detachedHost.attachShadow({ mode: 'open' });
@@ -1055,7 +1061,7 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
         )
         .expect("non-flat tree computed styles should evaluate");
 
-    assert_eq!(result, "0:|409:|409:|0:|0:|0:");
+    assert_eq!(result, "0:|all:|all:|0:|0:|0:");
 }
 
 #[test]
