@@ -323,3 +323,91 @@ fn native_copy_normalizes_lf_without_rewriting_lone_cr_in_preformatted_text() {
         assert_eq!(copied_text(&mut vm), expected);
     }
 }
+
+fn copied_html(vm: &ScriptVm) -> Option<String> {
+    vm._context_host
+        .borrow()
+        .browser_context_runtime()
+        .clipboard_data_for_type("text/html")
+        .map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
+#[test]
+fn exec_copy_preserves_table_context_and_clips_rows_at_dom_boundaries() {
+    let mut vm = copy_command_vm("textarea");
+    vm.eval(r#"
+const table = document.body.appendChild(document.createElement("table"));
+table.innerHTML = "<tbody><tr><td>AX</td><td><b>BY</b></td><td>CZ</td></tr><tr><td>next</td></tr></tbody>";
+const body = table.firstChild;
+const [first, second] = body.rows;
+const a = first.cells[0].firstChild, c = first.cells[2].firstChild;
+const sel = getSelection();
+Range.prototype.cloneContents = Node.prototype.cloneNode = () => { throw Error("JS clone") };
+"#).unwrap();
+    let row = "<tr><td>AX</td><td><b>BY</b></td><td>CZ</td></tr>";
+    for (set, expected) in [
+        ("sel.setBaseAndExtent(a, 0, body, 1)", row),
+        ("sel.setBaseAndExtent(body, 0, first, 3)", row),
+        ("sel.setBaseAndExtent(body, 1, a, 0)", row),
+        ("sel.setBaseAndExtent(a, 0, second, 0)", row),
+        (
+            "sel.setBaseAndExtent(a, 1, c, 1)",
+            "<tr><td>X</td><td><b>BY</b></td><td>C</td></tr>",
+        ),
+        (
+            "sel.setBaseAndExtent(first, 1, first, 2)",
+            "<tr><td><b>BY</b></td></tr>",
+        ),
+    ] {
+        vm.eval(set).unwrap();
+        assert_eq!(
+            activated_copy_eval(&mut vm, "document.execCommand('copy')"),
+            "true"
+        );
+        assert_eq!(
+            copied_html(&vm).unwrap(),
+            format!("<table><tbody>{expected}</tbody></table>"),
+            "{set}"
+        );
+    }
+    vm.eval("control.focus(); control.select()").unwrap();
+    assert_eq!(
+        activated_copy_eval(&mut vm, "document.execCommand('copy')"),
+        "true"
+    );
+    assert_eq!(copied_html(&vm), None);
+}
+
+#[test]
+fn exec_copy_uses_live_markup_and_leaves_the_source_style_alone() {
+    let mut vm = copy_command_vm("input");
+    vm.eval(r#"
+const host = document.body.appendChild(document.createElement("div"));
+host.innerHTML = "<a href='/doc'><em>abc</em></a><span style='opacity:.2!important;color:red'>target</span><i hidden>hidden</i><b style='user-select:none'>unselectable</b>";
+const sel = getSelection();
+sel.selectAllChildren(host.firstChild);
+document.addEventListener("copy", () => sel.selectAllChildren(host), {once:true});
+"#).unwrap();
+    assert_eq!(
+        activated_copy_eval(&mut vm, "document.execCommand('copy')"),
+        "true"
+    );
+    let html = copied_html(&vm).unwrap();
+    assert!(
+        html.contains(r#"<a href="https://clipboard-command.test/doc"><em>abc</em></a>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("color: red") && html.contains("target"),
+        "{html}"
+    );
+    for excluded in ["opacity", "hidden", "unselectable"] {
+        assert!(!html.contains(excluded), "{html}");
+    }
+    assert_eq!(
+        vm.eval("host.children[1].style.getPropertyPriority('opacity')")
+            .unwrap(),
+        "important"
+    );
+    assert_eq!(copied_text(&mut vm), "abctarget");
+}

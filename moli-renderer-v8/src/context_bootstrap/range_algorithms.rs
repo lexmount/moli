@@ -2,8 +2,7 @@
 mod selection_drag;
 #[cfg(feature = "devtools")]
 pub(crate) use selection_drag::{
-    NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
-    selection_contains_point,
+    document_selection_drag_snapshot_at_point, selection_contains_point,
 };
 
 use super::super::util::node_wrapper_from_handle;
@@ -42,8 +41,7 @@ pub(super) use ordering::{
     native_boundary_points_share_root, point_order, range_common_ancestor_container,
     range_compare_point_internal, range_intersects_node_native, root_handle,
 };
-#[cfg(feature = "devtools")]
-pub(crate) use text::selection_text_element_is_hidden;
+pub(crate) use text::markup as selection_markup;
 pub(super) use text::{
     range_clipboard_string_contents, range_selection_string_contents, range_string_contents,
 };

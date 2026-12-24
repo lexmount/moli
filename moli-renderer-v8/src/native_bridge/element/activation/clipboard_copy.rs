@@ -1,5 +1,5 @@
 use super::clipboard::{dispatch_clipboard_action_event, native_clipboard_text_bytes};
-use crate::context_bootstrap::selection_text_for_clipboard;
+use crate::context_bootstrap::{selection_markup::selected_html, selection_text_for_clipboard};
 use crate::dom::{forms::InputType, native::Node};
 use crate::native_bridge::element::*;
 use crate::runtime::ClipboardSnapshot;
@@ -137,14 +137,20 @@ pub(crate) fn run_document_copy_command(
         {
             return true;
         }
-        if let Some(text) = copy_selection_text(scope, unsafe { &*runtime_ptr }, document) {
-            unsafe { &*runtime_ptr }
+        let runtime = unsafe { &*runtime_ptr };
+        if let Some(text) = copy_selection_text(scope, runtime, document) {
+            let mut representations =
+                vec![("text/plain".to_owned(), native_clipboard_text_bytes(&text))];
+            if runtime.document_selected_text_control(document).is_none()
+                && let Some(selection) = runtime.document_selection_snapshot(document)
+                && let Some(html) = selected_html(runtime, document, selection)
+            {
+                representations.push(("text/html".to_owned(), html.into_bytes()));
+            }
+            runtime
                 .browser_context_runtime()
                 .set_clipboard_snapshot(ClipboardSnapshot {
-                    representations: vec![(
-                        "text/plain".to_owned(),
-                        native_clipboard_text_bytes(&text),
-                    )],
+                    representations,
                     ..ClipboardSnapshot::default()
                 });
         }
