@@ -1752,6 +1752,33 @@ where
     }
 }
 
+fn block_leaf_ignores_parent_width<N>(item: &crate::LayoutBox<N>) -> bool {
+    if item.kind != LayoutBoxKind::PrincipalBlock
+        || !item.children.is_empty()
+        || !item.layout_children.is_empty()
+        || item.inline_formatting_context
+        || item.is_replaced()
+        || item.style.has_deferred_intrinsic_sizing()
+        || !item.style.uses_horizontal_writing_mode()
+        || !item.style.overflow_is_visible_along_both_axes()
+    {
+        return false;
+    }
+    let style = item.style.numeric();
+    relayout_scope::has_fixed_size(&style)
+        && [
+            style.padding().map(Dimension::from),
+            style.border().map(Dimension::from),
+            style.margin().map(Dimension::from),
+        ]
+        .into_iter()
+        .all(|edges| {
+            [edges.left, edges.right, edges.top, edges.bottom]
+                .into_iter()
+                .all(|value| !value.may_have_percentage_dependence())
+        })
+}
+
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
     fn compute_block_child_layout_with_measurements(
         &mut self,
@@ -1778,7 +1805,18 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 measured_sizes,
             );
         }
-        compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
+        // The parent still positions the block (including auto margins).
+        // Only its final size and local overflow can be shared across widths.
+        let mut cache_inputs = inputs;
+        if block_context.is_some()
+            && inputs.parent_writing_mode.is_horizontal()
+            && inputs.known_dimensions.width.is_some()
+            && inputs.known_dimensions.height.is_some()
+            && block_leaf_ignores_parent_width(&self.boxes[LayoutBoxId::from_taffy(node_id)])
+        {
+            cache_inputs.parent_size.width = None;
+        }
+        compute_cached_layout(self, node_id, cache_inputs, |world, node_id, _| {
             world.compute_child_layout_uncached(node_id, inputs, block_context, None)
         })
     }

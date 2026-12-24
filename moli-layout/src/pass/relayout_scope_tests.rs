@@ -1479,6 +1479,57 @@ fn handles_transparent_children_and_pseudos_without_retaining_old_mappings() {
 }
 
 #[test]
+fn parent_width_change_reuses_fixed_blocks_but_repositions_auto_margins() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture {
+        children: BTreeMap::from([(0, vec![1]), (1, vec![2, 3, 4, 5, 6, 7])]),
+        ..Fixture::default()
+    };
+    before.set_size(1, 160.0, 140.0);
+    for node in 2..=7 {
+        before.set_size(node, 64.0, 16.0);
+    }
+    before.styles.get_mut(&3).unwrap().1.margin.left = LengthPercentageAuto::auto();
+    before.styles.get_mut(&4).unwrap().1.size.width = Dimension::percent(0.5);
+    // Fixed border boxes still consume the inline basis for their edges.
+    before.styles.get_mut(&5).unwrap().1.padding.left = taffy::LengthPercentage::percent(0.1);
+    before.styles.get_mut(&6).unwrap().1.margin.top = LengthPercentageAuto::percent(0.05);
+    before.styles.get_mut(&7).unwrap().1.min_size.width = LengthPercentageAuto::percent(0.4);
+    let mut pass = before.cold(&mut services, request);
+    for (width, resize_leaf) in [(240.0, false), (120.0, true), (200.0, false)] {
+        let mut after = before.clone();
+        after.set_size(1, width, 140.0);
+        let mut changes = vec![LayoutSourceChange::ElementStyle(1)];
+        if resize_leaf {
+            after.set_size(2, 56.0, 16.0);
+            changes.push(LayoutSourceChange::ElementStyle(2));
+        }
+        pass = relayout(
+            &before,
+            &after,
+            &mut pass,
+            &changes,
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+        assert_eq!(
+            pass.metrics.retained_numeric_layout_hits,
+            if resize_leaf { 1 } else { 2 }
+        );
+        assert_eq!(
+            pass.element_metrics_for_source(3)
+                .unwrap()
+                .offset_position
+                .x,
+            width - 64.0
+        );
+        before = after;
+    }
+}
+
+#[test]
 fn document_relayout_keeps_clean_grid_tracks_and_replaces_changed_ones() {
     let request = request(true);
     let mut services = DocumentLayoutServices::default();
