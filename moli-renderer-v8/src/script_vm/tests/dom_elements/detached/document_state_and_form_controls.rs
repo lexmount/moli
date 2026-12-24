@@ -1619,6 +1619,39 @@ fn detached_option_element_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn checkbox_value_fallback_is_not_copied_into_text_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://checkbox-default-on-reflection.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const control = document.createElement('input');
+  control.type = 'checkbox';
+  const read = () => [control.value, control.hasAttribute('value'), control.defaultValue].join();
+  const results = [read()];
+  control.value = '';
+  results.push(read());
+  control.value = 'checked';
+  results.push(read());
+  control.removeAttribute('value');
+  results.push(read());
+  control.type = 'text';
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("keep the checkbox fallback out of the value attribute");
+    assert_eq!(
+        result,
+        "on,false,|,true,|checked,true,checked|on,false,|,false,"
+    );
+}
+
+#[test]
 fn input_value_modes_diverge_after_attribute_updates() {
     let mut vm = new_parsed_test_vm(
         "https://input-value-modes-diverge-after-attribute.test/",
