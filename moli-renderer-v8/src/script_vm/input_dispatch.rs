@@ -3271,7 +3271,11 @@ impl ScriptVm {
             }
 
             if should_insert_text {
-                if text.is_empty() {
+                // Space activates the focused button or main summary on keyup.
+                // A nested editing host is a separate keyboard target.
+                if text.is_empty()
+                    || (text == " " && target.is_button_like && is_space_key(&key_lower))
+                {
                     return Ok(input_dispatch_outcome(true));
                 }
                 if target.is_text_control || contenteditable_editing_host(runtime, handle).is_some()
