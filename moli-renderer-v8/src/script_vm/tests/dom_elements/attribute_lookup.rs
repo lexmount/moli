@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn attribute_values_convert_before_name_validation() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-values-convert-before-name-validation.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const doc of [document, document.implementation.createDocument(null, "root")]) {
+                    const node = doc.createElement("item");
+                    const observer = new MutationObserver(() => {});
+                    observer.observe(node, {attributes: true});
+                    for (const [write, name] of [
+                        [value => node.setAttribute("bad name", value), "InvalidCharacterError"],
+                        [value => node.setAttributeNS(null, "p:id", value), "NamespaceError"],
+                        [value => node.setAttributeNS("urn:test", "xml:lang", value), "NamespaceError"],
+                    ]) {
+                        const sentinel = {};
+                        let reads = 0;
+                        const bad = {toString() { reads++; throw sentinel; }};
+                        check(caught(() => write(bad)) === sentinel && reads === 1, "conversion wins");
+                        const error = caught(() => write({toString() { reads++; return "ok"; }}));
+                        check(error?.name === name && reads === 2, name);
+                    }
+                    check(node.attributes.length === 0 && observer.takeRecords().length === 0, "no mutation");
+                    observer.disconnect();
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn attribute_node_lookup_uses_native_metadata_and_namespace_identity() {
     let mut vm = new_storage_test_vm("https://attribute-lookup.test/");
     assert_eq!(
