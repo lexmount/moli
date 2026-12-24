@@ -487,3 +487,176 @@ fn clipboard_paste_reports_text_after_maxlength_and_single_line_normalization() 
     assert_eq!(state["value"], "Aa b cBC");
     assert_eq!(state["events"][2][7], "a b c");
 }
+
+#[test]
+fn clipboard_paste_keeps_selected_table_cells_and_shares_read_only_input_data() {
+    let mut vm = clipboard_input_vm("textarea");
+    vm.eval(
+        r#"
+document.body.insertAdjacentHTML('beforeend',
+  '<table><tbody><tr><td>AX</td><td><b>BY</b></td></tr><tr><td>CZ</td></tr></tbody></table>' +
+  '<div contenteditable>old</div>');
+globalThis.host = document.querySelector('div');
+const tbody = document.querySelector('tbody');
+getSelection().setBaseAndExtent(tbody.rows[0].cells[0].firstChild, 1, tbody, 1);
+'ready'
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    clipboard_key(&mut vm, "c");
+    vm.eval(
+        r#"
+getSelection().selectAllChildren(host);
+events.length = 0;
+for (const type of ['paste', 'beforeinput', 'input']) {
+  host.addEventListener(type, e => {
+    const dt = e.clipboardData || e.dataTransfer;
+    dt.setData('text/html', 'ignored');
+    if (type === 'paste') savedTransfer = dt;
+    if (type === 'beforeinput') globalThis.beforeTransfer = dt;
+    if (type === 'input' && dt !== beforeTransfer) events.push('new transfer');
+    events.push([type, e.isTrusted, e.cancelable, e.inputType, e.data,
+      dt.getData('text/html').includes('<b>BY</b>'), e.getTargetRanges?.().length]);
+  });
+}
+'ready'
+"#,
+    )
+    .unwrap();
+    clipboard_key(&mut vm, "v");
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["paste",true,true,null,null,true,null],["beforeinput",true,true,"insertFromPaste",null,true,1],["input",true,false,"insertFromPaste",null,true,0]]"#
+    );
+    assert_eq!(vm.eval("host.querySelectorAll('tr').length + ':' + host.textContent + ':' + host.querySelector('b').textContent").unwrap(), "1:XBY:BY");
+    assert_eq!(vm.eval("getSelection().isCollapsed && !savedTransfer.types.length && beforeTransfer.getData('text/html').includes('BY')").unwrap(), "true");
+}
+
+#[test]
+fn clipboard_paste_respects_cancellation_and_uses_the_live_editing_selection() {
+    for (listener, expected) in [
+        ("paste", "abc:paste"),
+        ("beforeinput", "abc:paste,beforeinput"),
+        ("move", "abseedc:paste,beforeinput,input"),
+        ("detach", "abc:paste,beforeinput"),
+        ("clear", "abc:paste,beforeinput"),
+    ] {
+        let mut vm = clipboard_input_vm("input");
+        vm.eval(
+            &r#"
+globalThis.host = document.body.appendChild(document.createElement('div'));
+host.contentEditable = 'true';
+host.textContent = 'abc';
+host.focus();
+getSelection().selectAllChildren(host);
+for (const type of ['paste','beforeinput','input']) {
+  host.addEventListener(type, e => {
+    events.push(type);
+    if (type === '$ACTION') e.preventDefault();
+    if (type !== 'beforeinput') return;
+    if ('$ACTION' === 'move') getSelection().collapse(host.firstChild, 2);
+    if ('$ACTION' === 'detach') host.remove();
+    if ('$ACTION' === 'clear') getSelection().removeAllRanges();
+  });
+}
+'ready'
+"#
+            .replace("$ACTION", listener),
+        )
+        .unwrap();
+        vm.publish_layout_for_test().unwrap();
+        clipboard_key(&mut vm, "v");
+        assert_eq!(
+            vm.eval("host.textContent + ':' + events.join(',')")
+                .unwrap(),
+            expected,
+            "{listener}"
+        );
+    }
+}
+
+#[test]
+fn clipboard_paste_aborts_when_listeners_replace_even_identical_clipboard_contents() {
+    for target in ["control", "host"] {
+        for listener in ["paste", "beforeinput"] {
+            let mut vm = clipboard_input_vm("textarea");
+            vm.eval(
+                &r#"
+globalThis.host = document.body.appendChild(document.createElement('div'));
+host.contentEditable = 'true';
+const target = $TARGET;
+target.focus();
+if (target === host) getSelection().collapse(host, 0);
+globalThis.trace = [];
+for (const type of ['paste','beforeinput','input']) {
+  target.addEventListener(type, () => trace.push(type));
+}
+target.addEventListener('copy', e => {
+  e.preventDefault();
+  e.clipboardData.setData('text/plain','seed');
+});
+target.addEventListener('$EVENT', () => document.execCommand('copy'));
+'ready'
+"#
+                .replace("$TARGET", target)
+                .replace("$EVENT", listener),
+            )
+            .unwrap();
+            vm.publish_layout_for_test().unwrap();
+            clipboard_key(&mut vm, "v");
+            assert_eq!(
+                vm.eval("trace.join(',') + ':' + host.textContent + ':' + control.value")
+                    .unwrap(),
+                "paste,beforeinput::A🦊BC",
+                "{target} {listener}"
+            );
+        }
+    }
+}
+
+#[test]
+fn clipboard_paste_as_plain_text_filters_markup_and_preserves_preformatted_lines() {
+    for (mode, shift, expected) in [
+        ("true", 8, "text/plain:transfer"),
+        ("plaintext-only", 0, "text/plain,text/html:text"),
+    ] {
+        let mut vm = clipboard_input_vm("textarea");
+        vm.eval(
+            r#"
+control.addEventListener('copy', e => {
+  e.preventDefault();
+  e.clipboardData.setData('text/plain','foo\r\nbar');
+  e.clipboardData.setData('text/html','<b>formatted</b>');
+});
+'ready'
+"#,
+        )
+        .unwrap();
+        clipboard_key(&mut vm, "c");
+        vm.eval(&r#"
+globalThis.host = document.body.appendChild(document.createElement('div'));
+host.contentEditable = '$MODE';
+host.style.whiteSpace = 'pre-wrap';
+host.innerHTML = '<p><br></p>';
+host.focus();
+getSelection().collapse(host.firstChild,0);
+host.addEventListener('paste', e => globalThis.types = Array.from(e.clipboardData.types).join(','));
+host.addEventListener('beforeinput', e => {
+  globalThis.kind = e.dataTransfer ? (e.data === null && e.dataTransfer.types.length === 1 ? 'transfer' : 'bad') : e.data.replace(/\r\n/g, '\n') === 'foo\nbar' ? 'text' : 'bad';
+});
+'ready'
+"#.replace("$MODE",mode)).unwrap();
+        vm.publish_layout_for_test().unwrap();
+        let modifier = if cfg!(target_os = "macos") { 4 } else { 2 };
+        vm.dispatch_key_event("keydown", "v", "KeyV", "", modifier | shift, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("types + ':' + kind").unwrap(), expected, "{mode}");
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            "<p>foo\nbar</p>",
+            "{mode}"
+        );
+        assert_eq!(vm.eval("host.firstChild.childNodes.length").unwrap(), "1");
+    }
+}

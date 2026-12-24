@@ -923,6 +923,7 @@ impl DocumentRuntime {
         document_handle: DomHandle,
         context_handle: DomHandle,
         markup: &str,
+        sanitizer: Option<HtmlSanitizer>,
     ) -> Option<DomHandle> {
         let fragment = self.build_html_fragment(
             scope,
@@ -933,7 +934,7 @@ impl DocumentRuntime {
             false,
             HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
             false,
-            None,
+            sanitizer,
         )?;
         // Drop document-level metadata from pasted content before connecting
         // the fragment to the editing host.

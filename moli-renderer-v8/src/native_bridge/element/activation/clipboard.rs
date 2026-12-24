@@ -14,7 +14,7 @@ use crate::util::utf16_units;
 enum ClipboardAction {
     Copy,
     Cut,
-    Paste,
+    Paste { plain_text: bool },
 }
 
 #[cfg(feature = "devtools")]
@@ -27,7 +27,7 @@ impl ClipboardAction {
         match (key, modifiers & 8 != 0) {
             ("c", false) => Some(Self::Copy),
             ("x", false) => Some(Self::Cut),
-            ("v", _) => Some(Self::Paste),
+            ("v", plain_text) => Some(Self::Paste { plain_text }),
             _ => None,
         }
     }
@@ -96,7 +96,9 @@ pub(crate) fn perform_clipboard_key_default_action(
     let Some(handle) = active_target(runtime) else {
         return Some(false);
     };
-    if action != ClipboardAction::Paste && is_password(runtime, handle) {
+    if matches!(action, ClipboardAction::Copy | ClipboardAction::Cut)
+        && is_password(runtime, handle)
+    {
         return Some(false);
     }
     // Copy is owned by the document selection, which can be outside the
@@ -122,63 +124,148 @@ pub(crate) fn perform_clipboard_key_default_action(
         return Some(false);
     };
     let context_scope = &mut v8::ContextScope::new(scope, context);
-    Some(perform_clipboard_edit(
-        context_scope,
-        runtime_ptr,
-        handle,
-        action == ClipboardAction::Paste,
-    ))
+    if let ClipboardAction::Paste { plain_text } = action {
+        return Some(perform_clipboard_paste(
+            context_scope,
+            runtime_ptr,
+            handle,
+            plain_text,
+        ));
+    }
+    Some(perform_clipboard_cut(context_scope, runtime_ptr, handle))
 }
 
 #[cfg(feature = "devtools")]
-fn perform_clipboard_edit(
-    scope: &mut v8::PinScope<'_, '_>,
+fn perform_clipboard_paste<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    paste: bool,
+    plain_text: bool,
 ) -> bool {
     let clipboard = unsafe { &*runtime_ptr }.browser_context_runtime();
-    let contents = if paste {
-        clipboard.clipboard_snapshot().representations
+    let snapshot = clipboard.clipboard_snapshot_for_paste();
+    let all = &snapshot.representations;
+    let plain = all.iter().find(|(mime, _)| mime == "text/plain");
+    let contents = if plain_text {
+        plain.map_or(&[][..], std::slice::from_ref)
     } else {
-        Vec::new()
+        all.as_slice()
     };
-    let Some(allows_default) = dispatch_clipboard_action_event(
-        scope,
-        runtime_ptr,
-        handle,
-        if paste { "paste" } else { "cut" },
-        &contents,
-        paste,
-    ) else {
+    let Some(allowed) =
+        dispatch_clipboard_action_event(scope, runtime_ptr, handle, "paste", contents, true)
+    else {
         return false;
     };
-    if !allows_default {
+    if !allowed {
         return true;
     }
 
-    // Clipboard listeners can move focus or change the selection. Resolve both
-    // again before the default action; beforeinput gets its own later edit check.
+    // Resolve the destination after paste listeners. A clipboard write in
+    // either event still permits beforeinput, but invalidates the pending edit.
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(target) = active_target(runtime) else {
+        return true;
+    };
+    let current = || std::sync::Arc::ptr_eq(&snapshot, &clipboard.clipboard_snapshot_for_paste());
+    let text = plain
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+        .unwrap_or_default();
+    let input_type = TextEditInputType::InsertFromPaste;
+    if is_writable_text_control(runtime, target) {
+        if !text.is_empty()
+            && dispatch_beforeinput(scope, runtime_ptr, target, input_type, Some(&text))
+            && current()
+        {
+            replace_text_control_selection_with_input_event(
+                scope,
+                runtime_ptr,
+                target,
+                &text,
+                input_type,
+                None,
+                true,
+            );
+        }
+        return true;
+    }
+
+    use crate::native_bridge::document::{
+        editing_host_for_input, node_has_rich_editing_host, paste_into_editing_host,
+    };
+    let Some(host) = editing_host_for_input(runtime, target) else {
+        return true;
+    };
+    let Some(document) = runtime.dom_host().owner_document_handle(host) else {
+        return true;
+    };
+    let Some(selection) = runtime.document_editing_selection(document) else {
+        return true;
+    };
+    let rich = node_has_rich_editing_host(runtime, document, host, selection.start.container);
+    let html = contents
+        .iter()
+        .find(|(mime, bytes)| mime == "text/html" && !bytes.is_empty())
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes));
+    if text.is_empty() && (!rich || html.is_none()) {
+        return true;
+    }
+    // The paste event's clipboardData was disabled after dispatch. The two
+    // InputEvents share their own read-only transfer in a rich editing host.
+    let transfer = if rich {
+        let Some(data) = build_clipboard_data_transfer(scope, contents, true) else {
+            return false;
+        };
+        Some(data)
+    } else {
+        None
+    };
+    let make_event = |scope: &mut v8::PinScope<'s, '_>, event_type: &str| match transfer {
+        Some(data) => construct_transfer_input_event(scope, event_type, input_type, data),
+        None => construct_input_event(scope, event_type, input_type, Some(&text)),
+    };
+    let Some(before) = make_event(scope, "beforeinput") else {
+        return false;
+    };
+    if rich {
+        crate::context_bootstrap::set_beforeinput_target_range(
+            scope, runtime, before, host, input_type,
+        );
+    }
+    if !dispatch_public_event(scope, runtime_ptr, host, before).allows_default() || !current() {
+        return true;
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    if active_target(runtime).and_then(|target| editing_host_for_input(runtime, target))
+        == Some(host)
+        && paste_into_editing_host(scope, runtime_ptr, host, html.as_deref(), &text)
+        && let Some(event) = make_event(scope, "input")
+    {
+        let _ = dispatch_public_event(scope, runtime_ptr, host, event);
+    }
+    true
+}
+
+#[cfg(feature = "devtools")]
+fn perform_clipboard_cut(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) -> bool {
+    let Some(allowed) =
+        dispatch_clipboard_action_event(scope, runtime_ptr, handle, "cut", &[], false)
+    else {
+        return false;
+    };
+    if !allowed {
+        return true;
+    }
     let runtime = unsafe { &*runtime_ptr };
     let Some(handle) = active_target(runtime) else {
         return true;
     };
+    let clipboard = runtime.browser_context_runtime();
     if !is_writable_text_control(runtime, handle) {
         return true;
-    }
-    if paste {
-        let text = contents
-            .iter()
-            .find(|(mime_type, _)| mime_type == "text/plain")
-            .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
-            .unwrap_or_default();
-        replace_text_control_selection(
-            scope,
-            runtime_ptr,
-            handle,
-            &text,
-            TextEditInputType::InsertFromPaste,
-        );
     } else if let Some(text) = selected_cut_text(runtime, handle) {
         clipboard.set_clipboard_snapshot(ClipboardSnapshot {
             representations: vec![("text/plain".to_owned(), native_clipboard_text_bytes(&text))],

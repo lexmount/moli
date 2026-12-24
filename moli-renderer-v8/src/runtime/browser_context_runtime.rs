@@ -233,7 +233,7 @@ struct RendererBrowserContextRuntimeInner {
     id: super::RendererBrowserContextRuntimeId,
     // Commit style and representations together, independently of any page's
     // V8 objects, so other pages can read a coherent snapshot in their own realm.
-    clipboard_snapshot: Mutex<ClipboardSnapshot>,
+    clipboard_snapshot: Mutex<Arc<ClipboardSnapshot>>,
     next_auxiliary_window_id: AtomicU64,
     message_port_registry: crate::message_port_runtime::SharedMessagePortRegistry,
     broadcast_channel_registry: crate::broadcast_channel_runtime::SharedBroadcastChannelRegistry,
@@ -299,6 +299,13 @@ impl RendererBrowserContextRuntime {
     }
 
     pub(crate) fn clipboard_snapshot(&self) -> ClipboardSnapshot {
+        self.inner.clipboard_snapshot.lock().as_ref().clone()
+    }
+
+    // Keep the identity of the read across event dispatch without holding a
+    // lock. Even a write of identical data supersedes the pending paste.
+    #[cfg(feature = "devtools")]
+    pub(crate) fn clipboard_snapshot_for_paste(&self) -> Arc<ClipboardSnapshot> {
         self.inner.clipboard_snapshot.lock().clone()
     }
 
@@ -313,7 +320,7 @@ impl RendererBrowserContextRuntime {
     }
 
     pub(crate) fn set_clipboard_snapshot(&self, snapshot: ClipboardSnapshot) {
-        *self.inner.clipboard_snapshot.lock() = snapshot;
+        *self.inner.clipboard_snapshot.lock() = Arc::new(snapshot);
     }
 
     // A browser-context runtime is only valid while its thread-affine owner is
@@ -543,7 +550,7 @@ impl RendererBrowserContextRuntime {
                 diagnostics,
                 debugger_enabled,
                 id,
-                clipboard_snapshot: Mutex::new(ClipboardSnapshot::default()),
+                clipboard_snapshot: Mutex::default(),
                 next_auxiliary_window_id: AtomicU64::new(1),
                 message_port_registry,
                 broadcast_channel_registry,

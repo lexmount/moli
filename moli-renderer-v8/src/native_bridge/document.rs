@@ -66,6 +66,8 @@ pub(crate) use inline_style::perform_inline_style_shortcut;
 #[cfg(feature = "devtools")]
 pub(crate) use insert_break::insert_break_in_editing_host;
 #[cfg(feature = "devtools")]
+pub(crate) use insert_html::paste_into_editing_host;
+#[cfg(feature = "devtools")]
 pub(crate) use insert_text::editing_host_for_input;
 pub(crate) use insert_text::node_has_rich_editing_host;
 #[cfg(feature = "ace-protocol")]

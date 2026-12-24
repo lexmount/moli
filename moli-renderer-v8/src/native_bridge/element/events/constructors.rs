@@ -15,16 +15,17 @@ use moli_webapi::events::subclasses::{
 mod devtools;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use devtools::construct_drag_event_with_related_target;
-#[cfg(feature = "devtools")]
-pub(crate) use devtools::{
-    construct_drop_input_event, construct_mouse_event_with_detail_for_target,
-    construct_mouse_event_with_related_target_for_target,
-    construct_pointer_event_with_related_target_for_target,
-    construct_sampled_pointer_event_for_target, construct_wheel_event_for_target,
-};
 #[cfg(test)]
 pub(crate) use devtools::{
     construct_mouse_event_with_detail_and_modifiers, construct_pointer_event, construct_wheel_event,
+};
+#[cfg(feature = "devtools")]
+pub(crate) use devtools::{
+    construct_mouse_event_with_detail_for_target,
+    construct_mouse_event_with_related_target_for_target,
+    construct_pointer_event_with_related_target_for_target,
+    construct_sampled_pointer_event_for_target, construct_transfer_input_event,
+    construct_wheel_event_for_target,
 };
 
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
