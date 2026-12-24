@@ -74,6 +74,36 @@ fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
 }
 
 #[test]
+fn listener_abort_removes_only_the_exact_event_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://listener-abort-removes-only-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const target of [new EventTarget(), document.createElement('div')]) {
+    for (const [a, b] of [['load', 'LOAD'], ['value\0', 'value'], ['é', 'e\u0301']]) {
+      const seen = [];
+      const signal = new AbortController();
+      const listener = e => seen.push(e.type);
+      target.addEventListener(a, listener, {signal: signal.signal});
+      target.addEventListener(b, listener, {once: true});
+      signal.abort();
+      for (const name of [a, b, b]) target.dispatchEvent(new Event(name));
+      if (seen.length !== 1 || seen[0] !== b) return JSON.stringify(seen);
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("abort only the listener matching the exact event type");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn nested_dispatch_resolves_handle_event_and_skips_replaced_listener_entries() {
     let mut vm = new_storage_html_test_vm("https://nested-listener-mutation.test/");
     let result = vm.eval(r##"
