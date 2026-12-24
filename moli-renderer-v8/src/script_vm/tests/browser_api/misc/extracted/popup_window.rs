@@ -257,6 +257,34 @@ fn window_open_rejects_invalid_urls_before_selecting_a_target() {
     assert_eq!(result, "SyntaxError:true:12|SyntaxError:true:12");
 }
 #[test]
+fn window_open_validates_its_receiver_before_converting_arguments() {
+    let mut vm = new_storage_test_vm("https://open-receiver.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const frame = document.createElement('iframe');
+                (document.body || document.documentElement || document).appendChild(frame);
+                const child = frame.contentWindow;
+                const revoked = Proxy.revocable(child, {}); revoked.revoke();
+                let conversions = 0;
+                const arg = {toString() { ++conversions; return ''; }};
+                const errors = [];
+                for (const method of [open, child.open]) {
+                    const TypeError = method === open ? window.TypeError : child.TypeError;
+                    for (const receiver of [{}, Object.create(child), new Proxy(child, {}), revoked.proxy]) {
+                        try { method.call(receiver, arg, arg, arg); errors.push(false); }
+                        catch (error) { errors.push(error instanceof TypeError); }
+                    }
+                }
+                return JSON.stringify([errors.every(Boolean), errors.length, conversions]);
+            })()"#,
+        )
+        .unwrap(),
+        "[true,8,0]",
+    );
+}
+
+#[test]
 fn window_open_resolves_relative_urls_against_the_entry_function_realm() {
     let mut vm = new_storage_html_test_vm("https://entry-realm.test/top/page.html");
 
