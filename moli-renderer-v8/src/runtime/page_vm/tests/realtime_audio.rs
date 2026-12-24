@@ -105,11 +105,19 @@ async fn realtime_audio_decodes_mixes_and_retires_buffer_sources() {
                 const clip = await decoded;
                 if (clip !== success || clip.length !== 1024 || clip.numberOfChannels !== 1)
                     throw Error("invalid buffer");
-                let failure;
-                const onFailure = new Proxy(error => { failure = error; }, {});
+                let failure, receiver;
+                const onFailure = new Proxy(function(error) {
+                    'use strict';
+                    failure = error;
+                    receiver = this;
+                }, {});
                 const bad = await ctx.decodeAudioData(new ArrayBuffer(10), null, onFailure).catch(e => e);
-                if (bad?.name !== "EncodingError" || bad !== failure)
+                if (bad?.name !== "EncodingError" || bad !== failure || receiver !== undefined)
                     throw Error("decode rejection and error callback disagree");
+                const untouched = new ArrayBuffer(8);
+                const invalid = await ctx.decodeAudioData(untouched, {}).catch(error => error);
+                if (!(invalid instanceof TypeError) || untouched.byteLength !== 8)
+                    throw Error("callback validation must precede detachment");
                 const gain = ctx.createGain();
                 gain.gain.value = 0;
                 gain.connect(ctx.destination);
