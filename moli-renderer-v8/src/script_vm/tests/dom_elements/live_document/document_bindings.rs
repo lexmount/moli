@@ -1585,14 +1585,28 @@ fn select_show_picker_consumes_activation_only_after_rendering_checks() {
     let result = vm
         .eval(
             r#"
+        const container = document.createElement('div');
+        picker.replaceWith(container);
+        container.append(picker);
+        const activation = navigator.userActivation;
         picker.style.display = 'none';
         const hidden = show();
+        const afterDisplay = activation.isActive;
         picker.style.display = '';
-        [hidden, show(), show()].join();
+        container.style.contentVisibility = 'hidden';
+        const skipped = show();
+        const afterVisibility = activation.isActive;
+        container.style.contentVisibility = 'visible';
+        const shown = show();
+        [hidden, afterDisplay, skipped, afterVisibility, shown, activation.isActive,
+         activation.hasBeenActive, show()].join();
     "#,
         )
         .unwrap();
-    assert_eq!(result, "NotSupportedError,ok,NotAllowedError");
+    assert_eq!(
+        result,
+        "NotSupportedError,true,NotSupportedError,true,ok,false,true,NotAllowedError"
+    );
 }
 
 #[test]
