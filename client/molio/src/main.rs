@@ -31,6 +31,18 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let cli = Cli::parse();
+    if moli_trace::cpu_profile_enabled() {
+        use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+        tracing_subscriber::registry()
+            .with(Targets::new().with_target("moli_cpu_profile", tracing::Level::INFO))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_timer(tracing_subscriber::fmt::time::uptime())
+                    .with_ansi(false)
+                    .with_writer(std::io::stderr),
+            )
+            .try_init()?;
+    }
     #[cfg(feature = "audio-ext")]
     moli_audio::output::install_system_output(moli_audio::output::OutputMode::MediaAndWebAudio);
     let local_file_policy = cli.local_file_policy()?;
