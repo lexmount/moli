@@ -11,12 +11,12 @@ use percent_encoding::percent_decode_str;
 use serde_json::json;
 
 use super::{
-    AppState, DEFAULT_TARGET_URL,
+    AppState, DEFAULT_TARGET_URL, SharedAppState,
     cdp_owner::SharedCdpOwnerRegistry,
     cdp_socket::{CdpFrontendSocketKind, run_cdp_frontend_socket},
 };
 
-pub(super) async fn json_version(State(state): State<AppState>) -> impl IntoResponse {
+pub(super) async fn json_version(State(state): State<SharedAppState>) -> impl IntoResponse {
     axum::Json(json!({
         "Browser": version::PRODUCT,
         "Moli-Version": version::MOLI_VERSION,
@@ -29,7 +29,7 @@ pub(super) async fn json_version(State(state): State<AppState>) -> impl IntoResp
     }))
 }
 
-pub(super) async fn json_list(State(state): State<AppState>, uri: Uri) -> impl IntoResponse {
+pub(super) async fn json_list(State(state): State<SharedAppState>, uri: Uri) -> impl IntoResponse {
     if let Err(error) = ensure_default_target_is_published(&state).await {
         tracing::warn!(
             ?error,
@@ -54,7 +54,7 @@ pub(super) async fn json_protocol() -> impl IntoResponse {
     )
 }
 
-pub(super) async fn json_new_target(State(state): State<AppState>, uri: Uri) -> Response {
+pub(super) async fn json_new_target(State(state): State<SharedAppState>, uri: Uri) -> Response {
     let kind = requested_target_kind(&uri);
     let endpoint = match state.cdp_owner_registry.shared_owner() {
         Ok(endpoint) => endpoint,
@@ -118,7 +118,7 @@ async fn rollback_unpublished_target(
 
 pub(super) async fn json_activate_target(
     Path(target_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let route = state.cdp_agent_host_directory.lookup_target(&target_id);
     let Some(route) = route else {
@@ -136,7 +136,7 @@ pub(super) async fn json_activate_target(
 
 pub(super) async fn json_close_target(
     Path(target_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let Some(route) = state.cdp_agent_host_directory.lookup_target(&target_id) else {
         return no_such_target_response(&target_id);
@@ -235,10 +235,10 @@ fn requests_tab_targets(uri: &Uri) -> bool {
 
 pub(super) async fn ws_browser_upgrade_handler(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
-    let owner_registry = state.cdp_owner_registry;
-    let control = state.control;
+    let owner_registry = state.cdp_owner_registry.clone();
+    let control = state.control.clone();
     ws.on_upgrade(move |socket| {
         run_shared_frontend_socket(
             socket,
@@ -252,12 +252,12 @@ pub(super) async fn ws_browser_upgrade_handler(
 pub(super) async fn ws_target_upgrade_handler(
     Path(target_id): Path<String>,
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let Some(route) = state.cdp_agent_host_directory.lookup_target(&target_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    target_ws_upgrade_response(ws, target_id, route.endpoint, state.control)
+    target_ws_upgrade_response(ws, target_id, route.endpoint, state.control.clone())
 }
 
 async fn run_shared_frontend_socket(

@@ -66,7 +66,7 @@ pub struct ProtocolServer {
     runtime_ready: Option<browser_runtime::RuntimeReadyCallback>,
     config: ServerConfig,
     storage_partition: Arc<StoragePartitionState>,
-    navigation_runtime_config: NavigationRuntimeConfig,
+    navigation_runtime_config: Arc<NavigationRuntimeConfig>,
 }
 
 impl ProtocolServer {
@@ -130,7 +130,7 @@ impl ProtocolServer {
             runtime_ready: None,
             config,
             storage_partition,
-            navigation_runtime_config,
+            navigation_runtime_config: Arc::new(navigation_runtime_config),
         }
     }
 
@@ -185,7 +185,12 @@ async fn serve_listener(listener: TcpListener, app_state: AppState) -> Result<()
     let listener =
         listener.tap_io(|stream| tcp_options::configure_accepted_protocol_stream(stream));
     let stop_accepting = control.clone();
-    let service = axum::ServiceExt::<Request<Body>>::into_make_service(build_router(app_state));
+    // Idle listeners need no route table. Build it once on first accept and
+    // reuse the same guarded router for every connection on this listener.
+    let router = std::sync::LazyLock::new(move || build_router(app_state));
+    let service = tower::service_fn(move |_: axum::serve::IncomingStream<'_, _>| {
+        std::future::ready(Ok::<_, std::convert::Infallible>((*router).clone()))
+    });
     let serving = axum::serve(listener, service)
         .with_graceful_shutdown(async move { stop_accepting.shutdown_requested().await })
         .into_future();
@@ -220,12 +225,12 @@ async fn serve_listener(listener: TcpListener, app_state: AppState) -> Result<()
 // Matchit accepts an empty final parameter when a literal slash follows it.
 // Keep that legacy match without duplicating endpoint declarations.
 trait ProtocolRoutes {
-    fn protocol_route(self, path: &str, route: MethodRouter<AppState>) -> Self;
+    fn protocol_route(self, path: &str, route: MethodRouter<SharedAppState>) -> Self;
 }
 
-impl ProtocolRoutes for Router<AppState> {
+impl ProtocolRoutes for Router<SharedAppState> {
     #[inline(never)]
-    fn protocol_route(self, path: &str, route: MethodRouter<AppState>) -> Self {
+    fn protocol_route(self, path: &str, route: MethodRouter<SharedAppState>) -> Self {
         if path.ends_with('}') {
             self.route(path, route.clone())
                 .route(&format!("{path}/"), route)
@@ -237,7 +242,7 @@ impl ProtocolRoutes for Router<AppState> {
 
 type ProtocolRouter = RequestGuard<trailing_slash::TrailingSlash<Router>>;
 
-fn cdp_routes(app_state: &AppState) -> Router<AppState> {
+fn cdp_routes(app_state: &AppState) -> Router<SharedAppState> {
     let browser_ws_path = format!("/devtools/browser/{}", app_state.browser_id);
     Router::new()
         .protocol_route(JSON_DISCOVERY_PATH, any(cdp::json_list))
@@ -501,12 +506,12 @@ fn build_router(app_state: AppState) -> ProtocolRouter {
     guard_routes(router, app_state)
 }
 
-fn guard_routes(router: Router<AppState>, app_state: AppState) -> ProtocolRouter {
+fn guard_routes(router: Router<SharedAppState>, mut app_state: AppState) -> ProtocolRouter {
     let addr = app_state.addr;
     let control = app_state.control.clone();
-    let remote_allow_origins = app_state.remote_allow_origins.clone();
+    let remote_allow_origins = std::mem::take(&mut app_state.remote_allow_origins);
     let router = router
-        .with_state(app_state)
+        .with_state(Arc::new(app_state))
         .layer(middleware::from_fn_with_state(control, instance_admission));
     // The outer make-service wrapper bypasses Router's own eager finalization.
     let router = router.with_state(());
@@ -572,6 +577,10 @@ fn is_websocket_upgrade_request(request: &Request<Body>) -> bool {
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
+// Axum clones its state for every route and request. Share the configured
+// instance, including document-start scripts, across all handlers.
+type SharedAppState = Arc<AppState>;
+
 #[derive(Clone)]
 struct AppState {
     addr: SocketAddr,
@@ -580,7 +589,7 @@ struct AppState {
     #[cfg(feature = "molio")]
     devtools_frontend: Arc<str>,
     browser_id: Uuid,
-    navigation_runtime_config: NavigationRuntimeConfig,
+    navigation_runtime_config: Arc<NavigationRuntimeConfig>,
     browser_ws_url: String,
     bidi_ws_url: String,
     bidi_session_registry: SharedBidiSessionRegistry,
@@ -616,10 +625,11 @@ impl AppState {
     fn new_with_storage_partition_and_runtime_config(
         addr: SocketAddr,
         storage_partition: Arc<StoragePartitionState>,
-        navigation_runtime_config: NavigationRuntimeConfig,
+        navigation_runtime_config: impl Into<Arc<NavigationRuntimeConfig>>,
         screencast_interval_ms: u32,
         control: BrowserInstanceControl,
     ) -> anyhow::Result<Self> {
+        let navigation_runtime_config = navigation_runtime_config.into();
         let browser_id = Uuid::new_v4();
         let cdp_agent_host_directory = SharedCdpAgentHostDirectory::default();
         let cdp_owner_registry = SharedCdpOwnerRegistry::new(
