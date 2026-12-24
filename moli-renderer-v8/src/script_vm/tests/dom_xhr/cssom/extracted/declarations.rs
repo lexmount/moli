@@ -191,6 +191,42 @@ fn style_sheet_refreshes_for_direct_character_data_replacement() {
 }
 
 #[test]
+fn mask_composite_owner_initialization_preserves_other_attribute_shorthand_priorities() {
+    let mut vm = new_storage_html_test_vm("https://mask-composite-owner.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const values = [
+    'background: red;',
+    'background-color: blue; background: red !important; background-color: green;',
+    'background-color: blue; background: red; background-color: green !important;'
+  ];
+  return JSON.stringify(values.map(value => {
+    const element = document.createElement('div');
+    element.setAttribute('style', value);
+    const style = element.style;
+    const copy = document.createElement('div');
+    copy.style.cssText = style.cssText;
+    return [style.backgroundColor, style.getPropertyPriority('background-color'),
+      style.getPropertyPriority('background-image'), copy.style.backgroundColor,
+      copy.style.getPropertyPriority('background-color')];
+  }));
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!([
+            ["red", "", "", "red", ""],
+            ["red", "important", "important", "red", "important"],
+            ["green", "important", "", "green", "important"]
+        ])
+    );
+}
+
+#[test]
 fn inline_style_declaration_preserves_url_base_across_unrelated_mutation() {
     let mut vm = new_storage_test_vm("https://inline-style-base.test/cssom/page.html");
 
