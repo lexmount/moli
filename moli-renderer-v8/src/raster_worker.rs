@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 type RasterJob = Box<dyn FnOnce(&mut RasterCache) + Send>;
 
 static RASTER_WORKER: LazyLock<Arc<RasterWorker>> = LazyLock::new(Arc::default);
+static COMPOSITOR: LazyLock<Arc<RasterWorker>> = LazyLock::new(Arc::default);
 
 #[derive(Default)]
 struct RasterWorker {
@@ -25,7 +26,7 @@ struct RasterQueue {
     pending: VecDeque<(u64, RasterJob)>,
 }
 
-/// One output's slot on the process-wide raster thread. The first job starts
+/// One output's slot on a process-wide worker. The first job starts
 /// the thread, which exits once the last stream closes and active work ends.
 /// New requests supersede waiting work without changing its queue position.
 pub struct RendererRasterStream {
@@ -40,6 +41,12 @@ impl Default for RendererRasterStream {
 }
 
 impl RendererRasterStream {
+    /// Queue for viewport composition from already rasterized pixels. A
+    /// cache miss must go back to the raster worker for scene replay.
+    pub fn compositor() -> Self {
+        COMPOSITOR.stream()
+    }
+
     pub fn submit<T: Send + 'static>(
         &self,
         raster: impl FnOnce(&mut RasterCache) -> T + Send + 'static,
@@ -54,10 +61,15 @@ impl RendererRasterStream {
             let mut queue = self.worker.queue.lock();
             if !queue.running {
                 let worker = Arc::clone(&self.worker);
+                let name = if Arc::ptr_eq(&worker, &COMPOSITOR) {
+                    "moli-compositor"
+                } else {
+                    "moli-raster"
+                };
                 thread::Builder::new()
-                    .name("moli-raster".to_owned())
+                    .name(name.to_owned())
                     .spawn(move || worker.run())
-                    .context("could not start the raster thread")?;
+                    .context("could not start the rendering worker")?;
                 queue.running = true;
             }
             let replaced = if let Some((_, pending)) =
@@ -175,6 +187,33 @@ mod tests {
         latest.blocking_recv().unwrap();
         other.blocking_recv().unwrap();
         assert_eq!(completion_order.into_iter().collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn cached_composition_does_not_wait_for_the_raster_worker() {
+        let raster = RendererRasterStream::default();
+        let compositor = RendererRasterStream::compositor();
+        let (release, wait) = mpsc::channel();
+        let (entered, started) = mpsc::channel();
+        let busy = raster
+            .submit(move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+            .unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, ready) = mpsc::channel();
+        let hit = compositor
+            .submit(move |_| {
+                assert_eq!(thread::current().name(), Some("moli-compositor"));
+                done.send(()).unwrap();
+            })
+            .unwrap();
+        let completed = ready.recv_timeout(Duration::from_secs(5));
+        release.send(()).unwrap();
+        completed.unwrap();
+        hit.blocking_recv().unwrap();
+        busy.blocking_recv().unwrap();
     }
 
     #[test]

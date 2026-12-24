@@ -537,19 +537,49 @@ async fn rasterize_frames(
     binding: u64,
 ) {
     let raster = RendererRasterStream::default();
+    let compositor = RendererRasterStream::compositor();
     loop {
-        let needs_raster = {
+        let needs_pixels = {
             let current = snapshots.borrow_and_update();
             let frame = current.as_ref();
             if frame.is_some_and(|frame| frame.snapshot.is_some()) {
                 true
             } else {
+                buffers.layer = None;
+                buffers.last_frame = None;
                 output.publish(
                     binding,
                     frame.map(|frame| ReadyFrame::new(frame, buffers.layout, None)),
                 );
                 false
             }
+        };
+        // At most one job owns the three slots. A cache miss hands the
+        // subscription back without waiting for another watch notification.
+        let needs_raster = if needs_pixels && buffers.layer.is_some() {
+            let output = Arc::clone(&output);
+            let job = async {
+                compositor
+                    .submit(move |_| {
+                        let retry =
+                            try_composite_latest(&mut snapshots, &mut buffers, &output, binding);
+                        (snapshots, buffers, retry)
+                    })?
+                    .await
+                    .context("viewport composition job was cancelled")
+            }
+            .await;
+            let retry;
+            match job {
+                Ok(latest) => (snapshots, buffers, retry) = latest,
+                Err(error) => {
+                    tracing::warn!(%error);
+                    return;
+                }
+            }
+            retry
+        } else {
+            needs_pixels
         };
         if needs_raster {
             let output = Arc::clone(&output);
@@ -568,6 +598,8 @@ async fn rasterize_frames(
                                             current.document == frame.document
                                                 && current.viewport_revision
                                                     == frame.viewport_revision
+                                                && current.snapshot.is_some()
+                                                    == frame.snapshot.is_some()
                                         }) {
                                             output.publish(
                                                 binding,
@@ -584,6 +616,8 @@ async fn rasterize_frames(
                                     }
                                 }
                             } else {
+                                buffers.layer = None;
+                                buffers.last_frame = None;
                                 output.publish(binding, None);
                             }
                         }
@@ -605,6 +639,52 @@ async fn rasterize_frames(
             break;
         }
     }
+}
+
+// Sample at execution. If the cache proof fails, only the normal raster
+// queue may capture a new foreground or replay the page display list.
+fn try_composite_latest(
+    snapshots: &mut watch::Receiver<Option<RendererViewportFrame>>,
+    buffers: &mut ViewportBuffers,
+    output: &ViewportOutput,
+    binding: u64,
+) -> bool {
+    if output.state.lock().binding != binding {
+        return false;
+    }
+    let Some(frame) = snapshots.borrow_and_update().clone() else {
+        buffers.layer = None;
+        buffers.last_frame = None;
+        output.publish(binding, None);
+        return false;
+    };
+    debug_assert!(buffers.layer.is_some());
+    match buffers.composite(&frame) {
+        Ok(None) if frame.snapshot.is_some() => return true,
+        Ok(pixels) => {
+            if pixels.is_none() {
+                buffers.last_frame = None;
+            }
+            // Present completed work within this document even if the next
+            // tick already arrived. Requiring sequence equality here can
+            // starve presentation during a continuous animation.
+            let current = snapshots.borrow();
+            if current.as_ref().is_some_and(|current| {
+                current.document == frame.document
+                    && current.viewport_revision == frame.viewport_revision
+                    && current.snapshot.is_some() == frame.snapshot.is_some()
+            }) {
+                output.publish(
+                    binding,
+                    Some(ReadyFrame::new(&frame, buffers.layout, pixels)),
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not compose viewport buffer");
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -639,6 +719,9 @@ mod tests {
         let mut cache = RasterCache::default();
         let mut sequence = 0;
         let mut pinned = Vec::new();
+        let output = ViewportOutput::default();
+        let binding = output.bind(None);
+        let (tx, mut rx) = watch::channel(None);
         for (script, promoted) in [
             ("", false),
             ("a.style.opacity='0.7'", true),
@@ -662,7 +745,24 @@ mod tests {
             .unwrap();
             sequence = frame.sequence;
             let snapshot = frame.snapshot.as_ref().unwrap();
-            let pixels = buffers.paint(&frame, &mut cache)?.unwrap();
+            let cached = buffers.layer.is_some();
+            let revision = output.visual_revision();
+            tx.send_replace(Some(frame.clone()));
+            let retry = cached && try_composite_latest(&mut rx, &mut buffers, &output, binding);
+            assert_eq!(retry, script == "a.style.background='red'");
+            if !cached || retry {
+                // The property-only queue cannot replay the new content.
+                // It leaves the displayed frame intact and retries now.
+                assert_eq!(output.visual_revision(), revision);
+                let pixels = buffers.paint(&frame, &mut cache)?;
+                output.publish(
+                    binding,
+                    Some(ReadyFrame::new(&frame, buffers.layout, pixels)),
+                );
+            }
+            let published = output.state.lock().frame.clone().unwrap();
+            assert_eq!(published.sequence, sequence);
+            let pixels = published.pixels.unwrap();
             assert_eq!(
                 buffers.layer.is_some(),
                 promoted,
@@ -681,6 +781,15 @@ mod tests {
             }
         }
         let mut changed = buffers.last_frame.clone().unwrap();
+        output.unbind(binding);
+        tx.send_replace(Some(changed.clone()));
+        assert!(!try_composite_latest(
+            &mut rx,
+            &mut buffers,
+            &output,
+            binding
+        ));
+        assert!(output.read(|f| f.sequence).is_none());
         changed.viewport_revision += 1;
         buffers.paint(&changed, &mut cache)?;
         assert!(buffers.layer.is_none());
