@@ -57,6 +57,39 @@ fn detached_document_head_body_only_match_document_element_children() {
 }
 
 #[test]
+fn import_node_checks_the_node_before_reading_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://import-node-checks-the-node.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const foreign = document.implementation.createHTMLDocument('');
+  const real = foreign.body.appendChild(foreign.createElement('i'));
+  let reads = 0;
+  const options = {
+    get selfOnly() { reads++; return false; },
+    get customElementRegistry() { reads++; return undefined; }
+  };
+  for (const value of [Object.create(real), new Proxy(real, {}), {nodeType: 9}]) {
+    try {
+      document.importNode(value, options);
+      return 'accepted';
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  return [reads, real.parentNode === foreign.body, real.ownerDocument === foreign].join('|');
+})()
+"#,
+        )
+        .expect("validate importNode inputs before reading clone options");
+    assert_eq!(result, "0|true|true");
+}
+
+#[test]
 fn child_content_document_exposes_document_node_mutation_methods() {
     let mut vm = new_storage_test_vm("https://child-content-document-node-mutation.test/");
 
