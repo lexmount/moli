@@ -56,15 +56,60 @@ pub(super) fn exec_command_insert_html(
     if let EditingInsertionTarget::TextControl(_) = target {
         return insert_html_into_text_control(scope, runtime_ptr, handle, markup);
     }
-    insert_html_into_editing_host(scope, runtime_ptr, document, handle, markup).is_some()
+    if insert_editing_content(
+        scope,
+        runtime_ptr,
+        document,
+        handle,
+        EditingContent::InsertHtml(markup),
+    )
+    .is_none()
+    {
+        return false;
+    }
+    if let Some(event) = construct_input_event(scope, "input", TextEditInputType::None, None) {
+        let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
+    }
+    true
 }
 
-fn insert_html_into_editing_host(
+enum EditingContent<'a> {
+    InsertHtml(&'a str),
+    #[cfg(feature = "devtools")]
+    Paste {
+        html: Option<&'a str>,
+        text: &'a str,
+    },
+}
+
+#[cfg(feature = "devtools")]
+pub(crate) fn paste_into_editing_host(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    html: Option<&str>,
+    text: &str,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(host) else {
+        return false;
+    };
+    insert_editing_content(
+        scope,
+        runtime_ptr,
+        document,
+        host,
+        EditingContent::Paste { html, text },
+    )
+    .is_some()
+}
+
+fn insert_editing_content(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
-    markup: &str,
+    content: EditingContent<'_>,
 ) -> Option<()> {
     let runtime = unsafe { &mut *runtime_ptr };
     let dom = runtime.dom_host();
@@ -81,69 +126,107 @@ fn insert_html_into_editing_host(
         runtime.document_is_fully_active(document)
             && editing_host_at_boundary(runtime, document, node) == Some(host)
     };
-    if plaintext_insertion(runtime, document, host, context) {
-        let (source, root) = parse_body_fragment(runtime, host, markup);
-        let text = rendered_fragment_text(
-            source,
-            root,
-            FragmentTextMode::Plaintext {
-                scripting_enabled: runtime.document_scripting_enabled(document),
-            },
-        );
-        let white_space = ComputedStyleRead::new(runtime, context)
-            .rendered_style_facts()
-            .map_or(ComputedWhiteSpaceCollapseKind::Collapse, |style| {
-                style.white_space_collapse
-            });
-        let text = if preserves_spaces(white_space) {
-            text
-        } else {
-            preserve_inserted_spaces(&text)
-        };
-        if text.contains('\n')
-            && matches!(
-                white_space,
-                ComputedWhiteSpaceCollapseKind::Collapse | ComputedWhiteSpaceCollapseKind::Other
-            )
-        {
-            let fragment = rendered_text_fragment(
-                runtime,
+    let plaintext = plaintext_insertion(runtime, document, host, context);
+    let (text, insertion) = match content {
+        EditingContent::InsertHtml(markup) if !plaintext => {
+            let fragment = runtime.build_editing_fragment(
+                scope,
+                runtime_ptr,
                 document,
-                &text.encode_utf16().collect::<Vec<_>>(),
+                context,
+                markup,
+                None,
             )?;
-            replace_editable_selection_fragment(
+            return replace_editable_selection_fragment(
                 scope,
                 runtime_ptr,
                 document,
                 fragment,
-                None,
+                Some(host),
                 is_editable,
-            )?;
-        } else {
-            // Preserve the spacing already serialized from the fragment.
-            replace_editable_selection_text(
-                scope,
-                runtime_ptr,
-                document,
-                TextInsertion::InsertHtml,
-                &text,
-                is_editable,
-            )?;
+            );
         }
+        EditingContent::InsertHtml(markup) => {
+            let (source, root) = parse_body_fragment(runtime, host, markup);
+            let text = rendered_fragment_text(
+                source,
+                root,
+                FragmentTextMode::Plaintext {
+                    scripting_enabled: runtime.document_scripting_enabled(document),
+                },
+            );
+            (text, TextInsertion::InsertHtml)
+        }
+        #[cfg(feature = "devtools")]
+        EditingContent::Paste { html, text } => {
+            // Clipboard markup goes through the default safe fragment parser.
+            // If it yields nothing, keep the selection until we have plain text.
+            if let Some(markup) = html.filter(|_| !plaintext) {
+                let sanitizer = crate::context_bootstrap::sanitizer::SetHtmlOptions::default()
+                    .prepare(scope)?;
+                let fragment = runtime.build_editing_fragment(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    context,
+                    markup,
+                    Some(sanitizer),
+                )?;
+                if runtime.dom_host().first_child(fragment).is_some() {
+                    return replace_editable_selection_fragment(
+                        scope,
+                        runtime_ptr,
+                        document,
+                        fragment,
+                        Some(host),
+                        is_editable,
+                    );
+                }
+            }
+            if text.is_empty() {
+                return None;
+            }
+            (
+                text.replace("\r\n", "\n").replace('\r', "\n"),
+                TextInsertion::InsertText(host),
+            )
+        }
+    };
+    let white_space = ComputedStyleRead::new(runtime, context)
+        .rendered_style_facts()
+        .map_or(ComputedWhiteSpaceCollapseKind::Collapse, |style| {
+            style.white_space_collapse
+        });
+    let text = if preserves_spaces(white_space) {
+        text
     } else {
+        preserve_inserted_spaces(&text)
+    };
+    if text.contains('\n')
+        && matches!(
+            white_space,
+            ComputedWhiteSpaceCollapseKind::Collapse | ComputedWhiteSpaceCollapseKind::Other
+        )
+    {
         let fragment =
-            runtime.build_editing_fragment(scope, runtime_ptr, document, context, markup)?;
+            rendered_text_fragment(runtime, document, &text.encode_utf16().collect::<Vec<_>>())?;
         replace_editable_selection_fragment(
             scope,
             runtime_ptr,
             document,
             fragment,
-            Some(host),
+            None,
             is_editable,
         )?;
-    }
-    if let Some(event) = construct_input_event(scope, "input", TextEditInputType::None, None) {
-        let _ = dispatch_public_event(scope, runtime_ptr, host, event);
+    } else {
+        replace_editable_selection_text(
+            scope,
+            runtime_ptr,
+            document,
+            insertion,
+            &text,
+            is_editable,
+        )?;
     }
     Some(())
 }

@@ -268,15 +268,16 @@ pub(crate) fn construct_wheel_event<'s>(
 }
 
 #[cfg(feature = "devtools")]
-pub(crate) fn construct_drop_input_event<'s>(
+pub(crate) fn construct_transfer_input_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,
+    input_type: TextEditInputType,
     data_transfer: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     construct_editing_input_event(
         scope,
         event_type,
-        TextEditInputType::InsertFromDrop.as_str(),
+        input_type.as_str(),
         None,
         Some(data_transfer),
     )

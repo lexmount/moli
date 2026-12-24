@@ -3,7 +3,7 @@ use crate::context_bootstrap::readonly_data_transfer_for_input;
 use crate::dom::forms::{InputStepDirection, step_number_from_user_input};
 use crate::dom::native::{ContentEditableState, SelectedFile};
 use crate::native_bridge::element::{
-    cache_input_files_from_selected_files, construct_drop_input_event,
+    cache_input_files_from_selected_files, construct_transfer_input_event,
     focus_element_preserving_selection, is_text_control_user_editable,
     replace_text_control_selection, text_control_set_selection_range_internal,
 };
@@ -296,7 +296,12 @@ fn perform_contenteditable_drop_default_action<'s>(
             Some(&text),
         )
     } else {
-        construct_drop_input_event(scope, "beforeinput", input_data_transfer)
+        construct_transfer_input_event(
+            scope,
+            "beforeinput",
+            TextEditInputType::InsertFromDrop,
+            input_data_transfer,
+        )
     };
     let Some(before_input) = before_input else {
         return false;
@@ -344,7 +349,12 @@ fn perform_contenteditable_drop_default_action<'s>(
     if !inserted {
         return false;
     }
-    if let Some(event) = construct_drop_input_event(scope, "input", input_data_transfer) {
+    if let Some(event) = construct_transfer_input_event(
+        scope,
+        "input",
+        TextEditInputType::InsertFromDrop,
+        input_data_transfer,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
     }
     true
