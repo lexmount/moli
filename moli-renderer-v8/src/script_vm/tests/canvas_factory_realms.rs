@@ -30,6 +30,45 @@ fn canvas_factories_keep_the_canvas_realm_across_borrowed_calls_and_adoption() {
 }
 
 #[test]
+fn canvas_create_image_data_uses_native_metadata_after_detachment() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-create-image-data-uses-native.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const ctx = document.createElement("canvas").getContext("2d");
+                for (const detach of [false, true]) {
+                    const source = new ImageData(2, 1, {colorSpace: "srgb", pixelFormat: "rgba-unorm8"});
+                    const pixels = source.data;
+                    pixels.fill(123);
+                    if (detach) {
+                        structuredClone(pixels.buffer, {transfer: [pixels.buffer]});
+                        check(pixels.byteLength === 0, "buffer detached");
+                    } else {
+                        for (const name of ["width", "height", "colorSpace", "pixelFormat", "data"]) {
+                            Object.defineProperty(source, name, {get() { throw Error(name); }});
+                        }
+                    }
+                    const image = ctx.createImageData(source);
+                    check(image.width === 2 && image.height === 1, "source size");
+                    check(image.colorSpace === "srgb" && image.pixelFormat === "rgba-unorm8", "settings");
+                    check(image.data !== pixels && image.data.length === 8 && image.data.every(x => x === 0),
+                          "fresh blank pixels");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn canvas_2d_creation_uses_native_dimensions_without_author_getters() {
     let mut vm = new_parsed_test_vm(
         "https://canvas-factory-realms.test/",
