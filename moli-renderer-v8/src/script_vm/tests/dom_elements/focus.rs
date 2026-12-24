@@ -679,6 +679,57 @@ target.focus();
 }
 
 #[test]
+fn removing_an_inactive_child_target_does_not_revive_focus_after_reinsertion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://removing-depart.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const frame = document.createElement('iframe'); body.append(frame);
+  const failures = [];
+  const check = (value, label) => { if (!value) failures.push(label); };
+  // Removing a previously focused element in a departed child leaves the
+  // current parent target focused and reinsertion does not revive focus.
+  {
+    const parentButton = document.createElement('button'); body.append(parentButton);
+    const child = frame.contentDocument, input = child.createElement('input'); child.body.append(input);
+    input.focus(); parentButton.focus();
+    check(child.activeElement === child.body, 'leaving the child selects its viewport');
+    const events = []; input.addEventListener('blur', () => events.push('blur'));
+    input.remove(); child.body.append(input);
+    check(document.activeElement === parentButton && child.activeElement === child.body && !events.length,
+      'removing and reinserting the old child target leaves parent focus intact');
+    input.remove(); parentButton.remove();
+  }
+  {
+    const parentButton = body.appendChild(document.createElement('button'));
+    const child = frame.contentDocument, host = child.createElement('div'); child.body.append(host);
+    const shadow = host.attachShadow({mode:'open'}), input = child.createElement('input'); shadow.append(input);
+    input.focus();
+    check(child.activeElement === host && shadow.activeElement === input,
+      'focused child document and shadow root expose the same focused area');
+    parentButton.focus();
+    check(child.activeElement === child.body && shadow.activeElement === null,
+      'leaving the child clears the document and shadow root focused area');
+    check(!input.matches(':focus') && !host.matches(':focus') && document.activeElement === parentButton,
+      'the parent target owns focus after leaving the child');
+    input.remove(); shadow.append(input);
+    check(child.activeElement === child.body && shadow.activeElement === null && document.activeElement === parentButton,
+      'inactive shadow removal resets local focus without affecting the parent');
+    host.remove(); parentButton.remove();
+  }
+  frame.remove();
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("removing an inactive child target does not revive focus after reinsertion");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn window_focus_callback_choosing_the_target_preserves_prevent_scroll() {
     let mut vm = new_rendered_test_vm(
         "https://example.com/",
