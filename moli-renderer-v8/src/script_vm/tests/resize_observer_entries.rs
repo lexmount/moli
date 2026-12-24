@@ -347,3 +347,36 @@ fn registered_resize_observer_uses_the_same_observed_and_pending_targets() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn resize_observer_uses_constructor_order_and_disconnect_cancels_active_delivery() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://resize-registration-order.test/");
+    vm.eval(
+        r#"
+const target = document.body.appendChild(document.createElement('div'));
+target.style.cssText = 'width:10px;height:10px';
+globalThis.log = [];
+const first = new ResizeObserver(() => {
+  log.push('first');
+  last.disconnect();
+  first.disconnect();
+});
+const second = new ResizeObserver(() => {
+  log.push('second');
+  second.disconnect();
+});
+const last = new ResizeObserver(() => log.push('last'));
+last.observe(target);
+second.observe(target);
+first.observe(target);
+first.disconnect();
+first.observe(target);
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "first|second");
+}
