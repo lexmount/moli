@@ -174,6 +174,32 @@ fn xml_serialization_tracks_effective_prefix_bindings() {
 }
 
 #[test]
+fn xml_serializer_preserves_attribute_whitespace_through_import() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-serializer-preserves-attribute-whitespace.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.implementation.createDocument('urn:doc', 'record');
+  const value = 'a\tb\nc\rd"<&>😀';
+  source.documentElement.setAttribute('payload', value);
+  const target = document.implementation.createDocument(null, 'target');
+  const copy = target.importNode(source.documentElement, true);
+  const text = new XMLSerializer().serializeToString(copy);
+  const restored = new DOMParser().parseFromString(text, 'application/xml').documentElement;
+  return [copy !== source.documentElement, copy.ownerDocument === target,
+          restored.namespaceURI, restored.getAttribute('payload') === value].join('|');
+})()
+"#,
+        )
+        .expect("round-trip attribute whitespace after importing a subtree");
+    assert_eq!(result, "true|true|urn:doc|true");
+}
+
+#[test]
 fn xml_serialization_preserves_conflicting_attribute_namespaces_on_round_trip() {
     let mut vm = new_parsed_test_vm(
         "https://xml-serialization-preserves-conflicting-attribute-namespaces.test/",
