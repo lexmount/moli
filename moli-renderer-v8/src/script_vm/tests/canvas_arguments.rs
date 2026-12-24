@@ -255,6 +255,35 @@ fn canvas_transform_overloads_reject_invalid_arity_and_primitives() {
 }
 
 #[test]
+fn offscreen_canvas_transfer_keeps_event_listeners_on_the_sender() {
+    let mut vm = new_parsed_test_vm(
+        "https://offscreen-canvas-transfer-keeps-event.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sender = new OffscreenCanvas(3, 2);
+  const log = [];
+  sender.oncontextlost = e => log.push(e.target === sender ? 'handler' : 'wrong');
+  sender.addEventListener('contextlost', () => log.push('listener'));
+  const receiver = structuredClone(sender, {transfer: [sender]});
+  if (receiver.oncontextlost !== null) return 'inherited handler';
+  receiver.addEventListener('contextlost', e => {
+    log.push(e.target === receiver ? 'receiver' : 'wrong');
+  });
+  receiver.dispatchEvent(new Event('contextlost'));
+  sender.dispatchEvent(new Event('contextlost'));
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("keep context event listeners local to each transfer endpoint");
+    assert_eq!(result, "receiver|handler|listener");
+}
+
+#[test]
 fn offscreen_canvas_transfer_failure_keeps_the_sender_usable() {
     let mut vm = new_parsed_test_vm(
         "https://offscreen-canvas-transfer-failure-keeps-the.test/",
