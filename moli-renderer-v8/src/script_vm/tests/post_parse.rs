@@ -778,6 +778,26 @@ async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
 }
 
 #[tokio::test]
+async fn animation_frame_cancellation_has_a_separate_handle_namespace() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    for source in [
+        "const handle = setTimeout(() => { callbackRan = true; }, 0); cancelAnimationFrame(handle)",
+        "const handle = requestAnimationFrame(() => { callbackRan = true; }); clearTimeout(handle)",
+    ] {
+        let mut vm = new_page_task_executor_test_vm_with_loader(
+            "https://animation-frame-handle-namespace.test/",
+            &loader,
+        );
+        vm.eval("globalThis.callbackRan = false").unwrap();
+        vm.eval(source).unwrap();
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        assert_eq!(vm.eval("String(callbackRan)").unwrap(), "true", "{source}");
+    }
+}
+
+#[tokio::test]
 async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
     let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
