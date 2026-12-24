@@ -31,6 +31,7 @@ pub(super) use editing::{beforeinput_target_range, editing_character_target, edi
 pub(crate) use editing::{empty_editing_caret, keyboard_editing_caret};
 pub(crate) use focus::focus_element_selection;
 pub(super) use text::{first_text_descendant, last_text_descendant, text_length};
+pub(crate) use values::clear_detached_shadow_caret;
 pub(super) use values::{
     SelectionRangeUpdateState, new_selection_runtime_object, selection_anchor_node,
     selection_anchor_offset, selection_bind_owner_document, selection_clear,

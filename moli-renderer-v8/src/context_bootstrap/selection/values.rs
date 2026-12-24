@@ -54,7 +54,7 @@ pub(in crate::context_bootstrap) fn new_selection_runtime_object<'s>(
     selection
 }
 
-pub(in crate::context_bootstrap) fn selection_clear<'s>(
+fn reset_selection_range_slot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     selection: v8::Local<'s, v8::Object>,
 ) {
@@ -62,6 +62,13 @@ pub(in crate::context_bootstrap) fn selection_clear<'s>(
     SelectionObjectDeclaration::empty()
         .initialize(scope, selection)
         .expect("Selection declaration should initialize object");
+}
+
+pub(in crate::context_bootstrap) fn selection_clear<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+) {
+    reset_selection_range_slot(scope, selection);
     if let Some(handle) = ensure_selection_record_handle(scope, selection)
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {
@@ -357,6 +364,35 @@ pub(in crate::context_bootstrap) fn selection_store_with_composed_boundaries<'s>
     );
 }
 
+fn selection_for_record<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    handle: SelectionRecordHandle,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let window = document_associated_window_for_handle(scope, host_ptr, document)?;
+    let selection = get_private_value(scope, window, WINDOW_SELECTION_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
+    (selection_record_handle(scope, selection) == Some(handle)).then_some(selection)
+}
+
+pub(crate) fn clear_detached_shadow_caret(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &mut PageScriptHost,
+    handle: SelectionRecordHandle,
+) {
+    let Some(document) = host.selection_record_owner_document(handle) else {
+        return;
+    };
+    // A borrowed mutation method may run in another window. Release the
+    // retained Range on the Selection belonging to the affected document.
+    if let Some(selection) = selection_for_record(scope, host, document, handle) {
+        reset_selection_range_slot(scope, selection);
+    }
+    host.clear_selection_record(handle);
+    super::dispatch::dispatch_document_selection_change(scope, host, document);
+}
+
 pub(in crate::context_bootstrap) fn selection_range_update_states<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
@@ -375,12 +411,7 @@ pub(in crate::context_bootstrap) fn selection_range_update_states<'s>(
         .into_iter()
         .filter_map(|record_handle| {
             let document = unsafe { &*host_ptr }.selection_record_owner_document(record_handle)?;
-            let window = document_associated_window_for_handle(scope, host_ptr, document)?;
-            let selection = get_private_value(scope, window, WINDOW_SELECTION_SLOT)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-            if selection_record_handle(scope, selection) != Some(record_handle) {
-                return None;
-            }
+            let selection = selection_for_record(scope, host_ptr, document, record_handle)?;
             let selected_range = selection_range(scope, selection)?;
             if range_native_record_handle(scope, selected_range) != Some(range_handle) {
                 return None;

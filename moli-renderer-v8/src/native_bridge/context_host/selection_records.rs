@@ -311,7 +311,8 @@ impl SelectionRecordRegistry {
         index: u32,
         previous_sibling: Option<DomHandle>,
         state_preserving_move: bool,
-    ) {
+    ) -> Vec<SelectionRecordHandle> {
+        let mut detached_carets = Vec::new();
         let removed_offset = previous_sibling
             .and_then(|previous| dom.child_index(parent, previous))
             .and_then(|previous_index| u32::try_from(previous_index + 1).ok())
@@ -324,7 +325,22 @@ impl SelectionRecordRegistry {
                 !shadow_including_descendant_or_self(dom, selected.control, removed_child)
             });
         }
-        for record in self.records.values_mut() {
+        for (&handle, record) in &mut self.records {
+            // A live Range inside a shadow tree stays in that tree when its
+            // host leaves the document. Drop the document's caret without
+            // moving that Range. A cross-tree selection can also have a
+            // collapsed DOM projection, so check its composed extent too.
+            if let (Some(anchor), Some(focus)) = (record.anchor, record.focus)
+                && record.composed_start == record.composed_end
+                && same_boundary_position(dom, anchor, focus)
+                && let Some(root) = dom.containing_shadow_root(anchor.container())
+                && shadow_including_descendant_or_self(dom, root, removed_child)
+            {
+                if !state_preserving_move {
+                    detached_carets.push(handle);
+                }
+                continue;
+            }
             // Preserve the editing-host caret projection when its host is
             // removed across a shadow boundary. Ordinary observable endpoints
             // have already followed their associated live Range.
@@ -354,6 +370,7 @@ impl SelectionRecordRegistry {
                 }
             }
         }
+        detached_carets
     }
 
     pub(super) fn new() -> Self {

@@ -834,7 +834,7 @@ impl PageScriptHost {
             &self.range_record_registry,
             selection_links,
         );
-        self.selection_record_registry.update_for_child_removal(
+        let detached_carets = self.selection_record_registry.update_for_child_removal(
             dom_host,
             parent,
             removed_child,
@@ -842,6 +842,9 @@ impl PageScriptHost {
             previous_sibling,
             state_preserving_move,
         );
+        for handle in detached_carets {
+            crate::context_bootstrap::clear_detached_shadow_caret(scope, self, handle);
+        }
     }
 
     pub(crate) fn preserve_ranges_when_moving_editing_children<'s, 'p>(
