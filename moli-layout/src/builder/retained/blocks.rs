@@ -135,10 +135,12 @@ where
         tracing::info!(target: "moli_cpu_profile", stage = "layout_retained_scan",
             boxes_visited = paths.len(), restyled = replacements.len());
     }
+    let mut invalidated = Vec::with_capacity(replacements.len());
     if !replacements.is_empty() {
         for (id, replacement) in replacements {
             paths.remove(&id);
             world.replace_retained_box(id, replacement);
+            invalidated.push(id);
         }
         for ancestor in paths {
             world.clear_layout_caches(ancestor);
@@ -147,8 +149,6 @@ where
     Ok(Some((
         retained,
         pruned,
-        DocumentLayoutMode::Retained {
-            invalidated: Vec::new(),
-        },
+        DocumentLayoutMode::Retained { invalidated },
     )))
 }
