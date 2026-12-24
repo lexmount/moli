@@ -443,6 +443,57 @@ fn focus_converts_the_options_dictionary_before_changing_focus() {
 }
 
 #[test]
+fn nested_document_focus_changes_publish_the_viewport_before_element_focus() {
+    let mut vm = new_storage_html_test_vm("https://nested-focus-phases.test/");
+    let transitions = vm
+        .eval(
+            r#"
+(() => {
+  const topInput = document.body.appendChild(document.createElement('input'));
+  const outer = document.body.appendChild(document.createElement('iframe'));
+  const middle = outer.contentDocument;
+  const inner = middle.body.appendChild(middle.createElement('iframe'));
+  const child = inner.contentDocument;
+  const input = child.body.appendChild(child.createElement('input'));
+  topInput.focus();
+
+  const documents = [document, middle, child];
+  const events = [];
+  const record = name => () => events.push(name + ':' + documents.map(doc =>
+    doc.activeElement.tagName + (doc.hasFocus() ? '+' : '-')).join('/'));
+  window.addEventListener('blur', record('top-blur'));
+  window.addEventListener('focus', record('top-focus'));
+  inner.contentWindow.addEventListener('blur', record('child-blur'));
+  inner.contentWindow.addEventListener('focus', record('child-focus'));
+  topInput.addEventListener('blur', record('top-input-blur'));
+  topInput.addEventListener('focus', record('top-input-focus'));
+  input.addEventListener('blur', record('child-input-blur'));
+  input.addEventListener('focus', record('child-input-focus'));
+
+  input.focus();
+  topInput.focus();
+  return events.join('|');
+})()
+"#,
+        )
+        .unwrap();
+
+    assert_eq!(
+        transitions,
+        concat!(
+            "top-input-blur:BODY+/BODY-/BODY-|",
+            "top-blur:IFRAME+/IFRAME+/BODY+|",
+            "child-focus:IFRAME+/IFRAME+/BODY+|",
+            "child-input-focus:IFRAME+/IFRAME+/INPUT+|",
+            "child-input-blur:IFRAME+/IFRAME+/BODY+|",
+            "child-blur:BODY+/BODY-/BODY-|",
+            "top-focus:BODY+/BODY-/BODY-|",
+            "top-input-focus:INPUT+/BODY-/BODY-",
+        )
+    );
+}
+
+#[test]
 fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
     let probe = r#"((mutation) => {
   document.body.innerHTML = `
