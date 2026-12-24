@@ -4,10 +4,6 @@ IndexedDB/idbindex-rename.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbindex-rename.any.js?moli-wpt-any=window
 IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbobjectstore-rename-store.any.js?moli-wpt-any=window
-IndexedDB/idbtransaction-objectStore-exception-order.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idbtransaction-objectStore-exception-order.any.js?moli-wpt-any=window
-IndexedDB/idbtransaction-objectStore-finished.any.js?moli-wpt-any=dedicatedworker
-IndexedDB/idbtransaction-objectStore-finished.any.js?moli-wpt-any=window
 IndexedDB/idlharness.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idlharness.any.js?moli-wpt-any=window
 IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=window
@@ -22,7 +18,6 @@ compat/webkit-box-item-shrink-002.html
 compat/webkit-box-vertically-centered.html
 content-security-policy/embedded-enforcement/change-csp-attribute-and-history-navigation.html
 content-security-policy/generic/image-document-applies-csp.html
-content-security-policy/generic/policy-inherited-correctly-by-plznavigate.html
 content-security-policy/inheritance/window.html
 content-security-policy/inside-worker/dedicatedworker-report-only.html
 content-security-policy/inside-worker/dedicatedworker-worker-src.html
@@ -250,16 +245,6 @@ css/css-flexbox/flexbox-writing-mode-slr.html
 css/css-flexbox/flexbox-writing-mode-srl-row-mix.html
 css/css-flexbox/flexbox-writing-mode-srl-rtl.html
 css/css-flexbox/flexbox-writing-mode-srl.html
-css/css-flexbox/flexbox_flex-0-0-N-shrink.html
-css/css-flexbox/flexbox_flex-0-0-Npercent-shrink.html
-css/css-flexbox/flexbox_flex-0-0-auto-shrink.html
-css/css-flexbox/flexbox_flex-1-0-N-shrink.html
-css/css-flexbox/flexbox_flex-1-0-Npercent-shrink.html
-css/css-flexbox/flexbox_flex-1-0-auto-shrink.html
-css/css-flexbox/flexbox_flex-N-0-N-shrink.html
-css/css-flexbox/flexbox_flex-N-0-Npercent-shrink.html
-css/css-flexbox/flexbox_flex-N-0-auto-shrink.html
-css/css-flexbox/flexbox_flex-basis.html
 css/css-flexbox/flexbox_visibility-collapse-line-wrapping.html
 css/css-flexbox/flexbox_visibility-collapse.html
 css/css-flexbox/gap-007-lr.html
@@ -1293,7 +1278,6 @@ css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html
 css/css-size-adjust/parsing/text-size-adjust-computed.html
-css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-automatic-minimum.html
 css/css-sizing/aspect-ratio/abspos-012.html
 css/css-sizing/aspect-ratio/abspos-013.html
@@ -2510,7 +2494,6 @@ html/webappapis/scripting/processing-model-2/compile-error-cross-origin.html
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-detached-iframe.html
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html
 html/webappapis/scripting/processing-model-2/runtime-error-cross-origin.html
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html
 html/webappapis/scripting/processing-model-2/window-onerror-with-cross-frame-event-listeners-5.html
 inert/inert-and-find-flat-tree.html
@@ -2658,7 +2641,6 @@ service-workers/service-worker/active.https.html
 service-workers/service-worker/add-routes.https.html
 service-workers/service-worker/claim-using-registration.https.html
 service-workers/service-worker/client-navigate.https.html
-service-workers/service-worker/clients-get-client-types.https.html
 service-workers/service-worker/clients-matchall-client-types.https.html
 service-workers/service-worker/clients-matchall-exact-controller.https.html
 service-workers/service-worker/clients-matchall-include-uncontrolled.https.html
@@ -2749,7 +2731,6 @@ svg/geometry/animations/x-composition.html
 svg/geometry/animations/y-composition.html
 svg/interact/scripted/svg-pointer-events-bbox.html
 svg/interact/scripted/svg-root-border-radius.html
-svg/interact/scripted/text-hittest-003.html
 svg/styling/css-var-dom-interface.html
 svg/styling/presentation-attributes-irrelevant.html
 svg/styling/presentation-attributes-relevant.html

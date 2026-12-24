@@ -1,3 +1,4 @@
+IndexedDB/idb-partitioned-coverage.sub.html
 clear-site-data/storage.https.html
 content-security-policy/form-action/form-action-self-allowed-target-blank.html
 content-security-policy/frame-src/frame-src-redirect.html
@@ -67,10 +68,8 @@ html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_01.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_02.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_03.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_04.html
-html/semantics/embedded-content/the-img-element/below-viewport-image-loading-lazy-load-event.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-iframe.html
 html/semantics/embedded-content/the-img-element/environment-changes/viewport-change.html
-html/semantics/embedded-content/the-img-element/sizes/sizes-auto.html
 html/semantics/embedded-content/the-img-element/srcset/srcset-w-reselect-on-resize.html
 html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/forms/form-submission-target/rel-base-target.html
@@ -133,6 +132,8 @@ service-workers/service-worker/ServiceWorkerGlobalScope/extendable-message-event
 service-workers/service-worker/ServiceWorkerGlobalScope/registration-attribute.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/unregister.https.html
 service-workers/service-worker/client-url-creation-url.https.html
+service-workers/service-worker/clients-get-client-types.https.html
+service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get.https.html
 service-workers/service-worker/clients-matchall-frozen.https.html
 service-workers/service-worker/clients-matchall-on-evaluation.https.html
@@ -149,10 +150,7 @@ svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
 svg/linking/scripted/href-script-element.html
 trusted-types/DOMParser-parseFromString-regression.html
-trusted-types/trusted-types-navigation.html?01-05
 trusted-types/trusted-types-navigation.html?06-10
-trusted-types/trusted-types-navigation.html?11-15
-trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-navigation.html?26-30
 trusted-types/trusted-types-navigation.html?31-35
 trusted-types/trusted-types-navigation.html?36-last

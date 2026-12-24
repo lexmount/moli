@@ -64,7 +64,6 @@ IndexedDB/idb-explicit-commit-throw.any.js?moli-wpt-any=window
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=window
 IndexedDB/idb-partitioned-basic.sub.html
-IndexedDB/idb-partitioned-coverage.sub.html
 IndexedDB/idb-partitioned-persistence.sub.html
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=window
@@ -291,6 +290,10 @@ IndexedDB/idbrequest_result.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbrequest_result.any.js?moli-wpt-any=window
 IndexedDB/idbtransaction-db-SameObject.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbtransaction-db-SameObject.any.js?moli-wpt-any=window
+IndexedDB/idbtransaction-objectStore-exception-order.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idbtransaction-objectStore-exception-order.any.js?moli-wpt-any=window
+IndexedDB/idbtransaction-objectStore-finished.any.js?moli-wpt-any=dedicatedworker
+IndexedDB/idbtransaction-objectStore-finished.any.js?moli-wpt-any=window
 IndexedDB/idbtransaction-oncomplete.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idbtransaction-oncomplete.any.js?moli-wpt-any=window
 IndexedDB/idbtransaction.any.js?moli-wpt-any=dedicatedworker
@@ -599,6 +602,7 @@ content-security-policy/generic/generic-0_2.html
 content-security-policy/generic/generic-0_2_3.html
 content-security-policy/generic/invalid-characters-in-policy.html
 content-security-policy/generic/only-valid-whitespaces-are-allowed.html
+content-security-policy/generic/policy-inherited-correctly-by-plznavigate.html
 content-security-policy/img-src/img-src-none-blocks-data-uri.html
 content-security-policy/img-src/img-src-none-blocks.html
 content-security-policy/img-src/img-src-self-unique-origin.html
@@ -1605,9 +1609,12 @@ css/css-flexbox/flexbox_first-line.html
 css/css-flexbox/flexbox_flex-0-0-0-unitless.html
 css/css-flexbox/flexbox_flex-0-0-0.html
 css/css-flexbox/flexbox_flex-0-0-1-unitless-basis.html
+css/css-flexbox/flexbox_flex-0-0-N-shrink.html
 css/css-flexbox/flexbox_flex-0-0-N-unitless-basis.html
 css/css-flexbox/flexbox_flex-0-0-N.html
+css/css-flexbox/flexbox_flex-0-0-Npercent-shrink.html
 css/css-flexbox/flexbox_flex-0-0-Npercent.html
+css/css-flexbox/flexbox_flex-0-0-auto-shrink.html
 css/css-flexbox/flexbox_flex-0-0-auto.html
 css/css-flexbox/flexbox_flex-0-0.html
 css/css-flexbox/flexbox_flex-0-1-0-unitless.html
@@ -1633,8 +1640,11 @@ css/css-flexbox/flexbox_flex-0-N.html
 css/css-flexbox/flexbox_flex-0-auto.html
 css/css-flexbox/flexbox_flex-1-0-0-unitless.html
 css/css-flexbox/flexbox_flex-1-0-0.html
+css/css-flexbox/flexbox_flex-1-0-N-shrink.html
 css/css-flexbox/flexbox_flex-1-0-N.html
+css/css-flexbox/flexbox_flex-1-0-Npercent-shrink.html
 css/css-flexbox/flexbox_flex-1-0-Npercent.html
+css/css-flexbox/flexbox_flex-1-0-auto-shrink.html
 css/css-flexbox/flexbox_flex-1-0-auto.html
 css/css-flexbox/flexbox_flex-1-0.html
 css/css-flexbox/flexbox_flex-1-1-0-unitless.html
@@ -1657,8 +1667,11 @@ css/css-flexbox/flexbox_flex-1-N-auto.html
 css/css-flexbox/flexbox_flex-1-N.html
 css/css-flexbox/flexbox_flex-N-0-0-unitless.html
 css/css-flexbox/flexbox_flex-N-0-0.html
+css/css-flexbox/flexbox_flex-N-0-N-shrink.html
 css/css-flexbox/flexbox_flex-N-0-N.html
+css/css-flexbox/flexbox_flex-N-0-Npercent-shrink.html
 css/css-flexbox/flexbox_flex-N-0-Npercent.html
+css/css-flexbox/flexbox_flex-N-0-auto-shrink.html
 css/css-flexbox/flexbox_flex-N-0-auto.html
 css/css-flexbox/flexbox_flex-N-0.html
 css/css-flexbox/flexbox_flex-N-1-0-unitless.html
@@ -1681,6 +1694,7 @@ css/css-flexbox/flexbox_flex-N-N-auto.html
 css/css-flexbox/flexbox_flex-N-N.html
 css/css-flexbox/flexbox_flex-auto.html
 css/css-flexbox/flexbox_flex-basis-shrink.html
+css/css-flexbox/flexbox_flex-basis.html
 css/css-flexbox/flexbox_flex-formatting-interop.html
 css/css-flexbox/flexbox_flex-initial-2.html
 css/css-flexbox/flexbox_flex-initial.html
@@ -3283,6 +3297,7 @@ css/css-sizing/abspos-auto-sizing-fit-content-percentage-006.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-007.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-008.html
 css/css-sizing/abspos-intrinsic-height-inset-percentage-child.html
+css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-percentage-height.html
 css/css-sizing/aspect-ratio/abspos-001.html
 css/css-sizing/aspect-ratio/abspos-002.html
@@ -7376,6 +7391,7 @@ html/semantics/embedded-content/the-img-element/Image-constructor.html
 html/semantics/embedded-content/the-img-element/adoption.html
 html/semantics/embedded-content/the-img-element/already-loaded-image-sync-width.html
 html/semantics/embedded-content/the-img-element/available-images-onload.html
+html/semantics/embedded-content/the-img-element/below-viewport-image-loading-lazy-load-event.html
 html/semantics/embedded-content/the-img-element/current-pixel-density/basic.html
 html/semantics/embedded-content/the-img-element/current-pixel-density/error.html
 html/semantics/embedded-content/the-img-element/currentSrc-blob-cache.html
@@ -7433,6 +7449,7 @@ html/semantics/embedded-content/the-img-element/remove-element-and-scroll.html
 html/semantics/embedded-content/the-img-element/scrolling-below-viewport-image-lazy-loading-in-iframe.html
 html/semantics/embedded-content/the-img-element/sizes/implicit-sizes-ignores-width.html
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto-resize-observer-removes-auto.html
+html/semantics/embedded-content/the-img-element/sizes/sizes-auto.html
 html/semantics/embedded-content/the-img-element/srcset-natural-size-in-dynamic-iframe.html
 html/semantics/embedded-content/the-img-element/srcset/avoid-reload-on-resize.html
 html/semantics/embedded-content/the-img-element/srcset/parse-a-srcset-attribute.html
@@ -8709,6 +8726,7 @@ html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promis
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-iframe.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-onerror.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.dedicatedworker.html
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.serviceworker.https.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.sharedworker.html
 html/webappapis/scripting/processing-model-2/window-onerror-parse-error.html
@@ -9526,7 +9544,6 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
-service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get-resultingClientId.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
@@ -10008,6 +10025,7 @@ svg/interact/scripted/rect-hittest-002.html
 svg/interact/scripted/svg-small-big-path.html
 svg/interact/scripted/text-hittest-001.html
 svg/interact/scripted/text-hittest-002.html
+svg/interact/scripted/text-hittest-003.html
 svg/linking/scripted/a.rel-noopener-policy.html
 svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
@@ -10218,7 +10236,10 @@ trusted-types/should-sink-type-mismatch-violation-be-blocked-by-csp-003.html
 trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
+trusted-types/trusted-types-navigation.html?01-05
+trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?16-20
+trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html
