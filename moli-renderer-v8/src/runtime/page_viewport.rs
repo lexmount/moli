@@ -869,6 +869,7 @@ impl PageVm {
             return;
         }
 
+        let started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
         let vm = self.vm_mut();
         let reason = LayoutFlushReason::RenderingOpportunity;
         let capture = PaintCaptureRequest {
@@ -914,6 +915,13 @@ impl PageVm {
             before, after,
         ));
         state.sequence += 1;
+        if let Some(started) = started {
+            tracing::info!(target: "moli_cpu_profile", stage = "viewport_snapshot",
+                ?document, revision = state.subscription.viewport_revision, sequence = state.sequence,
+                snapshot_us = started.elapsed().as_micros() as u64,
+                has_snapshot = snapshot.is_some(),
+                fragments = snapshot.as_ref().map_or(0, |paint| paint.fragments.len()));
+        }
         state
             .subscription
             .updates
