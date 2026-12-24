@@ -2143,7 +2143,7 @@ impl ScriptVm {
                                 selection.extend(scope, runtime_ptr, position)?
                             }
                             Some(DocumentSelection(selection)) => {
-                                selection.extend(scope, runtime_ptr, position)?
+                                selection.extend(scope, runtime_ptr, position, hit_handle)?
                             }
                             _ => true,
                         };

@@ -257,6 +257,7 @@ impl DocumentMouseSelection {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         position: InputPosition,
+        hit: Option<DomHandle>,
     ) -> Result<bool, moli_layout::LayoutError> {
         let host = unsafe { &*host_ptr };
         let document = self.target.document.handle;
@@ -268,6 +269,15 @@ impl DocumentMouseSelection {
             || !self.target.document.contains(host, self.anchor.container)
         {
             return Ok(false);
+        }
+        // A caret lookup can snap across a gap to selectable text. Keep the
+        // last focus while the pointer is over an unselectable background.
+        if self.target.editor.is_none()
+            && let Some(hit) = hit
+            && self.target.document.contains(host, hit)
+            && !StyleObservation::new(host).allows_text_selection(Some(hit), UserSelect::Auto)
+        {
+            return Ok(true);
         }
         let Some(transform) = host.input_frame_transform(document, None) else {
             return Ok(false);
