@@ -75,6 +75,30 @@ for (const [name, create] of factories) {
 }
 
 #[test]
+fn url_components_encode_carets_only_in_hierarchical_paths() {
+    assert_url_components(
+        r#"
+for (const [name, create] of factories) {
+  for (const prefix of ['https://host', 'file://', 'custom:', 'custom://host']) {
+    const object = create(prefix + '/a^b/%5e?^#^');
+    assert(object.href === prefix + '/a%5Eb/%5e?^#^', name + ': path caret encoded once');
+    assert(object.pathname === '/a%5Eb/%5e', name + ': pathname uses the path encode set');
+    object.pathname = '/^/%5e';
+    assert(object.href === prefix + '/%5E/%5e?^#^', name + ': pathname setter shares encoding');
+    object.search = '^';
+    object.hash = '^';
+    assert(object.search === '?^' && object.hash === '#^', name + ': suffix carets are literal');
+  }
+  const opaque = create('data:a b^c?^#^');
+  assert(opaque.href === 'data:a b^c?^#^', name + ': opaque path uses its own encode set');
+  opaque.pathname = '/replacement^';
+  assert(opaque.pathname === 'a b^c', name + ': opaque pathname is not mutable');
+}
+"#,
+    );
+}
+
+#[test]
 fn url_components_setters_strip_only_one_delimiter() {
     assert_url_components(
         r#"
