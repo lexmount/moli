@@ -344,7 +344,11 @@ fn style_values_for_property<'s>(
     let Some(text) = style_property_text(scope, style, property) else {
         return Vec::new();
     };
-    let components = if property.starts_with("--") {
+    // A comma can separate layers within one opaque shorthand value.
+    let is_shorthand = text.contains(',')
+        && style::properties::PropertyId::parse_enabled_for_all_content(property)
+            .is_ok_and(|id| id.as_shorthand().is_ok());
+    let components = if property.starts_with("--") || is_shorthand {
         vec![text]
     } else {
         top_level_comma_separated_component_values(&text).unwrap_or_else(|| vec![text])

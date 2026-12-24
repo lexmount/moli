@@ -1219,6 +1219,32 @@ fn detached_nested_iframe_window_get_computed_style_uses_iframe_width() {
 }
 
 #[test]
+fn computed_map_keeps_layered_shorthands_whole_and_expands_longhand_lists() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-layered-shorthands.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  el.style.cssText = 'background: url("data:,a"), url("data:,b") red; transition: opacity 1s, color 2s';
+  const map = el.computedStyleMap();
+  const style = getComputedStyle(el);
+  return ['background', 'background-image', 'transition', 'transition-duration'].map(name => {
+    const all = map.getAll(name);
+    const first = String(map.get(name));
+    return [all.length, first === String(all[0]), first === style.getPropertyValue(name)].join();
+  }).join('|');
+})()
+"#,
+        )
+        .expect("keep layered shorthands intact in computed style maps");
+    assert_eq!(result, "1,true,true|2,true,false|1,true,true|2,true,false");
+}
+
+#[test]
 fn computed_style_map_keeps_returned_unit_values_as_snapshots() {
     let mut vm = new_parsed_test_vm(
         "https://computed-style-map-keeps-returned.test/base.html",
