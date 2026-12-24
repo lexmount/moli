@@ -9,7 +9,8 @@ use crate::{web_api_interfaces, webidl};
 use moli_webapi::navigator_options::{PlaybackState, PlaybackStateArgs, SetActionHandlerArgs};
 use moli_webapi::window_values::{
     MEDIA_SESSION_HANDLERS_SLOT as HANDLERS, MEDIA_SESSION_PLAYBACK_STATE_SLOT as PLAYBACK_STATE,
-    MEDIA_SESSION_STATE_SLOT as STATE, new_media_session, new_media_session_state,
+    MEDIA_SESSION_POSITION_STATE_SLOT as POSITION, MEDIA_SESSION_STATE_SLOT as STATE,
+    new_media_session, new_media_session_state,
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -20,6 +21,8 @@ struct MediaSessionPrototypeDeclaration {
     set_action_handler: (),
     #[webapi(accessor_property, getter = playback_state, setter = set_playback_state)]
     playback_state: (),
+    #[webapi(method, length = 0, callback = set_position_state)]
+    set_position_state: (),
 }
 
 pub(super) fn build<'s>(
@@ -140,4 +143,57 @@ fn set_playback_state<'s>(
         let state = session_state(scope, args.this());
         set_private_value(scope, state, PLAYBACK_STATE, value.into());
     }
+}
+
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "MediaPositionState")]
+struct PositionState {
+    #[webidl(converter = "unrestricted_double")]
+    duration: Option<f64>,
+    #[webidl(converter = "double")]
+    playback_rate: Option<f64>,
+    #[webidl(converter = "double")]
+    position: Option<f64>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "MediaSession.setPositionState")]
+struct PositionArgs {
+    #[webidl(dictionary, default = PositionState::default())]
+    state: PositionState,
+}
+
+fn set_position_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<PositionArgs>(scope, &args) else {
+        return;
+    };
+    let state = parsed.state;
+    let target = session_state(scope, args.this());
+    if state.duration.is_none() && state.playback_rate.is_none() && state.position.is_none() {
+        set_private_value(scope, target, POSITION, v8::null(scope).into());
+        return;
+    }
+    let Some(duration) = state
+        .duration
+        .filter(|value| !value.is_nan() && *value >= 0.0)
+    else {
+        webidl::throw_type_error(
+            scope,
+            "Media position state requires a nonnegative duration.",
+        );
+        return;
+    };
+    let position = state.position.unwrap_or(0.0);
+    let rate = state.playback_rate.unwrap_or(1.0);
+    if position < 0.0 || position > duration || rate == 0.0 {
+        webidl::throw_type_error(scope, "Media position or playback rate is invalid.");
+        return;
+    }
+    let values = [duration, rate, position].map(|value| v8::Number::new(scope, value).into());
+    let snapshot = v8::Array::new_with_elements(scope, &values);
+    set_private_value(scope, target, POSITION, snapshot.into());
 }
