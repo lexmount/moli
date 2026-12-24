@@ -1,3 +1,4 @@
+use super::super::selection::selection_endpoints;
 use super::*;
 use crate::native_bridge::callback_value_dom_handle;
 use crate::native_bridge::element::{contenteditable_editing_host, focus_element};
@@ -137,9 +138,12 @@ pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
     if !node_is_in_selection_document(scope, args.this(), node) {
         return;
     }
+    let before = selection_endpoints(scope, args.this());
     if selection_set_collapsed(scope, args.this(), node, parsed.offset) {
         selection_focus_editing_host_for_boundary(scope, node);
-        selection_dispatch_change(scope);
+        if selection_endpoints(scope, args.this()) != before {
+            selection_dispatch_change(scope);
+        }
     }
 }
 
@@ -225,7 +229,10 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(
         return;
     };
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
-    if selection_set_collapsed(scope, args.this(), start_node, start_offset) {
+    let before = selection_endpoints(scope, args.this());
+    if selection_set_collapsed(scope, args.this(), start_node, start_offset)
+        && selection_endpoints(scope, args.this()) != before
+    {
         selection_dispatch_change(scope);
     }
 }
@@ -244,7 +251,10 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
         return;
     };
     let end_offset = range_boundary_offset(scope, range, RangeBoundarySide::End) as u32;
-    if selection_set_collapsed(scope, args.this(), end_node, end_offset) {
+    let before = selection_endpoints(scope, args.this());
+    if selection_set_collapsed(scope, args.this(), end_node, end_offset)
+        && selection_endpoints(scope, args.this()) != before
+    {
         selection_dispatch_change(scope);
     }
 }
@@ -301,6 +311,7 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
     let Some(document) = node_owner_document_or_self(scope, anchor_node) else {
         return;
     };
+    let before = selection_endpoints(scope, args.this());
     let Some(range) = new_range_for_document(scope, document) else {
         return;
     };
@@ -314,7 +325,9 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
         parsed.focus_offset,
         direction,
     );
-    selection_dispatch_change(scope);
+    if selection_endpoints(scope, args.this()) != before {
+        selection_dispatch_change(scope);
+    }
 }
 
 pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
@@ -368,11 +381,14 @@ pub(crate) fn select_all_children<'s>(
     let Some(range) = new_range_for_document(scope, document) else {
         return false;
     };
+    let before = selection_endpoints(scope, selection);
     let direction = if end_offset == 0 { "none" } else { "forward" };
     selection_store(
         scope, selection, range, target, 0, target, end_offset, direction,
     );
-    selection_dispatch_change(scope);
+    if selection_endpoints(scope, selection) != before {
+        selection_dispatch_change(scope);
+    }
     true
 }
 
@@ -414,6 +430,7 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
     let Some(document) = node_owner_document_or_self(scope, parsed.anchor_node) else {
         return;
     };
+    let before = selection_endpoints(scope, args.this());
     let Some(range) = new_range_for_document(scope, document) else {
         return;
     };
@@ -485,5 +502,7 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
             composed_end_offset,
         );
     }
-    selection_dispatch_change(scope);
+    if selection_endpoints(scope, args.this()) != before {
+        selection_dispatch_change(scope);
+    }
 }
