@@ -1248,7 +1248,8 @@ where
     let phase_started = Instant::now();
     let scoped = inline_scope.is_some();
     let mut scoped_output = prepared.document_output.take();
-    let mut stable_order = reuse_numeric_layout && invalidated.is_empty();
+    let mut stable_order =
+        reuse_numeric_layout && (invalidated.is_empty() || world.ordinary_blocks);
     if let Some((scope, output)) = inline_scope {
         crate::taffy_tree::reconnect_scope(world, scope.root, &scope.members)?;
         scoped_output = output;
@@ -1461,6 +1462,19 @@ fn prepare_numeric_styles<N>(
 ) where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    if reuse_numeric_layout && world.ordinary_blocks {
+        // The block refresh already cleared the edited boxes and their
+        // numeric paths. Only replacement styles lost the used overflow.
+        // Neither the root nor the defining body can be a replacement.
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_numeric_styles",
+                boxes_visited = invalidated.len());
+        }
+        for id in invalidated.drain(..) {
+            world.boxes[id].prepare_element_overflow();
+        }
+        return;
+    }
     // Establish eligibility during the existing preparation, after anonymous
     // boxes, controls, and generated content have all been constructed.
     world.ordinary_blocks = world.source_mapping.len() == world.len()

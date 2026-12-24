@@ -122,3 +122,64 @@ fn block_refresh_rejects_incomplete_coverage_native_edits_and_new_pseudos() {
         }
     }
 }
+
+#[test]
+fn numeric_preparation_only_visits_replaced_block_styles() {
+    use taffy::CoreStyle;
+
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_screen_paint(true);
+    let mut before = panel(155.);
+    let mut pass = before.cold(&mut services, request);
+    for (width, overflow) in [(199., Overflow::Hidden), (176., Overflow::Visible)] {
+        let mut after = panel(width);
+        after.styles.get_mut(&2).unwrap().1.overflow.x = overflow;
+        let prepared = prepare(
+            &before,
+            &after,
+            &mut pass,
+            &[
+                LayoutSourceChange::ElementStyle(1),
+                LayoutSourceChange::ElementStyle(2),
+                LayoutSourceChange::ElementStyle(2),
+            ],
+            LayoutSourceUpdate::Node,
+        );
+        assert!(prepared.world.ordinary_blocks);
+        let NumericLayoutPlan::Document(DocumentLayoutMode::Retained { invalidated }) =
+            &prepared.numeric_plan
+        else {
+            panic!("expected a retained numeric pass");
+        };
+        assert_eq!(invalidated.len(), 2);
+        for source in [1, 2] {
+            assert!(invalidated.contains(&prepared.world.source_box(source).unwrap()));
+        }
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        let world = &measured.prepared.world;
+        assert_eq!(
+            world.boxes[world.root].style.numeric().overflow().x,
+            Overflow::Hidden
+        );
+        assert_eq!(
+            world.boxes[world.source_box(2).unwrap()]
+                .style
+                .numeric()
+                .overflow()
+                .x,
+            overflow
+        );
+        assert!(measured.numeric_metrics.reused_tree);
+        pass = finish_measured_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+        )
+        .unwrap();
+        let cold = after.cold(&mut services, request);
+        assert_eq!(pass.boxes, cold.boxes);
+        assert_eq!(pass.fragments, cold.fragments);
+        before = after;
+    }
+}
