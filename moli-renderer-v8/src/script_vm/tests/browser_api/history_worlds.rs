@@ -212,6 +212,45 @@ fn history_worlds_event_backing_collects_cycles_and_releases_replaced_values() {
 }
 
 #[test]
+fn event_worlds_beforeunload_return_value_uses_shared_backing() {
+    let mut vm = new_storage_test_vm("https://example.com/base");
+    vm.eval(
+        r#"
+        globalThis.event = document.createEvent('BeforeUnloadEvent');
+        event.initEvent('beforeunload', false, true);
+        event.returnValue = 'original';
+        event.pageOnly = true;
+        'ready'
+    "#,
+    )
+    .unwrap();
+    let isolated = vm
+        .create_isolated_world("beforeunload-state", false)
+        .unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        globalThis.facts = [];
+        navigation.addEventListener('beforeunload', event => {
+            facts.push(event instanceof BeforeUnloadEvent, event.returnValue,
+                event.pageOnly === undefined);
+            event.returnValue = 'updated';
+            event.preventDefault();
+        }, {once: true});
+        'ready'
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("JSON.stringify([navigation.dispatchEvent(event), event.returnValue, event.defaultPrevented])").unwrap(),
+        r#"[false,"updated",true]"#);
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, "JSON.stringify(facts)")
+            .unwrap(),
+        r#"[true,"original",true]"#
+    );
+}
+
+#[test]
 fn history_worlds_toggle_events_share_fields_without_reconstructing_the_event() {
     for isolated_source in [false, true] {
         let mut vm = new_storage_test_vm("https://example.com/base");
