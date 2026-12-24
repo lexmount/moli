@@ -1015,7 +1015,11 @@ impl ElementControlState {
         }
         match (local_name, attribute_name) {
             ("input", "value") => {
-                if !self.input_value_dirty {
+                if input_type.value_mode().reflects_content_attribute() {
+                    // A previous text edit can leave a dirty value behind when
+                    // the control switches to a type that reflects this attribute.
+                    self.set_input_value_with_dirty(attribute_value.unwrap_or_default(), false);
+                } else if !self.input_value_dirty {
                     self.input_value = Some(sanitize_input_value_for_type_with_context(
                         input_type,
                         attribute_value.unwrap_or_default(),
