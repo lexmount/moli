@@ -660,3 +660,71 @@ host.addEventListener('beforeinput', e => {
         assert_eq!(vm.eval("host.firstChild.childNodes.length").unwrap(), "1");
     }
 }
+
+#[test]
+fn clipboard_paste_preserves_text_and_nested_formatting_in_an_inline_editor() {
+    let mut vm = clipboard_input_vm("textarea");
+    vm.eval(
+        r#"
+globalThis.host = document.body.appendChild(document.createElement('span'));
+host.contentEditable = 'true';
+host.style.fontWeight = 'bold';
+host.innerHTML = 'A &amp; B 🦊<em>abc</em>';
+host.focus();
+globalThis.text = host.firstChild;
+getSelection().setBaseAndExtent(text, 5, text, 0);
+'ready'
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    clipboard_key(&mut vm, "c");
+    vm.eval("getSelection().collapse(text, text.length)")
+        .unwrap();
+    clipboard_key(&mut vm, "v");
+    assert_eq!(
+        vm.eval("host.innerHTML").unwrap(),
+        "A &amp; B 🦊A &amp; B<em>abc</em>"
+    );
+    assert_eq!(vm.eval("host.firstChild === text && getSelection().focusNode === text && getSelection().focusOffset === text.length").unwrap(), "true");
+
+    vm.eval("getSelection().selectAllChildren(host.lastChild)")
+        .unwrap();
+    clipboard_key(&mut vm, "c");
+    vm.eval("getSelection().collapse(host, 0)").unwrap();
+    clipboard_key(&mut vm, "v");
+    assert_eq!(
+        vm.eval("host.firstChild.outerHTML").unwrap(),
+        "<em>abc</em>"
+    );
+}
+
+#[test]
+fn clipboard_paste_into_text_preserves_noneditable_siblings_and_the_caret() {
+    let mut vm = clipboard_input_vm("input");
+    vm.eval(
+        r#"
+globalThis.host = document.body.appendChild(document.createElement('div'));
+host.contentEditable = 'true';
+host.innerHTML = '<p>Select and paste something<span contenteditable="false">keep</span>tail</p>';
+host.focus();
+globalThis.p = host.firstChild;
+globalThis.text = p.firstChild;
+globalThis.sibling = p.children[0];
+globalThis.tail = p.lastChild;
+getSelection().setBaseAndExtent(text, 0, text, 6);
+'ready'
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    clipboard_key(&mut vm, "c");
+    vm.eval("getSelection().collapse(text, 17)").unwrap();
+    clipboard_key(&mut vm, "v");
+    assert_eq!(
+        vm.eval("text.data").unwrap(),
+        "Select and paste Selectsomething"
+    );
+    assert_eq!(vm.eval("p.childNodes.length === 3 && p.firstChild === text && text.nextSibling === sibling && sibling.nextSibling === tail").unwrap(), "true");
+    assert_eq!(vm.eval("getSelection().isCollapsed && getSelection().focusNode === text && getSelection().focusOffset === 23").unwrap(), "true");
+}

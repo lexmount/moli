@@ -172,6 +172,20 @@ fn insert_editing_content(
                     markup,
                     Some(sanitizer),
                 )?;
+                // Inserting a fragment would split even a single text run into
+                // three nodes. Edit it in place when the parsed HTML is text.
+                if let Some(text) = single_text_child(runtime.dom_host().dom(), fragment) {
+                    let text = text.to_owned();
+                    replace_editable_selection_text(
+                        scope,
+                        runtime_ptr,
+                        document,
+                        TextInsertion::InsertText(host),
+                        &text,
+                        is_editable,
+                    )?;
+                    return Some(());
+                }
                 if runtime.dom_host().first_child(fragment).is_some() {
                     return replace_editable_selection_fragment(
                         scope,
@@ -311,6 +325,14 @@ fn parse_body_fragment(
     (parsed, root)
 }
 
+fn single_text_child(dom: &NativeDom, root: DomHandle) -> Option<&str> {
+    let child = dom.first_child(root)?;
+    if dom.last_child(root) != Some(child) {
+        return None;
+    }
+    Some(dom.node(child)?.as_text()?.data())
+}
+
 fn insert_html_into_text_control(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -321,15 +343,12 @@ fn insert_html_into_text_control(
     let (parsed, root) = parse_body_fragment(runtime, target, markup);
     // A single Text node is inserted directly, including any final newline.
     // Check the parsed tree so character references take the same path.
-    if let Some(child) = parsed.first_child(root)
-        && parsed.last_child(root) == Some(child)
-        && let Some(text) = parsed.node(child).and_then(Node::as_text)
-    {
+    if let Some(text) = single_text_child(&parsed, root) {
         return replace_text_control_selection_for_insert_html(
             scope,
             runtime_ptr,
             target,
-            text.data(),
+            text,
             true,
         );
     }

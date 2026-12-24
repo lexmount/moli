@@ -103,8 +103,9 @@ pub(crate) fn selected_html(
     }
     // Keep surrounding inline semantics. A row or section also needs its
     // table context to survive parsing the fragment outside a table.
+    let editor = host.dom().contenteditable_editing_host(root);
     while let Some(parent) = host.parent_node(root)
-        && (inline_container(host, parent) || table_part(host, root))
+        && (table_part(host, root) || (Some(root) != editor && inline_container(host, parent)))
     {
         root = parent;
     }
@@ -121,7 +122,11 @@ pub(crate) fn selected_html(
     };
     let fragment = markup.scratch.create_document_fragment();
     let source = host.node(root)?;
-    if inline_container(host, root)
+    // An inline span editor contains the selection. Copy its contents
+    // without duplicating the editor when pasting into the same text run.
+    // Keep semantic wrappers such as links and emphasis.
+    let span_editor = Some(root) == editor && host.is_html_element_named(root, "span");
+    if (inline_container(host, root) && !span_editor)
         || source.is_text()
         || source.is_cdata_section()
         || source
