@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn media_source_duration_validates_numbers_before_the_closed_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-source-duration-validates-numbers.test/base.html",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const realm = document.querySelector('iframe').contentWindow;
+  const setter = Object.getOwnPropertyDescriptor(realm.MediaSource.prototype, 'duration').set;
+  const source = new MediaSource();
+  const marker = {};
+  const outcomes = [];
+  for (const value of [{valueOf() { throw marker; }}, undefined, NaN, -1, -Infinity, -0, Infinity]) {
+    try {
+      setter.call(source, value);
+      return 'accepted duration';
+    } catch (error) {
+      if (error === marker) outcomes.push('marker');
+      else if (error instanceof realm.TypeError) outcomes.push('type');
+      else if (error instanceof realm.DOMException) outcomes.push(error.name);
+      else return 'wrong realm';
+    }
+  }
+  if (!Number.isNaN(source.duration) || source.readyState !== 'closed') return 'changed state';
+  return outcomes.join('|');
+})()
+"#,
+        )
+        .expect("separate duration conversion errors from MediaSource state errors");
+    assert_eq!(
+        result,
+        "marker|type|type|type|type|InvalidStateError|InvalidStateError"
+    );
+}
+
+#[test]
 fn media_source_converts_end_of_stream_errors_before_checking_state() {
     let mut vm = new_parsed_test_vm(
         "https://media-source-converts-end-of-stream.test/",
