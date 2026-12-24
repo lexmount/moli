@@ -104,6 +104,39 @@ fn listener_abort_removes_only_the_exact_event_type() {
 }
 
 #[test]
+fn once_listener_is_removed_before_reentrant_handle_event_lookup() {
+    let mut vm = new_parsed_test_vm(
+        "https://once-before-handler-lookup.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const outer = new Event('tick');
+  const log = [];
+  const listener = {
+    get handleEvent() {
+      log.push('lookup');
+      if (log.length === 1) target.dispatchEvent(new Event('tick'));
+      return function(event) {
+        log.push(this === listener, event === outer, event.currentTarget === target);
+      };
+    },
+  };
+  target.addEventListener('tick', listener, { once: true });
+  target.dispatchEvent(outer);
+  target.dispatchEvent(new Event('tick'));
+  return log.join();
+})()
+"#,
+        )
+        .expect("remove a once listener before resolving handleEvent");
+    assert_eq!(result, "lookup,true,true,true");
+}
+
+#[test]
 fn nested_dispatch_resolves_handle_event_and_skips_replaced_listener_entries() {
     let mut vm = new_storage_html_test_vm("https://nested-listener-mutation.test/");
     let result = vm.eval(r##"
