@@ -8,7 +8,7 @@ const NORMALIZE: &str = "__moliConvolverNormalize";
 const ACQUIRED_CONTENT: &str = "__moliConvolverAcquiredContent";
 const ACQUIRED_NORMALIZE: &str = "__moliConvolverAcquiredNormalize";
 
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 pub(super) fn realtime_filter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,

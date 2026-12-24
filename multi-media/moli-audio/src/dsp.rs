@@ -10,7 +10,7 @@ mod iir;
 mod oscillator;
 mod panner;
 mod param;
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 pub mod realtime;
 mod render;
 mod script_processor;

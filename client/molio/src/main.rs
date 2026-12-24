@@ -1,6 +1,6 @@
 mod address;
 mod address_target;
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 mod audio;
 mod browser;
 mod cli;
@@ -33,8 +33,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let cli = Cli::parse();
-    #[cfg(feature = "audio")]
-    moli_audio::dsp::realtime::install_output(audio::open);
+    #[cfg(feature = "audio-ext")]
+    moli_audio::output::install_output(audio::open);
     let local_file_policy = cli.local_file_policy()?;
     let (quit_on_signal, quit_requested) = oneshot::channel();
     let (host, host_events) = BrowserHost::start_with_debugging(

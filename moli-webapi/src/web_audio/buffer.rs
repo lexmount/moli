@@ -183,7 +183,7 @@ fn new_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object>
 
 /// A decoded buffer is immutable until JS requests a channel view. Let
 /// one-shot sources share the PCM, even for a long recording used as a sprite.
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 pub fn decoded<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     decoded: moli_audio::decode::Decoded,
@@ -197,7 +197,7 @@ pub fn decoded<'s>(
     buffer
 }
 
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 fn materialize<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::Object>) {
     if let Some(pcm) = graph::realtime::samples(scope, buffer, true) {
         let rate = sample_rate(scope, buffer);
@@ -306,7 +306,7 @@ fn get_channel_data<'s>(
     if !valid_channel(scope, instance.target(), parsed.channel) {
         return;
     }
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     materialize(scope, instance.target());
     let views = web_audio_array_slot(scope, instance.target(), VIEWS)
         .expect("AudioBuffer should have channel views");
@@ -359,7 +359,7 @@ pub fn acquire<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     buffer: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     materialize(scope, buffer);
     let result = private_array(scope, 0);
     let Some(channels) = web_audio_array_slot(scope, buffer, CHANNELS) else {
@@ -511,7 +511,7 @@ fn copy_channel<'s>(
     if count == 0 {
         return;
     }
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     materialize(scope, buffer);
     let channels =
         web_audio_array_slot(scope, buffer, CHANNELS).expect("AudioBuffer should have storage");

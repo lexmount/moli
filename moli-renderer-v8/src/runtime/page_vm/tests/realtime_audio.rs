@@ -1,5 +1,5 @@
 use super::*;
-use moli_audio::dsp::realtime::{Device, Output, install_output};
+use moli_audio::output::{Output, install_output};
 use std::cell::RefCell;
 
 thread_local! {
@@ -8,10 +8,6 @@ thread_local! {
 
 struct TestDevice;
 
-impl Device for TestDevice {
-    fn set_playing(&self, _: bool) {}
-}
-
 impl Drop for TestDevice {
     fn drop(&mut self) {
         STREAM.with(|stream| stream.borrow_mut().take());
@@ -19,22 +15,35 @@ impl Drop for TestDevice {
 }
 
 fn render() -> Vec<f32> {
+    render_at(44_100, Instant::now())
+}
+
+fn render_at(rate: u32, start: Instant) -> Vec<f32> {
     let mut frames = vec![0.0; 2048];
-    STREAM.with(|stream| stream.borrow_mut().as_mut().unwrap().render(&mut frames));
+    STREAM.with(|stream| {
+        stream
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .render(&mut frames, rate, start)
+    });
     frames
 }
 
-fn install_test_output() {
+async fn install_test_output() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let guard = LOCK.lock().await;
     // Pull real output blocks deterministically without opening the CI machine's speakers.
-    install_output(|_, output| {
-        STREAM.with(|stream| stream.replace(Some(output)));
+    install_output(|output| {
+        STREAM.with(|stream| assert!(stream.replace(Some(output)).is_none()));
         Some(Box::new(TestDevice))
     });
+    guard
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_audio_decodes_mixes_and_retires_buffer_sources() {
-    install_test_output();
+    let _device = install_test_output().await;
     run_page_vm_async_test(async {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
         let (mut page, _resources, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
@@ -94,7 +103,7 @@ async fn realtime_audio_decodes_mixes_and_retires_buffer_sources() {
         }
         assert_eq!(page.vm_mut().eval("String(ready)")?, "true");
         assert_eq!(page.vm_mut().eval("ctx.state")?, "suspended");
-        assert!(render().iter().all(|&s| s == 0.0));
+        STREAM.with(|stream| assert!(stream.borrow().is_none()));
         page.vm_mut().eval("ctx.resume(); void 0")?;
         let frames = render();
         assert!(frames.contains(&0.625), "voice should mix over the loop");
@@ -118,7 +127,7 @@ async fn realtime_audio_decodes_mixes_and_retires_buffer_sources() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_audio_drains_reverb_after_the_source_has_ended() {
-    install_test_output();
+    let _device = install_test_output().await;
     run_page_vm_async_test(async {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
         let (mut page, _resources, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
@@ -186,4 +195,93 @@ async fn realtime_audio_drains_reverb_after_the_source_has_ended() {
     })
     .await
     .expect("realtime Web Audio tail");
+}
+
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_audio_and_fragmented_aac_share_one_device_and_pause_independently() {
+    use moli_video::{AudioPlayback, PlaybackClock, VideoWorker};
+    use moli_web_mime::MediaSourceTracks;
+
+    let _device = install_test_output().await;
+    run_page_vm_async_test(async {
+        let media = AudioPlayback::default();
+        let worker = VideoWorker::open_fragmented()?;
+        worker.enable_audio(media.clone())?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        worker.append(
+            MediaSourceTracks::Audio,
+            bytes::Bytes::from_static(include_bytes!(
+                "../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4"
+            )),
+            0.5,
+            move |result| {
+                let _ = tx.send(result);
+            },
+        )?;
+        tokio::time::timeout(Duration::from_secs(5), rx).await???;
+        assert_eq!(media.format(), Some((44_100, 2)));
+        let anchor = Instant::now();
+        let clock = PlaybackClock {
+            anchor,
+            position: 1.0,
+            rate: 1.5,
+            limit: 2.0,
+        };
+        media.set_gain(0.5);
+        media.set_clock(Some(clock));
+        let mut decoded = [[0.0; 2]; 1024];
+        media.copy_frames(1.0, 1.5 / 48_000.0, &mut decoded);
+        assert!(decoded.iter().flatten().any(|s| s.abs() > 0.01));
+
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page, _resources, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://web-audio.test/")?,
+        );
+        page.vm_mut().eval(
+            r#"
+            const ctx = new AudioContext({sampleRate: 24000});
+            ctx.suspend();
+            const source = ctx.createBufferSource();
+            source.buffer = ctx.createBuffer(1, 256, ctx.sampleRate);
+            source.buffer.getChannelData(0).fill(0.125);
+            source.loop = true;
+            source.connect(ctx.destination);
+            source.start();
+            ctx.resume();
+        "#,
+        )?;
+        let mixed = render_at(48_000, anchor);
+        for (&out, &sample) in mixed.iter().zip(decoded.as_flattened()) {
+            assert!((out - (sample + 0.125)).abs() < 1e-6);
+        }
+
+        media.set_gain(0.0);
+        assert!(render_at(48_000, anchor).iter().all(|&s| s == 0.125));
+        media.set_gain(0.5);
+        page.vm_mut().eval("ctx.suspend(); void 0")?;
+        let paused = page.vm_mut().eval("String(ctx.currentTime)")?;
+        assert_eq!(render_at(48_000, anchor), decoded.as_flattened());
+        assert_eq!(page.vm_mut().eval("String(ctx.currentTime)")?, paused);
+
+        // The media timeline cannot play past its acknowledged buffered range.
+        media.set_clock(Some(PlaybackClock {
+            limit: 1.0,
+            ..clock
+        }));
+        assert!(render_at(48_000, anchor).iter().all(|&s| s == 0.0));
+        page.vm_mut().eval("ctx.resume(); void 0")?;
+        media.set_clock(None);
+        assert!(render_at(48_000, anchor).iter().all(|&s| s == 0.125));
+        page.vm_mut().eval("ctx.close(); void 0")?;
+        STREAM.with(|stream| assert!(stream.borrow().is_none()));
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("shared media and Web Audio output");
 }

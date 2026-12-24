@@ -5,11 +5,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-audio = ["dep:fft-convolver", "dep:parking_lot", "dep:symphonia", "symphonia/isomp4", "symphonia/wav", "symphonia/pcm"]
+audio-ext = ["dep:fft-convolver", "dep:parking_lot", "dep:symphonia", "symphonia/isomp4", "symphonia/wav", "symphonia/pcm"]
 media-ext = [
     "dep:anyhow",
-    "dep:coreaudio-rs",
-    "dep:objc2-core-audio",
     "dep:parking_lot",
     "dep:symphonia",
 ]
@@ -21,10 +19,6 @@ symphonia = { version = "0.6.1", default-features = false, features = ["aac"], o
 
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
 anyhow = { version = "1.0.100", optional = true }
-
-[target.'cfg(all(target_os = "macos", target_pointer_width = "64"))'.dependencies]
-coreaudio-rs = { version = "0.14.2", default-features = false, features = ["audio_unit"], optional = true }
-objc2-core-audio = { version = "0.3.2", default-features = false, features = ["HostTime"], optional = true }
 
 [lints]
 workspace = true
