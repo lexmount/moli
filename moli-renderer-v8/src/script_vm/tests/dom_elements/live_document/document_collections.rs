@@ -410,6 +410,42 @@ fn live_document_named_properties_follow_html_candidate_and_liveness_rules() {
 }
 
 #[test]
+fn borrowed_parent_queries_return_static_tree_order_snapshots() {
+    let mut vm = new_parsed_test_vm(
+        "https://borrowed-parent-queries-return-static-tree.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                for (const root of [document.createDocumentFragment(), document.createElement("main")]) {
+                    const proto = root.nodeType === 11 ? child.DocumentFragment.prototype : child.Element.prototype;
+                    const first = root.appendChild(document.createElement("section"));
+                    const nested = first.appendChild(document.createElement("b"));
+                    const last = root.appendChild(document.createElement("span"));
+                    const live = root.children;
+                    const snapshot = proto.querySelectorAll.call(root, "*");
+                    check(snapshot.length === 3 && snapshot[0] === first && snapshot[1] === nested &&
+                          snapshot[2] === last, "tree order");
+                    check(Object.getPrototypeOf(snapshot) === NodeList.prototype, "result realm");
+                    const added = root.appendChild(document.createElement("i"));
+                    check(live.length === 3 && live[2] === added, "live children");
+                    check(snapshot.length === 3 && proto.querySelectorAll.call(root, "*")[3] === added,
+                          "static query");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn live_document_enumerates_supported_property_names_in_document_order() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
