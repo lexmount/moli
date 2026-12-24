@@ -117,7 +117,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn pending_webcrypto_task_count(&self) -> usize {
-        if cfg!(any(feature = "webgpu", feature = "audio")) {
+        if cfg!(any(feature = "webgpu", feature = "audio-ext")) {
             self.pending_webcrypto_tasks
                 .values()
                 .filter(|t| !t.passive)
@@ -146,7 +146,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn has_pending_webcrypto_tasks(&self) -> bool {
-        if cfg!(any(feature = "webgpu", feature = "audio")) {
+        if cfg!(any(feature = "webgpu", feature = "audio-ext")) {
             self.pending_webcrypto_tasks.values().any(|t| !t.passive)
         } else {
             !self.pending_webcrypto_tasks.is_empty()

@@ -65,11 +65,6 @@ impl FragmentedAudio {
                 _ => {}
             }
         }
-        if !self.ranges.is_empty()
-            && let Some(track) = &mut self.track
-        {
-            track.start_output();
-        }
         Ok(self.ranges.clone())
     }
 

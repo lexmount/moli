@@ -207,7 +207,9 @@ pub fn set_running<'s>(
     let Some(state) = session(scope, context) else {
         return false;
     };
-    state.player.borrow_mut().set_running(running);
+    if !state.player.borrow_mut().set_running(running) {
+        set_private_value(scope, context, ACTIVE, v8::undefined(scope).into());
+    }
     context::set_realtime_state(
         scope,
         context,

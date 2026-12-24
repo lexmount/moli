@@ -206,7 +206,7 @@ pub fn current_time_getter<'s>(
     mut rv: v8::ReturnValue<'s>,
 ) {
     let context = instance.target();
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     if let Some(time) = graph::realtime::current_time(scope, context) {
         rv.set_double(time);
         return;
@@ -228,7 +228,7 @@ pub fn state<'s>(
 }
 
 pub fn close_realtime<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) {
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     if let Some(time) = graph::realtime::close(scope, context) {
         set_web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT, time);
     }

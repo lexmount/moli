@@ -15,8 +15,8 @@ use symphonia::{
     default::codecs::AacDecoder,
 };
 
-#[cfg(target_os = "macos")]
-mod output;
+#[cfg(feature = "audio-ext")]
+use crate::output;
 
 const MAX_PCM_SAMPLES: usize = 128 * 1024 * 1024 / size_of::<i16>();
 
@@ -37,7 +37,13 @@ impl PlaybackClock {
 
 /// Shares the media element's clock and gain with the audio output callback.
 #[derive(Clone, Default)]
-pub struct AudioPlayback(Arc<Mutex<AudioState>>);
+pub struct AudioPlayback {
+    state: Arc<Mutex<AudioState>>,
+    // All clones share one registration. The device only references the PCM
+    // state, so it cannot keep the registration or media element alive.
+    #[cfg(feature = "audio-ext")]
+    stream: Arc<Mutex<Option<output::Stream>>>,
+}
 
 #[derive(Default)]
 struct AudioState {
@@ -51,21 +57,40 @@ struct AudioState {
 
 impl AudioPlayback {
     pub fn set_clock(&self, clock: Option<PlaybackClock>) {
-        self.0.lock().clock = clock;
+        self.state.lock().clock = clock;
+        self.update_output();
     }
 
     pub fn set_gain(&self, gain: f32) {
-        self.0.lock().gain = gain;
+        self.state.lock().gain = gain;
+        self.update_output();
+    }
+
+    fn update_output(&self) {
+        #[cfg(feature = "audio-ext")]
+        {
+            // PCM delivery and media controls may race on different threads.
+            // Check the latest state under the registration lock in both cases.
+            let mut stream = self.stream.lock();
+            let state = self.state.lock();
+            let playing = state.rate != 0 && state.clock.is_some() && state.gain != 0.0;
+            drop(state);
+            if !playing {
+                *stream = None;
+            } else if stream.is_none() {
+                *stream = output::Stream::connect(self.state.clone());
+            }
+        }
     }
 
     pub fn format(&self) -> Option<(u32, usize)> {
-        let state = self.0.lock();
+        let state = self.state.lock();
         (state.rate > 0).then_some((state.rate, state.channels))
     }
 
     /// Fill a buffer with stereo PCM at the requested media time and frame interval.
     pub fn copy_frames(&self, start: f64, step: f64, output: &mut [[f32; 2]]) {
-        let state = self.0.lock();
+        let state = self.state.lock();
         for (frame, sample) in output
             .iter_mut()
             .zip(state.frames(start, step, f64::INFINITY))
@@ -75,15 +100,11 @@ impl AudioPlayback {
     }
 }
 
-/// Decodes AAC packets and owns the output device for one media track.
+/// Decodes timestamped AAC packets for one media track.
 pub struct AacTrack {
     playback: AudioPlayback,
     decoder: AacDecoder,
     next_timestamp: Option<f64>,
-    #[cfg(target_os = "macos")]
-    output: Option<coreaudio::audio_unit::AudioUnit>,
-    #[cfg(target_os = "macos")]
-    attempted_output: bool,
 }
 
 impl AacTrack {
@@ -96,10 +117,6 @@ impl AacTrack {
             playback,
             decoder: AacDecoder::try_new(&codec, &AudioDecoderOptions::default())?,
             next_timestamp: None,
-            #[cfg(target_os = "macos")]
-            output: None,
-            #[cfg(target_os = "macos")]
-            attempted_output: false,
         })
     }
 
@@ -109,15 +126,6 @@ impl AacTrack {
             format: None,
             sample_count: 0,
             blocks: Vec::new(),
-        }
-    }
-
-    /// Attempts to start native output after the first media range is buffered.
-    pub fn start_output(&mut self) {
-        #[cfg(target_os = "macos")]
-        if !self.attempted_output {
-            self.attempted_output = true;
-            self.output = output::open(self.playback.clone()).ok();
         }
     }
 }
@@ -179,7 +187,7 @@ impl AacFragment<'_> {
         let Some((rate, channels)) = self.format else {
             return Ok(None);
         };
-        let mut state = self.track.playback.0.lock();
+        let mut state = self.track.playback.state.lock();
         ensure!(
             state.rate == 0 || (state.rate, state.channels) == (rate, channels),
             "changing AAC PCM format is unsupported"
@@ -188,6 +196,7 @@ impl AacFragment<'_> {
             state.sample_count + self.sample_count <= MAX_PCM_SAMPLES,
             "AAC track buffer is full"
         );
+        let first_fragment = state.rate == 0;
         state.rate = rate;
         state.channels = channels;
         let mut ranges = Vec::with_capacity(self.blocks.len());
@@ -198,6 +207,10 @@ impl AacFragment<'_> {
             if let Some(previous) = state.blocks.insert(start, block) {
                 state.sample_count -= previous.len();
             }
+        }
+        drop(state);
+        if first_fragment {
+            self.track.playback.update_output();
         }
         Ok(Some(BufferedFragment {
             sample_rate: rate,
@@ -238,24 +251,48 @@ impl AudioState {
                 return [0.0; 2];
             }
             let next = (offset + 1).min(frames - 1);
-            let fraction = (position - floor) as f32;
+            let fraction = position - floor;
             let sample = |channel| {
                 let a = f32::from(block[offset * self.channels + channel]);
                 let b = f32::from(block[next * self.channels + channel]);
-                (a + (b - a) * fraction) * gain
+                crate::pcm::interpolate(a, b, fraction) * gain
             };
             [sample(0), sample(self.channels - 1)]
         })
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
-fn callback_start(anchor: Instant, now: Instant, host_offset: f64) -> f64 {
-    let elapsed = now.checked_duration_since(anchor).map_or_else(
-        || -(anchor - now).as_secs_f64(),
+#[cfg(feature = "audio-ext")]
+impl output::Source for Mutex<AudioState> {
+    fn mix(&self, frames: &mut [[f32; 2]], rate: u32, start: Instant) {
+        let Some(state) = self.try_lock() else {
+            return;
+        };
+        let Some(clock) = state.clock else {
+            return;
+        };
+        // Seek, play or rate changes can put the new anchor partway through
+        // this device span. Leave the earlier samples to the other sources.
+        let rate = f64::from(rate);
+        let elapsed = callback_start(clock.anchor, start);
+        let skip = (-elapsed * rate).ceil() as usize;
+        if skip >= frames.len() {
+            return;
+        }
+        let time = clock.position + (elapsed + skip as f64 / rate) * clock.rate;
+        let samples = state.frames(time, clock.rate / rate, clock.limit);
+        for (frame, sample) in frames[skip..].iter_mut().zip(samples) {
+            output::add(frame, sample);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "audio-ext"))]
+fn callback_start(anchor: Instant, start: Instant) -> f64 {
+    start.checked_duration_since(anchor).map_or_else(
+        || -(anchor - start).as_secs_f64(),
         |elapsed| elapsed.as_secs_f64(),
-    );
-    elapsed + host_offset
+    )
 }
 
 #[cfg(test)]
@@ -299,7 +336,7 @@ mod tests {
             limit: 1.0,
         }));
         {
-            let mut state = playback.0.lock();
+            let mut state = playback.state.lock();
             state.rate = 4;
             state.channels = 1;
             state.gain = 1.0;
@@ -322,7 +359,7 @@ mod tests {
             rate: 1.0,
             limit: 2.0,
         }));
-        let state = playback.0.lock();
+        let state = playback.state.lock();
         let clock = state.clock.unwrap();
         let now = anchor + std::time::Duration::from_millis(250);
         assert_eq!(clock.position_at(now), 1.25);
@@ -338,8 +375,17 @@ mod tests {
     fn audio_positions_follow_the_device_timestamp_for_late_callbacks() {
         let anchor = Instant::now();
         let now = anchor + std::time::Duration::from_millis(100);
-        assert!((callback_start(anchor, now, -0.030) - 0.070).abs() < 1e-9);
-        assert!((callback_start(anchor, now, 0.030) - 0.130).abs() < 1e-9);
-        assert!((callback_start(now, anchor, 0.030) + 0.070).abs() < 1e-9);
+        assert!(
+            (callback_start(anchor, now - std::time::Duration::from_millis(30)) - 0.070).abs()
+                < 1e-9
+        );
+        assert!(
+            (callback_start(anchor, now + std::time::Duration::from_millis(30)) - 0.130).abs()
+                < 1e-9
+        );
+        assert!(
+            (callback_start(now, anchor + std::time::Duration::from_millis(30)) + 0.070).abs()
+                < 1e-9
+        );
     }
 }

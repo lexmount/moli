@@ -571,7 +571,7 @@ impl PageScriptHost {
             resource_timing_buffers: SharedResourceTimingBufferRegistry::new(),
             pending_font_face_loads: HashMap::new(),
             next_webcrypto_task_id: crate::page_task_queue::RendererPageWebCryptoTaskId::first(),
-            #[cfg(feature = "audio")]
+            #[cfg(feature = "audio-ext")]
             window_audio: HashMap::new(),
             pending_webcrypto_tasks: HashMap::new(),
             storage_task_state: None,

@@ -546,7 +546,7 @@ fn acquire_buffer<'s>(
 ) {
     let rate = buffer::sample_rate(scope, buffer);
     set_web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE, rate);
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     if graph::realtime::start(scope, node, buffer) {
         return;
     }

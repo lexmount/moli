@@ -15,7 +15,7 @@ use moli_webapi::web_audio::{
 
 mod media_element_source;
 mod offline_context;
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 pub(super) mod realtime;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
 
@@ -210,11 +210,11 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
         "Worklet" => WorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype),
         "BaseAudioContext" => {
             BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            #[cfg(feature = "audio")]
+            #[cfg(feature = "audio-ext")]
             realtime::BaseMethods::initialize_prototype_template(scope, prototype);
             moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
         }
-        #[cfg(feature = "audio")]
+        #[cfg(feature = "audio-ext")]
         "AudioContext" => realtime::ContextMethods::initialize_prototype_template(scope, prototype),
         "OfflineAudioContext" => {
             OfflineAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype)
@@ -229,7 +229,7 @@ fn audio_context_constructor_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     if let Some(context) = context::initialize_realtime(scope, &args) {
-        #[cfg(feature = "audio")]
+        #[cfg(feature = "audio-ext")]
         realtime::initialize(scope, context);
         reset_worklets(scope, context);
         rv.set(context.into());

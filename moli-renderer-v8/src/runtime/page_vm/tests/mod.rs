@@ -2358,7 +2358,7 @@ mod blob_text;
 
 mod blob_reading;
 
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 mod realtime_audio;
 
 mod blob_support;

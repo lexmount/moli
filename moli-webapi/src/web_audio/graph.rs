@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::HashMap;
 
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 pub mod realtime;
 
 const CONTEXT: &str = "__moliAudioNodeContext";
@@ -255,7 +255,7 @@ pub fn connect<'s>(
     add_edge(scope, source, OUTPUTS, record);
     // Realtime rendering follows outputs from the active sources. Keeping
     // reverse edges here would root every finished one-shot at the destination.
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     if realtime::routing_changed(scope, context) {
         return Some(destination);
     }
@@ -314,7 +314,7 @@ pub fn disconnect<'s>(
             remove_edge(scope, context, ANALYSERS, connection.destination);
         }
     }
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     realtime::routing_changed(scope, context);
 }
 
@@ -423,7 +423,7 @@ pub fn stop_source<'s>(
         return;
     }
     set_web_audio_number_slot(scope, node, STOP_TIME, when);
-    #[cfg(feature = "audio")]
+    #[cfg(feature = "audio-ext")]
     realtime::stop(scope, node, when);
 }
 

@@ -9,8 +9,8 @@ publish = false
 workspace = true
 
 [features]
-default = ["audio"]
-audio = ["dep:miniaudio", "dep:moli-audio", "moli-core/audio"]
+default = ["audio-ext"]
+audio-ext = ["dep:miniaudio", "dep:moli-audio", "moli-core/audio-ext"]
 
 [dependencies]
 anyhow = "1.0"
@@ -22,7 +22,7 @@ gpui = { package = "gpui-ce", git = "https://github.com/lexmount/gpui-ce", rev =
 gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/lexmount/gpui-ce", rev = "1a5060c37fc24556ef2f0dac9fb85fa8aa82c362", features = ["wayland", "x11"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png"] }
 miniaudio = { package = "om-fork-miniaudio", version = "0.12.2", optional = true, features = ["ma-no-mp3", "ma-no-flac", "ma-no-wav"] }
-moli-audio = { path = "../../multi-media/moli-audio", features = ["audio"], optional = true }
+moli-audio = { path = "../../multi-media/moli-audio", features = ["audio-ext"], optional = true }
 moli-core = { path = "../../moli-core", features = ["molio", "media-ext", "webgl", "webgpu"] }
 moli-fetch = { path = "../../moli-fetch", features = ["tls-certificate-exceptions"] }
 moli-image = { path = "../../multi-media/moli-image" }

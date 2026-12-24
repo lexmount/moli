@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-audio = ["moli-renderer-v8/audio"]
+audio-ext = ["moli-renderer-v8/audio-ext"]
 webgl = ["moli-renderer-v8/webgl"]
 webgpu = ["moli-renderer-v8/webgpu"]
 default = ["devtools"]

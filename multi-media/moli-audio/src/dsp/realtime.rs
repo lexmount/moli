@@ -2,29 +2,14 @@
 //! notifications cross to the device thread. The embedder supplies the device.
 
 use super::{BufferSource, Compressor, Param, format::DEFAULT_RENDER_QUANTUM, render::apply_gain};
+use crate::{output, pcm};
 use fft_convolver::TwoStageFFTConvolver;
 use parking_lot::Mutex;
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
-    time::Instant,
-};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 const BLOCK: usize = DEFAULT_RENDER_QUANTUM as usize;
 type Stereo = [[f32; BLOCK]; 2];
 pub type Completion = Box<dyn FnOnce() + Send>;
-pub type OpenDevice = fn(u32, Output) -> Option<Box<dyn Device>>;
-static OPEN: OnceLock<OpenDevice> = OnceLock::new();
-
-pub trait Device {
-    fn set_playing(&self, playing: bool);
-}
-
-/// Register once at desktop startup. Linking the renderer into other programs
-/// never opens the system output or changes the machine's audio configuration.
-pub fn install_output(open: OpenDevice) {
-    let _ = OPEN.set(open);
-}
 
 pub enum Processor {
     Source(Box<BufferSource>, Option<Completion>),
@@ -188,94 +173,123 @@ impl Graph {
     }
 }
 
-struct Mixer {
+struct Context {
     graph: Graph,
     rate: f64,
     frame: usize,
     running: bool,
-}
-
-/// The device may request a non-integral number of Web Audio render quanta.
-pub struct Output {
-    mixer: Arc<Mutex<Mixer>>,
+    // The graph renders fixed-size quanta at the context rate, irrespective
+    // of the device's sample rate or how many frames its callback requests.
     block: Stereo,
     next: usize,
+    previous: [f32; 2],
+    phase: f64,
 }
 
-impl Output {
-    pub fn render(&mut self, interleaved: &mut [f32]) {
-        interleaved.fill(0.0);
-        let Some(mut mixer) = self.mixer.try_lock() else {
+impl Context {
+    fn peek(&mut self) -> [f32; 2] {
+        if self.next == BLOCK {
+            self.graph.render(self.frame, self.rate, &mut self.block);
+            self.frame += BLOCK;
+            self.next = 0;
+        }
+        [self.block[0][self.next], self.block[1][self.next]]
+    }
+}
+
+impl output::Source for Mutex<Context> {
+    fn mix(&self, frames: &mut [[f32; 2]], rate: u32, _start: Instant) {
+        let Some(mut context) = self.try_lock() else {
             return;
         };
-        if !mixer.running {
+        if !context.running {
             return;
         }
-        for pair in interleaved.as_chunks_mut::<2>().0 {
-            if self.next == BLOCK {
-                let Mixer {
-                    graph, frame, rate, ..
-                } = &mut *mixer;
-                graph.render(*frame, *rate, &mut self.block);
-                *frame += BLOCK;
-                self.next = 0;
+        let step = context.rate / f64::from(rate);
+        for frame in frames {
+            // Keep the fractional position and any unconsumed quantum across
+            // callbacks. Only render lookahead when interpolating.
+            while context.phase >= 1.0 {
+                context.previous = context.peek();
+                context.next += 1;
+                context.phase -= 1.0;
             }
-            for (out, plane) in pair.iter_mut().zip(&self.block) {
-                let value = plane[self.next];
-                if value.is_finite() {
-                    *out = value.clamp(-1.0, 1.0);
+            let mut sample = context.previous;
+            if context.phase > 0.0 {
+                let next = context.peek();
+                for (value, following) in sample.iter_mut().zip(next) {
+                    *value = pcm::interpolate(*value, following, context.phase);
                 }
             }
-            self.next += 1;
+            output::add(frame, sample);
+            context.phase += step;
         }
     }
 }
 
 pub struct Player {
-    mixer: Arc<Mutex<Mixer>>,
+    context: Arc<Mutex<Context>>,
     indices: HashMap<u64, usize>,
-    device: Option<Box<dyn Device>>,
+    stream: Option<output::Stream>,
     idle_since: Option<Instant>,
 }
 
 impl Player {
     pub fn new(rate: f64) -> Self {
         Self {
-            mixer: Arc::new(Mutex::new(Mixer {
+            context: Arc::new(Mutex::new(Context {
                 graph: Graph::default(),
                 frame: 0,
                 rate,
                 running: true,
+                block: [[0.0; BLOCK]; 2],
+                next: BLOCK,
+                previous: [0.0; 2],
+                phase: 1.0,
             })),
-            device: None,
+            stream: None,
             indices: HashMap::new(),
             idle_since: Some(Instant::now()),
         }
     }
 
     pub fn time(&self) -> f64 {
-        let mixer = self.mixer.lock();
-        mixer.frame as f64 / mixer.rate
+        let context = self.context.lock();
+        context.frame as f64 / context.rate
             + self
                 .idle_since
                 .map_or(0.0, |since| since.elapsed().as_secs_f64())
     }
 
-    pub fn set_running(&mut self, running: bool) {
-        let mut mixer = self.mixer.lock();
-        if mixer.running == running {
-            return;
+    pub fn set_running(&mut self, running: bool) -> bool {
+        self.context.lock().running = running;
+        self.update_output()
+    }
+
+    fn update_output(&mut self) -> bool {
+        let mut context = self.context.lock();
+        let empty = self.indices.is_empty();
+        if context.running && empty {
+            self.idle_since.get_or_insert_with(Instant::now);
+        } else if let Some(since) = self.idle_since.take() {
+            context.frame += (since.elapsed().as_secs_f64() * context.rate) as usize;
         }
-        mixer.running = running;
-        if let Some(since) = self.idle_since.take() {
-            mixer.frame += (since.elapsed().as_secs_f64() * mixer.rate) as usize;
+        let active = context.running && !empty;
+        drop(context);
+        if !active {
+            self.stream = None;
+        } else if self.stream.is_none() {
+            self.stream = output::Stream::connect(self.context.clone());
+            if self.stream.is_none() {
+                // The embedder or device is unavailable. Drop pending
+                // notifications and PCM instead of retaining a silent graph.
+                self.indices.clear();
+                self.context.lock().graph = Graph::default();
+                self.idle_since = Some(Instant::now());
+                return false;
+            }
         }
-        drop(mixer);
-        if let Some(device) = &self.device {
-            device.set_playing(running);
-        } else if running {
-            self.idle_since = Some(Instant::now());
-        }
+        true
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -284,9 +298,9 @@ impl Player {
 
     pub fn stop(&self, id: u64, time: f64) {
         if let Some(&index) = self.indices.get(&id) {
-            let mut mixer = self.mixer.lock();
-            let rate = mixer.rate;
-            if let Some(Processor::Source(source, _)) = &mut mixer.graph.routes[index].processor {
+            let mut context = self.context.lock();
+            let rate = context.rate;
+            if let Some(Processor::Source(source, _)) = &mut context.graph.routes[index].processor {
                 source.set_stop(time, rate);
             }
         }
@@ -299,16 +313,17 @@ impl Player {
         let Some(&index) = self.indices.get(&id) else {
             return false;
         };
-        let mixer = self.mixer.lock();
-        let frames = mixer.graph.tail_frames(index, mixer.rate);
-        drop(mixer);
+        let context = self.context.lock();
+        let frames = context.graph.tail_frames(index, context.rate);
+        drop(context);
         if frames == 0 {
             return false;
         }
         let Some(done) = register() else {
             return false;
         };
-        self.mixer.lock().graph.routes[index].processor = Some(Processor::Tail(frames, Some(done)));
+        self.context.lock().graph.routes[index].processor =
+            Some(Processor::Tail(frames, Some(done)));
         true
     }
 
@@ -320,46 +335,66 @@ impl Player {
             .enumerate()
             .map(|(i, node)| (node.id, i))
             .collect();
-        let mut mixer = self.mixer.lock();
+        let mut context = self.context.lock();
         for route in &mut graph.routes {
             if route.processor.is_none()
                 && let Some(&index) = self.indices.get(&route.id)
             {
-                route.processor = mixer.graph.routes[index].processor.take();
+                route.processor = context.graph.routes[index].processor.take();
             }
         }
-        std::mem::swap(&mut mixer.graph, &mut graph);
-        let running = mixer.running;
-        let rate = mixer.rate;
-        drop(mixer);
+        std::mem::swap(&mut context.graph, &mut graph);
+        if context.graph.routes.is_empty() {
+            context.next = BLOCK;
+            context.phase = 1.0;
+        }
+        drop(context);
         self.indices = indices;
-        if self.indices.is_empty() {
-            if let Some(device) = self.device.take() {
-                device.set_playing(false);
-                self.idle_since = running.then(Instant::now);
-            }
-        } else if self.device.is_none() {
-            let output = Output {
-                mixer: self.mixer.clone(),
-                block: [[0.0; BLOCK]; 2],
-                next: BLOCK,
-            };
-            if let Some(device) = OPEN
-                .get()
-                .and_then(|open| open(rate.round() as u32, output))
-            {
-                if let Some(since) = self.idle_since.take() {
-                    self.mixer.lock().frame += (since.elapsed().as_secs_f64() * rate) as usize;
-                }
-                device.set_playing(running);
-                self.device = Some(device);
-            } else {
-                // No embedder or device. Release pending completions and PCM.
-                self.indices.clear();
-                self.mixer.lock().graph = Graph::default();
-                return false;
-            }
+        self.update_output()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::{BufferSourceOptions, BufferSourceSchedule};
+    use crate::output::Source;
+
+    #[test]
+    fn realtime_resampling_carries_fractional_positions_across_quanta_and_callbacks() {
+        let rate = 24_000.0;
+        let player = Player::new(rate);
+        let source = BufferSource::new(
+            vec![vec![0.0, 0.5, 1.0, 0.5]],
+            [1.0, 0.0].map(|value| Param::new(value, Vec::new(), false)),
+            BufferSourceOptions {
+                schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, rate),
+                sample_rate: rate,
+                context_rate: rate,
+                offset: 0.0,
+                duration: f64::INFINITY,
+                loop_points: Some((0.0, 4.0 / rate)),
+            },
+        );
+        player.context.lock().graph = Graph::new(vec![
+            Route {
+                id: 1,
+                outputs: vec![1],
+                processor: Some(Processor::Source(Box::new(source), None)),
+            },
+            Route {
+                id: 2,
+                outputs: vec![],
+                processor: Some(Processor::Destination),
+            },
+        ]);
+        let mut frames = [[0.0; 2]; 512];
+        for chunk in frames.chunks_mut(37) {
+            player.context.mix(chunk, 48_000, Instant::now());
         }
-        true
+        let expected = [0.0, 0.25, 0.5, 0.75, 1.0, 0.75, 0.5, 0.25];
+        for (frame, value) in frames.iter().zip(expected.into_iter().cycle()) {
+            assert_eq!(*frame, [value; 2]);
+        }
     }
 }

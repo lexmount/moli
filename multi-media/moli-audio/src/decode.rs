@@ -87,7 +87,7 @@ pub fn decode(bytes: Vec<u8>, rate: f64) -> Option<Decoded> {
                 let i = (pos as usize).min(length - 1);
                 let a = channel[i];
                 let b = channel[(i + 1).min(length - 1)];
-                out.push(a + (b - a) * (pos - i as f64) as f32);
+                out.push(crate::pcm::interpolate(a, b, pos - i as f64));
             }
             *channel = out;
         }

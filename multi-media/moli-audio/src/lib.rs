@@ -1,8 +1,10 @@
 //! Audio signal processing, PCM conversion, and media playback.
 
-#[cfg(feature = "audio")]
+#[cfg(feature = "audio-ext")]
 pub mod decode;
 pub mod dsp;
+#[cfg(feature = "audio-ext")]
+pub mod output;
 pub mod pcm;
 
 #[cfg(all(
