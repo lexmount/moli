@@ -765,6 +765,21 @@ mod tests {
     }
 
     #[test]
+    fn detached_queries_keep_real_branches_of_mixed_pseudo_element_lists() {
+        let mut host = TestHost::default();
+        let root = host.push(None, TestNode::element("section"));
+        let first = host.push(Some(root), TestNode::element("span"));
+        let second = host.push(Some(root), TestNode::element("div"));
+        let selectors = "div, ::before, ::part(result), span";
+        assert_eq!(
+            detached_stylo_selector_query_all(&mut host, root, selectors, true).unwrap(),
+            vec![first, second],
+        );
+        assert!(detached_stylo_selector_matches(&mut host, first, selectors).unwrap());
+        assert!(!detached_stylo_selector_matches(&mut host, root, selectors).unwrap());
+    }
+
+    #[test]
     fn detached_stylo_adapter_matches_selectors_not_supported_by_legacy_fallback() {
         let mut host = TestHost::default();
         let document = host.push(None, TestNode::document());

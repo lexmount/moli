@@ -560,41 +560,6 @@ pub(crate) fn dom_api_selector_list_has_only_known_pseudo_elements(selector_text
     (saw_any_selector || current_has_tokens) && current_ends_with_known_pseudo_element
 }
 
-pub(crate) fn dom_api_selector_list_contains_known_pseudo_element(selector_text: &str) -> bool {
-    let input = selector_text;
-    let mut parser = Parser::new(input);
-
-    while !parser.is_exhausted() {
-        let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
-            return false;
-        };
-        match token {
-            Token::Colon => {
-                if parse_known_pseudo_element_after_colon(&mut parser).is_some() {
-                    return true;
-                }
-            }
-            token => {
-                if token.is_parse_error() {
-                    return false;
-                }
-                if matches!(
-                    token,
-                    Token::Function(_)
-                        | Token::ParenthesisBlock
-                        | Token::SquareBracketBlock
-                        | Token::CurlyBracketBlock
-                ) && consume_nested_component_value(&mut parser, &token).is_err()
-                {
-                    return false;
-                }
-            }
-        }
-    }
-
-    false
-}
-
 pub(crate) fn selector_list_has_invalid_terminal_pseudo_element_chain(selector_text: &str) -> bool {
     let input = selector_text;
     let mut parser = Parser::new(input);
@@ -1082,25 +1047,6 @@ mod tests {
         ));
         assert!(dom_api_selector_list_has_only_known_pseudo_elements(
             "#target::highlight(foo)"
-        ));
-    }
-
-    #[test]
-    fn detects_known_pseudo_elements_with_following_pseudo_classes() {
-        assert!(dom_api_selector_list_contains_known_pseudo_element(
-            "::part(label):hover"
-        ));
-        assert!(dom_api_selector_list_contains_known_pseudo_element(
-            "::part(label):lang(en)"
-        ));
-        assert!(dom_api_selector_list_contains_known_pseudo_element(
-            "#target::before:hover"
-        ));
-        assert!(!dom_api_selector_list_has_only_known_pseudo_elements(
-            "::part(label):hover"
-        ));
-        assert!(!dom_api_selector_list_contains_known_pseudo_element(
-            ".real:hover"
         ));
     }
 
