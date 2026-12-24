@@ -140,8 +140,11 @@ pub fn svg_image_positioning_rect(
     let width = resolve_svg_geometry_length(style, viewport, SvgPropertyId::Width)?;
     let height = resolve_svg_geometry_length(style, viewport, SvgPropertyId::Height)?;
     use SvgUsedLength::{Auto, Length};
-    let ratio =
-        (natural_width > 0.0 && natural_height > 0.0).then(|| natural_width / natural_height);
+    let ratio = if natural_width > 0.0 && natural_height > 0.0 {
+        Some(natural_width / natural_height)
+    } else {
+        None
+    };
     let (width, height) = match (width, height) {
         (Auto, Auto) => (natural_width, natural_height),
         (Length(width), Auto) => (

@@ -28,7 +28,7 @@ The entry points and shared code are organized by responsibility:
 The dependency uses a fixed Git revision with only `raster-images` enabled;
 `simple-text` remains disabled because Parley already performs shaping. Krilla's
 own `pdf-writer` Git pin (`fdf0901`) is recorded in `Cargo.lock`. This revision
-requires Rust 1.92; the repository toolchain is 1.100.0. Krilla and the adapter now
+requires Rust 1.92. The repository uses Rust 1.101.0. Krilla and the adapter now
 share `skrifa` 0.44 with Parley. Glifo 0.6 uses `skrifa` 0.50 and
 `read-fonts` 0.47. The adapter uses `skrifa::raw`
 instead of declaring a separate `read-fonts` dependency. Moli's root

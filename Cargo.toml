@@ -173,6 +173,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 strip = false
+trim-paths = "object"
 # Production and release-regression binaries favor a compact code working set
 # over parallel code generation.
 codegen-units = 1
