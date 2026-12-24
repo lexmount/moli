@@ -1353,6 +1353,32 @@ fn mutation_observer_child_list_records_node_moves_and_fragments() {
 }
 
 #[test]
+fn replace_data_can_split_a_surrogate_pair_while_preserving_the_mutation_old_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://character-data-split-codepoint.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const text = document.createTextNode('a\u{1f600}b');
+  const observer = new MutationObserver(() => {});
+  observer.observe(text, { characterDataOldValue: true });
+  text.replaceData(2, 1, '!');
+  const records = observer.takeRecords();
+  return [
+    text.length, text.data.charCodeAt(1) === 0xd83d, text.data.slice(2),
+    records.length, records[0].target === text, records[0].oldValue === 'a\u{1f600}b',
+  ].join('|');
+})()
+"#,
+        )
+        .expect("preserve the old value when replaceData splits a surrogate pair");
+    assert_eq!(result, "4|true|!b|1|true|true");
+}
+
+#[test]
 fn mutation_observer_coalesces_child_node_replace_with_records() {
     let mut vm = new_storage_test_vm("https://mutation-observer-replace-with.test/");
 
