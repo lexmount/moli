@@ -348,3 +348,24 @@ fn xml_serialization_avoids_conflicting_ordinary_prefix_declarations() {
         .expect("XML prefix reservation probe should evaluate");
     assert_eq!(result, "urn:ordinary|urn:element|urn:ordinary|1");
 }
+
+#[test]
+fn xml_serialization_preserves_a_declared_prefix_used_by_descendants() {
+    let mut vm = new_storage_html_test_vm("https://xml-ordinary-prefix.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+                const xmlns = "http://www.w3.org/2000/xmlns/";
+                const node = document.createElementNS("urn:element", "p:item");
+                node.setAttributeNS(xmlns, "xmlns:p", "urn:child");
+                node.append(document.createElementNS("urn:child", "p:child"));
+                const xml = new XMLSerializer().serializeToString(node);
+                const parsed = new DOMParser().parseFromString(xml, "application/xml");
+                const root = parsed.documentElement;
+                return [node.getAttributeNS(xmlns, "p"), root.namespaceURI,
+                    root.firstElementChild?.namespaceURI, (xml.match(/xmlns:p=/g) || []).length].join("|");
+              })()"#,
+        )
+        .expect("XML prefix reservation probe should evaluate");
+    assert_eq!(result, "urn:child|urn:element|urn:child|1");
+}
