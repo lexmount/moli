@@ -358,6 +358,40 @@ fn svg_filter_set_std_deviation_updates_retained_isolated_world_numbers() {
 }
 
 #[test]
+fn svg_filter_strings_survive_frame_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-filter-strings-survive-frame-removal.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const blend = child.document.createElementNS("http://www.w3.org/2000/svg", "feBlend");
+                const first = blend.in1, second = blend.in2, output = blend.result;
+                check(first !== second && first !== output && second !== output, "distinct wrappers");
+                document.querySelector("iframe").remove();
+                first.baseVal = "source";
+                second.baseVal = "backdrop";
+                output.baseVal = "composite";
+                for (const [name, value, expected] of [
+                    ["in", first, "source"], ["in2", second, "backdrop"], ["result", output, "composite"],
+                ]) {
+                    check(blend.getAttribute(name) === expected, name + " attribute");
+                    check(value.animVal === expected, name + " animated value");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_filter_io_strings_are_live_and_specific_to_the_primitive() {
     let mut vm = new_storage_html_test_vm("https://filter-io-attributes.test/");
     let result = vm.eval(r##"
