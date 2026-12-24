@@ -8,6 +8,73 @@ use tokio::{
 mod fallback;
 mod resource_cache;
 
+#[test]
+fn responsive_image_auto_sizes_use_cascaded_width_without_layout() {
+    use crate::native_bridge::element::image_selected_source;
+
+    let mut vm = new_parsed_test_vm(
+        "https://image-source-sizes.test/",
+        r#"<!doctype html>
+        <style>
+          .card { --thumb: 16px; width: 80px }
+          .card > div { width: 50% }
+          .small { inline-size: calc(var(--thumb) - 4px) }
+          .large { width: 240px !important }
+          .vertical { writing-mode: vertical-rl; block-size: 16px }
+          .ratio { height: 12px; aspect-ratio: 2 / 1 }
+        </style>
+        <div class="card"><div>
+          <img id="hint" class="small" width="240">
+          <img id="priority" class="large" width="10" style="width:12px">
+          <img id="minimum" class="small" style="min-width: 200px">
+          <img id="maximum" class="large" style="max-width: 40px">
+          <img id="logical" class="vertical">
+          <img id="ratio" class="ratio">
+          <picture><source><img id="percent" width="100%"></picture>
+        </div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        for (const img of document.images) {
+            img.loading = 'lazy';
+            img.sizes = 'auto';
+            const source = img.previousElementSibling?.localName === 'source'
+                ? img.previousElementSibling : img;
+            source.srcset = 'small.png 50w, large.png 300w';
+            // Layout can query source availability before the selection microtask.
+            img.getBoundingClientRect();
+        }
+        "#,
+    )
+    .unwrap();
+    let before = vm.layout_pass_observability_for_test().1;
+    for (id, expected) in [
+        ("hint", "small.png"),
+        ("priority", "large.png"),
+        ("minimum", "large.png"),
+        ("maximum", "small.png"),
+        ("logical", "small.png"),
+        ("ratio", "small.png"),
+        ("percent", "small.png"),
+    ] {
+        let handle = vm.element_handle_by_id_for_test(id).unwrap();
+        assert_eq!(
+            image_selected_source(&vm._context_host.borrow(), handle).as_deref(),
+            Some(expected),
+            "{id}",
+        );
+    }
+    vm.eval("document.querySelector('.card').style.width = '400px'")
+        .unwrap();
+    let image = vm.element_handle_by_id_for_test("percent").unwrap();
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), image).as_deref(),
+        Some("large.png"),
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, before);
+}
+
 const FOREIGN_OBJECT_IMAGE: &str = r#"
     document.body.innerHTML = `<svg width="100" height="100">
         <g><foreignObject width="100" height="100">

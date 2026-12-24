@@ -556,7 +556,7 @@ impl super::PageScriptHost {
             .unwrap_or_else(|| {
                 // The parser and deferred image loader may have selected a
                 // source before installing its resource slot.
-                crate::native_bridge::element::image_selected_request_key(self, element).is_some()
+                crate::native_bridge::element::image_has_request_source(self, element)
             })
     }
 
