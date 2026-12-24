@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn text_selection_is_reset_when_returning_from_an_unselectable_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-type-selection-reentry.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.createElement('input');
+  input.value = 'ab';
+  const initialDirection = input.selectionDirection;
+  input.setSelectionRange(0, 2, 'backward');
+  input.type = 'checkbox';
+  if (input.selectionStart !== null || input.selectionEnd !== null ||
+      input.selectionDirection !== null) return 'checkbox range';
+  try {
+    input.setSelectionRange(0, 1);
+    return 'unexpected range';
+  } catch (e) {
+    if (!(e instanceof DOMException) || e.name !== 'InvalidStateError') return e.name;
+  }
+  input.type = 'search';
+  return [input.value, input.selectionStart, input.selectionEnd,
+          input.selectionDirection === initialDirection].join('|');
+})()
+"#,
+        )
+        .expect("clear selection state across text and checkbox type changes");
+    assert_eq!(result, "ab|0|0|true");
+}
+
+#[test]
 fn text_control_selection_getters_share_the_current_type_and_offsets() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
