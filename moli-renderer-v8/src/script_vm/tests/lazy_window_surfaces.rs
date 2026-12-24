@@ -1224,3 +1224,31 @@ fn pre_materialization_seed_and_performance_events_survive_lazy_construction() {
         "Performance first access should create exactly one host-side resource buffer"
     );
 }
+
+#[test]
+fn lazy_constructor_materialization_keeps_captured_intrinsics_and_public_metadata() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://constructor-intrinsic.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const reflectConstruct = Reflect.construct;
+        const functionToString = Function.prototype.toString;
+        Reflect.construct = () => { throw Error('author Reflect.construct'); };
+        Reflect = null;
+        Object.prototype.get = () => { throw Error('inherited get trap'); };
+        Object.prototype.construct = () => { throw Error('inherited construct trap'); };
+        const C = VideoColorSpace;
+        const value = new C({matrix: 'rgb'});
+        const descriptor = Object.getOwnPropertyDescriptor(C, 'prototype');
+        return C.prototype.constructor === C && Object.getPrototypeOf(value) === C.prototype
+            && value.matrix === 'rgb' && C.length === 0 && C.name === 'VideoColorSpace'
+            && !descriptor.writable && !descriptor.enumerable && !descriptor.configurable
+            && JSON.stringify(Object.getOwnPropertyNames(C)) === '["length","name","prototype"]'
+            && functionToString.call(C).includes('[native code]')
+            && Object.getPrototypeOf(reflectConstruct(C, [])) === C.prototype;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
