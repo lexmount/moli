@@ -378,6 +378,25 @@ result.finished.catch(() => {});
 }
 
 #[test]
+fn navigation_state_uses_storage_serialization_before_dispatch() {
+    let mut vm = new_storage_test_vm("https://history-snapshot.test/current");
+    let script = include_str!("history_state_storage.js");
+    vm.eval(&format!(
+        "{script}\nglobalThis.storageResult = null; historyStateStoragePolicy().then(value => storageResult = value);"
+    )).unwrap();
+    let result: serde_json::Value =
+        serde_json::from_str(&vm.eval("JSON.stringify(storageResult)").unwrap()).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "errors": ["DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError"],
+            "events": 0, "entryUnchanged": true, "history": "safe", "navigation": true,
+            "runtimeCloneAllowed": true,
+        })
+    );
+}
+
+#[test]
 fn cross_document_pending_navigation_slot_is_not_script_writable() {
     let mut vm = new_storage_test_vm("https://cross-document-pending-slot.test/start.html");
 
