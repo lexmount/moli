@@ -222,10 +222,11 @@ pub(crate) fn canvas_get_context_callback<'s>(
         None
     };
     let mut mode = canvas_context_mode(scope, canvas);
+    // Even when reusing a context, object options can run getters or throw.
+    let options = args.get(1);
     let settings = if kind == Some(CanvasContextKind::TwoD)
-        && matches!(mode.as_deref(), None | Some(PLACEHOLDER_MODE))
+        && (mode.is_none() || options.is_object())
     {
-        let options = args.get(1);
         let Some(settings) =
             moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(scope, options)
         else {

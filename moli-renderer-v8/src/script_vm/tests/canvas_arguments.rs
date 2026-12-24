@@ -148,6 +148,38 @@ fn canvas_transform_dictionary_rejects_each_inconsistent_alias_atomically() {
 }
 
 #[test]
+fn repeated_html_canvas_context_requests_still_convert_object_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-reuse-2d-options.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  const log = [];
+  const marker = {};
+  const reused = canvas.getContext('2d', {
+    get willReadFrequently() { log.push('read'); return true; },
+  });
+  try { canvas.getContext('2d', { get alpha() { throw marker; } }); }
+  catch (error) { log.push(error === marker); }
+  try { canvas.getContext('2d', { colorSpace: 'bogus' }); }
+  catch (error) { log.push(error.name); }
+  return [
+    ...log, reused === context, canvas.getContext('2d') === context,
+    context.getContextAttributes().willReadFrequently,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("convert 2D options before reusing a canvas context");
+    assert_eq!(result, "read|true|TypeError|true|true|false");
+}
+
+#[test]
 fn canvas_context_identity_ignores_expandos_and_nested_acquisition() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
