@@ -366,3 +366,38 @@ fn popup_document_event_authority_follows_its_window_instead_of_parser_provenanc
         assert_eq!(facts, "[true,false,1,true,true,true]", "{policy:?}");
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn current_child_isolated_world_can_post_messages_to_its_native_window() {
+    let mut vm = new_storage_test_vm("https://isolated-child-message.test/");
+    vm.eval(
+        r#"
+      globalThis.frame = document.createElement('iframe');
+      (document.body || document.documentElement || document).appendChild(frame);
+      void frame.contentWindow;
+    "#,
+    )
+    .expect("child Window should be exposed");
+    let context_id =
+        materialize_single_child_default_realm_for_test(&mut vm, "isolated child postMessage");
+    let frame_id = vm
+        .live_child_default_runtime_realm_inventory()
+        .into_iter()
+        .find(|realm| realm.context_id == context_id)
+        .and_then(|realm| realm.frame_id)
+        .expect("child frame id");
+    let isolated = vm
+        .create_isolated_world_for_frame(&frame_id, "child-post-message", false)
+        .expect("child isolated world should be created");
+    assert!(!vm._context_host.borrow().has_pending_window_messages());
+    vm.eval_in_isolated_context(
+        isolated,
+        "window.postMessage('isolated-self', '*'); 'posted'",
+    )
+    .expect("isolated child Window should accept postMessage");
+    assert!(
+        vm._context_host.borrow().has_pending_window_messages(),
+        "a current isolated global must resolve to the native child Window, despite having a distinct V8 proxy"
+    );
+}
