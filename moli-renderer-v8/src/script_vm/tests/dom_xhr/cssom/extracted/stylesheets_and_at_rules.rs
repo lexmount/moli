@@ -3112,6 +3112,38 @@ fn registered_property_rule_retains_descriptors_after_detachment() {
 }
 
 #[test]
+fn escaped_property_rule_names_decode_without_merging_rule_identity() {
+    let mut vm = new_parsed_test_vm(
+        "https://escaped-property-rule-collision.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    '@property --\\61 xis { syntax: "<length>"; inherits: false; initial-value: 2px }' +
+    '@property --axis { syntax: "<color>"; inherits: true; initial-value: red }'
+  );
+  const [escaped, literal] = sheet.cssRules;
+  sheet.deleteRule(0);
+  return [
+    escaped.name, escaped.syntax, escaped.parentStyleSheet === null,
+    escaped.initialValue, escaped.cssText.startsWith('@property --axis '),
+    literal.name, literal.syntax, sheet.cssRules[0] === literal, literal.initialValue,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("keep distinct property rules after decoding escaped names");
+    assert_eq!(
+        result,
+        "--axis|<length>|true|2px|true|--axis|<color>|true|red"
+    );
+}
+
+#[test]
 fn css_property_rule_survives_stylo_stylesheet_mutations() {
     let mut vm = new_storage_test_vm("https://css-property-stylo-mutation.test/");
 
