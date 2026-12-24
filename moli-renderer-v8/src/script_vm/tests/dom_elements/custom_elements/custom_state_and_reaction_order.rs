@@ -1383,6 +1383,28 @@ fn element_internals_aria_strings_use_nullable_dom_string_conversion() {
                   throw new Error(`nullish ${property} should clear the values`);
                 }
               }
+              for (const [name, value, attribute] of [
+                ["role", "7", "role"],
+                ["ariaLabel", "Save", "aria-label"],
+              ]) {
+                element.setAttribute(attribute, "author");
+                const sentinel = {};
+                let reads = 0;
+                let failure;
+                try {
+                  internals[name] = { toString() { reads++; throw sentinel; } };
+                } catch (error) {
+                  failure = error;
+                }
+                if (failure !== sentinel || reads !== 1 || internals[name] !== value ||
+                    element[name] !== "author") {
+                  throw new Error(name + " conversion changed the author or internal value");
+                }
+                element.removeAttribute(attribute);
+                if (element[name] !== null || internals[name] !== value) {
+                  throw new Error(name + " defaults should be independent of content attributes");
+                }
+              }
               internals.role = null;
               internals.ariaLabel = undefined;
               if (internals.role !== null || internals.ariaLabel !== null) {
