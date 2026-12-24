@@ -694,6 +694,38 @@ fn canvas_path2d_copies_svg_paths_and_appends_with_a_matrix() {
 }
 
 #[test]
+fn line_dash_snapshots_are_private_across_save_and_restore() {
+    let mut vm = new_parsed_test_vm(
+        "https://line-dash-snapshots-are-private.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const source = [2, 3, 4];
+  ctx.setLineDash(source);
+  ctx.lineDashOffset = 5;
+  ctx.save();
+  source[0] = 50;
+  ctx.getLineDash().fill(0);
+  ctx.setLineDash([8, 1]);
+  ctx.lineDashOffset = -1;
+  ctx.restore();
+  const snapshot = ctx.getLineDash();
+  const saved = snapshot.join(',');
+  snapshot.reverse();
+  ctx.restore();
+  return [saved, ctx.getLineDash().join(','), ctx.lineDashOffset].join('|');
+})()
+"#,
+        )
+        .expect("isolate dash arrays across saved drawing states");
+    assert_eq!(result, "2,3,4,2,3,4|2,3,4,2,3,4|5");
+}
+
+#[test]
 fn canvas_path2d_uses_native_brands_across_realms_and_converts_arguments() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-path2d.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
