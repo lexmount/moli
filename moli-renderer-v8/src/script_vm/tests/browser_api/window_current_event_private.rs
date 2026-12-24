@@ -69,3 +69,31 @@ fn window_current_events_use_private_state_in_each_listener_world() {
         "[[true,true,true],true]"
     );
 }
+
+#[test]
+fn dom_event_worlds_preserve_default_world_foreign_document_identity() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const child = frame.contentWindow;
+        const target = child.document.createElement('button');
+        child.document.body.appendChild(target);
+        const original = new child.MouseEvent('probe', {view: child, bubbles: true});
+        const facts = [];
+        target.addEventListener('probe', function(event) {
+            facts.push(event === original, event instanceof child.MouseEvent,
+                !(event instanceof MouseEvent), this === target, event.target === target,
+                event.view === child, event.composedPath().at(-1) === child,
+                window.event === event);
+        });
+        target.dispatchEvent(original);
+        facts.push(window.event === undefined, child.event === undefined);
+        JSON.stringify(facts)
+    "#
+        )
+        .unwrap(),
+        "[true,true,true,true,true,true,true,true,true,true]"
+    );
+}
