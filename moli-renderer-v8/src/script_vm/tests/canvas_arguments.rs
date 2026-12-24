@@ -149,6 +149,43 @@ fn canvas_transform_dictionary_reads_members_in_webidl_order() {
 }
 
 #[test]
+fn canvas_gradient_color_stop_conversion_precedes_range_validation() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-gradient-color-stop-conversion-precedes.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const ctx = document.createElement("canvas").getContext("2d");
+                for (const gradient of [ctx.createLinearGradient(0, 0, 4, 0),
+                                        ctx.createRadialGradient(0, 0, 1, 0, 0, 4)]) {
+                    const sentinel = {};
+                    let reads = 0;
+                    const color = {toString() { reads++; throw sentinel; }};
+                    check(caught(() => gradient.addColorStop(Infinity, color)) instanceof TypeError,
+                          "nonfinite offset");
+                    check(reads === 0, "color skipped");
+                    check(caught(() => gradient.addColorStop(2, color)) === sentinel && reads === 1,
+                          "color converted before checking the range");
+                    check(caught(() => gradient.addColorStop(2, "red"))?.name === "IndexSizeError", "offset");
+                    check(caught(() => gradient.addColorStop(0, "bad color"))?.name === "SyntaxError", "color");
+                    gradient.addColorStop(0, "red");
+                    gradient.addColorStop(1, "blue");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn canvas_and_svg_share_affine_defaults_and_alias_validation() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
