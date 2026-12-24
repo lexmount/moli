@@ -66,6 +66,31 @@ fn canvas_factories_keep_the_canvas_realm_across_borrowed_calls_and_adoption() {
 }
 
 #[test]
+fn cloned_image_data_shares_object_references_but_owns_its_pixel_copy() {
+    let mut vm = new_parsed_test_vm(
+        "https://imagedata-clone-pixel-alias.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const pixels = new Uint8ClampedArray([1, 2, 3, 255]);
+  const image = new ImageData(pixels, 1);
+  const copy = structuredClone({ image, same: image, pixels });
+  copy.image.data[0] = 7;
+  return [
+    copy.same === copy.image, copy.image !== image, copy.image.data !== copy.pixels,
+    copy.pixels[0], image.data[0], copy.same.data[0],
+  ].join('|');
+})()
+"#,
+        )
+        .expect("separate cloned ImageData pixels from a separately cloned view");
+    assert_eq!(result, "true|true|true|1|1|7");
+}
+
+#[test]
 fn canvas_create_image_data_uses_native_metadata_after_detachment() {
     let mut vm = new_parsed_test_vm(
         "https://canvas-create-image-data-uses-native.test/",
