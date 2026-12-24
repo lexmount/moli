@@ -449,6 +449,9 @@ where
             .as_ref()
             .map_or((0, 0), incremental::FragmentPatch::writes);
         let fragment_writes = fragments + pass.fragments.len();
+        let box_writes = pending
+            .as_ref()
+            .map_or(pass.boxes.len(), incremental::FragmentPatch::box_writes);
         let discarded = pending.is_none();
         tracing::info!(target: "moli_cpu_profile", stage = "layout_publication",
             measurement, root = ?source.root(), path, reason = stats.reason, candidates = stats.candidates,
@@ -462,8 +465,8 @@ where
             discarded_rects = if discarded { stats.staged_rects } else { 0 },
             discarded_clips = if discarded { stats.staged_clips } else { 0 },
             reused_clips = if discarded { 0 } else { stats.previous_clips.saturating_sub(clips) },
-            projected_boxes = pass.boxes.len(), box_writes = pass.boxes.len(),
-            reused_boxes = metrics.box_count - pass.boxes.len(), fragment_writes,
+            projected_boxes = pass.boxes.len(), box_writes,
+            reused_boxes = metrics.box_count - box_writes, fragment_writes,
             reused_fragments = metrics.fragment_count - fragment_writes,
             clip_writes = clips + pass.clip_chain.len(), patch_us, full_us, freeze_us);
     }
