@@ -58,6 +58,31 @@ fn pointer_event_interface_sequences_preserve_backing_checks_and_getter_order() 
 }
 
 #[test]
+fn wheel_event_converts_inherited_buttons_and_delta_mode_at_different_widths() {
+    let mut vm = new_parsed_test_vm(
+        "https://wheel-dictionary-integer-widths.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const event = new WheelEvent('wheel', {
+    deltaMode: -1, deltaX: -0.5, deltaY: 3.5,
+    buttons: 65537, ctrlKey: true, modifierCapsLock: true,
+  });
+  return [
+    event.deltaMode, event.deltaX, event.deltaY, event.buttons,
+    event.ctrlKey, event.getModifierState('CapsLock'),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("check independent integer widths in WheelEvent initialization");
+    assert_eq!(result, "4294967295|-0.5|3.5|1|true|true");
+}
+
+#[test]
 fn pop_state_event_constructor_converts_visual_transition_and_state_members() {
     let mut vm = new_storage_test_vm("https://pop-state-event-constructor.test/");
 
