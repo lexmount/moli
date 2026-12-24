@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn singular_transform_matrix_can_be_repaired_after_an_inverse_error() {
+    let mut vm = new_parsed_test_vm(
+        "https://transform-matrix-inverse-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const matrix = svg.createSVGTransform().matrix;
+  matrix.a = 0;
+  matrix.e = 3;
+  let error;
+  try { matrix.inverse(); }
+  catch (exception) { error = exception.name; }
+  matrix.a = 2;
+  const inverse = matrix.inverse();
+  return [error, matrix.a, matrix.e, inverse.a, inverse.e].join('|');
+})()
+"#,
+        )
+        .expect("recover a transform matrix after a failed inversion");
+    assert_eq!(result, "InvalidStateError|2|3|0.5|-1.5");
+}
+
+#[test]
 fn svg_matrix_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-matrix-native-receivers.test/");
     let result = vm.eval(r#"

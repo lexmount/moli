@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn matrix_edits_replace_centered_rotation_semantics_without_replacing_the_wrapper() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-rotation-matrix-edit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const group = svg.appendChild(document.createElementNS(svg.namespaceURI, 'g'));
+  const item = svg.createSVGTransform();
+  item.setRotate(90, 3, 4);
+  group.transform.baseVal.appendItem(item);
+  const matrix = item.matrix;
+  const before = [
+    item.type === item.SVG_TRANSFORM_ROTATE, item.angle,
+    Math.round(matrix.e), Math.round(matrix.f),
+  ];
+  matrix.e = 10;
+  return [
+    ...before, item.type === item.SVG_TRANSFORM_MATRIX, item.angle,
+    item.matrix === matrix, group.getAttribute('transform').startsWith('matrix('),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("convert a centered rotation to a matrix on direct component edits");
+    assert_eq!(result, "true|90|7|1|true|0|true|true");
+}
+
+#[test]
 fn svg_transform_consolidation_releases_the_previous_items() {
     let mut vm = new_parsed_test_vm(
         "https://svg-transform-consolidation-releases-the.test/base.html",
