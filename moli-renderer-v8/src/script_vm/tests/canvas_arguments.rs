@@ -570,3 +570,34 @@ fn put_image_data_checks_overload_and_image_before_coordinate_conversions() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn image_data_preserves_foreign_pixel_subviews_and_their_offsets() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-imagedata.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const realm of [window, child]) {
+    const storage = new owner.Uint8ClampedArray(16);
+    const view = storage.subarray(4, 12);
+    view.set([1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const args of [[view, 1], [view, 2, 1]]) {
+      const image = new realm.ImageData(...args);
+      if (image.data !== view || image.width !== args[1] || image.height !== 2 / args[1] ||
+          !(image instanceof realm.ImageData)) throw Error('subview identity');
+      image.data[0] = 33;
+      if (storage[4] !== 33 || storage[0] !== 0 || storage[12] !== 0) throw Error('write offset');
+      storage[4] = 1;
+      if (image.data[0] !== 1) throw Error('read offset');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("image data preserves foreign pixel subviews and their offsets");
+    assert_eq!(result, "true");
+}
