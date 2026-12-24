@@ -1,5 +1,5 @@
-use anyhow::{Context, Result, bail};
-use moli_core::{LayoutPolicy, page::Page};
+use anyhow::{Context, Result, anyhow, bail};
+use moli_core::{LayoutPolicy, RendererPageAccessError, page::Page};
 use serde_json::Value;
 
 /// Both modes await the expression and follow pending navigation. A page dump
@@ -21,15 +21,26 @@ pub async fn evaluate(
         let result = page
             .evaluate_runtime_expression_with_await_async(expression, true)
             .await
-            .context("failed to evaluate JavaScript expression")?;
+            .map_err(evaluation_error)?;
         reject_exception(&result)?;
         Ok(None)
     } else {
         let result = page
             .evaluate_runtime_expression_by_value_async(expression)
             .await
-            .context("failed to evaluate JavaScript expression")?;
+            .map_err(evaluation_error)?;
         render_result(&result).map(Some)
+    }
+}
+
+fn evaluation_error(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<RendererPageAccessError>() {
+        // Replaying the expression could repeat an interaction such as a form submission.
+        Some(RendererPageAccessError::DocumentReplaced) => anyhow!(
+            "the document was replaced during JavaScript evaluation. For automatic redirects, \
+             try --redirect-wait-ms 5000."
+        ),
+        _ => error.context("failed to evaluate JavaScript expression"),
     }
 }
 
