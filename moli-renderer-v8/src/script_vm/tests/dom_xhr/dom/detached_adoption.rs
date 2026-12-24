@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn foreign_import_and_adoption_errors_leave_the_shadow_tree_attached() {
+    let mut vm = new_parsed_test_vm(
+        "https://foreign-import-and-adoption-errors.test/base.html",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = host.attachShadow({mode: 'open'});
+  const leaf = root.appendChild(document.createElement('span'));
+  const errors = [];
+  for (const method of ['importNode', 'adoptNode']) {
+    try {
+      child.document[method](root);
+      return 'accepted ' + method;
+    } catch (error) {
+      if (!(error instanceof child.DOMException) || error instanceof DOMException) return 'realm';
+      errors.push(error.name);
+    }
+    if (host.shadowRoot !== root || root.host !== host || leaf.parentNode !== root ||
+        leaf.ownerDocument !== document || root.ownerDocument !== document) return 'detached';
+  }
+  return errors.join('|');
+})()
+"#,
+        )
+        .expect("distinguish shadow root import and adoption errors across realms");
+    assert_eq!(result, "NotSupportedError|HierarchyRequestError");
+}
+
+#[test]
 fn dom_parser_append_is_atomic_when_later_argument_is_invalid() {
     let mut vm = new_storage_test_vm("https://dom-parser-append-atomic.test/");
 
