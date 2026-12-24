@@ -3258,3 +3258,43 @@ async fn child_realm_sync_repairs_window_proxy_created_after_materialization() {
         .expect("late WindowProxy wrapper should sync child Function constructor");
     assert_eq!(result, "13");
 }
+
+#[tokio::test]
+async fn nested_srcdoc_replaces_opened_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://nested-srcdoc-navigation.test/",
+        "<!doctype html><body></body>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const outerFrame = document.body.appendChild(document.createElement('iframe'));
+        const outer = outerFrame.contentDocument;
+        outer.open();
+        outer.write('<!doctype html><body>outer</body>');
+        outer.close();
+        globalThis.innerFrame = outer.body.appendChild(outer.createElement('iframe'));
+        const inner = innerFrame.contentDocument;
+        inner.open();
+        inner.write('<!doctype html><body>previous</body>');
+        inner.close();
+        globalThis.previousDocument = inner;
+        innerFrame.srcdoc = '<!doctype html><p>replacement</p>';
+        "#,
+    )
+    .unwrap();
+    assert!(
+        vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+            .await
+            .unwrap()
+            < 32
+    );
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([innerFrame.contentDocument === previousDocument, innerFrame.contentDocument.URL, innerFrame.contentDocument.body.textContent])",
+        )
+        .unwrap(),
+        r#"[false,"about:srcdoc","replacement"]"#
+    );
+}
