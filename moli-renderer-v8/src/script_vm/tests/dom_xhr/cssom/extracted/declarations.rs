@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn background_priority_survives_unrelated_cssom_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-priority-survives-unrelated-cssom-edits.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync("div {}");
+                for (const style of [document.createElement("div").style, sheet.cssRules[0].style]) {
+                    style.cssText = "background: red !important; background-color: blue";
+                    style.setProperty("--unrelated", "kept");
+                    check(style.backgroundColor === "red", "winning color");
+                    check(style.getPropertyPriority("background-color") === "important", "color priority");
+                    check(style.getPropertyPriority("background-image") === "important", "image priority");
+                    style.setProperty("background-color", "green");
+                    check(style.backgroundColor === "green" && !style.getPropertyPriority("background-color"),
+                          "imperative replacement");
+                    const before = style.cssText;
+                    style.background = "not-a-background-value";
+                    check(style.cssText === before, "invalid shorthand has no effect");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn computed_background_images_preserve_url_lists_and_stylesheet_bases() {
     let mut vm = new_storage_html_test_vm("https://background-image-urls.test/page/index.html");
     vm.eval(
