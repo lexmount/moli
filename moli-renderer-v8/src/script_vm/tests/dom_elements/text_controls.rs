@@ -464,6 +464,42 @@ fn text_control_selection_accessors_use_owner_prototypes() {
 }
 
 #[test]
+fn text_control_foreign_value_setters_preserve_selection_on_failure() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-control-foreign-value-setters-preserve.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [tag, type] of [["input", child.HTMLInputElement], ["textarea", child.HTMLTextAreaElement]]) {
+                    const control = document.createElement(tag);
+                    const set = Object.getOwnPropertyDescriptor(type.prototype, "value").set;
+                    set.call(control, "a\r\nbc");
+                    const expected = tag === "textarea" ? "a\nbc" : "abc";
+                    control.setSelectionRange(1, 3, "backward");
+                    const sentinel = {};
+                    const failure = caught(() => set.call(control, {toString() { throw sentinel; }}));
+                    check(failure === sentinel, "original exception");
+                    check(caught(() => set.call(control, Symbol())) instanceof child.TypeError, "setter realm");
+                    check(control.value === expected, tag + " value");
+                    check(control.selectionStart === 1 && control.selectionEnd === 3 &&
+                          control.selectionDirection === "backward", tag + " selection");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn text_control_value_setters_reset_selection_only_when_api_value_changes() {
     let mut vm = new_storage_test_vm("https://forms-selection-value-reset.test/");
 
