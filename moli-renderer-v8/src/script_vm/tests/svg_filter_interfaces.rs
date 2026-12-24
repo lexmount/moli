@@ -392,6 +392,38 @@ fn svg_filter_strings_survive_frame_removal() {
 }
 
 #[test]
+fn svg_filter_enumerations_are_independent_after_cloning() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-filter-enumerations-are-independent.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const result = [];
+  for (const tag of ['feConvolveMatrix', 'feGaussianBlur']) {
+    const primitive = document.createElementNS(ns, tag);
+    primitive.setAttribute('edgeMode', 'wrap');
+    const original = primitive.edgeMode;
+    const clone = primitive.cloneNode();
+    const copied = clone.edgeMode;
+    result.push(original !== copied, copied.baseVal);
+    clone.setAttribute('edgeMode', 'duplicate');
+    result.push(original.baseVal, copied.animVal);
+    primitive.removeAttribute('edgeMode');
+    result.push(original.animVal, copied.baseVal);
+  }
+  return result.join('|');
+})()
+"#,
+        )
+        .expect("separate cloned filter enumeration values from their source");
+    assert_eq!(result, "true|2|2|1|1|1|true|2|2|1|3|1");
+}
+
+#[test]
 fn svg_filter_io_strings_are_live_and_specific_to_the_primitive() {
     let mut vm = new_storage_html_test_vm("https://filter-io-attributes.test/");
     let result = vm.eval(r##"
