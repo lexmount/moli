@@ -2080,6 +2080,30 @@ fn registered_rect_lists_retain_the_original_geometry_snapshot() {
 }
 
 #[test]
+fn mutable_dom_rect_bounds_recover_after_opposite_infinities_cancel() {
+    let mut vm = new_parsed_test_vm(
+        "https://rect-infinite-edge-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const rect = new DOMRect(Infinity, 3, -Infinity, 2);
+  const edges = [Number.isNaN(rect.left), Number.isNaN(rect.right), rect.top, rect.bottom];
+  rect.x = 5;
+  edges.push(rect.left, rect.right);
+  rect.width = -4;
+  const copy = rect.toJSON();
+  return edges.concat(copy.left, copy.right, copy.top, copy.bottom).join('|');
+})()
+"#,
+        )
+        .expect("recompute DOMRect bounds after changing an infinite origin");
+    assert_eq!(result, "true|true|3|5|-Infinity|5|1|5|3|5");
+}
+
+#[test]
 fn dom_rect_list_item_checks_bounds_before_reading_inherited_array_properties() {
     let mut vm = new_rendered_test_vm(
         "https://domrect-list-item-bounds.test/",
