@@ -1,5 +1,7 @@
 use super::*;
 
+mod document_output;
+
 use std::collections::BTreeMap;
 
 use crate::{

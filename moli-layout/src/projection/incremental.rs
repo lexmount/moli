@@ -11,6 +11,7 @@ pub(crate) struct ScopedOutput {
     prior: Box<RetainedOutput>,
     pub(crate) prefix: usize,
     pub(crate) affected: Vec<LayoutBoxId>,
+    pub(crate) record_limit: usize,
 }
 
 impl ScopedOutput {
@@ -25,6 +26,7 @@ impl ScopedOutput {
             prior,
             prefix: world.len(),
             affected: Vec::new(),
+            record_limit: usize::MAX,
         }
     }
 }
@@ -164,6 +166,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             &output.prior,
             prefix,
             &output.affected,
+            output.record_limit,
         )?;
         let mut patch = FragmentPatch {
             prior: prior.clone(),
@@ -497,6 +500,11 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutPass<N> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
+    #[cfg(test)]
+    pub(crate) fn projected_boxes(&self) -> usize {
+        self.pass.tree.boxes.len()
+    }
+
     /// Child layout precedes the atomic commit of all affected Documents.
     pub fn frame_viewport(&self, frame: &crate::FrozenEmbeddedFrame<N>) -> LayoutViewport {
         self.patch
