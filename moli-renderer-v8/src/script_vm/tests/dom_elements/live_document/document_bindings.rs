@@ -1567,6 +1567,42 @@ fn select_show_picker_validates_the_receiver_and_effective_disabled_state() {
 }
 
 #[test]
+fn select_show_picker_checks_receiver_and_disabled_state_before_activation() {
+    let mut vm = new_storage_html_test_vm("https://select-show-picker.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const picker = document.createElement('select');
+  document.body.append(picker);
+  const pickerError = callback => {
+    try { callback(); return 'ok'; } catch (error) { return error.name; }
+  };
+  const disabled = document.createElement('select');
+  disabled.disabled = true;
+  document.body.append(disabled);
+  const fieldset = document.createElement('fieldset');
+  fieldset.disabled = true;
+  const fieldsetSelect = document.createElement('select');
+  fieldset.append(fieldsetSelect);
+  document.body.append(fieldset);
+  return JSON.stringify({
+    metadata: HTMLSelectElement.prototype.showPicker.length === 0,
+    disabled: pickerError(() => disabled.showPicker()),
+    disabledFieldset: pickerError(() => fieldsetSelect.showPicker()),
+    noActivation: pickerError(() => picker.showPicker()),
+    wrongElement: pickerError(() => HTMLSelectElement.prototype.showPicker.call(document.body)),
+    authorProxy: pickerError(() => HTMLSelectElement.prototype.showPicker.call(new Proxy(picker, {})))
+  });
+})()
+"#,
+        )
+        .unwrap(),
+        r#"{"metadata":true,"disabled":"InvalidStateError","disabledFieldset":"InvalidStateError","noActivation":"NotAllowedError","wrongElement":"TypeError","authorProxy":"TypeError"}"#
+    );
+}
+
+#[test]
 fn select_show_picker_consumes_activation_only_after_rendering_checks() {
     let mut vm = new_storage_html_test_vm("https://select-picker-activation.test/");
     vm.eval(
