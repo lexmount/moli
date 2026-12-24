@@ -1169,3 +1169,30 @@ fn structured_clone_preserves_quad_point_reference_identity() {
         "12"
     );
 }
+
+#[test]
+fn structured_clone_preserves_repeated_image_data_identity_and_copies_pixels() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://structured-imagecopy.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const realm of [window, child]) {
+    const image = new owner.ImageData(2, 1);
+    image.data.set([1, 2, 3, 4, 5, 6, 7, 8]);
+    const copy = realm.structuredClone([image, image]);
+    if (copy[0] !== copy[1] || copy[0] === image || !(copy[0] instanceof realm.ImageData) ||
+        copy[0].width !== 2 || copy[0].height !== 1 ||
+        String(image.data) !== String(copy[0].data)) throw Error('clone');
+    copy[0].data[0] = 11;
+    if (image.data[0] !== 1 || copy[1].data[0] !== 11) throw Error('pixels');
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("structured clone preserves repeated image data identity and copies pixels");
+    assert_eq!(result, "true");
+}
