@@ -374,7 +374,10 @@ fn append_selected_character_data(
         // A text source after the end may consist only of collapsed indentation.
         // It cannot make a break visible at the end of the document.
         if preserve_spaces
-            || !character_data_string_handle(scope, handle)?
+            || !runtime
+                .dom_host()
+                .node(handle)?
+                .data_value()?
                 .trim_ascii()
                 .is_empty()
         {
