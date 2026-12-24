@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn computed_map_counts_inherited_custom_keys_once_across_local_overrides() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-inherited-custom-keys.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('div'));
+  parent.style.setProperty('--A', 'inherited');
+  const child = parent.appendChild(document.createElement('b'));
+  child.style.setProperty('--a', 'local');
+  const map = child.computedStyleMap();
+  const initial = map.size;
+  function read() {
+    const keys = [...map.keys()].filter(name => name.startsWith('--'));
+    return [map.size - initial, ...keys, map.has('--A') ? String(map.get('--A')) : 'absent'].join();
+  }
+  const results = [read()];
+  parent.style.setProperty('--B', 'new');
+  results.push(read());
+  child.style.setProperty('--A', 'override');
+  parent.style.removeProperty('--A');
+  results.push(read());
+  child.style.removeProperty('--A');
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("track inherited custom property keys through local overrides");
+    assert_eq!(
+        result,
+        "0,--A,--a,inherited|1,--A,--B,--a,inherited|1,--A,--B,--a,override|0,--B,--a,absent"
+    );
+}
+
+#[test]
 fn css_computed_map_enumeration_uses_native_declarations_across_all_iterators() {
     let mut vm = new_parsed_test_vm(
         "https://computed-map-enumeration.test/",
