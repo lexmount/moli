@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn media_session_position_state_converts_and_validates_before_storage() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-session-position-state-converts-and.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const session = navigator.mediaSession;
+                for (const realm of [window, child]) {
+                    const set = realm.MediaSession.prototype.setPositionState;
+                    check(set.length === 0, "optional state argument");
+                    for (const state of [undefined, null, {}, {duration: 0}, {duration: Infinity, position: 30},
+                                         {duration: "20", position: "20", playbackRate: -2}]) {
+                        check(set.call(session, state) === undefined, "accepted state");
+                    }
+                    for (const state of [{position: 0}, {duration: -1}, {duration: NaN},
+                                         {duration: 2, position: -1}, {duration: 2, position: 3},
+                                         {duration: Infinity, position: Infinity},
+                                         {duration: 2, playbackRate: -0}, {duration: 2, playbackRate: Infinity}]) {
+                        check(caught(() => set.call(session, state)) instanceof realm.TypeError,
+                              "invalid playback state");
+                    }
+                    const order = [], sentinel = {};
+                    const failure = caught(() => set.call(session, {
+                        get duration() { order.push("duration"); return 5; },
+                        get playbackRate() { order.push("rate"); throw sentinel; },
+                        get position() { order.push("position"); return 0; },
+                    }));
+                    check(failure === sentinel && order.join() === "duration,rate", "abrupt conversion");
+                    check(set.call(session) === undefined, "clear position state");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn media_owner_playback_interfaces_preserve_native_inheritance_and_realm_contracts() {
     for url in [
         "https://media-owner-playback-interfaces.test/",
