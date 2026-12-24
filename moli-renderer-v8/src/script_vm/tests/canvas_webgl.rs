@@ -2074,6 +2074,44 @@ fn html_canvas_rect_path_fill_renders_pixels() {
 }
 
 #[test]
+fn image_data_accessors_accept_registered_native_proxy_identity() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-data-proxy.test/");
+    vm.eval("globalThis.imageDataNative=new ImageData(2,1);")
+        .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "imageDataNative");
+        let target =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        let key = crate::util::v8str(scope, "imageDataProxy");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        for(const name of ['width','height','data','colorSpace','pixelFormat']) {
+            const get=Object.getOwnPropertyDescriptor(ImageData.prototype,name).get;
+            if(get.call(imageDataProxy)!==get.call(imageDataNative))throw Error(name+' native identity');
+            let rejected=false;
+            try{get.call(new Proxy(imageDataProxy,{}));}catch(error){rejected=error instanceof TypeError;}
+            if(!rejected)throw Error(name+' author proxy');
+        }
+        imageDataProxy.data.set([255,0,0,255]);
+        const context=new OffscreenCanvas(2,1).getContext('2d');
+        if (context.createImageData(imageDataProxy).width !== 2) throw Error('dimensions');
+        context.putImageData(imageDataProxy,0,0);
+        return Array.from(context.getImageData(0,0,1,1).data).join();
+    })()"#).unwrap(), "255,0,0,255");
+}
+
+#[test]
 fn image_data_preserves_linear_spaces_in_constructors_and_structured_clones() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"
