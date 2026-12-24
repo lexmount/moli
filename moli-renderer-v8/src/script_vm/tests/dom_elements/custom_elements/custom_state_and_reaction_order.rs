@@ -2072,3 +2072,74 @@ fn internals_will_validate_respects_the_first_legend_of_a_disabled_fieldset() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn element_internals_aria_references_revalidate_roots_and_preserve_failed_writes() {
+    let mut vm = new_storage_test_vm("https://element-internals-aria-references.test/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              class AriaInternalsElement extends HTMLElement {
+                constructor() {
+                  super();
+                  this.internals = this.attachInternals();
+                }
+              }
+              customElements.define("wpt-aria-internals-element", AriaInternalsElement);
+              const element = new AriaInternalsElement();
+              const internals = element.internals;
+              const target = document.createElement("div");
+              element.attachShadow({ mode: "closed" }).append(target);
+              const references = [target];
+              internals.ariaControlsElements = references;
+              internals.ariaActiveDescendantElement = target;
+              const reflected = internals.ariaControlsElements;
+              references.length = 0;
+              if (reflected === references || !Object.isFrozen(reflected) ||
+                  reflected.length !== 1 || reflected[0] !== target ||
+                  internals.ariaControlsElements !== reflected ||
+                  internals.ariaActiveDescendantElement !== target ||
+                  element.hasAttribute("aria-controls")) {
+                throw new Error("element references should reflect through ElementInternals");
+              }
+              for (const [property, value] of [
+                ["ariaControlsElements", [target, 7]],
+                ["ariaActiveDescendantElement", 7]
+              ]) {
+                try {
+                  internals[property] = value;
+                  throw new Error("element references should reject non-elements");
+                } catch (error) {
+                  if (error.name !== "TypeError") throw error;
+                }
+              }
+              if (internals.ariaControlsElements !== reflected ||
+                  internals.ariaActiveDescendantElement !== target) {
+                throw new Error("a failed conversion should preserve the existing references");
+              }
+              target.remove();
+              if (internals.ariaControlsElements.length !== 0 ||
+                  internals.ariaActiveDescendantElement !== null) {
+                throw new Error("references should be omitted while their roots differ");
+              }
+              element.append(target);
+              if (internals.ariaControlsElements[0] !== target ||
+                  internals.ariaActiveDescendantElement !== target) {
+                throw new Error("references should resolve again when their roots match");
+              }
+              internals.ariaControlsElements = undefined;
+              internals.ariaActiveDescendantElement = null;
+              if (internals.ariaControlsElements !== null ||
+                  internals.ariaActiveDescendantElement !== null) {
+                throw new Error("nullish values should clear the references");
+              }
+              return "ok";
+            })()
+            "#,
+        )
+        .expect("ElementInternals ARIA conversion probe should evaluate");
+
+    assert_eq!(result, "ok");
+}
