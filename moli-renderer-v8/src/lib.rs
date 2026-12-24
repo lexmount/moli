@@ -407,6 +407,7 @@ pub enum PageVmInitStage {
 pub enum RendererPageIdleWaitMode {
     Network,
     EventLoop,
+    ScreenshotImages,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

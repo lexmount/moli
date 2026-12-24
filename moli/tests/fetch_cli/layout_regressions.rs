@@ -14,23 +14,25 @@ const VISUAL_EXPORT_STYLE: &str = "<!doctype html><style>body{margin:0;backgroun
     .tile{display:block;width:12px;height:12px}</style>";
 
 fn run_visual_export(url: &str, dump: &str) -> Result<Vec<u8>> {
+    run_visual_export_with_args(url, dump, &["--layout", "--image", "--wait", "load"])
+}
+
+fn run_visual_export_with_args(url: &str, dump: &str, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
-    command.args([
-        "fetch",
-        "--http-no-proxy",
-        "*",
-        "--layout",
-        "--image",
-        "--wait",
-        "load",
-        "--timeout",
-        "60000",
-        "--http-timeout",
-        "60000",
-        "--dump",
-        dump,
-        url,
-    ]);
+    command
+        .args([
+            "fetch",
+            "--http-no-proxy",
+            "*",
+            "--timeout",
+            "60000",
+            "--http-timeout",
+            "60000",
+            "--dump",
+            dump,
+        ])
+        .args(args)
+        .arg(url);
     let output = run_command_with_process_timeout(command, Duration::from_secs(15))
         .with_context(|| format!("{dump} failed to complete for {url}"))?;
     ensure!(
@@ -41,11 +43,78 @@ fn run_visual_export(url: &str, dump: &str) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+const RED_SWATCH: &str = "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAFUlEQVR4nGP4z8BAEBFWMapoABQBAPuQj3FCf3VbAAAAAElFTkSuQmCC";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_screenshots_paint_network_images_revealed_by_first_layout() -> Result<()> {
+    let images = TcpListener::bind("127.0.0.1:0").await?;
+    let cdn = format!("http://{}", images.local_addr()?);
+    let pixels = Router::new().route(
+        "/tile.png",
+        get(|| async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            (
+                [("content-type", "image/png")],
+                STANDARD.decode(RED_SWATCH).unwrap(),
+            )
+        }),
+    );
+    let image_server = tokio::spawn(async move { axum::serve(images, pixels).await });
+
+    let markup = format!(
+        r#"{VISUAL_EXPORT_STYLE}
+        <img class="tile" src="{cdn}/tile.png?eager">
+        <img class="tile" loading="lazy" src="{cdn}/tile.png?lazy">
+        <img class="tile" id="cover" data-src="{cdn}/tile.png?observed"
+             src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+        <script>
+        const cover = document.getElementById("cover");
+        new IntersectionObserver(([entry], observer) => {{
+            if (!entry.isIntersecting) return;
+            observer.disconnect();
+            cover.src = cover.dataset.src;
+        }}).observe(cover);
+        setInterval(() => {{}}, 100);
+        </script>"#
+    );
+    let pages = Router::new()
+        .route("/", get(move || async { Html(markup) }))
+        .route("/control", get(|| async {
+            Html(format!(r#"{VISUAL_EXPORT_STYLE}<div style="width:12px;height:36px;background:red"></div>"#))
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, pages).await });
+    for (layout, dump, resources) in [
+        ("--layout", "screenshot", "--image"),
+        ("--realtime", "screenshot_full", "--resource"),
+    ] {
+        let args = [layout, resources, "--viewport", "60x60"];
+        let expected = run_visual_export_with_args(&format!("{url}/control"), dump, &args)?;
+        let actual = run_visual_export_with_args(&url, dump, &args)?;
+        assert!(
+            actual == expected,
+            "{layout} {dump} must paint all three images"
+        );
+    }
+    // A user-supplied predicate must be able to observe the real URL
+    // before capture. The placeholder is already complete and 1x1.
+    let args = ["--layout", "--image", "--viewport", "60x60"];
+    let expected = run_visual_export_with_args(&format!("{url}/control"), "screenshot", &args)?;
+    let mut args = args.to_vec();
+    args.extend([
+        "--wait-script",
+        "document.getElementById('cover').naturalWidth === 12",
+    ]);
+    assert!(run_visual_export_with_args(&url, "screenshot", &args)? == expected);
+    server.abort();
+    image_server.abort();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_inline_svg_image_paints_the_ready_resource_with_aspect_ratio() -> Result<()> {
-    let png = STANDARD.decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAFUlEQVR4nGP4z8BAEBFWMapoABQBAPuQj3FCf3VbAAAAAElFTkSuQmCC",
-    )?;
+    let png = STANDARD.decode(RED_SWATCH)?;
     let app = Router::new()
         .route("/", get(|| async {
             Html(format!(r#"{VISUAL_EXPORT_STYLE}<svg width="48" height="24" style="display:block">
@@ -259,9 +328,7 @@ async fn cli_visual_exports_complete_with_pending_css_images() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_visual_exports_paint_shared_ready_css_images_on_first_capture() -> Result<()> {
-    let red_png = STANDARD.decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAFUlEQVR4nGP4z8BAEBFWMapoABQBAPuQj3FCf3VbAAAAAElFTkSuQmCC",
-    )?;
+    let red_png = STANDARD.decode(RED_SWATCH)?;
     let app = Router::new()
         .route(
             "/",

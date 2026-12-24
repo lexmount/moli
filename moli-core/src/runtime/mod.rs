@@ -16,6 +16,7 @@ use anyhow::{Context, anyhow};
 use moli_cookie_jar::StoredCookie;
 use moli_fetch::{RawResponse, Request, StreamingRawResponse, ensure_http_status_success};
 use moli_page_types::NavigationResponse;
+use moli_renderer_v8::RendererPageIdleWaitMode;
 use moli_renderer_v8::network::{
     BrowserResourceRuntime, BrowserResourceRuntimeOwner, PageNetworkPolicy,
 };
@@ -814,6 +815,31 @@ impl Browser {
         Ok(())
     }
 
+    /// Let layout reveal lazy images and wait for that batch of image loads
+    /// within the caller's readiness budget. Unrelated network activity and
+    /// timers do not delay the screenshot.
+    pub async fn prepare_screenshot_images(
+        &self,
+        page: &mut Page,
+        deadline: FetchDeadline,
+    ) -> Result<()> {
+        // A best-effort networkidle or domstable wait may already have
+        // exhausted its budget and returned the current page for capture.
+        if !self.config().image_fetch_enabled() || deadline.remaining().is_zero() {
+            return Ok(());
+        }
+        deadline
+            .wait(
+                FetchTimeoutPhase::WaitingForScreenshotImages,
+                page.wait_for_idle_mode(
+                    RendererPageIdleWaitMode::ScreenshotImages,
+                    &self.resource_request_client(),
+                    deadline.remaining(),
+                ),
+            )
+            .await
+    }
+
     pub async fn wait_for_page_network_idle(
         &self,
         page: &mut Page,
@@ -944,7 +970,11 @@ impl Browser {
             return deadline
                 .wait(
                     FetchTimeoutPhase::WaitingForIdle,
-                    page.wait_for_idle(&loader, deadline.timeout()),
+                    page.wait_for_idle_mode(
+                        RendererPageIdleWaitMode::EventLoop,
+                        &loader,
+                        deadline.timeout(),
+                    ),
                 )
                 .await;
         }

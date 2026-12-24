@@ -141,10 +141,12 @@ moli fetch \
 如果需要视觉输出，可以直接生成截图、长截图或 PDF：
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
+moli fetch --layout --image --dump screenshot https://example.com > page.png
+moli fetch --layout --image --dump screenshot_full https://example.com > full-page.png
 moli fetch --layout --dump pdf https://example.com > page.pdf
 ```
+
+指定 `--image` 或 `--resource` 后，截图前会按需计算首屏布局，等待这轮布局触发的图片加载完成。这也适用于通过 `IntersectionObserver` 设置 `src` 的图片。长截图不会自动滚动页面，屏外图片可能仍处于延迟加载状态。
 
 运行 `fetch --help` 可以查看完整的参数列表，包括输出格式、页面加载/响应等待条件、配置文件、代理设置、资源策略和跟踪选项。
 

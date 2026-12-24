@@ -1183,7 +1183,7 @@ impl RendererPageHandle {
         .await
     }
 
-    async fn wait_for_idle_with_mode(
+    pub async fn wait_for_idle_with_mode(
         &self,
         mode: crate::RendererPageIdleWaitMode,
         timeout_ms: u64,

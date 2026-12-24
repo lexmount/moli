@@ -34,6 +34,20 @@ impl PageVm {
             return Ok(PageVmIdleWaitAdvance::TriggeredNavigation);
         }
 
+        if let PageVmIdleWaitState::ScreenshotImages(wait) = &mut state {
+            let ready = wait.poll(self.vm_mut())?;
+            return Ok(if self.vm().has_pending_location_navigation() {
+                PageVmIdleWaitAdvance::TriggeredNavigation
+            } else if ready {
+                PageVmIdleWaitAdvance::Completed
+            } else {
+                PageVmIdleWaitAdvance::Waiting {
+                    state,
+                    sleep_for: remaining,
+                }
+            });
+        }
+
         let PageVmIdleWaitState::Network {
             quiet_since,
             observed_activity_epoch,
