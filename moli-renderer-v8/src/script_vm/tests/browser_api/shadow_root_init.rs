@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn shadow_root_foreign_getters_ignore_shadowed_public_properties() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-root-foreign-getters-ignore-shadowed.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const proto = child.ShadowRoot.prototype;
+                const hostGetter = Object.getOwnPropertyDescriptor(proto, "host").get;
+                const modeGetter = Object.getOwnPropertyDescriptor(proto, "mode").get;
+                for (const mode of ["open", "closed"]) {
+                    const host = document.createElement("section");
+                    const root = host.attachShadow({mode});
+                    let reads = 0;
+                    for (const name of ["host", "mode", "ownerDocument", "nodeType", "parentNode"]) {
+                        Object.defineProperty(root, name, {get() { reads++; throw Error(name); }});
+                    }
+                    check(hostGetter.call(root) === host && modeGetter.call(root) === mode, mode);
+                    check(!reads, "native values");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn shadow_root_init_converts_once_before_attaching_live_or_detached_roots() {
     let mut vm = new_storage_html_test_vm("https://shadow-root-init.test/");
     assert_eq!(vm.eval(r#"(() => {
