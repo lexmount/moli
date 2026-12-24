@@ -89,16 +89,15 @@ jobs:
 
   format:
     name: Format
+    # Use the hosted VM's rustup. Registry limits can fail a job container
+    # before any checkout or retry step runs.
     runs-on: ubuntu-latest
-    # Use Docker's official ECR Public image on hosted runners to avoid Docker Hub pull limits.
-    # The image provides rustup. Each checkout's rust-toolchain pins the compiler.
-    container: &hosted_rust public.ecr.aws/docker/library/rust:1.100.0-bookworm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install rustfmt
-        run: rustup component add rustfmt
+      - name: Install pinned Rust toolchain with rustfmt
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component rustfmt --no-self-update
 
       - name: Check formatting
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
@@ -116,7 +115,6 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    container: *hosted_rust
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -124,11 +122,11 @@ jobs:
       - name: Install build and feature-check dependencies
         run: |
           set -eu
-          apt-get update
-          apt-get install --yes --no-install-recommends cmake libclang-dev python3
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake libclang-dev python3
 
-      - name: Install clippy
-        run: rustup component add clippy
+      - name: Install pinned Rust toolchain with Clippy
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --no-self-update
 
       - name: Check Clippy without Molio
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
@@ -519,7 +517,6 @@ jobs:
     if: ${{ !cancelled() && needs.resolve-refs.result == 'success' && needs.build-release-head.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    container: *hosted_rust
     steps:
       - uses: actions/checkout@v4
         with:
@@ -543,8 +540,8 @@ jobs:
           cache-dependency-path: moli-cdp-smoke/package-lock.json
       - name: Install dependencies
         run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends strace
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends strace
           uv sync --project moli-cdp-smoke --locked
           npm ci --prefix moli-cdp-smoke
       - name: Verify profile storage and response offload
@@ -666,7 +663,6 @@ jobs:
     needs: [resolve-refs, build-release-head]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container: *hosted_rust
     steps:
       - uses: actions/checkout@v4
         with:
@@ -685,8 +681,8 @@ jobs:
           cache-dependency-glob: scripts/check-native-pdf.py.lock
       - name: Install Poppler for translucent color glyph regressions
         run: |
-          apt-get update
-          apt-get install --no-install-recommends -y poppler-utils
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y poppler-utils
       - name: Check rendered pixels, text and link targets and regions
         run: >-
           uv run --locked --script scripts/check-native-pdf.py
@@ -707,7 +703,6 @@ jobs:
     needs: [resolve-refs, build-release-head]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    container: *hosted_rust
     steps:
       - uses: actions/checkout@v4
         with:
