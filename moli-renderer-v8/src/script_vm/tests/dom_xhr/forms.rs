@@ -614,6 +614,41 @@ fn url_reflected_setters_apply_usvstring_conversion() {
         "throw:TypeError|throw:RangeError|null|throw:TypeError|undefined|throw:TypeError|null|throw:RangeError|65533,120|throw:TypeError|null|undefined|true:|65533,115,99,114,105,112,116|throw:TypeError|65533,112,111,115,116,101,114"
     );
 }
+
+#[test]
+fn input_pattern_uses_whole_value_matching_across_validity_apis() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-pattern-uses-whole-value-matching.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const input = document.createElement("input");
+                const form = document.createElement("form");
+                form.appendChild(input);
+                for (const [pattern, value, mismatch] of [
+                    ["\\d+", "123", false], ["\\d+", "x123", true],
+                    ["([a-z])\\1", "aa", false], ["([a-z])\\1", "ab", true],
+                    ["(?=.*[0-9]).+", "abc1", false], ["(?=.*[0-9]).+", "abc", true],
+                ]) {
+                    input.pattern = pattern;
+                    input.value = value;
+                    check(input.validity.patternMismatch === mismatch, value + " mismatch");
+                    check(input.checkValidity() === !mismatch && form.checkValidity() === !mismatch, value);
+                    check(input.matches(":invalid") === mismatch, value + " selector");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
 #[test]
 fn live_input_pattern_uses_ecmascript_regexp_semantics() {
     let mut vm = new_storage_test_vm("https://live-pattern-regexp.test/");
