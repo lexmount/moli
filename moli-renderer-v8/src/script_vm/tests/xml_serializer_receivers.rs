@@ -174,6 +174,40 @@ fn xml_serialization_tracks_effective_prefix_bindings() {
 }
 
 #[test]
+fn xml_serialization_preserves_conflicting_attribute_namespaces_on_round_trip() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-serialization-preserves-conflicting-attribute-namespaces.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const doc = document.implementation.createDocument(null, "root");
+                const root = doc.documentElement;
+                const value = "a\tb\nc&d";
+                root.setAttributeNS("urn:a", "p:a", value);
+                root.setAttributeNS("urn:b", "p:b", value);
+                const attr = root.getAttributeNodeNS("urn:b", "b");
+                const xml = new child.XMLSerializer().serializeToString(root);
+                const copy = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+                check(copy.localName === "root" && copy.getAttributeNS("urn:a", "a") === value, "first binding");
+                check(copy.getAttributeNS("urn:b", "b") === value, "second binding");
+                check(copy.getAttributeNodeNS("urn:a", "a").prefix !== copy.getAttributeNodeNS("urn:b", "b").prefix,
+                      "distinct serialized bindings");
+                check(root.getAttributeNodeNS("urn:b", "b") === attr && attr.prefix === "p", "source intact");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn xml_serialization_uses_one_attribute_prefix_allocator() {
     let mut vm = new_storage_html_test_vm("https://xml-attribute-prefixes.test/");
     assert_eq!(
