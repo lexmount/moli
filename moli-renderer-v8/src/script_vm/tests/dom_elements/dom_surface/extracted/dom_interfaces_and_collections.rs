@@ -1108,6 +1108,42 @@ fn named_node_map_uses_receiver_host_when_global_bridge_is_missing() {
 }
 
 #[test]
+fn child_mixin_members_reject_sibling_interfaces_before_node_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://childnode-prototype-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const host = document.createElement('div');
+  const text = host.appendChild(document.createTextNode('before'));
+  const item = host.appendChild(document.createElement('b'));
+  let reads = 0;
+  const arg = {toString() { ++reads; return 'unexpected'; }};
+  for (const [proto, wrong] of [[Element.prototype, text], [CharacterData.prototype, item],
+                                 [DocumentType.prototype, text]]) {
+    for (const key of ['before', 'after', 'replaceWith', 'remove']) {
+      try { proto[key].call(wrong, arg); return 'accepted ' + key; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+    if (proto === DocumentType.prototype) continue;
+    for (const name of ['previousElementSibling', 'nextElementSibling']) {
+      try { Object.getOwnPropertyDescriptor(proto, name).get.call(wrong); return name; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  CharacterData.prototype.after.call(text, 'after');
+  return [reads, text.nextElementSibling === item, host.textContent].join('|');
+})()
+"##,
+        )
+        .expect("bind ChildNode and sibling accessors to their owning interfaces");
+    assert_eq!(result, "0|true|beforeafter");
+}
+
+#[test]
 fn named_node_map_uses_receiver_host_when_global_bridge_is_replaced() {
     assert_named_node_map_uses_receiver_host("globalThis.__moliNativeBridge = {}; true");
 }
