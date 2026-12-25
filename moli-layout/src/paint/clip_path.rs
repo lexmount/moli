@@ -4,8 +4,14 @@
 //! `blitz-paint/src/render/clip_path.rs` at Blitz 5081c658. The concrete
 //! `CssBox` is replaced by [`super::geometry::BoxAreas`], and Kurbo paths are serialized
 //! into the owned paint schema before the layout pass returns.
+//!
+//! Hit testing resolves the same shapes from the published box geometry.
+
+use std::f64::consts::SQRT_2;
 
 use kurbo::{Affine, BezPath, Circle, Ellipse, PathEl, Point, Rect, Shape, SvgArc, Vec2};
+use style::properties::style_structs;
+use style::servo_arc::Arc as ServoArc;
 use style::values::computed::basic_shape::{BasicShape, ClipPath};
 use style::values::computed::{Angle, CSSPixelLength, LengthPercentage};
 use style::values::generics::basic_shape::{
@@ -16,33 +22,86 @@ use style::values::generics::basic_shape::{
 use style::values::generics::position::{GenericPosition, GenericPositionOrAuto};
 
 use crate::{
-    LayoutPoint, LayoutRect, PaintPath, PaintPathElement, PaintShape, ResolvedLayoutStyle,
+    LayoutBoxGeometry, LayoutPoint, LayoutRect, PaintCornerRadii, PaintFillRule, PaintPath,
+    PaintPathElement, PaintShape, ResolvedLayoutStyle, style::resolve_corner_radius,
+    svg::shape_contains, world::LayoutBox,
 };
 
-use super::geometry::BoxAreas;
+use super::geometry::{BoxAreas, canonical_shape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClipPathUnsupported {
     UrlReference,
 }
 
-pub(super) fn project_clip_path(
-    style: &ResolvedLayoutStyle,
+pub(super) fn project_clip_path<N>(
+    layout_box: &LayoutBox<N>,
     areas: BoxAreas,
 ) -> Result<Option<PaintShape>, ClipPathUnsupported> {
-    let Some(computed) = style.stylo_computed_values() else {
+    let Some(clip_path) = BoxClipPath::for_box(layout_box, &layout_box.style) else {
         return Ok(None);
     };
-    match computed.clone_clip_path() {
-        ClipPath::None => Ok(None),
+
+    match clip_path.computed() {
         ClipPath::Url(_) => Err(ClipPathUnsupported::UrlReference),
+        computed => Ok(resolve_clip_path(computed, areas)),
+    }
+}
+
+/// The computed `clip-path` of a box. It shares the style, since a page can
+/// give one large shape to many boxes.
+#[derive(Clone, Debug)]
+pub(crate) struct BoxClipPath(ServoArc<style_structs::SVG>);
+
+impl BoxClipPath {
+    /// The lines of an inline element have no single reference box yet.
+    pub(crate) fn for_box<N>(
+        layout_box: &LayoutBox<N>,
+        style: &ResolvedLayoutStyle,
+    ) -> Option<Self> {
+        if !style.has_clip_path() || !layout_box.is_css_box() {
+            return None;
+        }
+
+        style
+            .stylo_computed_values()
+            .map(|computed| Self(computed.clone_svg()))
+    }
+
+    /// Resolves the shape from the current geometry of the box. A reference
+    /// that paint does not support leaves the hits as they are.
+    pub(crate) fn contains(&self, geometry: &LayoutBoxGeometry, local_point: LayoutPoint) -> bool {
+        let areas = BoxAreas {
+            margin_rect: geometry.margin_box,
+            padding_rect: geometry.padding_box,
+            content_rect: geometry.content_box,
+            ..BoxAreas::for_rect(geometry.border_box)
+        };
+
+        resolve_clip_path(self.computed(), areas)
+            .is_none_or(|shape| shape_contains(&shape, local_point, PaintFillRule::NonZero))
+    }
+
+    fn computed(&self) -> &ClipPath {
+        &self.0.clip_path
+    }
+}
+
+impl PartialEq for BoxClipPath {
+    fn eq(&self, other: &Self) -> bool {
+        ServoArc::ptr_eq(&self.0, &other.0) || self.computed() == other.computed()
+    }
+}
+
+fn resolve_clip_path(clip_path: &ClipPath, areas: BoxAreas) -> Option<PaintShape> {
+    match clip_path {
+        ClipPath::None | ClipPath::Url(_) => None,
         ClipPath::Shape(shape, geometry_box) => {
-            let reference_box = resolve_geometry_box(areas, &geometry_box);
-            basic_shape_to_path(&shape, reference_box).map(|path| path.map(owned_shape))
+            resolve_basic_shape(shape, resolve_geometry_box(areas, geometry_box))
         }
         ClipPath::Box(geometry_box) => {
-            let reference_box = resolve_geometry_box(areas, &geometry_box);
-            Ok(Some(owned_shape(Rect::from(reference_box).into_path(0.1))))
+            let reference_box = resolve_geometry_box(areas, geometry_box);
+            Some(owned_shape(Rect::from(reference_box).into_path(0.1)))
         }
     }
 }
@@ -62,31 +121,47 @@ fn resolve_geometry_box(areas: BoxAreas, geometry_box: &ShapeGeometryBox) -> Ref
     ReferenceBox::from(rect)
 }
 
-fn basic_shape_to_path(
-    shape: &BasicShape,
-    reference_box: ReferenceBox,
-) -> Result<Option<BezPath>, ClipPathUnsupported> {
+fn resolve_basic_shape(shape: &BasicShape, reference_box: ReferenceBox) -> Option<PaintShape> {
     let ReferenceBox {
         x: ox,
         y: oy,
         width: w,
         height: h,
     } = reference_box;
-    Ok(match shape {
+    let path = match shape {
         GenericBasicShape::Circle(circle) => {
             let (cx, cy) = resolve_position(&circle.position, w, h, ox, oy);
-            let r = resolve_shape_radius(&circle.radius, w, h, cx - ox, cy - oy);
+            let x_sides = SideDistances::new(cx - ox, w);
+            let y_sides = SideDistances::new(cy - oy, h);
+            let r = match &circle.radius {
+                GenericShapeRadius::Length(length) => resolve_lp(&length.0, w.hypot(h) / SQRT_2),
+                GenericShapeRadius::ClosestSide => x_sides.closest.min(y_sides.closest),
+                GenericShapeRadius::FarthestSide => x_sides.farthest.max(y_sides.farthest),
+                GenericShapeRadius::ClosestCorner => x_sides.closest.hypot(y_sides.closest),
+                GenericShapeRadius::FarthestCorner => x_sides.farthest.hypot(y_sides.farthest),
+            };
             Some(Circle::new(Point::new(cx, cy), r).into_path(0.1))
         }
         GenericBasicShape::Ellipse(ellipse) => {
             let (cx, cy) = resolve_position(&ellipse.position, w, h, ox, oy);
-            let rx = resolve_shape_radius(&ellipse.semiaxis_x, w, h, cx - ox, cy - oy);
-            let ry = resolve_shape_radius(&ellipse.semiaxis_y, h, w, cy - oy, cx - ox);
+            let x_sides = SideDistances::new(cx - ox, w);
+            let y_sides = SideDistances::new(cy - oy, h);
+            let resolve_axis = |radius: &GenericShapeRadius<LengthPercentage>,
+                                size: f64,
+                                sides: SideDistances| match radius {
+                GenericShapeRadius::Length(length) => resolve_lp(&length.0, size),
+                GenericShapeRadius::ClosestSide => sides.closest,
+                GenericShapeRadius::FarthestSide => sides.farthest,
+                GenericShapeRadius::ClosestCorner => x_sides.closest.hypot(y_sides.closest),
+                GenericShapeRadius::FarthestCorner => x_sides.farthest.hypot(y_sides.farthest),
+            };
+            let rx = resolve_axis(&ellipse.semiaxis_x, w, x_sides);
+            let ry = resolve_axis(&ellipse.semiaxis_y, h, y_sides);
             Some(Ellipse::new(Point::new(cx, cy), (rx, ry), 0.0).into_path(0.1))
         }
         GenericBasicShape::Polygon(polygon) => {
             if polygon.coordinates.is_empty() {
-                return Ok(None);
+                return None;
             }
             // Blitz currently relies on the backend's non-zero clip fill even
             // when the parsed polygon carries an alternate fill rule.
@@ -111,11 +186,21 @@ fn basic_shape_to_path(
             let right = resolve_lp(&inset_rect.rect.1, w);
             let bottom = resolve_lp(&inset_rect.rect.2, h);
             let left = resolve_lp(&inset_rect.rect.3, w);
-            let x0 = ox + left;
-            let y0 = oy + top;
-            let x1 = ox + w - right;
-            let y1 = oy + h - bottom;
-            (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1, y1).into_path(0.1))
+            // Insets that meet leave an empty shape, which hides the box.
+            let rect = LayoutRect::new(
+                (ox + left) as f32,
+                (oy + top) as f32,
+                (w - left - right).max(0.0) as f32,
+                (h - top - bottom).max(0.0) as f32,
+            );
+            let corner = |radius| resolve_corner_radius(radius, w as f32, h as f32);
+            let radii = PaintCornerRadii {
+                top_left: corner(&inset_rect.round.top_left),
+                top_right: corner(&inset_rect.round.top_right),
+                bottom_right: corner(&inset_rect.round.bottom_right),
+                bottom_left: corner(&inset_rect.round.bottom_left),
+            };
+            return Some(canonical_shape(rect, radii));
         }
         GenericBasicShape::PathOrShape(path_or_shape) => match path_or_shape {
             GenericPathOrShapeFunction::Path(path) => svg_path_to_bezpath(
@@ -147,7 +232,8 @@ fn basic_shape_to_path(
                 path
             }),
         },
-    })
+    };
+    path.map(owned_shape)
 }
 
 #[derive(Clone, Copy)]
@@ -200,37 +286,21 @@ fn resolve_position(
     }
 }
 
-fn resolve_shape_radius(
-    radius: &GenericShapeRadius<LengthPercentage>,
-    primary_size: f64,
-    secondary_size: f64,
-    center_offset_primary: f64,
-    center_offset_secondary: f64,
-) -> f64 {
-    match radius {
-        GenericShapeRadius::Length(length) => resolve_lp(&length.0, primary_size),
-        GenericShapeRadius::ClosestSide => center_offset_primary
-            .min(primary_size - center_offset_primary)
-            .min(center_offset_secondary)
-            .min(secondary_size - center_offset_secondary)
-            .max(0.0),
-        GenericShapeRadius::FarthestSide => center_offset_primary
-            .max(primary_size - center_offset_primary)
-            .max(center_offset_secondary)
-            .max(secondary_size - center_offset_secondary),
-        GenericShapeRadius::FarthestCorner => {
-            let primary = center_offset_primary.max(primary_size - center_offset_primary);
-            let secondary = center_offset_secondary.max(secondary_size - center_offset_secondary);
-            primary.hypot(secondary)
-        }
-        GenericShapeRadius::ClosestCorner => {
-            let primary = center_offset_primary
-                .min(primary_size - center_offset_primary)
-                .max(0.0);
-            let secondary = center_offset_secondary
-                .min(secondary_size - center_offset_secondary)
-                .max(0.0);
-            primary.hypot(secondary)
+/// The distances from the center of a shape to the two sides on one axis.
+#[derive(Clone, Copy)]
+struct SideDistances {
+    closest: f64,
+    farthest: f64,
+}
+
+impl SideDistances {
+    /// The center can lie outside the reference box.
+    fn new(center: f64, size: f64) -> Self {
+        let start = center.abs();
+        let end = (size - center).abs();
+        Self {
+            closest: start.min(end),
+            farthest: start.max(end),
         }
     }
 }
@@ -340,7 +410,7 @@ fn svg_path_to_bezpath<AngleValue: Copy, Number>(
                     ),
                     x_rotation: resolve_angle(rotate),
                     large_arc: matches!(arc_size, ArcSize::Large),
-                    sweep: matches!(arc_sweep, ArcSweep::Ccw),
+                    sweep: matches!(arc_sweep, ArcSweep::Cw),
                 })?;
                 path.extend(arc.append_iter(0.1));
                 last_control = None;

@@ -19,6 +19,7 @@ type SvgStyleChanges<N> = Vec<crate::LayoutSourceChange<N>>;
 struct ScreenChanges<N> {
     svg: Vec<(LayoutBoxId, SvgStyleChanges<N>)>,
     pointer_events: Vec<(LayoutBoxId, bool)>,
+    clip_paths: Vec<(LayoutBoxId, Option<BoxClipPath>)>,
 }
 
 /// One element update for the current synchronous refresh. Animation
@@ -240,6 +241,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let mut screen = ScreenChanges {
             svg: Vec::new(),
             pointer_events: Vec::new(),
+            clip_paths: Vec::new(),
         };
         let projected = self.update_published_styles(
             styles,
@@ -260,11 +262,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 Ok(true)
             },
         )?;
-        let hit_changed = !screen.pointer_events.is_empty();
+        let hit_changed = !screen.pointer_events.is_empty() || !screen.clip_paths.is_empty();
         for (id, enabled) in screen.pointer_events {
             tree.boxes[self.world.output_id(id).index()]
                 .geometry
                 .set_hit_test_state(self.world.boxes[id].style.is_visible(), enabled);
+        }
+        for (id, clip_path) in screen.clip_paths {
+            tree.boxes[self.world.output_id(id).index()].clip_path = clip_path;
         }
         // A successful batch keeps the measured CSS viewports. Paint, DOM
         // geometry and hit testing must all observe the same new SVG scene.
@@ -535,6 +540,15 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 };
                 rebuild_inline_order |=
                     has_objects(id) || old.inline_context_owner.is_some_and(has_objects);
+            }
+
+            let clip_path = BoxClipPath::for_box(old, style);
+            if clip_path != BoxClipPath::for_box(old, &old.style) {
+                screen
+                    .as_mut()
+                    .context("missing_hit_publication")?
+                    .clip_paths
+                    .push((id, clip_path));
             }
             Ok(())
         };

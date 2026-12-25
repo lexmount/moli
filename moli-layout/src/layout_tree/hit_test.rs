@@ -33,6 +33,7 @@ impl<N: Copy> LayoutPaintedSurfaceHit<N> {
 #[derive(Clone, Debug, PartialEq)]
 struct LayoutHitTestEntry<N> {
     source: N,
+    box_id: LayoutOutputBoxId,
     fragment: LayoutFragmentId,
     coordinate_space: LayoutCoordinateSpaceId,
     clip_chain: Option<LayoutClipChainId>,
@@ -321,7 +322,9 @@ where
                 continue;
             };
             let is_root = layout_box.id == self.root_box;
-            if !self.point_passes_clip_chain(viewport_point, controls.clip_chain) {
+            if !self.point_passes_clip_chain(viewport_point, controls.clip_chain)
+                || (!is_root && !self.point_passes_clip_paths(viewport_point, layout_box.id))
+            {
                 continue;
             }
             let local_to_viewport = if is_root {
@@ -537,6 +540,7 @@ where
         }
         Some(LayoutHitTestEntry {
             source,
+            box_id,
             fragment: fragment.id,
             coordinate_space: fragment.coordinate_space,
             clip_chain: fragment.clip_chain,
@@ -591,7 +595,9 @@ where
                 .clamp(entry.local_rect.y, entry.local_rect.bottom()),
         );
         let nearest_viewport = local_to_viewport.map_point(nearest_local);
-        if !self.point_passes_clip_chain(nearest_viewport, entry.clip_chain) {
+        if !self.point_passes_clip_chain(nearest_viewport, entry.clip_chain)
+            || !self.point_passes_clip_paths(nearest_viewport, entry.box_id)
+        {
             return None;
         }
         let dx = f64::from(nearest_viewport.x - viewport_point.x);
@@ -666,7 +672,9 @@ where
         if !entry.local_rect.contains(local_point) {
             return None;
         }
-        if !clips.passes(entry.clip_chain) {
+        if !clips.passes(entry.clip_chain)
+            || !self.point_passes_clip_paths(clips.point, entry.box_id)
+        {
             return None;
         }
         Some(LayoutHit {
@@ -695,9 +703,9 @@ where
             (local.x - geometry.content_box.x) / geometry.effective_zoom,
             (local.y - geometry.content_box.y) / geometry.effective_zoom,
         );
-        clips
-            .passes(entry.clip_chain)
-            .then_some((input, svg.viewport.size, point))
+        let is_visible = clips.passes(entry.clip_chain)
+            && self.point_passes_clip_paths(clips.point, entry.box_id);
+        is_visible.then_some((input, svg.viewport.size, point))
     }
 }
 
@@ -724,6 +732,39 @@ where
                 return false;
             }
             clip = node.parent;
+        }
+        true
+    }
+
+    /// A clip path also clips the descendants that no overflow clip reaches,
+    /// so this follows the box tree and not the clip chain.
+    fn point_passes_clip_paths(
+        &self,
+        viewport_point: LayoutPoint,
+        mut box_id: LayoutOutputBoxId,
+    ) -> bool {
+        while let Some(layout_box) = self.boxes.get(box_id.index()) {
+            if let Some(clip_path) = &layout_box.clip_path {
+                let is_inside = self
+                    .local_to_viewport(layout_box.geometry.coordinate_space)
+                    .and_then(LayoutTransform2D::inverse)
+                    .is_some_and(|inverse| {
+                        let local_point = inverse.map_point(viewport_point);
+                        clip_path.contains(&layout_box.geometry, local_point)
+                    });
+                if !is_inside {
+                    return false;
+                }
+            }
+
+            let parent = layout_box
+                .geometry
+                .parent
+                .filter(|_| !layout_box.geometry.is_in_top_layer);
+            let Some(parent) = parent else {
+                break;
+            };
+            box_id = parent;
         }
         true
     }

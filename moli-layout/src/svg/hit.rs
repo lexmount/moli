@@ -347,7 +347,7 @@ fn mask_shape_contains(shape: &SvgMaskShape, point: LayoutPoint) -> bool {
     }
 }
 
-fn shape_contains(shape: &PaintShape, point: LayoutPoint, rule: PaintFillRule) -> bool {
+pub(crate) fn shape_contains(shape: &PaintShape, point: LayoutPoint, rule: PaintFillRule) -> bool {
     if !shape.bounds().contains(point) {
         return false;
     }

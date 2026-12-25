@@ -1189,6 +1189,7 @@ mod tests {
                 pseudo: None,
                 css_sizing: None,
                 is_event_layer: false,
+                clip_path: None,
                 svg_layout: None,
                 resolved_grid_tracks: None,
             }],
