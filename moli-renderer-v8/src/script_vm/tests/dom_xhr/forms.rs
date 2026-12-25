@@ -6808,6 +6808,43 @@ fn get_form_submit_dispatches_cancelable_navigate_event_with_source_element() {
 }
 
 #[test]
+fn selectedcontent_elements_have_a_distinct_html_interface_in_each_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-html-interface.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const child = frame.contentWindow;
+  if (HTMLSelectedContentElement === child.HTMLSelectedContentElement) return 'shared interface';
+  for (const w of [window, child]) {
+    const doc = w.document;
+    const C = w.HTMLSelectedContentElement;
+    if (Object.getPrototypeOf(C.prototype) !== w.HTMLElement.prototype) return 'prototype parent';
+    const container = doc.createElement('div');
+    container.innerHTML = '<selectedcontent></selectedcontent>';
+    const parsed = container.firstChild;
+    const detached = doc.implementation.createHTMLDocument();
+    for (const node of [parsed, parsed.cloneNode(true), doc.createElement('SELECTEDCONTENT'),
+                        detached.createElement('selectedcontent')]) {
+      if (Object.getPrototypeOf(node) !== C.prototype) return 'wrong prototype';
+    }
+    if (doc.createElementNS('urn:other', 'selectedcontent') instanceof C) return 'namespace';
+    try { new C(); return 'direct construction'; }
+    catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose the HTMLSelectedContentElement interface");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn pattern_validity_queries_and_validation_methods_have_distinct_invalid_event_behavior() {
     let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattern.test/");
     let result = vm
