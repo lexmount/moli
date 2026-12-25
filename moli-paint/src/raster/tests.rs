@@ -2883,15 +2883,17 @@ fn backdrop_blur_and_shadow_respect_their_device_scales() {
 }
 
 #[test]
-fn opaque_blocks_and_mixed_tails_match_per_pixel_conversion() {
+fn opaque_sparse_and_mixed_blocks_match_per_pixel_conversion() {
     // Exercise varying RGB channels, transparency on either side of a
     // block boundary, and a final partial block in both channel orders.
-    let mut source: Vec<[u8; 4]> = (0..513)
+    let mut source: Vec<[u8; 4]> = (0..531)
         .map(|i| [i as u8, 47, (i * 29) as u8, 255])
         .collect();
+    source[128..255].fill([0; 4]);
     source[255][3] = 0;
     source[256][3] = 64;
-    source[512][3] = 191;
+    source[512..528].fill([0; 4]);
+    source[528][3] = 191;
     for bgra in [true, false] {
         let mut actual = source.clone();
         let mut expected = source.clone();

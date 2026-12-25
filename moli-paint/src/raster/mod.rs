@@ -558,6 +558,18 @@ fn unpremultiply<const BGRA: bool>(rgba: &mut [u8]) {
                 }
             }
         } else {
+            convert_sparse_pixels::<BGRA>(block);
+        }
+    }
+    convert_sparse_pixels::<BGRA>(tail);
+}
+
+fn convert_sparse_pixels<const BGRA: bool>(pixels: &mut [[u8; 4]]) {
+    // A thin stroke leaves most of its bounding box untouched. Only skip
+    // transparent black: zero alpha with nonzero RGB still needs clearing.
+    let (blocks, tail) = pixels.as_chunks_mut::<8>();
+    for block in blocks {
+        if *block != [[0; 4]; 8] {
             convert_pixels::<BGRA>(block);
         }
     }

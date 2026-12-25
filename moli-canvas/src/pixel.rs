@@ -90,12 +90,28 @@ pub fn copy_rgba8_rect(
 
 /// Composites one row of straight-alpha RGBA8 pixels using source-over.
 pub fn composite_rgba8_over(destination: &mut [u8], source: &[u8]) {
-    for (dst, src) in destination
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(source.as_chunks::<4>().0)
-    {
+    // Thin paths leave runs of transparent pixels. Blits often have
+    // runs of opaque pixels. Both cases can avoid reading the destination.
+    let n = destination.len().min(source.len()) / 4;
+    let (dst, dst_tail) = destination.as_chunks_mut::<4>().0[..n].as_chunks_mut::<8>();
+    let (src, src_tail) = source.as_chunks::<4>().0[..n].as_chunks::<8>();
+    for (dst, src) in dst.iter_mut().zip(src) {
+        let (any, all) = src.iter().fold((0, u32::MAX), |(any, all), pixel| {
+            let rgba = u32::from_le_bytes(*pixel);
+            (any | rgba, all & rgba)
+        });
+        if any >> 24 == 0 {
+            continue;
+        }
+        if all >> 24 == 255 {
+            *dst = *src;
+            continue;
+        }
+        for (dst, src) in dst.iter_mut().zip(src) {
+            composite_pixel_over(dst, src);
+        }
+    }
+    for (dst, src) in dst_tail.iter_mut().zip(src_tail) {
         composite_pixel_over(dst, src);
     }
 }
@@ -107,6 +123,16 @@ pub(crate) fn composite_pixel_over(dst: &mut [u8; 4], src: &[u8; 4]) {
     }
     if src[3] == 255 || dst[3] == 0 {
         dst.copy_from_slice(src);
+        return;
+    }
+    if dst[3] == 255 {
+        // The output is opaque. Cancel the common factor of 255 from
+        // both weights so the channel divisor is constant.
+        let a = u32::from(src[3]);
+        for channel in 0..3 {
+            let color = u32::from(src[channel]) * a + u32::from(dst[channel]) * (255 - a);
+            dst[channel] = ((color + 127) / 255) as u8;
+        }
         return;
     }
 
@@ -310,6 +336,36 @@ fn lerp(start: f64, end: f64, amount: f64) -> f64 {
 fn nearest_texel(coordinate: f64, length: u32) -> u32 {
     // At a tie between texel centers, Canvas selects the lower texel.
     (coordinate.ceil() - 1.0).clamp(0.0, f64::from(length - 1)) as u32
+}
+
+#[test]
+fn source_over_matches_scalar_weights_for_blocks_and_tails() {
+    for a in 0..=255u8 {
+        let mut source = [[31, 23, 191, a]; 27];
+        source[..8].fill([7, 13, 29, 0]);
+        source[8..16].fill([25, 27, 209, 255]);
+        source[16][3] = 0;
+        source[23][3] = 255;
+        let mut actual = [[237, 61, 7, 255]; 29];
+        actual[1][3] = 0;
+        actual[18][3] = 81;
+        actual[25][3] = 0;
+        let mut expected = actual;
+        for (dst, src) in expected.iter_mut().zip(source) {
+            if src[3] == 0 {
+                continue;
+            }
+            let s = u32::from(src[3]) * 255;
+            let d = u32::from(dst[3]) * (255 - u32::from(src[3]));
+            for i in 0..3 {
+                let color = u32::from(src[i]) * s + u32::from(dst[i]) * d;
+                dst[i] = ((color + (s + d) / 2) / (s + d)) as u8;
+            }
+            dst[3] = ((s + d + 127) / 255) as u8;
+        }
+        composite_rgba8_over(actual.as_flattened_mut(), source.as_flattened());
+        assert_eq!(actual, expected, "source alpha {a}");
+    }
 }
 
 #[cfg(test)]
