@@ -125,40 +125,6 @@ pub(super) struct HtmlInputElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "TextControl", enumerable)]
-pub(super) struct TextControlPrototypeMethodsDeclaration {
-    #[webapi(method, length = 2, callback = text_control_set_selection_range_callback)]
-    set_selection_range: (),
-    #[webapi(method, length = 1, callback = text_control_set_range_text_callback)]
-    set_range_text: (),
-    #[webapi(method, length = 0, callback = text_control_select_callback)]
-    select: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "TextControlSelection", enumerable)]
-pub(super) struct TextControlSelectionPrototypeDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = text_control_selection_start_getter_function,
-        setter = text_control_selection_start_setter_function
-    )]
-    selection_start: (),
-    #[webapi(
-        accessor_property,
-        getter = text_control_selection_end_getter_function,
-        setter = text_control_selection_end_setter_function
-    )]
-    selection_end: (),
-    #[webapi(
-        accessor_property,
-        getter = text_control_selection_direction_getter_function,
-        setter = text_control_selection_direction_setter_function
-    )]
-    selection_direction: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLTextAreaElement, enumerable)]
 pub(super) struct HtmlTextAreaElementPrototypeDeclaration {
     #[webapi(
@@ -234,28 +200,6 @@ pub(super) struct HtmlSelectElementPrototypeMethodsDeclaration {
     named_item: (),
     #[webapi(method, length = 0, callback = select_remove_callback)]
     remove: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "FormControlValidation", enumerable)]
-pub(super) struct FormControlValidationPrototypeMethodsDeclaration {
-    #[webapi(method, length = 0, callback = control_check_validity_callback)]
-    check_validity: (),
-    #[webapi(method, length = 0, callback = control_report_validity_callback)]
-    report_validity: (),
-    #[webapi(method, length = 1, callback = control_set_custom_validity_callback)]
-    set_custom_validity: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "FormControlValidationState", enumerable)]
-pub(super) struct FormControlValidationPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = control_validity_getter_function)]
-    validity: (),
-    #[webapi(accessor_property, getter = control_validation_message_getter_function)]
-    validation_message: (),
-    #[webapi(accessor_property, getter = control_will_validate_getter_function)]
-    will_validate: (),
 }
 
 pub(super) fn install_html_form_element_prototype_bindings<'s>(

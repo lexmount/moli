@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn shared_form_members_check_the_declaring_interface_before_converting_arguments() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://form-receivers.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.createElement("iframe");
+  document.body.appendChild(frame);
+  const other = frame.contentWindow;
+  const failures = [];
+  let conversions = 0;
+  const value = { toString() { ++conversions; return "1"; }, valueOf() { ++conversions; return 1; } };
+  const controls = ["button", "fieldset", "input", "object", "output", "select", "textarea"];
+  for (const tag of [...controls, "meter", "progress"]) {
+    const ctor = document.createElement(tag).constructor.name;
+    const wrong = document.createElement(tag === "input" ? "textarea" : "input");
+    const keys = controls.includes(tag)
+      ? ["form", "validity", "validationMessage", "willValidate", "checkValidity", "reportValidity", "setCustomValidity"]
+      : [];
+    if (!["fieldset", "object"].includes(tag)) keys.push("labels");
+    if (tag === "input" || tag === "textarea")
+      keys.push("selectionStart", "selectionEnd", "selectionDirection", "setSelectionRange", "setRangeText", "select");
+    for (const w of [window, other]) {
+      const proto = w[ctor].prototype;
+      for (const key of keys) {
+        const {get, set, value: method} = Object.getOwnPropertyDescriptor(proto, key);
+        for (const fn of [get, set, method].filter(Boolean)) {
+          for (const receiver of [null, proto, Object.create(proto), wrong]) {
+            try { fn.call(receiver, value, value); }
+            catch (error) { if (error instanceof w.TypeError) continue; }
+            failures.push(ctor + "." + fn.name);
+          }
+        }
+      }
+    }
+  }
+  const form = other.document.createElement("form");
+  const input = form.appendChild(other.document.createElement("input"));
+  input.value = "abcd";
+  const proto = HTMLInputElement.prototype;
+  proto.setSelectionRange.call(input, 1, 3);
+  proto.setCustomValidity.call(input, "not ready");
+  return JSON.stringify({
+    failed: failures.slice(0, 3), conversions,
+    owner: Object.getOwnPropertyDescriptor(proto, "form").get.call(input) === form,
+    labels: Object.getOwnPropertyDescriptor(proto, "labels").get.call(input).length,
+    range: [input.selectionStart, input.selectionEnd],
+    valid: proto.checkValidity.call(input),
+  });
+})()
+"#,
+        )
+        .expect("form members should accept genuine controls across realms");
+    assert_eq!(
+        result,
+        r#"{"failed":[],"conversions":0,"owner":true,"labels":0,"range":[1,3],"valid":false}"#
+    );
+}
+
+#[test]
 fn form_wrappers_preserve_own_properties_and_identity_across_adoption() {
     let mut vm = new_parsed_test_vm(
         "https://form-wrapper-adoption.test/",

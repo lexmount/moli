@@ -1,27 +1,85 @@
 use super::*;
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "Object", enumerable)]
-pub(super) struct HtmlFormOwnerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = form_associated_form_getter_function)]
-    form: (),
-}
+pub(super) fn install_form_control_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+    interface_name: &str,
+) {
+    // A shared implementation still belongs to a specific interface. Let
+    // the derive check that interface before the callback converts arguments.
+    macro_rules! members {
+        ($($owner:ident)|+ => $fields:tt) => {
+            match interface_name {
+                $(stringify!($owner) => {
+                    #[derive(WebApiFunctionTemplate)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+                    struct Members $fields
+                    Members::initialize_prototype_template(scope, prototype);
+                })+
+                _ => {}
+            }
+        };
+    }
 
-pub(super) const HTML_FORM_OWNER_REFLECTION_INTERFACES: &[ElementReflectionInterface] = &[
-    ElementReflectionInterface::HtmlButtonElement,
-    ElementReflectionInterface::HtmlFieldSetElement,
-    ElementReflectionInterface::HtmlInputElement,
-    ElementReflectionInterface::HtmlObjectElement,
-    ElementReflectionInterface::HtmlOutputElement,
-    ElementReflectionInterface::HtmlSelectElement,
-    ElementReflectionInterface::HtmlTextAreaElement,
-];
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "LabelableElement", enumerable)]
-pub(super) struct LabelableElementPrototypeDeclaration {
-    #[webapi(accessor_property, getter = control_labels_getter_function)]
-    labels: (),
+    members! {
+        HTMLButtonElement | HTMLFieldSetElement | HTMLInputElement
+        | HTMLObjectElement | HTMLOutputElement | HTMLSelectElement | HTMLTextAreaElement => {
+            #[webapi(accessor_property, getter = form_associated_form_getter_function)]
+            form: (),
+        }
+    }
+    members! {
+        HTMLButtonElement | HTMLInputElement | HTMLMeterElement | HTMLOutputElement
+        | HTMLProgressElement | HTMLSelectElement | HTMLTextAreaElement => {
+            #[webapi(accessor_property, getter = control_labels_getter_function)]
+            labels: (),
+        }
+    }
+    members! {
+        HTMLInputElement | HTMLTextAreaElement => {
+            #[webapi(method, length = 2, callback = text_control_set_selection_range_callback)]
+            set_selection_range: (),
+            #[webapi(method, length = 1, callback = text_control_set_range_text_callback)]
+            set_range_text: (),
+            #[webapi(method, length = 0, callback = text_control_select_callback)]
+            select: (),
+            #[webapi(
+                accessor_property,
+                getter = text_control_selection_start_getter_function,
+                setter = text_control_selection_start_setter_function
+            )]
+            selection_start: (),
+            #[webapi(
+                accessor_property,
+                getter = text_control_selection_end_getter_function,
+                setter = text_control_selection_end_setter_function
+            )]
+            selection_end: (),
+            #[webapi(
+                accessor_property,
+                getter = text_control_selection_direction_getter_function,
+                setter = text_control_selection_direction_setter_function
+            )]
+            selection_direction: (),
+        }
+    }
+    members! {
+        HTMLButtonElement | HTMLFieldSetElement | HTMLInputElement
+        | HTMLObjectElement | HTMLOutputElement | HTMLSelectElement | HTMLTextAreaElement => {
+            #[webapi(accessor_property, getter = control_validity_getter_function)]
+            validity: (),
+            #[webapi(accessor_property, getter = control_validation_message_getter_function)]
+            validation_message: (),
+            #[webapi(accessor_property, getter = control_will_validate_getter_function)]
+            will_validate: (),
+            #[webapi(method, length = 0, callback = control_check_validity_callback)]
+            check_validity: (),
+            #[webapi(method, length = 0, callback = control_report_validity_callback)]
+            report_validity: (),
+            #[webapi(method, length = 1, callback = control_set_custom_validity_callback)]
+            set_custom_validity: (),
+        }
+    }
 }
 
 #[derive(WebApiFunctionTemplate)]
