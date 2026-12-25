@@ -109,6 +109,18 @@ pub fn evaluate_media_query_list(
     media_list.evaluate(device, quirks_mode, &mut custom_media)
 }
 
+/// Evaluate the CSS part of an HTML sizes attribute in the document's
+/// media environment. Stylo handles invalid components and the 100vw fallback.
+pub fn evaluate_source_size_list(sizes: &str, device: &Device, quirks_mode: QuirksMode) -> f64 {
+    use style::values::specified::source_size_list::SourceSizeList;
+    with_stylo_media_context(|context| {
+        context.quirks_mode = quirks_mode;
+        SourceSizeList::parse(context, &mut Parser::new(sizes))
+            .evaluate(device, quirks_mode)
+            .to_f64_px()
+    })
+}
+
 /// Evaluates an un-emulated screen environment with explicit viewport and
 /// screen sizes. Live embedders can supply preferences through their Device.
 pub fn screen_media_query_matches(
