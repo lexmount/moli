@@ -1980,6 +1980,28 @@ fn dom_point_from_point_has_a_webidl_operation_descriptor() {
 }
 
 #[test]
+fn gamepad_actuator_type_is_branded_and_effect_parameters_count_toward_length() {
+    let mut vm = new_parsed_test_vm("https://gamepad-haptic-type.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const p = GamepadHapticActuator.prototype;
+  const d = Object.getOwnPropertyDescriptor(p, 'type');
+  if (!d || !d.enumerable || !d.configurable || d.set || d.get.length !== 0) return 'type';
+  if (p.playEffect.length !== 2 || p.reset.length !== 0) return 'arity';
+  for (const value of [{}, p, Object.create(p)]) {
+    try { d.get.call(value); return 'brand'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose actuator type and both playEffect parameters");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn content_visibility_and_scroll_snap_handlers_share_global_event_dispatch() {
     let mut vm = new_parsed_test_vm(
         "https://css-visibility-and-snap-handlers.test/",
