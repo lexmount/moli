@@ -1914,6 +1914,20 @@ pub(super) struct HtmlEmbedElementUrlPrototypeDeclaration {
     )]
     r#type: (),
     #[webapi(
+        accessor_property,
+        getter = html_hspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::EmbedHspace
+    )]
+    hspace: (),
+    #[webapi(
+        accessor_property,
+        getter = html_vspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::EmbedVspace
+    )]
+    vspace: (),
+    #[webapi(
         method = "getSVGDocument",
         length = 0,
         callback = frame_owner_get_svg_document_function

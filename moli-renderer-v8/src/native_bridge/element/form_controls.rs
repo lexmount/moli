@@ -220,6 +220,13 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_height_setter_function
     )]
     height: (),
+    #[webapi(
+        accessor_property,
+        getter = html_hspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::InputHspace
+    )]
+    hspace: (),
     #[webapi(accessor_property, getter = input_list_getter_function)]
     list: (),
     #[webapi(
@@ -331,6 +338,13 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_value_setter_function
     )]
     value: (),
+    #[webapi(
+        accessor_property,
+        getter = html_vspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::InputVspace
+    )]
+    vspace: (),
     #[webapi(
         accessor_property,
         getter = input_width_getter_function,
