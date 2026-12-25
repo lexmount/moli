@@ -177,7 +177,7 @@ struct ToggleEventTemplateAccessorsDeclaration {
 struct ClipboardEventTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "clipboardData",
-        getter = clipboard_event_clipboard_data_getter_function
+        resolved_getter = clipboard_event_clipboard_data_getter_function
     )]
     clipboard_data: (),
 }
@@ -192,12 +192,12 @@ struct InterestEventTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ClipboardChangeEvent, enumerable)]
 struct ClipboardChangeEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = clipboard_change_event_types_getter_function)]
+    #[webapi(accessor_property, resolved_getter = clipboard_change_event_types_getter_function)]
     types: (),
 
     #[webapi(
         accessor_property = "changeId",
-        getter = clipboard_change_event_change_id_getter_function
+        resolved_getter = clipboard_change_event_change_id_getter_function
     )]
     change_id: (),
 }
