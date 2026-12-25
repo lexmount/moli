@@ -3451,6 +3451,35 @@ fn reflected_writes_leave_foreign_attributes_and_report_local_mutations() {
 }
 
 #[test]
+fn element_timing_identifier_reflects_on_html_and_svg_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-timing-identifier.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for(const el of [document.createElement('img'),document.createElementNS('http://www.w3.org/2000/svg','image')]){
+    if(el.elementTiming!=='') return 'absent';
+    el.elementTiming={toString(){return ' Hero Image ';}};
+    if(el.getAttribute('elementtiming')!==' Hero Image ') return 'write';
+    el.setAttribute('elementtiming','next');
+    if(el.elementTiming!=='next') return 'read';
+    try{el.elementTiming=Symbol();return 'conversion';}catch(e){if(!(e instanceof TypeError))throw e;}
+    if(el.elementTiming!=='next') return 'atomic';
+    el.removeAttribute('elementtiming');
+    if(el.elementTiming!=='') return 'removed';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect the element timing identifier on Element");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_list_and_transform_methods_are_shared_across_elements() {
     let mut vm = new_storage_html_test_vm("https://svg-shared-methods.test/");
     let result = vm.eval(r##"
