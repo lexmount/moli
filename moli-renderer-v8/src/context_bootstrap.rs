@@ -182,6 +182,7 @@ pub(crate) use resize_observer_runtime::resize_observer_measurements_for_test;
 pub(crate) use resize_observer_runtime::{
     broadcast_realtime_resize_observer, gather_realtime_resize_observers,
 };
+pub(crate) mod editing_image;
 mod runtime_state;
 mod selection;
 mod selection_callbacks;

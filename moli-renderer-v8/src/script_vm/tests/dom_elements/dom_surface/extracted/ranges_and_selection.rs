@@ -770,6 +770,29 @@ fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
     );
 }
 #[test]
+fn insert_image_replaces_text_and_collapses_after_the_new_image() {
+    let mut vm = new_storage_html_test_vm("https://editable-insert-image.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.textContent='abcd'; h.focus();
+            const s=getSelection(); s.setBaseAndExtent(h.firstChild,1,h.firstChild,3);
+            const log=[];
+            h.oninput=e=>log.push([e.target===h,e.inputType,e.data,s.isCollapsed,h.textContent].join('/'));
+            if (!document.queryCommandSupported('insertImage') || !document.queryCommandEnabled('insertImage')) return 'support';
+            if (!document.execCommand('insertImage',false,'data:,')) return 'insert';
+            const image=h.querySelector('img');
+            if (!image || image.getAttribute('src') !== 'data:,' || h.childNodes.length!==3 ||
+                h.firstChild.data!=='a' || h.lastChild.data!=='d') return 'contents';
+            if(!s.isCollapsed || s.anchorNode!==h || s.anchorOffset!==2) return 'caret';
+            h.contentEditable='plaintext-only';
+            return !document.queryCommandEnabled('insertImage') && log.join()==='true///true/ad' ? 'ok' : log.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() {
     let mut vm = new_parsed_test_vm(
         "https://selection-slot.test/",

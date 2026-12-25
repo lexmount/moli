@@ -431,6 +431,7 @@ enum EditingCommand {
     Copy,
     Delete,
     ForwardDelete,
+    InsertImage,
     InsertHtml,
     InsertText,
     SelectAll,
@@ -496,6 +497,16 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let active =
                 unsafe { &*runtime_ptr }.document_has_transient_user_activation(document_handle);
             rv.set(v8::Boolean::new(scope, active).into());
+            return;
+        }
+        EditingCommand::InsertImage => {
+            let Some(source) = editing_command_value(scope, &args) else {
+                return;
+            };
+            rv.set_bool(
+                crate::context_bootstrap::editing_image::insert(scope, document_handle, &source)
+                    .is_some(),
+            );
             return;
         }
         EditingCommand::InsertText => {
@@ -600,6 +611,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
         Ok(EditingCommand::InsertHtml) => exec_command_insert_html_target(runtime).is_some(),
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
+        }
+        Ok(EditingCommand::InsertImage) => {
+            crate::context_bootstrap::editing_image::enabled(scope, document_handle)
         }
         Ok(EditingCommand::Copy) => runtime.document_has_transient_user_activation(document_handle),
         Err(_) => false,
