@@ -1,4 +1,7 @@
 use super::*;
+use crate::native_bridge::named_access::{
+    LegacyNamedAccessKind, document_all_named_item_handles, html_element_name_attribute_is_exposed,
+};
 use indexmap::IndexSet;
 
 pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
@@ -110,20 +113,22 @@ pub(super) fn matches_named_item(host: &PageScriptHost, handle: DomHandle, key: 
         .is_some_and(|element| element.matches_named_item_key(key))
 }
 
+pub(super) fn has_named_properties(kind: CollectionKind) -> bool {
+    is_html_collection_kind(kind) || kind == CollectionKind::HtmlAllCollection
+}
+
 pub(in crate::native_bridge::collections) fn named_item_matches(
     host: &PageScriptHost,
     descriptor: &LiveCollectionDescriptor,
     key: &str,
 ) -> Vec<DomHandle> {
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
+    if !has_named_properties(descriptor.collection_kind) {
         return Vec::new();
     }
 
+    if descriptor.collection_kind == CollectionKind::HtmlAllCollection {
+        return document_all_named_item_handles(host.dom_host(), descriptor.root, key);
+    }
     descriptor
         .resolve(host)
         .iter()
@@ -136,12 +141,7 @@ pub(in crate::native_bridge::collections) fn named_item_property_names(
     host: &PageScriptHost,
     descriptor: &LiveCollectionDescriptor,
 ) -> Vec<String> {
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
+    if !has_named_properties(descriptor.collection_kind) {
         return Vec::new();
     }
 
@@ -150,16 +150,20 @@ pub(in crate::native_bridge::collections) fn named_item_property_names(
         let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
             continue;
         };
+        let expose_name = element.namespace() == "http://www.w3.org/1999/xhtml"
+            && (descriptor.collection_kind != CollectionKind::HtmlAllCollection
+                || html_element_name_attribute_is_exposed(
+                    element.local_name(),
+                    LegacyNamedAccessKind::DocumentAll,
+                ));
         for value in [
             element.id(),
-            (element.namespace() == "http://www.w3.org/1999/xhtml")
-                .then(|| element.name_attribute())
-                .flatten(),
+            element.name_attribute().filter(|_| expose_name),
         ]
         .into_iter()
         .flatten()
         {
-            if value == "length" || is_array_index_property_name(value) {
+            if value.is_empty() || value == "length" || is_array_index_property_name(value) {
                 continue;
             }
             names.insert(value.to_owned());

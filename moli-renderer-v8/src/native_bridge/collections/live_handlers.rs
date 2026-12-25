@@ -196,12 +196,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_getter(
     else {
         return v8::Intercepted::kNo;
     };
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
+    if !has_named_properties(descriptor.collection_kind) {
         return v8::Intercepted::kNo;
     }
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
@@ -212,7 +207,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_getter(
         return v8::Intercepted::kNo;
     };
     let Some(value) =
-        live_collection_named_value(scope, args.holder(), runtime_ptr, &descriptor, key)
+        live_collection_named_value(scope, args.holder(), runtime_ptr, &descriptor, &key)
     else {
         return v8::Intercepted::kNo;
     };
@@ -231,12 +226,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_query(
     else {
         return v8::Intercepted::kNo;
     };
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
+    if !has_named_properties(descriptor.collection_kind) {
         return v8::Intercepted::kNo;
     }
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
@@ -295,7 +285,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_descriptor(
     else {
         return v8::Intercepted::kNo;
     };
-    if !live_collection_has_named_properties(&descriptor) {
+    if !has_named_properties(descriptor.collection_kind) {
         return v8::Intercepted::kNo;
     }
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
@@ -306,7 +296,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_descriptor(
         return v8::Intercepted::kNo;
     }
     let Some(value) =
-        live_collection_named_value(scope, args.holder(), runtime_ptr, &descriptor, key)
+        live_collection_named_value(scope, args.holder(), runtime_ptr, &descriptor, &key)
     else {
         return v8::Intercepted::kNo;
     };
@@ -332,15 +322,6 @@ pub(in crate::native_bridge::collections) fn live_collection_named_definer(
     v8::Intercepted::kYes
 }
 
-fn live_collection_has_named_properties(descriptor: &LiveCollectionDescriptor) -> bool {
-    matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    )
-}
-
 fn live_collection_has_named_property(
     scope: &mut v8::PinScope<'_, '_>,
     key: v8::Local<'_, v8::Name>,
@@ -350,7 +331,7 @@ fn live_collection_has_named_property(
     else {
         return false;
     };
-    if !live_collection_has_named_properties(&descriptor) {
+    if !has_named_properties(descriptor.collection_kind) {
         return false;
     }
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
@@ -362,28 +343,43 @@ fn live_collection_has_named_property(
         && !named_item_matches(unsafe { &*runtime_ptr }, &descriptor, &key).is_empty()
 }
 
-fn live_collection_named_value<'s>(
+pub(super) fn live_collection_named_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'_, v8::Object>,
     runtime_ptr: *mut PageScriptHost,
     descriptor: &LiveCollectionDescriptor,
-    key: String,
+    key: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let context = receiver.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let runtime = unsafe { &mut *runtime_ptr };
-    let matches = named_item_matches(runtime, descriptor, &key);
-    if descriptor.collection_kind == CollectionKind::FormControlsCollection && matches.len() > 1 {
-        let live_descriptor = LiveCollectionDescriptor {
-            collection_kind: CollectionKind::RadioNodeList,
-            query_kind: LiveCollectionQueryKind::FormControlsByName,
-            root: descriptor.root,
-            query: Some(key),
-            include_root: false,
-            tag_name_html_document: None,
-            resolution_cache: Default::default(),
+    let matches = named_item_matches(runtime, descriptor, key);
+    if matches.len() > 1 {
+        let subcollection = match descriptor.collection_kind {
+            CollectionKind::FormControlsCollection => Some((
+                CollectionKind::RadioNodeList,
+                LiveCollectionQueryKind::FormControlsByName,
+            )),
+            CollectionKind::HtmlAllCollection => Some((
+                CollectionKind::HtmlCollection,
+                LiveCollectionQueryKind::DocumentAllNamedItems,
+            )),
+            _ => None,
         };
-        return Some(build_live_collection_wrapper(scope, runtime_ptr, live_descriptor).into());
+        if let Some((kind, query)) = subcollection {
+            return Some(
+                build_live_collection_for_node(
+                    scope,
+                    runtime_ptr,
+                    descriptor.root,
+                    kind,
+                    query,
+                    Some(key.to_owned()),
+                    false,
+                )
+                .into(),
+            );
+        }
     }
     let handle = matches.first().copied()?;
     wrapped_handle_value(scope, runtime_ptr, handle)

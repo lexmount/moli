@@ -49,8 +49,15 @@ pub(crate) fn window_named_item_handles(
     })
 }
 
-pub(crate) fn document_all_named_item_handles(dom: &DomHost, name: &str) -> Vec<DomHandle> {
-    dom.element_handles_by_id_or_name_matching(name, |handle| {
+pub(crate) fn document_all_named_item_handles(
+    dom: &DomHost,
+    root: DomHandle,
+    name: &str,
+) -> Vec<DomHandle> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    dom.element_handles_by_id_or_name_matching_in_subtree(root, name, |handle| {
         dom_element_name_attribute_is_exposed(dom, handle, LegacyNamedAccessKind::DocumentAll)
     })
 }
