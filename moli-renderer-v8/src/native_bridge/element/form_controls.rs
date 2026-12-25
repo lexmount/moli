@@ -125,8 +125,8 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     popover_target_action: (),
     #[webapi(
         accessor_property,
-        getter = button_interest_for_element_getter_function,
-        setter = button_interest_for_element_setter_function
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
     )]
     interest_for_element: (),
     #[webapi(

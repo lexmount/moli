@@ -2370,6 +2370,12 @@ pub(super) struct HtmlMetaElementMediaPrototypeDeclaration {
 pub(super) struct HtmlAnchorElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
+    )]
+    interest_for_element: (),
+    #[webapi(
+        accessor_property,
         getter = anchor_target_getter_function,
         setter = anchor_target_setter_function
     )]
@@ -2379,6 +2385,12 @@ pub(super) struct HtmlAnchorElementTargetPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
 pub(super) struct HtmlAreaElementTargetPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
+    )]
+    interest_for_element: (),
     #[webapi(
         accessor_property,
         getter = area_target_getter_function,
@@ -2578,6 +2590,12 @@ pub(super) const HTML_NAME_REFLECTION_INTERFACES: &[ElementReflectionInterface] 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
 pub(super) struct SvgAElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
+    )]
+    interest_for_element: (),
     #[webapi(
         accessor_property = "download",
         getter = dom_string_reflection_getter_function,
