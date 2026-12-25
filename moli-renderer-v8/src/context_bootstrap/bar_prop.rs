@@ -24,7 +24,7 @@ const POPUP_WINDOW_SLOT: &str = "__moliBarPropPopupWindow";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BarProp, enumerable)]
 struct BarPropPrototypeDeclaration {
-    #[webapi(accessor_property, getter = visible_getter)]
+    #[webapi(accessor_property, resolved_getter = visible_getter)]
     visible: (),
 }
 
@@ -204,11 +204,12 @@ fn private_id<'s>(
 
 fn visible_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let visible = (|| {
-        let owner = get_private_value(scope, args.this(), OWNER_SLOT)
+        let owner = get_private_value(scope, instance.target(), OWNER_SLOT)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
         let context = owner.get_creation_context(scope)?;
         let scope = &mut v8::ContextScope::new(scope, context);

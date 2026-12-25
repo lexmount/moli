@@ -378,6 +378,40 @@ fn native_node_alias_caches_preserve_canonical_attribute_identity() {
 }
 
 #[test]
+fn native_bar_aliases_resolve_visibility_through_their_window_owner() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [locationbar, menubar, personalbar, scrollbars, statusbar, toolbar];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const [i,bar] of nodeAliasTargets.entries()) {
+    assertAlias(read(BarProp, 'visible', nodeAliases[i]) === bar.visible, 'owner '+i);
+  }
+  assertAlias(read(BarProp, 'visible') === target.visible, 'location');
+  reject(() => read(BarProp, 'visible', new Proxy(target, {})));
+  reject(() => read(BarProp, 'visible', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_alias_observers_report_canonical_targets() {
     let mut vm = native_node_alias_test_vm(
         r#"
