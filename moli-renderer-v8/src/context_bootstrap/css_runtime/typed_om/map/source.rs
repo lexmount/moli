@@ -173,9 +173,6 @@ impl<'s> Owner<'s> {
         match self {
             Self::Inline(element) => element::edit_inline_style_declaration(scope, element, change),
             Self::Rule(rule) => match change {
-                Some(input) if input.value.is_empty() => {
-                    rules::remove_rule_style_property(scope, rule, input.name);
-                }
                 Some(input) => rules::set_rule_style_property(scope, rule, input),
                 None => rules::replace_rule_style_css_text(scope, rule, ""),
             },

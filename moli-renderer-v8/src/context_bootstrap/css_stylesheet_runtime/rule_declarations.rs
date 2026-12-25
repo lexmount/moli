@@ -82,19 +82,20 @@ pub(crate) fn set_rule_style_property<'s>(
     rule: v8::Local<'s, v8::Object>,
     input: crate::css_style::CssPropertyInput<'_>,
 ) {
-    edit_rule_style_declarations(scope, rule, |block, context| {
-        let Some(parsed) = input.parse(context) else {
-            return ((), false);
+    let valid = edit_rule_style_declarations(scope, rule, |block, context| {
+        let Some(parsed) = input.parse(context, Some(block)) else {
+            return (false, false);
         };
         let result = block.set_parsed_property(parsed);
-        (
-            (),
-            matches!(
-                result,
-                CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting
-            ),
-        )
+        let changed = matches!(
+            result,
+            CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting
+        );
+        (true, changed)
     });
+    if valid == Some(false) {
+        input.reject(scope);
+    }
 }
 
 pub(crate) fn remove_rule_style_property<'s>(
