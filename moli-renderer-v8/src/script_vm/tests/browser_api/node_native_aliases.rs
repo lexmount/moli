@@ -837,6 +837,38 @@ fn native_node_alias_caches_preserve_canonical_attribute_identity() {
 }
 
 #[test]
+fn user_timing_detail_retains_entry_identity_through_native_wrappers() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [
+          new PerformanceMark('start', {detail: {label: 'first'}}),
+          performance.measure('end', {start: 0, detail: {label: 'second'}})
+        ];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(PerformanceMark, 'detail') === target.detail && target.detail.label === 'first', 'mark');
+  const measure = read(PerformanceMeasure, 'detail', nodeAliases[1]);
+  assertAlias(measure === nodeAliasTargets[1].detail && measure.label === 'second', 'measure');
+  reject(() => read(PerformanceMeasure, 'detail', alias));
+  reject(() => read(PerformanceMark, 'detail', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_bar_aliases_resolve_visibility_through_their_window_owner() {
     let mut vm = native_node_alias_test_vm(
         r#"
