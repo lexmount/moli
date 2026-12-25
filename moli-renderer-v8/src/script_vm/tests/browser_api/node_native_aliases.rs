@@ -692,6 +692,38 @@ fn native_node_alias_results_use_the_canonical_receivers_realm() {
 }
 
 #[test]
+fn native_text_encoder_aliases_keep_the_encoding_label_and_utf8_operations() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new TextEncoder()];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(TextEncoder, 'encoding') === 'utf-8', 'encoding');
+  const bytes = TextEncoder.prototype.encode.call(alias,'é');
+  assertAlias(bytes.join() === '195,169', 'encode');
+  const out = new Uint8Array(2);
+  const result = TextEncoder.prototype.encodeInto.call(alias,'éx',out);
+  assertAlias(result.read === 1 && result.written === 2 && out.join() === bytes.join(), 'encodeInto');
+  reject(() => read(TextEncoder, 'encoding', new Proxy(target, {})));
+  reject(() => read(TextEncoder, 'encoding', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn node_alias_dom_calls_reject_author_and_revoked_proxies_without_traps() {
     let mut vm = native_node_alias_test_vm(
         r#"

@@ -19,7 +19,7 @@ struct TextEncoderPrototypeDeclaration {
     encode_into: (),
     #[webapi(
         accessor_property,
-        getter = encoding_getter,
+        resolved_getter = encoding_getter,
                 enumerable
     )]
     encoding: (),
@@ -124,10 +124,11 @@ fn text_encoder_encode_into_callback<'s>(
 
 fn encoding_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), TEXT_ENCODER_ENCODING_SLOT)
+    let value = get_private_value(scope, instance.target(), TEXT_ENCODER_ENCODING_SLOT)
         .and_then(|value| value.to_string(scope));
     if let Some(value) = value {
         rv.set(value.into());
