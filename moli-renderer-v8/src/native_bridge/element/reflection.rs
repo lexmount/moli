@@ -68,7 +68,6 @@ pub(super) enum ElementReflectionInterface {
     HtmlTableRowElement,
     HtmlTableSectionElement,
     HtmlTextAreaElement,
-    MathMlAnchorElement,
     Count,
 }
 
@@ -105,7 +104,6 @@ impl ElementReflectionInterface {
         Self::HtmlTableRowElement,
         Self::HtmlTableSectionElement,
         Self::HtmlTextAreaElement,
-        Self::MathMlAnchorElement,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -141,7 +139,6 @@ impl ElementReflectionInterface {
             Self::HtmlTableRowElement => "HTMLTableRowElement",
             Self::HtmlTableSectionElement => "HTMLTableSectionElement",
             Self::HtmlTextAreaElement => "HTMLTextAreaElement",
-            Self::MathMlAnchorElement => "MathMLAnchorElement",
             Self::Count => panic!("ElementReflectionInterface::Count is not an interface"),
         }
     }

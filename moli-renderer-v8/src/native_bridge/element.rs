@@ -264,10 +264,10 @@ pub(crate) use canvas::{
 };
 pub(crate) use class_list::install_dom_token_list_prototype_bindings;
 pub(super) use class_list::{
-    build_dom_token_list_wrapper_template, html_rel_list_getter_function,
-    html_rel_list_setter_function, iframe_sandbox_getter_function, iframe_sandbox_setter_function,
-    link_sizes_getter_function, link_sizes_setter_function, output_html_for_getter_function,
-    output_html_for_setter_function, svg_rel_list_setter_function,
+    build_dom_token_list_wrapper_template, iframe_sandbox_getter_function,
+    iframe_sandbox_setter_function, link_sizes_getter_function, link_sizes_setter_function,
+    output_html_for_getter_function, output_html_for_setter_function, rel_list_getter_function,
+    rel_list_setter_function,
 };
 pub(super) use content::{
     node_after_html_callback, node_after_html_unsafe_callback, node_append_html_callback,
