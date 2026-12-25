@@ -1,5 +1,6 @@
 use super::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors;
+use crate::context_bootstrap::css_runtime::{math as css_math, transforms as css_transforms};
 use crate::web_api_interfaces;
 use std::collections::HashSet;
 
@@ -324,34 +325,13 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         interface: web_api_interfaces::CSSNumericArray::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathSum::DESCRIPTOR,
-        kind: ConstructorKind::CssMathSum,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathProduct::DESCRIPTOR,
-        kind: ConstructorKind::CssMathProduct,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathMin::DESCRIPTOR,
-        kind: ConstructorKind::CssMathMin,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathMax::DESCRIPTOR,
-        kind: ConstructorKind::CssMathMax,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathClamp::DESCRIPTOR,
-        kind: ConstructorKind::CssMathClamp,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathNegate::DESCRIPTOR,
-        kind: ConstructorKind::CssMathNegate,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMathInvert::DESCRIPTOR,
-        kind: ConstructorKind::CssMathInvert,
-    },
+    css_math::SUM,
+    css_math::PRODUCT,
+    css_math::MIN,
+    css_math::MAX,
+    css_math::CLAMP,
+    css_math::NEGATE,
+    css_math::INVERT,
     ConstructorSpec {
         interface: web_api_interfaces::CSSImageValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -364,38 +344,14 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         interface: web_api_interfaces::CSSTransformValue::DESCRIPTOR,
         kind: ConstructorKind::CssTransformValue,
     },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSTranslate::DESCRIPTOR,
-        kind: ConstructorKind::CssTranslate,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSRotate::DESCRIPTOR,
-        kind: ConstructorKind::CssRotate,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSScale::DESCRIPTOR,
-        kind: ConstructorKind::CssScale,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSSkew::DESCRIPTOR,
-        kind: ConstructorKind::CssSkew,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSSkewX::DESCRIPTOR,
-        kind: ConstructorKind::CssSkewX,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSSkewY::DESCRIPTOR,
-        kind: ConstructorKind::CssSkewY,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSPerspective::DESCRIPTOR,
-        kind: ConstructorKind::CssPerspective,
-    },
-    ConstructorSpec {
-        interface: web_api_interfaces::CSSMatrixComponent::DESCRIPTOR,
-        kind: ConstructorKind::CssMatrixComponent,
-    },
+    css_transforms::TRANSLATE,
+    css_transforms::ROTATE,
+    css_transforms::SCALE,
+    css_transforms::SKEW,
+    css_transforms::SKEW_X,
+    css_transforms::SKEW_Y,
+    css_transforms::PERSPECTIVE,
+    css_transforms::MATRIX_COMPONENT,
     ConstructorSpec {
         interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
