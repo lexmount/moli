@@ -787,6 +787,35 @@ fn html_rel_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn legacy_image_and_audio_factories_keep_optional_arguments_and_zero_arity() {
+    let mut vm = new_parsed_test_vm(
+        "https://optional-media-factories.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const w of [window, child]) {
+    for (const factory of [w.Image, w.Audio]) {
+      const d = Object.getOwnPropertyDescriptor(factory, 'length');
+      if (d.value !== 0 || d.writable || d.enumerable || !d.configurable) return factory.name;
+    }
+    const img = new w.Image(23, 31);
+    if (img.getAttribute('width') !== '23' || img.getAttribute('height') !== '31') return 'dimensions';
+    if (new w.Image().hasAttribute('width') || new w.Audio().hasAttribute('src')) return 'omitted';
+    if (new w.Audio('song.wav').getAttribute('src') !== 'song.wav') return 'audio';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("report zero required arguments for Image and Audio");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn legacy_boolean_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
