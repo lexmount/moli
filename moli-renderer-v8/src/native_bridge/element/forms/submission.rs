@@ -501,6 +501,7 @@ pub(in crate::native_bridge) fn reset_form_default_action(
             let mut did_change = false;
             for handle in controls {
                 did_change |= runtime.set_user_validity(handle, false);
+                did_change |= runtime.set_indeterminate_override(runtime_ptr, handle, None);
             }
             for plan in plans {
                 match plan {

@@ -1825,8 +1825,17 @@ impl DocumentRuntime {
         handle: DomHandle,
         indeterminate: bool,
     ) -> bool {
+        self.set_indeterminate_override(host_ptr, handle, Some(indeterminate))
+    }
+
+    pub(crate) fn set_indeterminate_override(
+        &mut self,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        value: Option<bool>,
+    ) -> bool {
         let old_state = unsafe { &*host_ptr }.retained_current_element_state(handle);
-        let changed = self.dom_host.set_indeterminate_state(handle, indeterminate);
+        let changed = self.dom_host.set_indeterminate_override(handle, value);
         if changed {
             unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
                 handle,
@@ -2399,6 +2408,9 @@ fn style_state_impact_for_attribute_mutation(
     let name = style_engine::normalized_style_attribute_name(host, handle, name);
     if name == "open" && host.is_html_element_named(handle, "dialog") {
         return StyloElementState::MODAL;
+    }
+    if name == "defaultindeterminate" && host.is_html_element_named(handle, "input") {
+        return StyloElementState::INDETERMINATE;
     }
     style_state_impact_for_attribute(&name)
 }

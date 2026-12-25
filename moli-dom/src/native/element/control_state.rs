@@ -153,7 +153,8 @@ pub struct ElementControlState {
     selected_dirty: bool,
     output_default_value: Option<DomStringValue>,
     select_explicit_none: bool,
-    indeterminate: bool,
+    // A write of the current value also stops following the default.
+    indeterminate_override: Option<bool>,
     script: Option<Box<ScriptElementState>>,
     style_children_parsing: bool,
     link_created_by_parser: bool,
@@ -399,8 +400,8 @@ impl ElementControlState {
         self.output_default_value.as_ref()
     }
 
-    pub fn indeterminate(&self) -> bool {
-        self.indeterminate
+    pub fn indeterminate_override(&self) -> Option<bool> {
+        self.indeterminate_override
     }
 
     pub fn select_explicit_none(&self) -> bool {
@@ -694,11 +695,11 @@ impl ElementControlState {
         true
     }
 
-    pub fn set_indeterminate(&mut self, indeterminate: bool) -> bool {
-        if self.indeterminate == indeterminate {
+    pub fn set_indeterminate_override(&mut self, value: Option<bool>) -> bool {
+        if self.indeterminate_override == value {
             return false;
         }
-        self.indeterminate = indeterminate;
+        self.indeterminate_override = value;
         true
     }
 

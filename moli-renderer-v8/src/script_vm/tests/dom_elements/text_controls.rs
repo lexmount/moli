@@ -1,6 +1,90 @@
 use super::*;
 
 #[test]
+fn input_default_indeterminate_reflects_until_overridden_and_clones_the_override() {
+    let mut vm = new_storage_html_test_vm("https://forms-default-indeterminate.test/");
+    let result = vm.eval(r#"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument()]) {
+                const box = doc.createElement('input');
+                box.type = 'checkbox';
+                if (Object.hasOwn(box, 'defaultIndeterminate') || box.defaultIndeterminate !== false)
+                    return 'prototype';
+                box.setAttributeNS('urn:test', 'x:defaultindeterminate', '');
+                if (box.defaultIndeterminate || box.indeterminate) return 'namespace';
+                box.checked = true;
+                box.defaultIndeterminate = true;
+                if (!box.indeterminate || box.getAttribute('defaultindeterminate') !== '') return 'reflect';
+                const clean = box.cloneNode();
+                clean.defaultIndeterminate = false;
+                if (clean.indeterminate || !box.indeterminate) return 'clean clone';
+                clean.defaultChecked = true;
+                clean.defaultChecked = false;
+                if (!clean.checked) return 'checked clone';
+                for (const value of [false, true]) {
+                    clean.defaultIndeterminate = value;
+                    clean.indeterminate = value;
+                    const dirty = clean.cloneNode();
+                    dirty.defaultIndeterminate = !value;
+                    if (dirty.indeterminate !== value || dirty.defaultIndeterminate === value)
+                        return 'dirty clone';
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn checkbox_default_indeterminate_tracks_activation_and_form_reset() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms-default-indeterminate-reset.test/",
+        r#"<style>span {color:red} input:indeterminate + span {color:green}</style>
+           <form id=f></form><input form=f type=checkbox defaultindeterminate="false"><span></span>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const box = document.querySelector('input');
+            const form = box.form;
+            const style = getComputedStyle(box.nextElementSibling);
+            function check(mixed, checked) {
+                if (box.indeterminate !== mixed || box.checked !== checked) throw Error('input state');
+                if (box.matches(':indeterminate') !== mixed) throw Error('selector');
+                return style.color;
+            }
+            const colors = [check(true, false)];
+            box.removeAttribute('defaultindeterminate');
+            colors.push(check(false, false));
+            box.defaultIndeterminate = true;
+            box.onclick = event => event.preventDefault();
+            box.click();
+            box.defaultIndeterminate = false;
+            colors.push(check(true, false));
+            form.reset();
+            colors.push(check(false, false));
+            box.defaultIndeterminate = true;
+            colors.push(check(true, false));
+            box.onclick = null;
+            box.click();
+            box.defaultChecked = false;
+            form.addEventListener('reset', e => e.preventDefault(), { once: true });
+            form.reset();
+            colors.push(check(false, true));
+            form.reset();
+            colors.push(check(true, false));
+            return colors.join('|');
+        })()
+    "#).unwrap();
+    let mixed = "rgb(0, 128, 0)";
+    let clear = "rgb(255, 0, 0)";
+    assert_eq!(
+        result,
+        [mixed, clear, mixed, clear, mixed, clear, mixed].join("|")
+    );
+}
+
+#[test]
 fn cloned_and_imported_inputs_preserve_dirty_values_and_checkedness() {
     let mut vm = new_storage_html_test_vm("https://input-clone.test/");
     let result = vm
