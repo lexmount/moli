@@ -700,6 +700,33 @@ fn computed_font_family_preserves_reserved_leading_identifiers() {
 }
 
 #[test]
+fn computed_css_percentages_expose_magnitudes_in_percent_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-percent-magnitude.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  document.body.append(el);
+  const map=el.computedStyleMap();
+  for (const n of [10,17,70,125,12.5]) {
+    el.style.paddingLeft=n+'%';
+    const value=map.get('padding-left');
+    if (!(value instanceof CSSUnitValue) || value.unit!=='percent' || value.value!==n) return String(n);
+    if (map.getAll('padding-left')[0].value!==n) return 'getAll';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("preserve percentage magnitudes in computed unit values");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_font_family_serializes_css_fonts_generic_functions() {
     let mut vm = new_storage_test_vm("https://font-family-generic-functions.test/");
 

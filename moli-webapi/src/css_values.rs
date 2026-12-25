@@ -231,7 +231,15 @@ fn parse_single_unit_value(text: &str) -> Option<(f64, String)> {
             match token {
                 Token::Number { value, .. } => Ok((f64::from(value), "number".to_owned())),
                 Token::Percentage { unit_value, .. } => {
-                    Ok((f64::from(unit_value) * 100.0, "percent".to_owned()))
+                    // CSSUnitValue exposes percentages in the 0–100 scale.
+                    // Prefer the serialized magnitude over a normalized f32.
+                    let magnitude = text
+                        .trim()
+                        .strip_suffix('%')
+                        .and_then(|number| number.parse::<f64>().ok())
+                        .filter(|value| value.is_finite())
+                        .unwrap_or_else(|| f64::from(unit_value * 100.0));
+                    Ok((magnitude, "percent".to_owned()))
                 }
                 Token::Dimension { value, unit, .. } => {
                     let unit = unit.to_ascii_lowercase();
