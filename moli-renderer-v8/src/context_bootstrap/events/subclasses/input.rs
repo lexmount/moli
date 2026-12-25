@@ -44,10 +44,11 @@ pub(super) fn initialize_input_event<'s>(
 
 pub(in crate::context_bootstrap) fn input_event_get_target_ranges_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = event_backing(scope, args.this());
+    let event = event_backing(scope, instance.target());
     let mut snapshots = Vec::new();
     if let Some(ranges) = get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
