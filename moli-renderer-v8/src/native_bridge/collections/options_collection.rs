@@ -36,10 +36,12 @@ fn options_collection_descriptor(
 
 pub(in crate::native_bridge::collections) fn options_collection_length_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, args.this()) else {
+    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, instance.target())
+    else {
         return;
     };
     let requested_len = match webidl::convert::<webidl::UnsignedLong>(
@@ -63,12 +65,14 @@ pub(in crate::native_bridge::collections) fn options_collection_length_setter<'s
     resize_select_options(scope, runtime_ptr, descriptor.root, next_len);
 }
 
-pub(in crate::native_bridge::collections) fn options_collection_selected_index_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(in crate::native_bridge::collections) fn options_collection_selected_index_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, args.this()) else {
+    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, instance.target())
+    else {
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
@@ -92,10 +96,12 @@ pub(in crate::native_bridge::collections) fn options_collection_selected_index_g
 
 pub(in crate::native_bridge::collections) fn options_collection_selected_index_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, args.this()) else {
+    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, instance.target())
+    else {
         return;
     };
     let index = match webidl::convert::<webidl::Long>(
@@ -119,10 +125,12 @@ pub(in crate::native_bridge::collections) fn options_collection_selected_index_s
 
 pub(in crate::native_bridge::collections) fn options_collection_add_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, args.this()) else {
+    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, instance.target())
+    else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<OptionsCollectionAddArgs<'s>>(scope, &args) else {
@@ -192,10 +200,12 @@ pub(in crate::native_bridge::collections) fn options_collection_indexed_setter(
 
 pub(in crate::native_bridge::collections) fn options_collection_remove_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, args.this()) else {
+    let Some((runtime_ptr, descriptor)) = options_collection_descriptor(scope, instance.target())
+    else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<OptionsCollectionRemoveArgs>(scope, &args) else {

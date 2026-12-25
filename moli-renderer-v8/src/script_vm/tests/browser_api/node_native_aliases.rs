@@ -661,6 +661,52 @@ fn native_node_alias_observers_report_canonical_targets() {
 }
 
 #[test]
+fn select_options_mutations_follow_the_registered_collection_target() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const select = document.createElement('select');
+        select.innerHTML = '<option>A</option><option>B</option>';
+        globalThis.nodeAliasTargets = [select.options, select];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const Type = HTMLOptionsCollection;
+  const select = nodeAliasTargets[1];
+  write(Type, 'selectedIndex', 1);
+  assertAlias(read(Type, 'selectedIndex') === 1 && select.value === 'B', 'select B');
+  Type.prototype.remove.call(alias, 0);
+  assertAlias(select.selectedIndex === 0 && target.length === 1, 'remove A');
+  const c = document.createElement('option');
+  Type.prototype.add.call(alias, c);
+  assertAlias(select.options[1] === c, 'add C');
+  write(Type, 'length', 1);
+  assertAlias(!c.parentNode && target.length === 1, 'truncate');
+  let calls = 0;
+  reject(() => write(Type, 'selectedIndex', {valueOf(){ calls++; return 0; }}, revokedNodeAlias));
+  assertAlias(calls === 0, 'unexpected conversion');
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_image_data_wrappers_expose_the_same_mutable_pixel_view() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -977,6 +1023,47 @@ fn native_node_aliases_resolve_backing_without_running_author_traps() {
     })
     .unwrap();
     assert_eq!(vm.eval("aliasTraps").unwrap(), "0");
+}
+
+#[test]
+fn collection_index_and_length_share_live_and_snapshot_targets() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const parent = document.createElement('section');
+        parent.innerHTML = '<i></i>';
+        globalThis.nodeAliasTargets = [parent.children, parent.childNodes, parent.querySelectorAll('i')];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const parent = target[0].parentNode;
+  parent.append('tail');
+  parent.appendChild(document.createElement('b'));
+  for (const [i, kind, length] of [[0, HTMLCollection, 2], [1, NodeList, 3], [2, NodeList, 1]]) {
+    const list = nodeAliases[i];
+    assertAlias(read(kind, 'length', list) === length, 'length ' + i);
+    assertAlias(kind.prototype.item.call(list, 0) === parent.firstChild, 'item ' + i);
+    assertAlias(kind.prototype.item.call(list, length) === null, 'past end ' + i);
+  }
+  reject(() => NodeList.prototype.item.call(alias, 0));
+  reject(() => read(HTMLCollection, 'length', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
