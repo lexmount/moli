@@ -1390,7 +1390,12 @@ impl ResolvedLayoutStyle {
         self.order
     }
 
-    pub(crate) const fn explicit_z_index(&self) -> Option<i32> {
+    /// The `z-index` other than `auto`, if the property applies to the box.
+    pub(crate) fn applied_z_index(&self, is_flex_or_grid_item: bool) -> Option<i32> {
+        if self.position == LayoutPosition::Static && !is_flex_or_grid_item {
+            return None;
+        }
+
         self.explicit_z_index
     }
 
@@ -1429,11 +1434,11 @@ impl ResolvedLayoutStyle {
         {
             return true;
         }
-        match self.position {
-            LayoutPosition::Fixed | LayoutPosition::Sticky => true,
-            LayoutPosition::Relative | LayoutPosition::Absolute => self.explicit_z_index.is_some(),
-            LayoutPosition::Static => is_flex_or_grid_item && self.explicit_z_index.is_some(),
-        }
+
+        matches!(
+            self.position,
+            LayoutPosition::Fixed | LayoutPosition::Sticky
+        ) || self.applied_z_index(is_flex_or_grid_item).is_some()
     }
 
     pub(crate) fn list_marker_type(&self) -> &LayoutListMarkerType {
