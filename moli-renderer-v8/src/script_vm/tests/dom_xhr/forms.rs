@@ -145,6 +145,49 @@ fn range_overflow_uses_the_same_effective_maximum_as_sanitization() {
 }
 
 #[test]
+fn selectedcontent_has_its_own_html_interface_in_each_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-interface.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.body.innerHTML = '<select><button><selectedcontent></selectedcontent></button>' +
+                            '<option>A</option><option>B</option></select><iframe></iframe>';
+  const child = document.querySelector('iframe').contentWindow;
+  const parsed = document.querySelector('selectedcontent');
+  if (parsed.textContent !== 'A') return 'selected option';
+  document.querySelector('select').selectedIndex = 1;
+  if (parsed.textContent !== 'B') return 'new selection';
+  if (HTMLSelectedContentElement === child.HTMLSelectedContentElement) return 'shared constructor';
+  for (const win of [window, child]) {
+    const doc = win.document;
+    const C = win.HTMLSelectedContentElement;
+    if (Object.getPrototypeOf(C) !== win.HTMLElement ||
+        Object.getPrototypeOf(C.prototype) !== win.HTMLElement.prototype) return 'inheritance';
+    const el = win === window ? parsed : doc.createElement('selectedcontent');
+    for (const content of [el, el.cloneNode(true), doc.createElement('SELECTEDCONTENT'),
+                            doc.implementation.createHTMLDocument().createElement('selectedcontent')]) {
+      if (Object.getPrototypeOf(content) !== C.prototype) return 'prototype';
+    }
+    if (doc.createElementNS('urn:other', 'selectedcontent') instanceof C) return 'namespace';
+    try { new C(); return 'direct construction'; }
+    catch (e) { if (!(e instanceof win.TypeError)) throw e; }
+  }
+  class SelectionLabel extends HTMLSelectedContentElement {}
+  customElements.define('selection-label', SelectionLabel, {extends: 'selectedcontent'});
+  const label = new SelectionLabel();
+  return label.localName === 'selectedcontent' && label instanceof SelectionLabel ? 'ok' : 'extends';
+})()
+"#,
+        )
+        .expect("selectedcontent HTML interface should be available to custom elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selectedcontent_captures_option_children_at_parser_stack_removal() {
     let mut vm = new_parsed_test_vm("https://selectedcontent-parser.test/", "<!doctype html>");
     let result = vm
