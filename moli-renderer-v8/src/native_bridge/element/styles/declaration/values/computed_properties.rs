@@ -67,8 +67,18 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "animation" {
         return computed_animation_shorthand_value(runtime, handle, resolution);
     }
-    if property == "animation-range" {
-        return computed_animation_range_shorthand_value(runtime, handle, resolution);
+    let shorthand = match property {
+        "animation-range" => Some(ShorthandId::AnimationRange),
+        "background-position" => Some(ShorthandId::BackgroundPosition),
+        "mask-position" => Some(ShorthandId::MaskPosition),
+        "font" => Some(ShorthandId::Font),
+        "mask" => Some(ShorthandId::Mask),
+        _ => None,
+    };
+    if let Some(shorthand) = shorthand {
+        return prepared_style.map_or_else(String::new, |style| {
+            resolved_shorthand(style.computed_values_ref(), shorthand)
+        });
     }
     if property == "transition" {
         return computed_transition_shorthand_value(runtime, handle, resolution);
@@ -84,17 +94,11 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "text-emphasis" {
         return computed_text_emphasis_shorthand_value(runtime, handle, resolution);
     }
-    if property == "font" {
-        return computed_shorthand_from_longhands(runtime, handle, resolution, ShorthandId::Font);
-    }
     if property == "font-variant" {
         return computed_font_variant_shorthand_value(runtime, handle, resolution);
     }
     if property == "background" {
         return background::computed_shorthand(runtime, handle, resolution);
-    }
-    if property == "mask" {
-        return computed_shorthand_from_longhands(runtime, handle, resolution, ShorthandId::Mask);
     }
     if property == "border" {
         return computed_border_shorthand_value(runtime, handle, resolution);
@@ -108,30 +112,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     if matches!(property, "text-decoration-fill" | "text-decoration-stroke")
         && !sampled_property_changed(resolution, handle, property, prepared_style)
         && let Some(value) = computed_text_decoration_paint_value(runtime, handle, property)
-    {
-        return value;
-    }
-    if matches!(property, "animation-range-start" | "animation-range-end")
-        && let Some(value) =
-            computed_animation_range_endpoint_value(runtime, handle, property, resolution)
-    {
-        return value;
-    }
-    if property == "text-decoration-line"
-        && !sampled_property_changed(resolution, handle, property, prepared_style)
-        && let Some(value) = computed_inline_text_decoration_line_value(runtime, handle, resolution)
-    {
-        return value;
-    }
-    if matches!(property, "background-position" | "mask-position")
-        && let Some(value) =
-            computed_axis_position_shorthand_value(runtime, handle, property, resolution)
-    {
-        return value;
-    }
-    if property == "zoom"
-        && !sampled_property_changed(resolution, handle, property, prepared_style)
-        && let Some(value) = computed_inline_zoom_value(runtime, handle, resolution)
     {
         return value;
     }
@@ -298,24 +278,27 @@ fn computed_font_variant_shorthand_value(
     super::super::properties::serialize_font_variant_longhands(&values).unwrap_or_default()
 }
 
-fn computed_shorthand_from_longhands(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-    shorthand: ShorthandId,
-) -> String {
-    let mut block = moli_css_parse::CssDeclarationBlock::default();
-    for longhand in shorthand.longhands() {
-        let property = longhand.cssom_name();
-        let value = resolution.computed_property(runtime, handle, property);
-        if value.is_empty()
-            || block.set_property(property, &value, false)
-                == moli_css_parse::CssSetResult::ParseError
-        {
-            return String::new();
-        }
+/// Give the existing shorthand serializer the resolved declarations from
+/// one style sample. No longhand is flattened into text and parsed again.
+fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String {
+    use style::{properties::PropertyId, values::resolved};
+    let mut context = resolved::Context {
+        style,
+        for_property: PropertyId::NonCustom(shorthand.into()),
+        current_longhand: None,
+    };
+    let declarations = shorthand
+        .longhands()
+        .map(|id| style.computed_or_resolved_declaration(id, Some(&mut context)))
+        .collect::<Vec<_>>();
+    let mut result = String::new();
+    if shorthand
+        .longhands_to_css(&declarations.iter().collect::<Vec<_>>(), &mut result)
+        .is_err()
+    {
+        return String::new();
     }
-    block.property_value(shorthand.name()).unwrap_or_default()
+    result
 }
 
 fn computed_webkit_text_stroke_shorthand_value(
@@ -404,289 +387,6 @@ fn text_decoration_component_or_initial<'a>(value: &'a str, initial: &'static st
     }
 }
 
-fn computed_inline_text_decoration_line_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let entry = inline_style_entry_for_inline_style(runtime, handle, "text-decoration-line")?;
-    match css_wide_keyword(&entry.value).as_deref() {
-        Some("inherit") => Some(
-            inherited_style_parent(runtime, handle)
-                .map(|parent| resolution.computed_property(runtime, parent, "text-decoration-line"))
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "none".to_owned()),
-        ),
-        Some(_) => Some("none".to_owned()),
-        None => Some(entry.value),
-    }
-}
-
-fn computed_inline_zoom_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let entry = inline_style_entry_for_inline_style(runtime, handle, "zoom")?;
-    match css_wide_keyword(&entry.value).as_deref() {
-        Some("inherit") => Some(inherited_computed_style_value(runtime, handle, "zoom", "1")),
-        Some(_) => Some("1".to_owned()),
-        None => resolve_computed_zoom_with_resolution(runtime, handle, &entry.value, resolution),
-    }
-}
-
-fn computed_animation_range_endpoint_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context_with_viewport_and_resolution(
-        runtime,
-        handle,
-        resolution.computation.viewport(),
-        resolution,
-    );
-    let kind = match property {
-        "animation-range-start" => AnimationRangeEndpointKind::Start,
-        "animation-range-end" => AnimationRangeEndpointKind::End,
-        _ => return None,
-    };
-    let values = top_level_comma_separated_component_values(&entry.value)
-        .unwrap_or_else(|| vec![entry.value]);
-    let resolved = values
-        .into_iter()
-        .map(|value| computed_single_animation_range_endpoint(&value, kind, context))
-        .collect::<Option<Vec<_>>>()?;
-    (!resolved.is_empty()).then(|| resolved.join(", "))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AnimationRangeEndpointKind {
-    Start,
-    End,
-}
-
-fn computed_single_animation_range_endpoint(
-    value: &str,
-    kind: AnimationRangeEndpointKind,
-    context: moli_css_parse::CssNumericContext,
-) -> Option<String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("normal") {
-        return Some("normal".to_owned());
-    }
-    let lowered = value.to_ascii_lowercase();
-    let (name, offset) = if let Some(name) = animation_range_name_prefix(&lowered) {
-        let offset = value[name.len()..].trim();
-        (Some(name), offset)
-    } else {
-        (None, value)
-    };
-    if offset.is_empty() {
-        return name.map(str::to_owned);
-    }
-    let serialized_offset = computed_animation_range_offset(offset, context)?;
-    Some(match name {
-        Some(name) if animation_range_offset_is_default_for_endpoint(&serialized_offset, kind) => {
-            name.to_owned()
-        }
-        Some(name) => format!("{name} {serialized_offset}"),
-        None => serialized_offset,
-    })
-}
-
-fn animation_range_offset_is_default_for_endpoint(
-    offset: &str,
-    kind: AnimationRangeEndpointKind,
-) -> bool {
-    match kind {
-        AnimationRangeEndpointKind::Start => offset == "0%",
-        AnimationRangeEndpointKind::End => offset == "100%",
-    }
-}
-
-fn computed_animation_range_offset(
-    value: &str,
-    context: moli_css_parse::CssNumericContext,
-) -> Option<String> {
-    if let Some(percent) = resolve_css_percentage_only(value) {
-        return Some(format_css_percent(percent));
-    }
-    if let Some(px) = resolve_css_length_only(value, context) {
-        return Some(format_css_px(px));
-    }
-    if value.contains('%') {
-        return Some(value.to_owned());
-    }
-    let px = moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::LengthPercentage {
-            basis: 0.0,
-            unitless: moli_css_parse::UnitlessLength::ZeroOnly,
-        },
-        context,
-    )?
-    .px_length()?;
-    Some(format_css_px(px))
-}
-
-fn resolve_css_percentage_only(value: &str) -> Option<f64> {
-    resolve_css_percentage_only_with_context(
-        value,
-        moli_css_parse::CssNumericContext::supports_probe(),
-    )
-}
-
-fn resolve_css_percentage_only_with_context(
-    value: &str,
-    context: moli_css_parse::CssNumericContext,
-) -> Option<f64> {
-    let value = value.trim();
-    if !value.contains('%') {
-        return None;
-    }
-    let basis_100 = moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::LengthPercentage {
-            basis: 100.0,
-            unitless: moli_css_parse::UnitlessLength::ZeroOnly,
-        },
-        context,
-    )?
-    .px_length()?;
-    let basis_200 = moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::LengthPercentage {
-            basis: 200.0,
-            unitless: moli_css_parse::UnitlessLength::ZeroOnly,
-        },
-        context,
-    )?
-    .px_length()?;
-    ((basis_200 - (basis_100 * 2.0)).abs() < 1e-9).then_some(basis_100)
-}
-
-fn resolve_css_length_only(value: &str, context: moli_css_parse::CssNumericContext) -> Option<f64> {
-    if value.contains('%') {
-        return None;
-    }
-    moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::PxLength(moli_css_parse::UnitlessLength::ZeroOnly),
-        context,
-    )?
-    .px_length()
-}
-
-pub(super) fn css_numeric_context_with_viewport_and_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    viewport: StyleViewport,
-    resolution: StyleResolutionContext<'_>,
-) -> moli_css_parse::CssNumericContext {
-    let (font_size, line_height) =
-        computed_font_metrics(handle, resolution).unwrap_or((16.0, 16.0));
-    let root_font_size = runtime
-        .dom_host()
-        .owner_document_handle(handle)
-        .and_then(|document| {
-            runtime
-                .dom_host()
-                .document_element_handle_for_document(document)
-        })
-        .and_then(|root| computed_font_metrics(root, resolution))
-        .map_or(16.0, |(size, _)| size);
-    let viewport_width = viewport
-        .width
-        .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
-    let viewport_height = viewport
-        .height
-        .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_height);
-    moli_css_parse::CssNumericContext {
-        container_lengths: runtime.with_query_containers(handle, |stylist, element| {
-            use style::{
-                dom::TElement, stylesheets::container_rule::ContainerSizeQuery,
-                values::computed::Context,
-            };
-            let sizes = ContainerSizeQuery::for_element(element, None, false).get();
-            let vertical = element
-                .borrow_data()
-                .as_ref()
-                .and_then(|d| d.styles.get_primary())
-                .is_some_and(|style| style.writing_mode.is_vertical());
-            Context::for_media_query_evaluation(
-                stylist.device(),
-                stylist.quirks_mode(),
-                |context| {
-                    let width_px = f64::from(sizes.get_container_width(context).to_f32_px());
-                    let height_px = f64::from(sizes.get_container_height(context).to_f32_px());
-                    moli_css_parse::ContainerQueryLengthContext {
-                        width_px,
-                        height_px,
-                        inline_size_px: if vertical { height_px } else { width_px },
-                        block_size_px: if vertical { width_px } else { height_px },
-                    }
-                },
-            )
-        }),
-        font_size_px: Some(font_size),
-        root_font_size_px: Some(root_font_size),
-        line_height_px: Some(line_height),
-        viewport_width_px: Some(viewport_width),
-        viewport_height_px: Some(viewport_height),
-        // Stylo 0.20 resolves tree-counting functions lazily from its computed
-        // value context. Do not duplicate that work for every renderer numeric
-        // context, most of which never contains sibling-index()/sibling-count().
-        sibling_index: None,
-        sibling_count: None,
-    }
-}
-
-fn format_css_percent(percent: f64) -> String {
-    format!("{}%", format_css_number(percent))
-}
-
-pub(super) fn format_css_number(value: f64) -> String {
-    let value = normalize_css_number_for_serialization(value);
-    format_css_number_exact(value)
-}
-
-fn format_css_number_exact(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-    let mut serialized = format!("{value:.12}");
-    if serialized.contains('.') {
-        while serialized.ends_with('0') {
-            serialized.pop();
-        }
-        if serialized.ends_with('.') {
-            serialized.pop();
-        }
-    }
-    serialized
-}
-
-fn normalize_css_number_for_serialization(value: f64) -> f64 {
-    let rounded_integer = value.round();
-    // PDB/Stylo values can carry f32 roundoff into the f64 CSSOM boundary.
-    // Scale the integer tolerance with f32 precision, but cap it so genuine
-    // fractional values remain observable.
-    let integer_tolerance = (value.abs() * f64::from(f32::EPSILON)).clamp(1e-6, 1e-5);
-    if (value - rounded_integer).abs() < integer_tolerance {
-        return rounded_integer;
-    }
-    for scale in [10.0, 100.0, 1_000.0, 10_000.0, 100_000.0, 1_000_000.0] {
-        let rounded = (value * scale).round() / scale;
-        if (value - rounded).abs() < 2e-6 {
-            return rounded;
-        }
-    }
-    value
-}
-
 fn computed_animation_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -711,96 +411,6 @@ fn computed_animation_shorthand_value(
         components("animation-play-state", "running"),
         components("animation-name", "none"),
     ])
-}
-
-fn computed_animation_range_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let start = resolution.computed_property(runtime, handle, "animation-range-start");
-    let end = resolution.computed_property(runtime, handle, "animation-range-end");
-    serialize_animation_range_shorthand(&start, &end)
-}
-
-pub(crate) fn serialize_animation_range_shorthand(start: &str, end: &str) -> String {
-    let starts = top_level_comma_separated_component_values(start)
-        .unwrap_or_else(|| vec![start.trim().to_owned()]);
-    let ends = top_level_comma_separated_component_values(end)
-        .unwrap_or_else(|| vec![end.trim().to_owned()]);
-    if starts.is_empty() || starts.len() != ends.len() {
-        return String::new();
-    }
-    starts
-        .iter()
-        .zip(ends.iter())
-        .map(|(start, end)| serialize_single_animation_range(start, end))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn serialize_single_animation_range(start: &str, end: &str) -> String {
-    let start = start.trim();
-    let end = end.trim();
-    if start.is_empty() || end.is_empty() {
-        return String::new();
-    }
-    if start.eq_ignore_ascii_case("normal") && end.eq_ignore_ascii_case("normal") {
-        return "normal".to_owned();
-    }
-    if let Some(start_name) = animation_range_name_only(start)
-        && animation_range_name_only(end).is_some_and(|end_name| end_name == start_name)
-    {
-        return start.to_owned();
-    }
-    if animation_range_is_length_percentage_only(start)
-        && (end.eq_ignore_ascii_case("normal") || animation_range_is_default_end_offset(end))
-    {
-        return start.to_owned();
-    }
-    if let Some(start_name) = animation_range_name_with_offset(start)
-        && animation_range_name_only(end).is_some_and(|end_name| end_name == start_name)
-    {
-        start.to_owned()
-    } else {
-        format!("{start} {end}")
-    }
-}
-
-fn animation_range_name_only(value: &str) -> Option<&'static str> {
-    let name = animation_range_name_prefix(value)?;
-    (value[name.len()..].trim().is_empty()).then_some(name)
-}
-
-fn animation_range_name_with_offset(value: &str) -> Option<&'static str> {
-    let name = animation_range_name_prefix(value)?;
-    (!value[name.len()..].trim().is_empty()).then_some(name)
-}
-
-fn animation_range_name_prefix(value: &str) -> Option<&'static str> {
-    [
-        "entry-crossing",
-        "exit-crossing",
-        "cover",
-        "contain",
-        "entry",
-        "exit",
-    ]
-    .into_iter()
-    .find(|name| {
-        value == *name
-            || value
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-    })
-}
-
-fn animation_range_is_length_percentage_only(value: &str) -> bool {
-    !value.eq_ignore_ascii_case("normal") && animation_range_name_prefix(value).is_none()
-}
-
-fn animation_range_is_default_end_offset(value: &str) -> bool {
-    value == "100%" || value == "calc(100%)"
 }
 
 pub(crate) fn serialize_animation_shorthand_from_longhands(longhands: [Vec<String>; 8]) -> String {

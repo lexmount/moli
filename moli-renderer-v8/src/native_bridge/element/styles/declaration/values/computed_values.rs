@@ -20,12 +20,6 @@ pub(super) fn resolve_moli_computed_style_value(
     {
         return transform;
     }
-    if property == "zoom"
-        && let Some(zoom) =
-            resolve_computed_zoom_with_resolution(runtime, handle, value, resolution)
-    {
-        return zoom;
-    }
     if property == "font-family" {
         return normalize_cssom_font_family_value(value).unwrap_or(serialized);
     }
@@ -271,95 +265,6 @@ fn serialize_used_grid_track_list(
         size_index += 1;
     }
     (size_index == tracks.used_track_sizes.len()).then(|| components.join(" "))
-}
-
-pub(super) fn computed_axis_position_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    use style::properties::LonghandId;
-
-    let axes = match property {
-        "background-position" => [
-            LonghandId::BackgroundPositionX,
-            LonghandId::BackgroundPositionY,
-        ],
-        "mask-position" => [LonghandId::MaskPositionX, LonghandId::MaskPositionY],
-        _ => return None,
-    };
-    let [horizontal, vertical] = axes.map(|axis| {
-        let property = axis.cssom_name();
-        let value = resolution.raw_property(handle, property);
-        if value.is_empty() {
-            computed_style_default_value(runtime, handle, property)
-        } else {
-            value
-        }
-    });
-    let horizontal_layers =
-        top_level_comma_separated_component_values(&horizontal).unwrap_or_else(|| vec![horizontal]);
-    let vertical_layers =
-        top_level_comma_separated_component_values(&vertical).unwrap_or_else(|| vec![vertical]);
-    if horizontal_layers.len() != vertical_layers.len() {
-        return None;
-    }
-    Some(
-        horizontal_layers
-            .iter()
-            .zip(vertical_layers.iter())
-            .map(|(horizontal, vertical)| format!("{} {}", horizontal.trim(), vertical.trim()))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
-pub(super) fn resolve_computed_zoom_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("normal") {
-        return Some("1".to_owned());
-    }
-    let zoom = resolve_css_zoom_numeric(
-        value,
-        css_numeric_context_with_viewport_and_resolution(
-            runtime,
-            handle,
-            resolution.computation.viewport(),
-            resolution,
-        ),
-    )?;
-    if zoom < 0.0 {
-        return None;
-    }
-    if zoom == 0.0 {
-        return Some("1".to_owned());
-    }
-    Some(format_css_number(zoom))
-}
-
-fn resolve_css_zoom_numeric(
-    value: &str,
-    context: moli_css_parse::CssNumericContext,
-) -> Option<f64> {
-    moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::LengthPercentage {
-            basis: 1.0,
-            unitless: moli_css_parse::UnitlessLength::Any,
-        },
-        context,
-    )
-    .and_then(moli_css_parse::CssNumericValue::px_length)
-    .or_else(|| {
-        moli_css_parse::resolve_css_numeric(value, moli_css_parse::CssNumericKind::Number, context)
-            .and_then(moli_css_parse::CssNumericValue::number)
-    })
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo_with_context(
@@ -852,28 +757,13 @@ fn inset_uses_start_static_position(
     }
 }
 
-/// CSS pixels for the em and lh bases of the same sampled style.
-pub(super) fn computed_font_metrics(
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<(f64, f64)> {
-    use style::values::computed::font::LineHeight;
-    resolution.with_style(handle, |snapshot| {
-        let style = snapshot.computed_values_ref();
-        let size = style.clone_font_size().computed_size().px();
-        let height = match style.clone_line_height() {
-            LineHeight::Normal => size,
-            LineHeight::Number(n) => size * n.0,
-            LineHeight::Length(px) => px.0.px(),
-        };
-        let css_px = |px| f64::from(style.effective_zoom.unzoom(px));
-        Some((css_px(size), css_px(height)))
-    })
-}
-
 fn computed_font_size_px(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
     let read = ComputedStyleRead::new(runtime, handle);
-    computed_font_metrics(handle, read.resolution_context()).map(|(size, _)| size)
+    read.resolution_context().with_style(handle, |snapshot| {
+        let style = snapshot.computed_values_ref();
+        let size = style.clone_font_size().computed_size().px();
+        Some(f64::from(style.effective_zoom.unzoom(size)))
+    })
 }
 
 fn containing_block_dimension(
