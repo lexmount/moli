@@ -6,6 +6,7 @@ mod mock;
 mod provider;
 mod rects;
 mod scroll;
+mod scroll_insets;
 mod scroll_into_view;
 
 pub use client_rect::ClientRect;
