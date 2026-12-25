@@ -16,11 +16,11 @@ use crate::{
     LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics, SvgLayoutResult,
     SvgReferenceDependencies,
     svg::{
-        SvgBrush, SvgEffects, SvgEmbeddedContent, SvgHitTarget, SvgMarker, SvgPattern,
-        SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput,
+        SvgBrush, SvgEffects, SvgEmbeddedContent, SvgHitTarget, SvgInvisibleStroke, SvgMarker,
+        SvgPattern, SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput,
         SvgShapeMarkers, SvgShapeStroke, SvgTextSpanGeometry, SvgViewport,
         resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
-        svg_children_bounds, svg_css_filter, svg_positioning_rect,
+        svg_children_bounds, svg_css_filter, svg_positioning_rect, svg_stroke_width,
     },
 };
 use moli_svg::{
@@ -925,6 +925,10 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 opacity: computed.clone_opacity(),
                 blend: svg_blend_mode(computed),
                 effects,
+                stroke_width: match computed.clone_stroke().kind {
+                    SVGPaintKind::None => 0.0,
+                    _ => svg_stroke_width(computed, viewport).unwrap_or(0.0) as f32,
+                },
             }
         } else if descriptor.kind == Use {
             self.use_instance(child, computed, viewport, depth + 1, element_index)?
@@ -1006,6 +1010,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 opacity,
                 blend,
                 effects,
+                stroke_width,
                 ..
             } => {
                 let spans = spans
@@ -1025,6 +1030,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                     opacity: *opacity,
                     blend: *blend,
                     effects: effects.clone(),
+                    stroke_width: *stroke_width,
                 }
             }
             SvgSceneNode::Embedded {
@@ -1351,9 +1357,10 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             .clone_vector_effect()
             .contains(VectorEffect::NON_SCALING_STROKE);
         let stroke_paint = computed.clone_stroke();
+        let has_stroke_paint = !matches!(stroke_paint.kind, SVGPaintKind::None);
         let stroke_opacity = resolve_opacity(computed.clone_stroke_opacity())?;
         let stroke = if stroke_opacity > 0.0
-            && !matches!(stroke_paint.kind, SVGPaintKind::None)
+            && has_stroke_paint
             && let Some(style) =
                 resolve_svg_stroke(computed, viewport, &geometry.element, element.path_length())
         {
@@ -1398,12 +1405,20 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         } else {
             None
         };
-        let hit_stroke = if self.purpose == SvgPurpose::Inline
+        let invisible_stroke = if self.purpose == SvgPurpose::Inline
             && stroke.is_none()
-            && SvgHitTarget::from_style(element.handle(), computed).can_hit_stroke()
+            && (has_stroke_paint
+                || SvgHitTarget::from_style(element.handle(), computed).can_hit_stroke())
         {
-            resolve_svg_stroke(computed, viewport, &geometry.element, element.path_length())
-                .map(Box::new)
+            resolve_svg_stroke(computed, viewport, &geometry.element, element.path_length()).map(
+                |style| {
+                    Box::new(SvgInvisibleStroke {
+                        style,
+                        non_scaling,
+                        has_paint: has_stroke_paint,
+                    })
+                },
+            )
         } else {
             None
         };
@@ -1414,7 +1429,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             transform,
             fill,
             fill_rule,
-            hit_stroke,
+            invisible_stroke,
             opacity,
             blend: svg_blend_mode(computed),
             crisp_edges: computed.clone_shape_rendering()
@@ -1708,7 +1723,7 @@ impl SvgShapeInput {
             transform,
             fill: SvgBrush::Solid(PaintColor::TRANSPARENT),
             fill_rule: PaintFillRule::NonZero,
-            hit_stroke: None,
+            invisible_stroke: None,
             opacity: 1.0,
             blend: PaintBlendMode::Normal,
             crisp_edges: false,

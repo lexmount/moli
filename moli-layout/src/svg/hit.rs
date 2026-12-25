@@ -186,7 +186,10 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                                 .stroke
                                 .as_ref()
                                 .map(|stroke| &stroke.style)
-                                .or(shape.hit_stroke.as_deref())
+                                .or(shape
+                                    .invisible_stroke
+                                    .as_deref()
+                                    .map(|stroke| &stroke.style))
                                 .is_some_and(|style| {
                                     svg_stroke_contains(
                                         &shape.geometry.element,

@@ -452,6 +452,22 @@ where
         frozen.at(id).result.as_ref()?.dom_metrics(index)
     }
 
+    /// The quad of an SVG object with its stroke, in its owner's local space.
+    pub(super) fn stroked_object_quad(&self, object: &LayoutObjectGeometry<N>) -> LayoutQuad {
+        let stroked = || {
+            let svg = self.published_svg_layouts.as_ref()?;
+            let &(id, index) = svg.owners.get(&object.source)?;
+            let mut stroked = LayoutObjectGeometry {
+                source: object.source,
+                owner: object.owner,
+                quad: svg.at(id).result.as_ref()?.scene.stroked_quad(index)?,
+            };
+            stroked.place_in_box(&self.boxes.get(object.owner.index())?.geometry);
+            Some(stroked.quad)
+        };
+        stroked().unwrap_or(object.quad)
+    }
+
     /// The used CSS viewport of an outer SVG and its placement in this
     /// publication. Embedded CSS layouts contribute their local transforms.
     pub fn svg_viewport_coordinates(&self, source: N) -> Option<(LayoutSize, LayoutTransform2D)> {
