@@ -768,7 +768,7 @@ fn element_prototype_accessors_are_hookable() {
                 otherNull: other.onclick === null,
                 formHandler: form.onsubmit === handler,
                 prototypeError: outcome(() => HTMLElement.prototype.onsubmit),
-                iframePrototypeSrc: HTMLIFrameElement.prototype.src,
+                iframePrototypeSrc: outcome(() => HTMLIFrameElement.prototype.src),
                 iframeSrcValue: originalIframeSrcGet.apply(iframe, []),
                 iframeSrcAttribute: iframe.getAttribute("src"),
                 copiedIframeSrcValue: copiedIframe.src,
@@ -781,7 +781,7 @@ fn element_prototype_accessors_are_hookable() {
 
     assert_eq!(
         result,
-        r#"{"clickGet":"function","clickSet":"function","clickConfigurable":true,"submitGet":"function","submitSet":"function","iframeSrcGet":"function","iframeSrcSet":"function","iframeSrcConfigurable":true,"divHandler":true,"otherNull":true,"formHandler":true,"prototypeError":"TypeError","iframePrototypeSrc":"","iframeSrcValue":"https://element-prototype-accessors.test/child.html","iframeSrcAttribute":"/child.html","copiedIframeSrcValue":"https://element-prototype-accessors.test/copied.html","copiedIframeSrcAttribute":"/copied.html"}"#
+        r#"{"clickGet":"function","clickSet":"function","clickConfigurable":true,"submitGet":"function","submitSet":"function","iframeSrcGet":"function","iframeSrcSet":"function","iframeSrcConfigurable":true,"divHandler":true,"otherNull":true,"formHandler":true,"prototypeError":"TypeError","iframePrototypeSrc":"TypeError","iframeSrcValue":"https://element-prototype-accessors.test/child.html","iframeSrcAttribute":"/child.html","copiedIframeSrcValue":"https://element-prototype-accessors.test/copied.html","copiedIframeSrcAttribute":"/copied.html"}"#
     );
 }
 
@@ -1952,6 +1952,39 @@ fn selection_endpoints_follow_associated_live_range_mutations() {
         .expect("Selection endpoints should follow their live Range"),
         ""
     );
+}
+
+#[test]
+fn iframe_src_rejects_non_frames_before_url_conversion_across_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://iframe-src-declared-receiver.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const w = frame.contentWindow;
+  const prototype = w.HTMLIFrameElement.prototype;
+  const {get, set} = Object.getOwnPropertyDescriptor(prototype, 'src');
+  let converted = 0;
+  const value = {toString() { ++converted; return '/child'; }};
+  for (const bad of [prototype, Object.create(prototype), document.createElement('div')]) {
+    for (const fn of [get, set]) {
+      try { fn.call(bad, value); return 'accepted'; }
+      catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    }
+  }
+  if (converted !== 0) return 'converted';
+  const valid = document.createElement('iframe');
+  set.call(valid, value);
+  return converted === 1 && get.call(valid).endsWith('/child') ? 'ok' : 'valid';
+})()
+"##,
+        )
+        .expect("validate iframe src before converting the assigned URL");
+    assert_eq!(result, "ok");
 }
 
 #[test]

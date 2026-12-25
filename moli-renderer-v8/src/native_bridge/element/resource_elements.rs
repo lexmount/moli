@@ -2007,10 +2007,8 @@ pub(super) struct HtmlFrameElementLegacyPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable)]
 pub(super) struct HtmlIFrameElementPrototypeDeclaration {
-    // The getter returns an empty src on the interface prototype.
     #[webapi(
         accessor_property,
-        receiver = false,
         getter = iframe_src_getter_function,
         setter = iframe_src_setter_function
     )]
