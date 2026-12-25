@@ -1553,6 +1553,13 @@ pub(super) struct SvgScriptElementPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::SVGImageElement, enumerable)]
 pub(super) struct SvgImageElementPrototypeDeclaration {
     #[webapi(
+        accessor_property = "decoding",
+        getter = html_decoding_getter_function,
+        setter = dom_string_reflection_setter_function,
+        setter_data = DomStringReflection::SvgImageDecoding
+    )]
+    decoding: (),
+    #[webapi(
         method,
         length = 0,
         callback = image_decode_callback,

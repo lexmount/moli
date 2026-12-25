@@ -3218,6 +3218,35 @@ fn svg_point_lists_are_live_mutable_and_clear_invalid_content() {
 }
 
 #[test]
+fn svg_image_decoding_canonicalizes_hints_without_rewriting_the_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-image-decoding-mode.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el = document.createElementNS('http://www.w3.org/2000/svg','image');
+  if (el.decoding !== 'auto') return 'missing';
+  for (const [raw,expected] of [['AsYnC','async'],['SYNC','sync'],[' auto ','auto'],['slow','auto']]) {
+    el.decoding=raw;
+    if (el.decoding!==expected || el.getAttribute('decoding')!==raw) return raw;
+  }
+  el.setAttribute('decoding','ASYNC');
+  if (el.decoding!=='async') return 'direct';
+  const {get} = Object.getOwnPropertyDescriptor(SVGImageElement.prototype,'decoding');
+  try {get.call(new Image()); return 'brand';}
+  catch(e) {if (!(e instanceof TypeError)) throw e;}
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect decoding hints on SVG image elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_svg_element_deselect_all_clears_the_owner_document_selection() {
     let mut vm = new_parsed_test_vm(
         "https://svg-deselect-all.test/",
