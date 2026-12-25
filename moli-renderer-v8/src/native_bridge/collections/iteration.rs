@@ -56,14 +56,17 @@ fn collection_named_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     key: &str,
+    interface: CollectionKind,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    if key.is_empty() {
+        return None;
+    }
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
         let runtime = unsafe { &mut *runtime_ptr };
         let matches = named_item_matches(runtime, &descriptor, key);
-        if descriptor.collection_kind == CollectionKind::FormControlsCollection && matches.len() > 1
-        {
+        if interface == CollectionKind::FormControlsCollection && matches.len() > 1 {
             let live_descriptor = LiveCollectionDescriptor {
                 collection_kind: CollectionKind::RadioNodeList,
                 query_kind: LiveCollectionQueryKind::FormControlsByName,
@@ -134,26 +137,49 @@ fn collection_item_callback_for<'s>(
     rv.set(value);
 }
 
-pub(in crate::native_bridge::collections) fn collection_named_item_callback<'s>(
+pub(super) fn collection_named_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    let Some(kind) = collection_kind_from_object(scope, object) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if !is_html_collection_kind(kind) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<CollectionNamedItemArgs>(scope, &args) else {
         return;
     };
-    let Some(value) = collection_named_value(scope, object, &parsed.name) else {
-        rv.set_null();
+    match collection_named_value(
+        scope,
+        instance.target(),
+        &parsed.name,
+        CollectionKind::HtmlCollection,
+    ) {
+        Some(value) => rv.set(value),
+        None => rv.set_null(),
+    }
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLFormControlsCollection.namedItem")]
+struct FormControlsNamedItemArgs {
+    #[webidl(required)]
+    name: String,
+}
+
+pub(super) fn form_controls_named_item_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<FormControlsNamedItemArgs>(scope, &args) else {
         return;
     };
-    rv.set(value);
+    match collection_named_value(
+        scope,
+        instance.target(),
+        &parsed.name,
+        CollectionKind::FormControlsCollection,
+    ) {
+        Some(value) => rv.set(value),
+        None => rv.set_null(),
+    }
 }
