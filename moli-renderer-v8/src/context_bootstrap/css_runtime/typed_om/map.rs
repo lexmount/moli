@@ -376,6 +376,18 @@ fn style_values_for_property<'s>(
     {
         return vec![values::opaque_style_value(scope, text.trim())];
     }
+    // Commas inside a value do not always separate independent Typed OM
+    // entries. Some grammars also allow a standalone keyword.
+    let opaque = match property {
+        "font-family" => true,
+        "text-shadow" | "box-shadow" | "stroke-dasharray" => text != "none",
+        "will-change" => text != "auto",
+        "cursor" | "transition-property" => text.contains(','),
+        _ => false,
+    };
+    if opaque {
+        return vec![values::opaque_style_value(scope, text.trim())];
+    }
     let components = if property.starts_with("--") {
         vec![text]
     } else {

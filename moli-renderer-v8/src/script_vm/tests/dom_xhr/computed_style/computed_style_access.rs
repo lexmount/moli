@@ -1272,6 +1272,42 @@ fn detached_nested_iframe_window_get_computed_style_uses_iframe_width() {
 }
 
 #[test]
+fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() {
+    let mut vm = new_parsed_test_vm(
+        "https://style-map-compound-list-values.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  document.body.append(el);
+  const map=el.computedStyleMap();
+  for (const [name,raw] of [['font-family','Foo'],['font-family','foo, bar, serif'],
+      ['text-shadow','1px 2px red, 3px 4px blue'],['box-shadow','1px 2px, 2px 3px'],
+      ['cursor','url("data:,a"), pointer'],['will-change','opacity, top'],
+      ['stroke-dasharray','10, 20'],['transition-property','opacity, color']]) {
+    el.style.setProperty(name,raw);
+    const values=map.getAll(name);
+    if (values.length!==1 || values[0].constructor!==CSSStyleValue) return 'type '+name;
+    if (String(values[0])!==getComputedStyle(el).getPropertyValue(name) || String(map.get(name))!==String(values[0])) return name;
+  }
+  for (const [name,keyword] of [['box-shadow','none'],['cursor','pointer'],['will-change','auto']]) {
+    el.style.setProperty(name,keyword);
+    if (!(map.get(name) instanceof CSSKeywordValue)) return 'keyword '+name;
+  }
+  el.style.backgroundImage='none, none';
+  if (map.getAll('background-image').length!==2) return 'layers';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("retain compound property values across comma separators");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_map_keeps_layered_shorthands_whole_and_expands_longhand_lists() {
     let mut vm = new_parsed_test_vm(
         "https://typed-om-layered-shorthands.test/base.html",
