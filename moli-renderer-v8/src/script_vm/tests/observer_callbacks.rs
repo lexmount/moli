@@ -1293,6 +1293,37 @@ fn registered_intersection_observer_reads_options_and_updates_original_targets()
 }
 
 #[test]
+fn borrowed_take_records_returns_owner_arrays_and_drains_the_mutation_queue() {
+    let mut vm = new_parsed_test_vm(
+        "https://observers-take-records-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const div = w.document.createElement('div');
+  const observer = new w.MutationObserver(() => {});
+  observer.observe(div, {attributes:true});
+  div.setAttribute('data-state','one');
+  const take = MutationObserver.prototype.takeRecords;
+  const first = take.call(observer);
+  if (!(first instanceof w.Array) || first.length !== 1 || first[0].target !== div) return 'queued';
+  if (first[0].attributeName !== 'data-state' || observer.takeRecords().length) return 'drain';
+  const second = take.call(observer);
+  if (second.length || !(second instanceof w.Array)) return 'empty';
+  const intersection = new w.IntersectionObserver(() => {});
+  const none = IntersectionObserver.prototype.takeRecords.call(intersection);
+  return none instanceof w.Array && !none.length ? 'ok' : 'intersection';
+})()
+"##,
+        )
+        .expect("drain queued records in the observer realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_mutation_observer_drains_and_disconnects_only_its_own_queue() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(

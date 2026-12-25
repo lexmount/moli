@@ -1068,12 +1068,16 @@ pub(super) fn mutation_observer_disconnect_callback(
     rv.set_undefined();
 }
 
-pub(super) fn mutation_observer_take_records_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn mutation_observer_take_records_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
@@ -1204,12 +1208,16 @@ pub(super) fn intersection_observer_disconnect_callback(
     rv.set_undefined();
 }
 
-pub(super) fn intersection_observer_take_records_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn intersection_observer_take_records_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
