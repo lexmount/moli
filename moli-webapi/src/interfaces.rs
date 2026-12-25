@@ -232,6 +232,8 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSStyleValue;
     CSSSupportsRule: CSSConditionRule;
 
+    CSSUnparsedValue: CSSStyleValue;
+    CSSVariableReferenceValue;
     CSSUnitValue: CSSNumericValue;
     Cache;
     CacheStorage;

@@ -189,6 +189,8 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     CssStyleRule,
     CssStyleSheet,
     CssKeywordValue,
+    CssUnparsedValue,
+    CssVariableReferenceValue,
     CssUnitValue,
     FontFace,
     FontFaceSet,

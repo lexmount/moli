@@ -44,6 +44,12 @@ pub(crate) use methods::{
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
 
+/// An owned value snapshot. V8 objects are allocated later, in the map's realm.
+pub(crate) enum StyleMapValue {
+    Simple(moli_webapi::css_values::StyleValue),
+    Unparsed(style::typed_om::UnparsedValue),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MapValueSelection {
     First,

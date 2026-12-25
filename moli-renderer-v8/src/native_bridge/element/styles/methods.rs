@@ -1,3 +1,4 @@
+use super::StyleMapValue;
 use crate::{
     css_style::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
@@ -9,7 +10,6 @@ use crate::{
     webidl,
 };
 use moli_css_parse::cssom_property_name_for_stylo;
-use moli_webapi::css_values::StyleValue;
 
 use super::declaration::{
     StyleMode, set_inline_style_property, style_property_name_at_with_context,
@@ -144,7 +144,7 @@ pub(crate) fn computed_style_map_values_from_object<'s>(
     style: v8::Local<'s, v8::Object>,
     property: &str,
     selection: super::MapValueSelection,
-) -> Option<Vec<StyleValue>> {
+) -> Option<Vec<StyleMapValue>> {
     with_computed_style_map(scope, style, |read| {
         read.typed_om_values(property, selection)
     })
@@ -161,7 +161,7 @@ pub(crate) fn computed_style_map_has_from_object<'s>(
 pub(crate) fn computed_style_map_entries_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-) -> Option<Vec<(String, Vec<StyleValue>)>> {
+) -> Option<Vec<(String, Vec<StyleMapValue>)>> {
     with_computed_style_map(scope, style, |read| read.typed_om_entries())
 }
 

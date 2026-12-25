@@ -250,11 +250,11 @@ fn computed_style_map_keeps_custom_property_text_whole() {
         const map = document.body.computedStyleMap();
         const list = map.getAll('--list');
         const amount = map.get('--amount');
-        JSON.stringify([map.get('--name').constructor === CSSStyleValue, list.length, String(list[0]),
-                        amount.value, amount.unit, map.has('--empty'), String(map.get('--empty')),
+        JSON.stringify([map.get('--name') instanceof CSSUnparsedValue, list.length, String(list[0]),
+                        amount instanceof CSSUnparsedValue, amount[0], map.has('--empty'), String(map.get('--empty')),
                         map.has('--missing')])
     "#).unwrap();
-    assert_eq!(result, r#"[true,1,"one, two",25,"percent",true,"",false]"#);
+    assert_eq!(result, r#"[true,1,"one, two",true,"25%",true,"",false]"#);
 }
 
 #[test]
