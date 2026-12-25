@@ -666,7 +666,9 @@ impl TargetObservableOutputQueue {
 
     #[cfg(test)]
     pub(super) fn from_runtime_slot_source_outputs(runtime_slot: &TargetRuntimeSlot) -> Self {
-        Self::from_runtime_source_output(runtime_slot.observable_output_latest_source_tail())
+        Self::from_runtime_source_output(
+            runtime_slot.observable_output_latest_source_tail().cloned(),
+        )
     }
 
     #[cfg(test)]
