@@ -2591,3 +2591,27 @@ fn backdrop_blur_and_shadow_respect_their_device_scales() {
         (266., 266.)
     );
 }
+
+#[test]
+fn opaque_blocks_and_mixed_tails_match_per_pixel_conversion() {
+    // Exercise varying RGB channels, transparency on either side of a
+    // block boundary, and a final partial block in both channel orders.
+    let mut source: Vec<[u8; 4]> = (0..513)
+        .map(|i| [i as u8, 47, (i * 29) as u8, 255])
+        .collect();
+    source[255][3] = 0;
+    source[256][3] = 64;
+    source[512][3] = 191;
+    for bgra in [true, false] {
+        let mut actual = source.clone();
+        let mut expected = source.clone();
+        if bgra {
+            unpremultiply::<true>(actual.as_flattened_mut());
+            convert_pixels::<true>(&mut expected);
+        } else {
+            unpremultiply::<false>(actual.as_flattened_mut());
+            convert_pixels::<false>(&mut expected);
+        }
+        assert_eq!(actual, expected);
+    }
+}
