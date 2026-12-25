@@ -1,7 +1,7 @@
 use super::super::{
     BridgeHandle, PageScriptHost, bridge_handle_from_object,
-    node::{node_is_element, node_runtime_and_handle_from_object_or_detached},
-    throw_dom_exception, validate_attribute_name,
+    node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
+    validate_attribute_name,
 };
 use super::reflection::property_dom_string_utf16_value;
 use super::{
@@ -472,10 +472,10 @@ pub(in crate::native_bridge) fn node_dataset_getter_function<'s>(
         rv.set_undefined();
         return;
     };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
+    let Some(context) = args.this().get_creation_context(scope) else {
         return;
-    }
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let runtime = unsafe { &mut *runtime_ptr };
     match runtime
         .native_bridge_mut()

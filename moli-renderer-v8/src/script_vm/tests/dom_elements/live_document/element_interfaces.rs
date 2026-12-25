@@ -905,6 +905,71 @@ fn legacy_image_and_audio_factories_keep_optional_arguments_and_zero_arity() {
 }
 
 #[test]
+fn shared_element_accessors_use_the_declaring_interface_and_receiver_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://shared-element-accessors.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  const doc = child.document;
+  let conversions = 0;
+  const value = { [Symbol.toPrimitive]() { ++conversions; return "1"; } };
+  const elements = [
+    [HTMLElement, doc.createElement("div")],
+    [SVGElement, doc.createElementNS("http://www.w3.org/2000/svg", "g")],
+    [MathMLElement, doc.createElementNS("http://www.w3.org/1998/Math/MathML", "mi")]
+  ];
+  const lists = [
+    [HTMLDirectoryElement, doc.createElement("dir")],
+    [HTMLDListElement, doc.createElement("dl")],
+    [HTMLMenuElement, doc.createElement("menu")],
+    [HTMLOListElement, doc.createElement("ol")],
+    [HTMLUListElement, doc.createElement("ul")]
+  ];
+  for (const family of [elements, lists]) {
+    const names = family === lists ? ["compact"] :
+      ["dataset", "nonce", "focusGroup", "focusGroupStart", "autofocus", "tabIndex"];
+    for (const [iface, element] of family) {
+      for (const name of names) {
+        const {get, set} = Object.getOwnPropertyDescriptor(iface.prototype, name);
+        const others = family.map(pair => pair[1]).filter(n => n !== element);
+        for (const wrong of [Object.create(iface.prototype), new Proxy(element, {}), ...others]) {
+          for (const fn of [get, set].filter(Boolean)) {
+            try {
+              fn.call(wrong, value);
+              return iface.name + "." + name + " accepted another receiver";
+            } catch (e) {
+              if (!(e instanceof TypeError)) return name + " wrong exception";
+            }
+          }
+        }
+        if (name === "dataset") {
+          const map = get.call(element);
+          if (!(map instanceof child.DOMStringMap) || map !== element.dataset)
+            return "dataset in wrong realm";
+          map.example = "live";
+          if (element.getAttribute("data-example") !== "live") return "dataset mutation";
+        } else {
+          const v = name === "tabIndex" ? 7 : name === "nonce" || name === "focusGroup" ? "abc" : true;
+          set.call(element, v);
+          if (get.call(element) !== v) return name + " borrowed accessor";
+        }
+      }
+    }
+  }
+  return conversions ? "converted before receiver check" : "ok";
+})()
+"#,
+        )
+        .expect("exercise HTML, SVG and MathML attributes with borrowed accessors");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn legacy_boolean_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
