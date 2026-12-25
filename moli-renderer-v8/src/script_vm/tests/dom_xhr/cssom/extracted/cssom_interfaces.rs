@@ -642,6 +642,38 @@ fn nested_data_stylesheet_import_uses_the_same_encoding_for_urls_and_style() {
 }
 
 #[test]
+fn sheet_getters_require_the_declaring_link_style_owner() {
+    let mut vm = new_parsed_test_vm(
+        "https://linkstyle-sheet-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const nodes = [
+    document.createElement('style'), document.createElement('link'),
+    document.createElementNS('http://www.w3.org/2000/svg', 'style'),
+    document.createProcessingInstruction('xml-stylesheet', 'type="text/css"'),
+  ];
+  for (const el of nodes) {
+    const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'sheet').get;
+    if (get.call(el) !== null) return 'detached';
+    for (const other of nodes) {
+      if (other === el) continue;
+      try { get.call(other); return 'borrowed'; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("specialize LinkStyle.sheet for each stylesheet owner");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_scope_nested_declarations_are_exposed_in_cssom() {
     let mut vm = new_storage_test_vm("https://css-scope-nested-declarations-cssom.test/");
 
