@@ -33,6 +33,7 @@ pub(in crate::native_bridge) const BODY_LEGACY_PROTOTYPE_ACCESSORS: &[&str] = &[
 pub(super) struct ElementPrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "elementTiming",
+        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::ElementTiming
