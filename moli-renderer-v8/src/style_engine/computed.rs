@@ -157,6 +157,50 @@ pub(crate) enum ComputedDisplayKind {
     Other,
 }
 
+impl From<Display> for ComputedDisplayKind {
+    fn from(display: Display) -> Self {
+        if display.is_none() {
+            Self::None
+        } else if display.is_contents() {
+            Self::Contents
+        } else if display.is_list_item() {
+            Self::ListItem
+        } else if display.inside() == DisplayInside::TableRow {
+            Self::TableRow
+        } else if display.inside() == DisplayInside::TableCell {
+            Self::TableCell
+        } else if matches!(
+            display.inside(),
+            DisplayInside::TableRowGroup
+                | DisplayInside::TableColumn
+                | DisplayInside::TableColumnGroup
+                | DisplayInside::TableHeaderGroup
+                | DisplayInside::TableFooterGroup
+        ) {
+            Self::TableInternal
+        } else if display.inside() == DisplayInside::Table {
+            if display.outside() == DisplayOutside::Inline {
+                Self::InlineTable
+            } else {
+                Self::Table
+            }
+        } else if display.outside() == DisplayOutside::Inline {
+            if display.is_inline_flow() {
+                Self::Inline
+            } else {
+                Self::InlineAtomic
+            }
+        } else if matches!(
+            display.outside(),
+            DisplayOutside::Block | DisplayOutside::TableCaption
+        ) {
+            Self::Block
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ComputedTextTransformKind {
     None,
@@ -324,46 +368,7 @@ impl StyloComputedStyleSnapshot {
     }
 
     pub(crate) fn rendered_style_facts(&self) -> ComputedRenderedStyleFacts {
-        let display = self.primary.clone_display();
-        let display = if display.is_none() {
-            ComputedDisplayKind::None
-        } else if display.is_contents() {
-            ComputedDisplayKind::Contents
-        } else if display.is_list_item() {
-            ComputedDisplayKind::ListItem
-        } else if display.inside() == DisplayInside::TableRow {
-            ComputedDisplayKind::TableRow
-        } else if display.inside() == DisplayInside::TableCell {
-            ComputedDisplayKind::TableCell
-        } else if matches!(
-            display.inside(),
-            DisplayInside::TableRowGroup
-                | DisplayInside::TableColumn
-                | DisplayInside::TableColumnGroup
-                | DisplayInside::TableHeaderGroup
-                | DisplayInside::TableFooterGroup
-        ) {
-            ComputedDisplayKind::TableInternal
-        } else if display.inside() == DisplayInside::Table {
-            if display.outside() == DisplayOutside::Inline {
-                ComputedDisplayKind::InlineTable
-            } else {
-                ComputedDisplayKind::Table
-            }
-        } else if display.outside() == DisplayOutside::Inline {
-            if display.is_inline_flow() {
-                ComputedDisplayKind::Inline
-            } else {
-                ComputedDisplayKind::InlineAtomic
-            }
-        } else if matches!(
-            display.outside(),
-            DisplayOutside::Block | DisplayOutside::TableCaption
-        ) {
-            ComputedDisplayKind::Block
-        } else {
-            ComputedDisplayKind::Other
-        };
+        let display = ComputedDisplayKind::from(self.primary.clone_display());
         let text_transform = match self.primary.clone_text_transform().case() {
             TextTransformCase::None => ComputedTextTransformKind::None,
             TextTransformCase::Uppercase => ComputedTextTransformKind::Uppercase,
