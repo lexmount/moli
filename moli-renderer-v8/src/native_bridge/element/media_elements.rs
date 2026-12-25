@@ -95,6 +95,12 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
     )]
     playback_rate: (),
     #[webapi(
+        accessor_property = "defaultPlaybackRate",
+        getter = media_default_playback_rate_getter_function,
+        setter = media_default_playback_rate_setter_function
+    )]
+    default_playback_rate: (),
+    #[webapi(
         accessor_property = "currentTime",
         getter = media_current_time_getter_function,
         setter = media_current_time_setter_function

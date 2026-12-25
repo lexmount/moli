@@ -13,6 +13,9 @@ pub(super) enum PendingMediaElementEventPayload {
     VolumeChange {
         media_handle: DomHandle,
     },
+    RateChange {
+        media_handle: DomHandle,
+    },
     Seeking {
         media_handle: DomHandle,
     },
@@ -147,6 +150,19 @@ impl PageScriptHost {
             media_handle,
             RendererPageMediaElementEventTaskKind::VolumeChange,
             PendingMediaElementEventPayload::VolumeChange { media_handle },
+        )
+    }
+
+    pub(crate) fn queue_media_rate_change(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        media_handle: DomHandle,
+    ) -> bool {
+        self.queue_media_element_event_for_node(
+            scope,
+            media_handle,
+            RendererPageMediaElementEventTaskKind::RateChange,
+            PendingMediaElementEventPayload::RateChange { media_handle },
         )
     }
 
@@ -335,10 +351,19 @@ impl PageScriptHost {
         let previous_scope = dispatch_scope.enter(scope);
         let dispatched = match payload {
             PendingMediaElementEventPayload::VolumeChange { media_handle } => {
-                crate::native_bridge::element::dispatch_media_volume_change(
+                crate::native_bridge::element::dispatch_media_state_change(
                     scope,
                     host_ptr,
                     media_handle,
+                    "volumechange",
+                )
+            }
+            PendingMediaElementEventPayload::RateChange { media_handle } => {
+                crate::native_bridge::element::dispatch_media_state_change(
+                    scope,
+                    host_ptr,
+                    media_handle,
+                    "ratechange",
                 )
             }
             PendingMediaElementEventPayload::Seeking { media_handle } => {
@@ -446,7 +471,8 @@ impl PageScriptHost {
             } => {
                 let _ = self.cancel_pending_media_load_sequence_if_matches(media_handle, sequence);
             }
-            PendingMediaElementEventPayload::VolumeChange { .. }
+            PendingMediaElementEventPayload::RateChange { .. }
+            | PendingMediaElementEventPayload::VolumeChange { .. }
             | PendingMediaElementEventPayload::Seeking { .. }
             | PendingMediaElementEventPayload::SeekCompletion { .. }
             | PendingMediaElementEventPayload::TextTrackListChange { .. }

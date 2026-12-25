@@ -1177,11 +1177,25 @@ impl Element {
         self.control_state().media_playback_rate().unwrap_or(1.0)
     }
 
+    pub fn media_default_playback_rate(&self) -> f64 {
+        self.control_state()
+            .media_default_playback_rate()
+            .unwrap_or(1.0)
+    }
+
     pub fn set_media_playback_rate(&mut self, rate: f64) -> bool {
         if !self.is_html_media() {
             return false;
         }
         self.control_state_mut().set_media_playback_rate(rate)
+    }
+
+    pub fn set_media_default_playback_rate(&mut self, rate: f64) -> bool {
+        if !self.is_html_media() {
+            return false;
+        }
+        self.control_state_mut()
+            .set_media_default_playback_rate(rate)
     }
 
     pub fn media_current_time(&self) -> f64 {

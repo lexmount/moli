@@ -648,6 +648,22 @@ impl DomHost {
         did_change
     }
 
+    pub fn set_media_default_playback_rate(&mut self, handle: DomHandle, rate: f64) -> bool {
+        let did_change = {
+            let Some(element) = self
+                .node_mut(handle)
+                .and_then(|node| node.data_mut().as_element_mut())
+            else {
+                return false;
+            };
+            element.set_media_default_playback_rate(rate)
+        };
+        if did_change {
+            self.record_mutation(MutationScope::LocalState, [handle]);
+        }
+        did_change
+    }
+
     pub fn set_media_current_src(&mut self, handle: DomHandle, selected_url: &str) {
         if let Some(element) = self
             .node_mut(handle)
