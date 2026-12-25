@@ -32,45 +32,45 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Event, enumerable)]
 struct EventBaseTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "type", getter = event_type_getter_function)]
+    #[webapi(accessor_property = "type", resolved_getter = event_type_getter_function)]
     event_type: (),
 
-    #[webapi(accessor_property = "target", getter = event_target_getter_function)]
+    #[webapi(accessor_property = "target", resolved_getter = event_target_getter_function)]
     target: (),
 
     #[webapi(
         accessor_property = "currentTarget",
-        getter = event_current_target_getter_function
+        resolved_getter = event_current_target_getter_function
     )]
     current_target: (),
 
     #[webapi(
         accessor_property = "eventPhase",
-        getter = event_event_phase_getter_function
+        resolved_getter = event_event_phase_getter_function
     )]
     event_phase: (),
 
-    #[webapi(accessor_property = "bubbles", getter = event_bubbles_getter_function)]
+    #[webapi(accessor_property = "bubbles", resolved_getter = event_bubbles_getter_function)]
     bubbles: (),
 
     #[webapi(
         accessor_property = "cancelable",
-        getter = event_cancelable_getter_function
+        resolved_getter = event_cancelable_getter_function
     )]
     cancelable: (),
 
     #[webapi(
         accessor_property = "defaultPrevented",
-        getter = event_default_prevented_getter_function
+        resolved_getter = event_default_prevented_getter_function
     )]
     default_prevented: (),
 
-    #[webapi(accessor_property = "composed", getter = event_composed_getter_function)]
+    #[webapi(accessor_property = "composed", resolved_getter = event_composed_getter_function)]
     composed: (),
 
     #[webapi(
         accessor_property = "srcElement",
-        getter = event_src_element_getter_function
+        resolved_getter = event_src_element_getter_function
     )]
     src_element: (),
 
@@ -88,38 +88,38 @@ struct EventBaseTemplateMethodsDeclaration {
 
     #[webapi(
         accessor_property = "cancelBubble",
-        getter = event_cancel_bubble_getter_function,
-        setter = event_cancel_bubble_setter_function
+        resolved_getter = event_cancel_bubble_getter_function,
+        resolved_setter = event_cancel_bubble_setter_function
     )]
     cancel_bubble: (),
 
     #[webapi(
         accessor_property = "returnValue",
-        getter = event_return_value_getter_function,
-        setter = event_return_value_setter_function
+        resolved_getter = event_return_value_getter_function,
+        resolved_setter = event_return_value_setter_function
     )]
     return_value: (),
 
-    #[webapi(accessor_property = "timeStamp", getter = event_time_stamp_getter_function)]
+    #[webapi(accessor_property = "timeStamp", resolved_getter = event_time_stamp_getter_function)]
     time_stamp: (),
 
-    #[webapi(method = "preventDefault", length = 0, callback = event_prevent_default_callback)]
+    #[webapi(method = "preventDefault", length = 0, resolved_callback = event_prevent_default_callback)]
     prevent_default: (),
 
-    #[webapi(method = "stopPropagation", length = 0, callback = event_stop_propagation_callback)]
+    #[webapi(method = "stopPropagation", length = 0, resolved_callback = event_stop_propagation_callback)]
     stop_propagation: (),
 
     #[webapi(
         method = "stopImmediatePropagation",
         length = 0,
-        callback = event_stop_immediate_propagation_callback
+        resolved_callback = event_stop_immediate_propagation_callback
     )]
     stop_immediate_propagation: (),
 
-    #[webapi(method = "composedPath", length = 0, callback = event_composed_path_callback)]
+    #[webapi(method = "composedPath", length = 0, resolved_callback = event_composed_path_callback)]
     composed_path: (),
 
-    #[webapi(method = "initEvent", length = 1, callback = event_init_event_callback)]
+    #[webapi(method = "initEvent", length = 1, resolved_callback = event_init_event_callback)]
     init_event: (),
 }
 

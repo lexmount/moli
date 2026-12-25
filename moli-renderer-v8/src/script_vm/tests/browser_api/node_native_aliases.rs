@@ -112,6 +112,48 @@ fn assert_node_private_state_is_backing_only(vm: &mut StandaloneScriptVmHarness)
 }
 
 #[test]
+fn event_core_attributes_and_dispatch_flags_share_registered_native_state() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new Event('start', {bubbles: true, cancelable: true})];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const proto = Event.prototype;
+  assertAlias(read(Event, 'type') === 'start' && read(Event, 'bubbles'), 'initial');
+  assertAlias(read(Event, 'timeStamp') === target.timeStamp, 'time');
+  proto.preventDefault.call(alias);
+  assertAlias(target.defaultPrevented && !read(Event, 'returnValue'), 'cancel');
+  proto.stopPropagation.call(alias);
+  assertAlias(target.cancelBubble && read(Event, 'cancelBubble'), 'stop');
+  proto.initEvent.call(alias, 'next', false, true);
+  assertAlias(target.type === 'next' && !target.bubbles && !target.defaultPrevented, 'reset');
+  write(Event, 'returnValue', false);
+  assertAlias(target.defaultPrevented, 'legacy cancellation');
+  reject(() => proto.stopPropagation.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_attr_arguments_share_their_native_state_when_attached_and_removed() {
     let mut vm = native_node_alias_test_vm(
         r#"

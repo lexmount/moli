@@ -66,10 +66,11 @@ macro_rules! define_event_core_attribute_getter {
     ($function:ident, $property:literal) => {
         pub(in crate::context_bootstrap) fn $function<'s>(
             scope: &mut v8::PinScope<'s, '_>,
-            args: v8::FunctionCallbackArguments<'s>,
+            instance: moli_webapi_declare::WebApiInstance<'s>,
+            _args: v8::FunctionCallbackArguments<'s>,
             rv: v8::ReturnValue<'_, v8::Value>,
         ) {
-            event_core_attribute_getter(scope, args.this(), $property, rv);
+            event_core_attribute_getter(scope, instance.target(), $property, rv);
         }
     };
 }
