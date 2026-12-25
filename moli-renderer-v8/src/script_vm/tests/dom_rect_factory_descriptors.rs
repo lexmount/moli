@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn client_rect_snapshots_keep_independent_coordinates_and_native_prototypes() {
+    let mut vm = new_rendered_test_vm(
+        "https://rect-snapshot.test/",
+        "<!doctype html><body><div style='width:41px;height:17px'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector('div');
+  const Original = DOMRect;
+  class Derived extends Original {}
+  const derived = new Derived(4, 3, -2, -1);
+  window.DOMRect = class { constructor() { throw Error('public constructor'); } };
+  const first = box.getBoundingClientRect();
+  const fragment = box.getClientRects()[0];
+  Object.freeze(first);
+  first.x = -0;
+  first.width = -5;
+  const copy = structuredClone(first);
+  const next = box.getBoundingClientRect();
+  return [
+    derived instanceof Derived, derived.left, derived.top,
+    first !== next, Object.getPrototypeOf(first) === Original.prototype,
+    Object.is(copy.x, -0), copy.left, copy.width, copy.height,
+    fragment.width, next.width, next.height,
+    document.createElement('div').getBoundingClientRect().width
+  ].join('|');
+})()
+"#,
+        )
+        .expect("read and mutate independent geometry snapshots");
+    assert_eq!(result, "true|2|2|true|true|true|-5|-5|17|41|41|17|0");
+}
+
+#[test]
 fn rectangle_edges_reflect_reentrant_dictionary_edits_and_signed_extent_changes() {
     let mut vm = new_parsed_test_vm(
         "https://rect-reentrant-derived-edges.test/base.html",
