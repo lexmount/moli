@@ -2154,6 +2154,35 @@ fn selection_tracks_associated_range_document_across_realms() {
 }
 
 #[test]
+fn empty_selection_get_composed_ranges_observes_dictionary_side_effects() {
+    let mut vm = new_parsed_test_vm(
+        "https://composed-ranges-empty-conversion.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const s = getSelection();
+  s.removeAllRanges();
+  const thrown = {};
+  let reads = 0;
+  const options = {get shadowRoots(){ ++reads; throw thrown; }};
+  try { s.getComposedRanges(options); return 'missing error'; } catch (e) { if (e !== thrown) throw e; }
+  try { Selection.prototype.getComposedRanges.call({}, options); return 'brand'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  if (reads !== 1 || s.rangeCount) return 'reads';
+  const text = document.body.appendChild(document.createTextNode('abc'));
+  const result = s.getComposedRanges({get shadowRoots(){ s.collapse(text, 2); return []; }});
+  return result.length === 1 && result[0].startContainer === text && result[0].startOffset === 2 ? 'ok' : 'snapshot';
+})()
+"##,
+        )
+        .expect("convert getComposedRanges options before checking for ranges");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_syncs_all_associations_after_shadow_host_adoption() {
     for child_first in [false, true] {
         let mut vm = new_storage_test_vm("https://selection-range-adoption.test/");

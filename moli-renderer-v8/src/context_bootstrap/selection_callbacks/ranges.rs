@@ -118,21 +118,41 @@ pub(in crate::context_bootstrap) fn selection_get_range_at_callback<'s>(
     }
 }
 
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "GetComposedRangesOptions")]
+struct GetComposedRangesOptions<'scope> {
+    #[webidl(name = "shadowRoots", sequence, interface = crate::web_api_interfaces::ShadowRoot, default = Vec::new())]
+    shadow_roots: Vec<v8::Local<'scope, v8::Object>>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Selection.getComposedRanges")]
+struct GetComposedRangesArgs<'scope> {
+    #[webidl(dictionary)]
+    options: GetComposedRangesOptions<'scope>,
+}
+
 pub(in crate::context_bootstrap) fn selection_get_composed_ranges_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(parsed) = webidl::parse_args::<GetComposedRangesArgs>(scope, &args) else {
+        return;
+    };
+    let shadow_roots: Vec<_> = parsed
+        .options
+        .shadow_roots
+        .into_iter()
+        .filter_map(|root| callback_value_dom_handle(scope, root.into()))
+        .collect();
     let selection = instance.target();
     let empty = v8::Array::new(scope, 0);
     if !selection_has_range(scope, selection) {
         rv.set(empty.into());
         return;
     }
-    let Some(shadow_roots) = selection_get_composed_range_shadow_roots(scope, &args) else {
-        return;
-    };
 
     let (start_container, start_offset, end_container, end_offset) =
         if let (Some(start_node), Some(end_node)) = (
@@ -208,64 +228,6 @@ pub(in crate::context_bootstrap) fn selection_get_composed_ranges_callback<'s>(
     let ranges = v8::Array::new(scope, 1);
     let _ = ranges.set_index(scope, 0, static_range.into());
     rv.set(ranges.into());
-}
-
-fn selection_get_composed_range_shadow_roots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<Vec<DomHandle>> {
-    if args.length() == 0 {
-        return Some(Vec::new());
-    }
-    let options_value = args.get(0);
-    if options_value.is_null_or_undefined() {
-        return Some(Vec::new());
-    }
-    let Ok(options) = v8::Local::<v8::Object>::try_from(options_value) else {
-        throw_type_error(
-            scope,
-            "Selection.getComposedRanges options must be an object.",
-        );
-        return None;
-    };
-    let Some(shadow_roots_value) = options.get(scope, v8str(scope, "shadowRoots").into()) else {
-        return Some(Vec::new());
-    };
-    if shadow_roots_value.is_null_or_undefined() {
-        return Some(Vec::new());
-    }
-    let Ok(shadow_roots_array) = v8::Local::<v8::Array>::try_from(shadow_roots_value) else {
-        throw_type_error(
-            scope,
-            "Selection.getComposedRanges shadowRoots must be a sequence.",
-        );
-        return None;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return Some(Vec::new());
-    };
-    let mut roots = Vec::with_capacity(shadow_roots_array.length() as usize);
-    for index in 0..shadow_roots_array.length() {
-        let Some(value) = shadow_roots_array.get_index(scope, index) else {
-            continue;
-        };
-        let Some(handle) = callback_value_dom_handle(scope, value) else {
-            throw_type_error(
-                scope,
-                "Selection.getComposedRanges shadowRoots must contain ShadowRoot objects.",
-            );
-            return None;
-        };
-        if !unsafe { &*host_ptr }.dom_host().is_shadow_root(handle) {
-            throw_type_error(
-                scope,
-                "Selection.getComposedRanges shadowRoots must contain ShadowRoot objects.",
-            );
-            return None;
-        }
-        roots.push(handle);
-    }
-    Some(roots)
 }
 
 fn selection_rescope_composed_boundary<'s>(
