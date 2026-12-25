@@ -667,6 +667,131 @@ fn animation_test_clock(page: &PageVm, start: std::time::Instant) -> impl FnMut(
 }
 
 #[test]
+fn realtime_css_iterations_share_the_animation_frame_budget() {
+    use std::time::{Duration, Instant};
+
+    run_page_vm_large_stack_async_test("css-iteration-frame-budget", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = document_events_page(&loader, LayoutPolicy::Realtime).await;
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        // Start the effect at time zero before imposing the 20 ms frame budget.
+        host.borrow().set_realtime_max_fps(0);
+        let start = Instant::now();
+        let mut at = animation_test_clock(&page, start);
+        at(0);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.head.appendChild(document.createElement('style')).textContent =
+                '@keyframes pulse {from {opacity:0} to {opacity:1}}';
+            const item = document.body.appendChild(document.createElement('div'));
+            const log = [];
+            item.onanimationiteration = () => log.push('iteration');
+            item.onanimationend = () => log.push('end');
+            item.style.animation = 'pulse 8ms linear 4';
+        "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        host.borrow().set_realtime_max_fps(50);
+        let boundary = start + Duration::from_millis(8);
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(boundary)
+        );
+
+        // A boundary already scheduled on an idle page must not turn into
+        // an early rAF. Canceling the callback restores the original wake.
+        page.vm_mut()
+            .eval("const id = requestAnimationFrame(() => log.push('canceled'))")
+            .unwrap();
+        let first = start + Duration::from_millis(20);
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(first)
+        );
+        page.vm_mut().eval("cancelAnimationFrame(id)").unwrap();
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(boundary)
+        );
+        page.vm_mut()
+            .eval(
+                r#"
+            requestAnimationFrame(() => {
+                log.push('first');
+                requestAnimationFrame(() => log.push('second'));
+            });
+        "#,
+            )
+            .unwrap();
+        at(20);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("log.join('|')").unwrap(),
+            "iteration|first"
+        );
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(start + Duration::from_millis(40)),
+            "a new CSS iteration must not pull the next callback forward"
+        );
+        at(40);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("log.join('|')").unwrap(),
+            "iteration|first|end|second"
+        );
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+    });
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn realtime_css_animation_waits_for_the_next_display_tick() {
+    use std::time::{Duration, Instant};
+
+    run_page_vm_large_stack_async_test("css-animation-display-tick", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = document_events_page(&loader, LayoutPolicy::Realtime).await;
+        let (requests, demand) = tokio::sync::watch::channel(None);
+        page.vm().set_viewport_display_clock(Some((1, requests)));
+        let start = Instant::now();
+        let mut at = animation_test_clock(&page, start);
+        at(0);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.head.appendChild(document.createElement('style')).textContent =
+                '@keyframes fade {from {opacity:1} to {opacity:0}}';
+            const log = [];
+            document.body.onanimationend = () => log.push('end');
+            document.body.style.animation = 'fade 8ms linear';
+            requestAnimationFrame(() => requestAnimationFrame(() => log.push('frame')));
+        "#,
+            )
+            .unwrap();
+        assert_eq!(*demand.borrow(), Some(1));
+        assert!(page.vm().accept_viewport_display_tick(start));
+        run_opportunity(&mut page, &loader).await.unwrap();
+
+        let next = start + Duration::from_millis(16);
+        assert!(page.next_rendering_opportunity_deadline_for_test().unwrap() > next);
+        at(16);
+        assert!(page.vm().accept_viewport_display_tick(next));
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(next)
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("log.join('|')").unwrap(), "end|frame");
+    });
+}
+
+#[test]
 fn css_animation_end_dismisses_a_shadow_widget_after_a_click() {
     run_page_vm_large_stack_async_test("shadow-animation-end", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
