@@ -1285,7 +1285,7 @@ impl TargetRuntimeSlot {
 
     pub(crate) fn observable_output_latest_source_tail(
         &self,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         self.observable_queue
             .source_tail_for_identity(self.observable_source_identity()?)
     }
@@ -1338,7 +1338,7 @@ impl TargetRuntimeSlot {
         &mut self,
         url: String,
         message: moli_core::page::RuntimeConsoleMessageSnapshot,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         let identity = self.observable_source_identity()?;
         self.observable_queue
             .append_renderer_console_message(url, identity, message)
@@ -1349,7 +1349,7 @@ impl TargetRuntimeSlot {
         url: String,
         text: String,
         execution_context_id: Option<i64>,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         let identity = self.observable_source_identity()?;
         self.observable_queue.append_renderer_lifecycle_error(
             url,

@@ -77,7 +77,7 @@ pub(crate) struct TargetRuntimeObservableSourceOutput {
     source_item_start_index: usize,
     source_item_end_index: usize,
     start_summary: TargetRuntimeObservableSourceSummary,
-    default_execution_context_id: Option<i64>,
+    summary: TargetRuntimeObservableSourceSummary,
     source_items: Vec<TargetRuntimeObservableSourceItem>,
 }
 
@@ -103,27 +103,31 @@ impl TargetRuntimeObservableSourceOutput {
             source_item_start_index,
             source_item_end_index,
             start_summary,
-            default_execution_context_id: derived_summary.default_execution_context_id(),
+            summary,
             source_items,
         })
     }
 
+    fn is_followed_by(&self, next: &Self) -> bool {
+        self.identity == next.identity && self.source_item_end_index == next.source_item_start_index
+    }
+
+    fn append(&mut self, next: Self) {
+        self.url = next.url;
+        self.source_item_end_index = next.source_item_end_index;
+        self.summary = next.summary;
+        self.source_items.extend(next.source_items);
+    }
+
+    #[cfg(test)]
     fn combine_same_identity<'a>(sources: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
         let mut sources = sources.into_iter();
-        let first = sources.next()?;
-        let mut combined = first.clone();
+        let mut combined = sources.next()?.clone();
         for source in sources {
-            if combined.identity != source.identity
-                || combined.source_item_end_index != source.source_item_start_index
-            {
+            if !combined.is_followed_by(source) {
                 return None;
             }
-            combined.url.clone_from(&source.url);
-            combined.source_item_end_index = source.source_item_end_index;
-            combined.default_execution_context_id = source.default_execution_context_id;
-            combined
-                .source_items
-                .extend(source.source_items.iter().cloned());
+            combined.append(source.clone());
         }
         Some(combined)
     }
@@ -152,8 +156,7 @@ impl TargetRuntimeObservableSourceOutput {
 
     #[cfg(test)]
     pub(crate) fn summary(&self) -> TargetRuntimeObservableSourceSummary {
-        self.source_summary()
-            .expect("RuntimeObservable source output should be constructed from valid source items")
+        self.summary.clone()
     }
 
     #[cfg(test)]
@@ -166,11 +169,17 @@ impl TargetRuntimeObservableSourceOutput {
         owner_state: &TargetRuntimeObservableState,
         include_console_api_messages: bool,
     ) -> Option<ObservableRuntimePreparedItems> {
-        let summary = self.source_summary()?;
-        if !owner_state.has_unemitted_source(&summary) {
+        let summary = &self.summary;
+        if !owner_state.has_unemitted_source(summary) {
             return None;
         }
-        let exception_start = owner_state.source_exception_start(self.start_summary(), &summary)?;
+
+        let exception_start = owner_state.source_exception_start(self.start_summary(), summary)?;
+        let exception_end = owner_state.source_exception_end(summary);
+        if !include_console_api_messages && exception_end == exception_start {
+            return None;
+        }
+
         let mut items = Vec::new();
         for item in &self.source_items {
             match item {
@@ -213,7 +222,6 @@ impl TargetRuntimeObservableSourceOutput {
                 }
             }
         }
-        let exception_end = owner_state.source_exception_end(&summary);
         if items.is_empty() && exception_end == exception_start {
             return None;
         }
@@ -221,7 +229,7 @@ impl TargetRuntimeObservableSourceOutput {
             self.identity,
             items,
             owner_state
-                .source_context_console_counts(summary.default_execution_context_id(), &summary),
+                .source_context_console_counts(summary.default_execution_context_id(), summary),
             exception_end,
         ))
     }
@@ -229,7 +237,8 @@ impl TargetRuntimeObservableSourceOutput {
     pub(super) fn observable_records(&self) -> impl Iterator<Item = ObservableSourceRecord> + '_ {
         self.source_items.iter().filter_map(|item| match item {
             TargetRuntimeObservableSourceItem::ConsoleMessage { message, url, .. }
-                if Some(message.execution_context_id) == self.default_execution_context_id =>
+                if Some(message.execution_context_id)
+                    == self.summary.default_execution_context_id =>
             {
                 Some(ObservableSourceRecord {
                     item: ScriptObservableOutputItem::ConsoleMessage(message.message.clone()),
@@ -264,7 +273,8 @@ impl TargetRuntimeObservableSourceOutput {
             .iter()
             .fold((0, 0), |(console, lifecycle), item| match item {
                 TargetRuntimeObservableSourceItem::ConsoleMessage { message, .. }
-                    if Some(message.execution_context_id) == self.default_execution_context_id =>
+                    if Some(message.execution_context_id)
+                        == self.summary.default_execution_context_id =>
                 {
                     (console + 1, lifecycle)
                 }
@@ -278,7 +288,7 @@ impl TargetRuntimeObservableSourceOutput {
     pub(in crate::domains::observable_output) fn cursor_end(
         &self,
     ) -> Option<(HashMap<i64, usize>, usize)> {
-        let summary = self.source_summary()?;
+        let summary = &self.summary;
         let mut context_console_counts = summary
             .console_messages_by_context()
             .iter()
@@ -298,12 +308,12 @@ impl TargetRuntimeObservableSourceOutput {
 
     #[cfg(test)]
     fn source_items_match_summaries(&self) -> bool {
-        self.source_summary().is_some()
-    }
-
-    fn source_summary(&self) -> Option<TargetRuntimeObservableSourceSummary> {
         self.start_summary
-            .advance_with_items(self.default_execution_context_id, &self.source_items)
+            .advance_with_items(
+                self.summary.default_execution_context_id,
+                &self.source_items,
+            )
+            .is_some_and(|summary| summary == self.summary)
     }
 
     #[cfg(test)]
@@ -568,17 +578,17 @@ impl RuntimeObservableEmissionSnapshot {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TargetRuntimeObservableQueueState {
     observable_output_items: Vec<ScriptObservableOutputItem>,
-    latest_source_tail: Option<TargetRuntimeObservableSourceOutput>,
     source_tails_by_identity:
         HashMap<ObservableSourceIdentity, TargetRuntimeObservableSourceOutput>,
+    #[cfg(test)]
     source_outputs: Vec<TargetRuntimeObservableSourceOutput>,
 }
 
 impl TargetRuntimeObservableQueueState {
     pub(crate) fn reset(&mut self) {
         self.observable_output_items.clear();
-        self.latest_source_tail = None;
         self.source_tails_by_identity.clear();
+        #[cfg(test)]
         self.source_outputs.clear();
     }
 
@@ -666,7 +676,7 @@ impl TargetRuntimeObservableQueueState {
             return None;
         }
         let source_item_count = source_items.len();
-        let Some(cursor) = self.source_tail_for_identity(identity) else {
+        let Some(cursor) = self.source_tail_for_identity(identity).cloned() else {
             self.append_source_output(
                 url,
                 identity,
@@ -678,33 +688,30 @@ impl TargetRuntimeObservableQueueState {
                 summary,
                 source_items,
             );
-            return self.source_tail_for_identity(identity);
+            return self.source_tail_for_identity(identity).cloned();
         };
-        let Some(cursor_summary) = cursor.source_summary() else {
-            self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
-            return self.source_tail_for_identity(identity);
-        };
+        let cursor_summary = cursor.summary();
         if cursor_summary == summary {
-            return self.source_tail_for_identity(identity);
+            return self.source_tail_for_identity(identity).cloned();
         }
         if source_item_count < cursor.source_item_end_index {
             self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
-            return self.source_tail_for_identity(identity);
+            return self.source_tail_for_identity(identity).cloned();
         }
         let delta_items = source_items[cursor.source_item_end_index..].to_vec();
         if delta_items.is_empty() {
             self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
-            return self.source_tail_for_identity(identity);
+            return self.source_tail_for_identity(identity).cloned();
         }
         let Some(delta_summary) =
             cursor_summary.advance_with_items(summary.default_execution_context_id(), &delta_items)
         else {
             self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
-            return self.source_tail_for_identity(identity);
+            return self.source_tail_for_identity(identity).cloned();
         };
         if delta_summary != summary {
             self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
-            return self.source_tail_for_identity(identity);
+            return self.source_tail_for_identity(identity).cloned();
         }
         if !self.append_source_output(
             url.clone(),
@@ -717,7 +724,7 @@ impl TargetRuntimeObservableQueueState {
         ) {
             self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
         }
-        self.source_tail_for_identity(identity)
+        self.source_tail_for_identity(identity).cloned()
     }
 
     /// Appends one concrete console fact already ordered by the renderer
@@ -731,11 +738,11 @@ impl TargetRuntimeObservableQueueState {
         url: String,
         identity: ObservableSourceIdentity,
         message: RuntimeConsoleMessageSnapshot,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         let (source_item_start_index, start_summary) = self
             .source_tails_by_identity
             .get(&identity)
-            .and_then(|tail| Some((tail.source_item_end_index, tail.source_summary()?)))
+            .map(|tail| (tail.source_item_end_index, tail.summary.clone()))
             .unwrap_or_else(|| {
                 (
                     0,
@@ -786,11 +793,11 @@ impl TargetRuntimeObservableQueueState {
         identity: ObservableSourceIdentity,
         text: String,
         execution_context_id: Option<i64>,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
         let (source_item_start_index, start_summary) = self
             .source_tails_by_identity
             .get(&identity)
-            .and_then(|tail| Some((tail.source_item_end_index, tail.source_summary()?)))
+            .map(|tail| (tail.source_item_end_index, tail.summary.clone()))
             .unwrap_or_else(|| {
                 (
                     0,
@@ -827,8 +834,8 @@ impl TargetRuntimeObservableQueueState {
     pub(crate) fn source_tail_for_identity(
         &self,
         identity: ObservableSourceIdentity,
-    ) -> Option<TargetRuntimeObservableSourceOutput> {
-        self.source_tails_by_identity.get(&identity).cloned()
+    ) -> Option<&TargetRuntimeObservableSourceOutput> {
+        self.source_tails_by_identity.get(&identity)
     }
 
     #[cfg(test)]
@@ -838,7 +845,8 @@ impl TargetRuntimeObservableQueueState {
 
     #[cfg(test)]
     pub(crate) fn latest_source_tail(&self) -> Option<TargetRuntimeObservableSourceOutput> {
-        self.latest_source_tail.clone()
+        let latest = self.source_outputs.last()?;
+        self.source_tail_for_identity(latest.identity).cloned()
     }
 
     pub(crate) fn observable_output_cursor_end(&self) -> Option<(usize, usize)> {
@@ -877,31 +885,27 @@ impl TargetRuntimeObservableQueueState {
         source_items: Vec<TargetRuntimeObservableSourceItem>,
     ) -> bool {
         let Some(output) = TargetRuntimeObservableSourceOutput::from_delta(
-            url.clone(),
+            url,
             identity,
             source_item_start_index,
             source_item_end_index,
             start_summary,
-            summary.clone(),
+            summary,
             source_items,
         ) else {
             return false;
         };
-        self.remember_latest_source_tail(&output);
-        self.source_outputs.push(output);
-        true
-    }
 
-    fn remember_latest_source_tail(&mut self, output: &TargetRuntimeObservableSourceOutput) {
-        let key = output.identity;
-        let next = if let Some(current) = self.source_tails_by_identity.remove(&key) {
-            TargetRuntimeObservableSourceOutput::combine_same_identity([&current, output])
-                .unwrap_or_else(|| output.clone())
-        } else {
-            output.clone()
-        };
-        self.source_tails_by_identity.insert(key, next.clone());
-        self.latest_source_tail = Some(next);
+        #[cfg(test)]
+        self.source_outputs.push(output.clone());
+
+        match self.source_tails_by_identity.get_mut(&identity) {
+            Some(tail) if tail.is_followed_by(&output) => tail.append(output),
+            _ => {
+                self.source_tails_by_identity.insert(identity, output);
+            }
+        }
+        true
     }
 
     #[cfg(test)]
@@ -914,7 +918,6 @@ impl TargetRuntimeObservableQueueState {
     ) {
         let source_item_count = source_items.len();
         self.source_outputs.clear();
-        self.latest_source_tail = None;
         self.source_tails_by_identity.clear();
         self.append_source_output(
             url,
@@ -932,6 +935,8 @@ impl TargetRuntimeObservableQueueState {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use moli_core::page::{
         PageObservableOutputUpdate, RendererActivityDiagnostics, RendererPageDiagnosticsSnapshot,
         RendererRuntimeObservableSourceItem, RendererRuntimeObservableSourceSummary,
@@ -991,6 +996,45 @@ mod tests {
         assert_eq!(
             tail.lifecycle_error_records(),
             vec![("new epoch".into(), second_url.into())]
+        );
+    }
+
+    #[test]
+    fn appended_records_extend_one_source_tail_in_order() {
+        let source = source_identity(17);
+        let url = "https://example.test/";
+        let mut queue = TargetRuntimeObservableQueueState::default();
+        queue.append_renderer_console_message(
+            url.into(),
+            source,
+            runtime_console_message(7, "first"),
+        );
+        queue.append_renderer_lifecycle_error(url.into(), source, "error".into(), Some(7));
+        queue.append_renderer_console_message(
+            url.into(),
+            source,
+            runtime_console_message(8, "second"),
+        );
+
+        let tail = queue
+            .append_renderer_console_message(
+                url.into(),
+                source,
+                runtime_console_message(7, "third"),
+            )
+            .unwrap();
+        assert!(tail.has_source_items());
+        assert_eq!(
+            tail.source_console_messages(),
+            vec![
+                runtime_console_message(7, "first"),
+                runtime_console_message(8, "second"),
+                runtime_console_message(7, "third"),
+            ]
+        );
+        assert_eq!(
+            tail.cursor_end(),
+            Some((HashMap::from([(7, 2), (8, 1)]), 1))
         );
     }
 

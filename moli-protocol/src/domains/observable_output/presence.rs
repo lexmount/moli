@@ -8,7 +8,7 @@ use super::ObservableSourceIdentity;
 use super::output_queue::{
     ObservablePreparedOutputs, ObservableSessionAuditsPreparedRange, TargetObservableOutputQueue,
 };
-use crate::conn::{CdpConnection, CommandOwnerScope};
+use crate::conn::{CdpConnection, CommandOwnerScope, TargetRuntimeSlot};
 
 #[derive(Clone, Copy)]
 enum RuntimeObservableAudience {
@@ -87,13 +87,13 @@ pub(in crate::domains) fn runtime_console_message_prepared_outputs(
     owner: &CommandOwnerScope,
 ) -> ObservablePreparedOutputs {
     let mut prepared = ObservablePreparedOutputs::default();
-    let Some(source) = runtime_console_source_tail_for_owner(conn, message, owner) else {
+    if !admit_runtime_console_message(conn, message, owner) {
         return prepared;
-    };
+    }
+
     push_runtime_observable_tail_prepared_outputs(
         &mut prepared,
         conn,
-        &source,
         owner,
         true,
         RuntimeObservableAudience::SourceSession,
@@ -108,15 +108,13 @@ pub(in crate::domains) fn runtime_lifecycle_error_prepared_outputs(
     owner: &CommandOwnerScope,
 ) -> ObservablePreparedOutputs {
     let mut prepared = ObservablePreparedOutputs::default();
-    let Some(source) =
-        runtime_lifecycle_error_source_tail_for_owner(conn, text, execution_context_id, owner)
-    else {
+    if !admit_runtime_lifecycle_error(conn, text, execution_context_id, owner) {
         return prepared;
-    };
+    }
+
     push_runtime_observable_tail_prepared_outputs(
         &mut prepared,
         conn,
-        &source,
         owner,
         true,
         RuntimeObservableAudience::EnabledTargetAttachments,
@@ -207,14 +205,13 @@ fn push_runtime_observable_source_prepared_outputs(
     session_id: Option<&str>,
 ) {
     let owner = CommandOwnerScope::capture(conn, session_id);
-    let Some(source) = runtime_observable_source_tail_for_session_owner(conn, source, session_id)
-    else {
+    if !sync_runtime_observable_source_for_session_owner(conn, source, session_id) {
         return;
-    };
+    }
+
     push_runtime_observable_tail_prepared_outputs(
         prepared,
         conn,
-        &source,
         &owner,
         false,
         RuntimeObservableAudience::SourceSession,
@@ -224,12 +221,17 @@ fn push_runtime_observable_source_prepared_outputs(
 fn push_runtime_observable_tail_prepared_outputs(
     prepared: &mut ObservablePreparedOutputs,
     conn: &CdpConnection,
-    source: &super::TargetRuntimeObservableSourceOutput,
     owner: &CommandOwnerScope,
     deliver_log_to_enabled_sessions: bool,
     runtime_audience: RuntimeObservableAudience,
 ) {
     let Some(target) = conn.target_host_for_owner(owner) else {
+        return;
+    };
+    let Some(source) = conn
+        .runtime_session_owner_slot_for_owner(owner)
+        .and_then(TargetRuntimeSlot::observable_output_latest_source_tail)
+    else {
         return;
     };
     let document = &target.document;
@@ -370,42 +372,58 @@ fn renderer_runtime_agent_owns_page_console_api_events(
 }
 
 #[cfg(test)]
-fn runtime_observable_source_tail_for_session_owner(
+fn sync_runtime_observable_source_for_session_owner(
     conn: &mut CdpConnection,
     source: &RendererRuntimeObservableSourceSummary,
     session_id: Option<&str>,
-) -> Option<super::TargetRuntimeObservableSourceOutput> {
+) -> bool {
     let owner = CommandOwnerScope::capture(conn, session_id);
-    let url = conn
-        .runtime_session_owner_document_url_for_owner(&owner)?
-        .to_owned();
-    let runtime_slot = conn.runtime_session_owner_slot_mut(session_id)?;
-    runtime_slot.sync_observable_output_source_from_renderer_runtime_source(url, source)
+    let Some(url) = conn
+        .runtime_session_owner_document_url_for_owner(&owner)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    conn.runtime_session_owner_slot_mut(session_id)
+        .and_then(|slot| {
+            slot.sync_observable_output_source_from_renderer_runtime_source(url, source)
+        })
+        .is_some()
 }
 
-fn runtime_console_source_tail_for_owner(
+fn admit_runtime_console_message(
     conn: &mut CdpConnection,
     message: RuntimeConsoleMessageSnapshot,
     owner: &CommandOwnerScope,
-) -> Option<super::TargetRuntimeObservableSourceOutput> {
-    let url = conn
-        .runtime_session_owner_document_url_for_owner(owner)?
-        .to_owned();
-    let runtime_slot = conn.runtime_session_owner_slot_mut_for_owner(owner)?;
-    runtime_slot.append_renderer_runtime_console_message(url, message)
+) -> bool {
+    let Some(url) = conn
+        .runtime_session_owner_document_url_for_owner(owner)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    conn.runtime_session_owner_slot_mut_for_owner(owner)
+        .and_then(|slot| slot.append_renderer_runtime_console_message(url, message))
+        .is_some()
 }
 
-fn runtime_lifecycle_error_source_tail_for_owner(
+fn admit_runtime_lifecycle_error(
     conn: &mut CdpConnection,
     text: String,
     execution_context_id: Option<i64>,
     owner: &CommandOwnerScope,
-) -> Option<super::TargetRuntimeObservableSourceOutput> {
-    let url = conn
-        .runtime_session_owner_document_url_for_owner(owner)?
-        .to_owned();
-    let runtime_slot = conn.runtime_session_owner_slot_mut_for_owner(owner)?;
-    runtime_slot.append_renderer_runtime_lifecycle_error(url, text, execution_context_id)
+) -> bool {
+    let Some(url) = conn
+        .runtime_session_owner_document_url_for_owner(owner)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    conn.runtime_session_owner_slot_mut_for_owner(owner)
+        .and_then(|slot| {
+            slot.append_renderer_runtime_lifecycle_error(url, text, execution_context_id)
+        })
+        .is_some()
 }
 
 #[cfg(test)]
