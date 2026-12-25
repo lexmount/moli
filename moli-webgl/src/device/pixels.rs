@@ -9,6 +9,31 @@ fn flip_rows(bytes: &mut [u8], stride: usize, height: usize) {
     }
 }
 
+// Many WebGL scenes use an alpha-enabled canvas but paint an opaque
+// background. Check entire blocks so that the common case can vectorize.
+fn unpremultiply_snapshot(pixels: &mut [[u8; 4]]) {
+    for block in pixels.chunks_mut(128) {
+        let mask = block
+            .iter()
+            .fold(u32::MAX, |mask, px| mask & u32::from_le_bytes(*px));
+        if mask >> 24 == 255 {
+            continue;
+        }
+        for px in block {
+            let a = u32::from(px[3]);
+            if a == 255 {
+                continue;
+            }
+            for v in &mut px[..3] {
+                *v = (u32::from(*v) * 255 + a / 2)
+                    .checked_div(a)
+                    .unwrap_or_default()
+                    .min(255) as u8;
+            }
+        }
+    }
+}
+
 impl Device {
     pub fn snapshot(&mut self) -> Value {
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
@@ -85,18 +110,13 @@ impl Device {
         if !top_down {
             flip_rows(&mut bytes, 4 * w, h);
         }
-        for px in bytes.as_chunks_mut::<4>().0 {
-            if !self.cfg.alpha {
+        let pixels = bytes.as_chunks_mut::<4>().0;
+        if !self.cfg.alpha {
+            for px in pixels {
                 px[3] = 255;
-            } else if self.cfg.premultiplied_alpha && px[3] != 255 {
-                let a = u32::from(px[3]);
-                for v in &mut px[..3] {
-                    *v = (u32::from(*v) * 255 + a / 2)
-                        .checked_div(a)
-                        .unwrap_or_default()
-                        .min(255) as u8;
-                }
             }
+        } else if self.cfg.premultiplied_alpha {
+            unpremultiply_snapshot(pixels);
         }
         Value::Bytes(bytes)
     }
@@ -573,5 +593,27 @@ impl Device {
             }
         }
         Value::Void
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpremultiply_snapshot;
+
+    #[test]
+    fn snapshot_alpha_preserves_opaque_blocks_and_converts_translucent_edges() {
+        let opaque = [25, 42, 233, 255];
+        let mut pixels = [opaque; 385];
+        pixels[255] = [32, 64, 128, 128];
+        pixels[256] = [255, 51, 37, 0];
+        pixels[384] = [16, 17, 255, 32];
+
+        unpremultiply_snapshot(&mut pixels);
+
+        assert_eq!(pixels[..255], [opaque; 255]);
+        assert_eq!(pixels[255], [64, 128, 255, 128]);
+        assert_eq!(pixels[256], [0, 0, 0, 0]);
+        assert_eq!(pixels[257..384], [opaque; 127]);
+        assert_eq!(pixels[384], [128, 135, 255, 32]);
     }
 }
