@@ -45,7 +45,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::css_style::parse_css_declaration_list;
+use crate::css_style::CssomStyleAttribute;
 use crate::dom::native::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordKind, NativeNodeId,
 };
@@ -80,27 +80,6 @@ const INTERSECTION_OBSERVER_TRACK_VISIBILITY_SLOT: &str = "__lmIntersectionObser
 const ROOTLESS_IO_CONTENT_FLOW_STEP_PX: f64 = 80.0;
 const ROOTLESS_IO_FLOW_COUNT_LIMIT: usize = 4096;
 const ROOTLESS_IO_SUBTREE_SCAN_LIMIT: usize = 256;
-const ROOTLESS_IO_VERTICAL_GEOMETRY_PROPERTIES: [&str; 18] = [
-    "position",
-    "top",
-    "bottom",
-    "inset",
-    "inset-block",
-    "inset-block-start",
-    "inset-block-end",
-    "margin",
-    "margin-top",
-    "margin-bottom",
-    "margin-block",
-    "margin-block-start",
-    "margin-block-end",
-    "height",
-    "min-height",
-    "max-height",
-    "transform",
-    "translate",
-];
-
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable)]
 struct IntersectionObserverPrototypeAccessorsDeclaration {
@@ -136,13 +115,52 @@ pub(super) struct ObserverStore {
 #[derive(Clone, Copy, Default)]
 struct RootlessInlineStyleFacts {
     overflow_clips: bool,
-    overflow_x_clips: bool,
-    overflow_y_clips: bool,
     has_vertical_geometry_hint: bool,
 }
 
+impl RootlessInlineStyleFacts {
+    fn from_block(block: &moli_css_parse::CssDeclarationBlock) -> Self {
+        use style::properties::{
+            LonghandId as Id, PropertyDeclaration as Decl, PropertyDeclarationId::Longhand,
+        };
+        use style::values::specified::OverflowValue;
+
+        block.with_declarations(|block| {
+            let mut facts = Self::default();
+            // Shorthands have already expanded and declaration priority has
+            // been applied. Only the winning value on each axis can clip.
+            for declaration in block.declarations() {
+                if let Decl::OverflowX(value) | Decl::OverflowY(value) = declaration {
+                    facts.overflow_clips |= *value != OverflowValue::Visible;
+                }
+                facts.has_vertical_geometry_hint |= matches!(
+                    declaration.id(),
+                    Longhand(
+                        Id::Position
+                            | Id::Top
+                            | Id::Bottom
+                            | Id::InsetBlockStart
+                            | Id::InsetBlockEnd
+                            | Id::MarginTop
+                            | Id::MarginBottom
+                            | Id::MarginBlockStart
+                            | Id::MarginBlockEnd
+                            | Id::Height
+                            | Id::MinHeight
+                            | Id::MaxHeight
+                            | Id::Transform
+                            | Id::Translate
+                    )
+                );
+            }
+            facts
+        })
+    }
+}
+
 struct CachedRootlessInlineStyleFacts {
-    source: String,
+    // CSSOM edits copy a shared attribute before modifying it.
+    source: Arc<CssomStyleAttribute>,
     facts: RootlessInlineStyleFacts,
 }
 
@@ -153,7 +171,7 @@ struct RootlessIntersectionGeometryCache {
     preceding_flow_counts: HashMap<NativeNodeId, usize>,
     prefix_cursors: HashMap<NativeNodeId, (Option<NativeNodeId>, usize)>,
     #[cfg(test)]
-    inline_style_parse_count: usize,
+    inline_style_read_count: usize,
 }
 
 impl RootlessIntersectionGeometryCache {
@@ -172,56 +190,25 @@ impl RootlessIntersectionGeometryCache {
         let Some(source) = dom_host
             .node(handle)
             .and_then(|node| node.as_element())
-            .and_then(|element| {
-                let name = element.normalized_attribute_name("style");
-                element.attribute(&name)
-            })
+            .and_then(|element| element.find_attribute("style"))
+            .and_then(|attribute| attribute.shared_style_value())
         else {
             self.inline_style_facts.remove(&handle);
             return RootlessInlineStyleFacts::default();
         };
         if let Some(cached) = self.inline_style_facts.get(&handle)
-            && cached.source == source
+            && Arc::ptr_eq(&cached.source, &source)
         {
             return cached.facts;
         }
 
-        let declarations = parse_css_declaration_list(source);
+        let facts = source.with_detached_declarations(RootlessInlineStyleFacts::from_block);
         #[cfg(test)]
         {
-            self.inline_style_parse_count += 1;
+            self.inline_style_read_count += 1;
         }
-        let property_clips = |property: &str| {
-            declarations
-                .iter()
-                .find_map(|entry| {
-                    entry
-                        .name
-                        .trim()
-                        .eq_ignore_ascii_case(property)
-                        .then(|| entry.value.trim().to_ascii_lowercase())
-                })
-                .filter(|value| !value.is_empty())
-                .as_deref()
-                .is_some_and(overflow_value_clips)
-        };
-        let facts = RootlessInlineStyleFacts {
-            overflow_clips: property_clips("overflow"),
-            overflow_x_clips: property_clips("overflow-x"),
-            overflow_y_clips: property_clips("overflow-y"),
-            has_vertical_geometry_hint: declarations.iter().any(|entry| {
-                ROOTLESS_IO_VERTICAL_GEOMETRY_PROPERTIES
-                    .iter()
-                    .any(|property| entry.name.trim().eq_ignore_ascii_case(property))
-            }),
-        };
-        self.inline_style_facts.insert(
-            handle,
-            CachedRootlessInlineStyleFacts {
-                source: source.to_owned(),
-                facts,
-            },
-        );
+        self.inline_style_facts
+            .insert(handle, CachedRootlessInlineStyleFacts { source, facts });
         facts
     }
 }
@@ -1619,17 +1606,12 @@ fn scrollport_rect(runtime: &PageScriptHost, handle: NativeNodeId) -> Intersecti
     IntersectionRectData::new(rect.left, rect.top, rect.width, rect.height)
 }
 
-fn overflow_value_clips(value: &str) -> bool {
-    matches!(value, "hidden" | "clip" | "scroll" | "auto" | "overlay")
-}
-
 fn node_establishes_scroll_clip(
     cache: &mut RootlessIntersectionGeometryCache,
     dom_host: &DomHost,
     handle: NativeNodeId,
 ) -> bool {
-    let facts = cache.inline_style_facts(dom_host, handle);
-    facts.overflow_clips || facts.overflow_x_clips || facts.overflow_y_clips
+    cache.inline_style_facts(dom_host, handle).overflow_clips
 }
 
 fn clip_intersection_by_scroll_ancestors(
@@ -2289,7 +2271,7 @@ mod tests {
         assert!(first.overflow_clips);
         assert!(first.has_vertical_geometry_hint);
         assert_eq!(cache.inline_style_facts.len(), 1);
-        assert_eq!(cache.inline_style_parse_count, 1);
+        assert_eq!(cache.inline_style_read_count, 1);
         assert_eq!(first.overflow_clips, second.overflow_clips);
 
         assert!(host.set_attribute(target, "style", "overflow: visible; color: blue"));
@@ -2297,7 +2279,42 @@ mod tests {
         assert!(!changed.overflow_clips);
         assert!(!changed.has_vertical_geometry_hint);
         assert_eq!(cache.inline_style_facts.len(), 1);
-        assert_eq!(cache.inline_style_parse_count, 2);
+        assert_eq!(cache.inline_style_read_count, 2);
+    }
+
+    #[test]
+    fn rootless_style_facts_follow_winning_axes_without_serializing_cssom() {
+        use crate::css_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
+
+        let mut host = test_host();
+        let target = host.create_element("div");
+        let mut cache = RootlessIntersectionGeometryCache::default();
+        let state = CssInlineStyleDeclarationState {
+            block: moli_css_parse::parse_declaration_block(
+                "overflow: visible hidden; overflow-y: visible !important; inset-block: 1px",
+            ),
+            ..Default::default()
+        };
+        host.set_cssom_style_attribute(target, Box::new(CssomStyleAttribute::new(state)), None);
+        let first = cache.inline_style_facts(&host, target);
+        assert!(!first.overflow_clips);
+        assert!(first.has_vertical_geometry_hint);
+        assert!(!cache.inline_style_facts[&target].source.is_serialized());
+
+        host.edit_cssom_style_attribute(target, |state| {
+            state.block.set_property("overflow", "clip visible", false);
+            true
+        });
+        assert!(cache.inline_style_facts(&host, target).overflow_clips);
+        assert!(!cache.inline_style_facts[&target].source.is_serialized());
+        assert!(host.set_attribute(
+            target,
+            "style",
+            "overflow: hidden; overflow: visible; top: bogus"
+        ));
+        let last = cache.inline_style_facts(&host, target);
+        assert!(!last.overflow_clips);
+        assert!(!last.has_vertical_geometry_hint);
     }
 
     #[test]

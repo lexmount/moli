@@ -71,6 +71,19 @@ impl CssomStyleAttribute {
         RwLockReadGuard::try_map(self.state.read(), Option::as_deref).ok()
     }
 
+    /// Inspect specified declarations without serializing CSSOM-authored styles.
+    /// A detached read must not publish a parse with a synthetic document URL.
+    pub fn with_detached_declarations<R>(
+        &self,
+        inspect: impl FnOnce(&moli_css_parse::CssDeclarationBlock) -> R,
+    ) -> R {
+        if let Some(state) = self.read() {
+            return inspect(&state.block);
+        }
+        ensure_stylo_browser_compat_prefs();
+        inspect(&moli_css_parse::parse_declaration_block(self.serialized()))
+    }
+
     pub fn read_in_document(
         &self,
         document: NativeNodeId,
