@@ -129,12 +129,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     {
         return value;
     }
-    if css_numeric_computed_property_rule(property).is_some()
-        && let Some(value) =
-            computed_css_numeric_property_value(runtime, handle, property, resolution)
-    {
-        return value;
-    }
     if property == "zoom"
         && !sampled_property_changed(resolution, handle, property, prepared_style)
         && let Some(value) = computed_inline_zoom_value(runtime, handle, resolution)
@@ -586,84 +580,6 @@ fn resolve_css_length_only(value: &str, context: moli_css_parse::CssNumericConte
     .px_length()
 }
 
-fn computed_css_numeric_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let rule = css_numeric_computed_property_rule(property)?;
-    let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context_with_viewport_and_resolution(
-        runtime,
-        handle,
-        resolution.computation.viewport(),
-        resolution,
-    );
-    let values = top_level_comma_separated_component_values(&entry.value)
-        .unwrap_or_else(|| vec![entry.value]);
-    let resolved = values
-        .into_iter()
-        .map(|value| match rule {
-            CssNumericComputedPropertyRule::TimeList { non_negative } => {
-                let seconds = moli_css_parse::resolve_css_numeric(
-                    &value,
-                    moli_css_parse::CssNumericKind::Time,
-                    context,
-                )?
-                .time_seconds()?;
-                (!non_negative || seconds >= 0.0).then(|| format_css_seconds(seconds))
-            }
-            CssNumericComputedPropertyRule::AnimationDurationList => {
-                if value.eq_ignore_ascii_case("auto") {
-                    return Some(resolve_computed_animation_duration(runtime, handle, &value));
-                }
-                let seconds = moli_css_parse::resolve_css_numeric(
-                    &value,
-                    moli_css_parse::CssNumericKind::Time,
-                    context,
-                )?
-                .time_seconds()?;
-                (seconds >= 0.0).then(|| format_css_seconds(seconds))
-            }
-            CssNumericComputedPropertyRule::AnimationIterationCountList => {
-                if value.eq_ignore_ascii_case("infinite") {
-                    return Some("infinite".to_owned());
-                }
-                let number = moli_css_parse::resolve_css_numeric(
-                    &value,
-                    moli_css_parse::CssNumericKind::Number,
-                    context,
-                )?
-                .number()?;
-                (number >= 0.0).then(|| format_css_number(number))
-            }
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!resolved.is_empty()).then(|| resolved.join(", "))
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum CssNumericComputedPropertyRule {
-    TimeList { non_negative: bool },
-    AnimationDurationList,
-    AnimationIterationCountList,
-}
-
-pub(super) fn css_numeric_computed_property_rule(
-    property: &str,
-) -> Option<CssNumericComputedPropertyRule> {
-    Some(match property {
-        "animation-delay" | "transition-delay" => CssNumericComputedPropertyRule::TimeList {
-            non_negative: false,
-        },
-        "animation-duration" => CssNumericComputedPropertyRule::AnimationDurationList,
-        "transition-duration" => CssNumericComputedPropertyRule::TimeList { non_negative: true },
-        "animation-iteration-count" => CssNumericComputedPropertyRule::AnimationIterationCountList,
-        _ => return None,
-    })
-}
-
 pub(super) fn css_numeric_context_with_viewport_and_resolution(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -726,10 +642,6 @@ pub(super) fn css_numeric_context_with_viewport_and_resolution(
         sibling_index: None,
         sibling_count: None,
     }
-}
-
-fn format_css_seconds(seconds: f64) -> String {
-    format!("{}s", format_css_number(seconds))
 }
 
 fn format_css_percent(percent: f64) -> String {
