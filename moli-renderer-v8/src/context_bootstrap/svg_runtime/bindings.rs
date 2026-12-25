@@ -1265,22 +1265,36 @@ struct SvgAnimatedPointsPrototypeAccessorsDeclaration {
     animated_points: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "SVGFitToViewBox", interface = web_api_interfaces::SVGElement, enumerable)]
-struct SvgFitToViewBoxPrototypeAccessorsDeclaration {
-    #[webapi(
-        accessor_property = "viewBox",
-        resolved_getter = svg_fit_to_view_box_getter,
-        data = callback_data_index_value(scope, 0)
-    )]
-    view_box: (),
+macro_rules! declare_fit_to_view_box {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            struct $declaration {
+                #[webapi(
+                    accessor_property = "viewBox",
+                    resolved_getter = svg_fit_to_view_box_getter,
+                    data = callback_data_index_value(scope, 0)
+                )]
+                view_box: (),
 
-    #[webapi(
-        accessor_property = "preserveAspectRatio",
-        resolved_getter = svg_fit_to_view_box_getter,
-        data = callback_data_index_value(scope, 1)
-    )]
-    preserve_aspect_ratio: (),
+                #[webapi(
+                    accessor_property = "preserveAspectRatio",
+                    resolved_getter = svg_fit_to_view_box_getter,
+                    data = callback_data_index_value(scope, 1)
+                )]
+                preserve_aspect_ratio: (),
+            }
+        )+
+    };
+}
+
+declare_fit_to_view_box! {
+    SvgSvgViewBoxMembers => SVGSVGElement,
+    SvgSymbolViewBoxMembers => SVGSymbolElement,
+    SvgMarkerViewBoxMembers => SVGMarkerElement,
+    SvgPatternViewBoxMembers => SVGPatternElement,
+    SvgViewViewBoxMembers => SVGViewElement,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -2169,17 +2183,23 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     install_svg_animated_number_element_bindings(scope, prototype, interface_name);
-    if matches!(
-        interface_name,
-        "SVGSVGElement"
-            | "SVGSymbolElement"
-            | "SVGMarkerElement"
-            | "SVGPatternElement"
-            | "SVGViewElement"
-    ) {
-        SvgFitToViewBoxPrototypeAccessorsDeclaration::initialize_prototype_template(
-            scope, prototype,
-        );
+    match interface_name {
+        "SVGSVGElement" => {
+            SvgSvgViewBoxMembers::initialize_prototype_template(scope, prototype);
+        }
+        "SVGSymbolElement" => {
+            SvgSymbolViewBoxMembers::initialize_prototype_template(scope, prototype);
+        }
+        "SVGMarkerElement" => {
+            SvgMarkerViewBoxMembers::initialize_prototype_template(scope, prototype);
+        }
+        "SVGPatternElement" => {
+            SvgPatternViewBoxMembers::initialize_prototype_template(scope, prototype);
+        }
+        "SVGViewElement" => {
+            SvgViewViewBoxMembers::initialize_prototype_template(scope, prototype);
+        }
+        _ => {}
     }
     match interface_name {
         "SVGElement" => {
