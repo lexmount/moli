@@ -6,7 +6,7 @@ pub(super) use crate::webidl::dom_string_property_value as property_dom_string_v
 
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 use super::{
-    remove_live_element_attribute_ns_appending_to_current_reaction_queue,
+    WebApiTemplateValue, remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
 };
 
@@ -21,7 +21,7 @@ macro_rules! impl_reflection_callback_data {
             }
         }
 
-        impl<'s> moli_webapi_declare::WebApiTemplateValue<'s> for $ty {
+        impl<'s> WebApiTemplateValue<'s> for $ty {
             fn to_v8_template_value(
                 &self,
                 scope: &mut v8::PinScope<'s, '_, ()>,
