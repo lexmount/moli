@@ -176,8 +176,17 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
                 scope, prototype,
             );
         }
-        "HTMLStyleElement" | "HTMLLinkElement" | "SVGStyleElement" | "ProcessingInstruction" => {
-            LinkStylePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        "HTMLStyleElement" => {
+            HtmlStyleSheetDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "HTMLLinkElement" => {
+            HtmlLinkSheetDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "SVGStyleElement" => {
+            SvgStyleSheetDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "ProcessingInstruction" => {
+            ProcessingInstructionSheetDeclaration::initialize_prototype_template(scope, prototype);
         }
         _ => {}
     }

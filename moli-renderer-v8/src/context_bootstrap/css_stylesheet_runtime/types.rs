@@ -238,11 +238,24 @@ pub struct MediaListPrototypeDeclaration {
     pub iterator: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "LinkStyle", enumerable)]
-pub struct LinkStylePrototypeDeclaration {
-    #[webapi(accessor_property, getter = crate::native_bridge::element::style_sheet_getter_function)]
-    pub sheet: (),
+macro_rules! declare_link_style {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            pub struct $declaration {
+                #[webapi(accessor_property, getter = crate::native_bridge::element::style_sheet_getter_function)]
+                pub sheet: (),
+            }
+        )+
+    };
+}
+
+declare_link_style! {
+    HtmlStyleSheetDeclaration => HTMLStyleElement,
+    HtmlLinkSheetDeclaration => HTMLLinkElement,
+    SvgStyleSheetDeclaration => SVGStyleElement,
+    ProcessingInstructionSheetDeclaration => ProcessingInstruction,
 }
 
 #[derive(WebApiFunctionTemplate)]
