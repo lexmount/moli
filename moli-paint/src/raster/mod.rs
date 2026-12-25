@@ -653,6 +653,11 @@ fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayou
 }
 
 fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: Rect) {
+    // Vello clears the target to transparent before drawing. A transparent
+    // source-over fill would add a blend operation to every tile.
+    if canvas_color.alpha == 0.0 {
+        return;
+    }
     scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
