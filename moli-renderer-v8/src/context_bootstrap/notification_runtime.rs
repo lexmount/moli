@@ -18,7 +18,6 @@ use crate::{
     webidl,
 };
 use moli_webapi::interface_constants::NOTIFICATION_MAX_ACTIONS;
-use moli_webapi::interface_constants::NotificationConstructorConstantsDeclaration;
 pub(crate) use moli_webapi::notification::notification_get_options_tag;
 use moli_webapi::notification::{NotificationArgs, NotificationOptionsInit};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiFunctionTemplate, WebApiObject};
@@ -207,12 +206,15 @@ struct NotificationConstructorDeclaration {
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
-struct NotificationConstructorPermissionDeclaration {
+struct NotificationConstructorAttributesDeclaration {
     #[webapi(
         accessor_property,
-        getter = notification_permission_getter_callback
+        getter = notification_permission_getter_callback,
+        enumerable
     )]
     permission: (),
+    #[webapi(accessor_property = "maxActions", getter = notification_max_actions_getter_callback, enumerable)]
+    max_actions: (),
 }
 
 pub(in crate::context_bootstrap) fn notification_constructor_callback<'s>(
@@ -254,7 +256,6 @@ pub(in crate::context_bootstrap) fn install_notification_template_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     NotificationConstructorDeclaration::initialize_template(scope, template);
-    NotificationConstructorConstantsDeclaration::initialize_template(scope, template);
     NotificationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }
 
@@ -262,7 +263,7 @@ pub(in crate::context_bootstrap) fn finalize_notification_realm_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     constructor: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {
-    NotificationConstructorPermissionDeclaration::default()
+    NotificationConstructorAttributesDeclaration::default()
         .initialize(scope, constructor)
         .map_err(|error| anyhow::anyhow!("failed to finalize Notification: {error}"))
 }
@@ -798,6 +799,14 @@ fn notification_private_u64<'s>(
     let value = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (id, lossless) = value.u64_value();
     lossless.then_some(id)
+}
+
+fn notification_max_actions_getter_callback<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set_uint32(NOTIFICATION_MAX_ACTIONS as u32);
 }
 
 fn notification_permission_getter_callback<'s>(
