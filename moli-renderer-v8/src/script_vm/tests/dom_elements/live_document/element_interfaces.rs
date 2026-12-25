@@ -648,6 +648,33 @@ fn html_form_and_target_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn element_timing_enumerates_on_element_and_reflects_for_html_and_svg() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-timing-enumeration.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  if (!Object.keys(Element.prototype).includes('elementTiming')) return 'enumerability';
+  const {get,set} = Object.getOwnPropertyDescriptor(Element.prototype, 'elementTiming');
+  for (const el of [document.createElement('img'), document.createElementNS('http://www.w3.org/2000/svg', 'image')]) {
+    if (Object.hasOwn(el, 'elementTiming') || get.call(el) !== '') return 'owner';
+    set.call(el, 'hero');
+    if (el.getAttribute('elementtiming') !== 'hero') return 'write';
+    el.removeAttribute('elementtiming');
+    if (el.elementTiming !== '') return 'remove';
+  }
+  try { get.call(document); return 'brand'; } catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("expose elementTiming as an enumerable Element attribute");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_rel_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
