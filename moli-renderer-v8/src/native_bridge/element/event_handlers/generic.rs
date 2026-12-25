@@ -188,7 +188,11 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onwebkittransitionend",
 ];
 
-const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &["onfullscreenchange", "onfullscreenerror"];
+const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onbeforexrselect",
+    "onfullscreenchange",
+    "onfullscreenerror",
+];
 
 const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onbeforecopy",

@@ -466,6 +466,7 @@ const CROSS_ORIGIN_DENIED_WINDOW_PROPERTIES: &[&str] = &[
     "onabort",
     "onafterprint",
     "onbeforeprint",
+    "onbeforexrselect",
     "onbeforeunload",
     "onblur",
     "oncancel",

@@ -554,6 +554,36 @@ fn create_event_legacy_aliases_create_uninitialized_events() {
 }
 
 #[test]
+fn beforexrselect_handlers_are_cancelable_and_idl_only() {
+    let mut vm = new_parsed_test_vm(
+        "https://beforexrselect-global-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const host = document.body.appendChild(document.createElement('div'));
+  if ('onbeforexrselect' in host.attachShadow({mode:'open'})) return 'shadow';
+  host.setAttribute('onbeforexrselect', 'this.ranInline = true');
+  host.dispatchEvent(new Event('beforexrselect'));
+  if (host.ranInline || host.onbeforexrselect !== null) return 'source';
+  const seen = [];
+  host.onbeforexrselect = e => { seen.push('node'); e.preventDefault(); };
+  document.onbeforexrselect = e => seen.push(e.defaultPrevented);
+  window.onbeforexrselect = () => seen.push('window');
+  if (host.dispatchEvent(new Event('beforexrselect', {bubbles:true, cancelable:true}))) return 'cancel';
+  host.onbeforexrselect = null;
+  host.dispatchEvent(new Event('beforexrselect'));
+  return seen.join(',') === 'node,true,window' ? 'ok' : seen.join(',');
+})()
+"##,
+        )
+        .expect("install beforexrselect as an IDL event handler");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn legacy_text_event_is_illegal_to_construct_and_uses_idl_initializer_defaults() {
     let mut vm = new_storage_test_vm("https://legacy-text-event.test/");
 
