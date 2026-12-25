@@ -303,9 +303,9 @@ fn materialize_uninitialized_interface<'s>(
             .ok_or_else(|| anyhow!("constructor `{}` has no object prototype", metadata.name))?
     };
 
-    if let Some((parent_constructor, parent_prototype)) = parent {
+    if let Some((parent_interface, parent_prototype)) = parent {
         if !constructor
-            .set_prototype(scope, parent_constructor.into())
+            .set_prototype(scope, parent_interface.into())
             .unwrap_or(false)
         {
             return Err(anyhow!(
@@ -409,21 +409,23 @@ fn intrinsic_parent<'s>(
         .metadata(parent_id)
         .ok_or_else(|| anyhow!("unknown parent interface id {}", parent_id.index()))?;
     let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
-    if realm.constructor(scope, parent_id).is_none() {
+    // Web IDL links the child constructor to this realm's parent interface
+    // object. HTML exposes a proxy around the native allocation function.
+    let interface = if let Some(interface) = realm.public_interface(scope, parent_id) {
+        interface
+    } else {
         if !registry.supports_interface(parent_id) {
             return Err(anyhow!(
                 "eager parent intrinsic `{}` was not captured before lazy materialization",
                 parent.name
             ));
         }
-        let _ = materialize_interface(scope, parent_id)?;
-    }
+        v8::Local::<v8::Object>::try_from(materialize_interface(scope, parent_id)?)
+            .map_err(|_| anyhow!("missing parent interface object `{}`", parent.name))?
+    };
 
-    let constructor = realm
-        .constructor(scope, parent_id)
-        .ok_or_else(|| anyhow!("missing intrinsic parent constructor `{}`", parent.name))?;
     let prototype = realm
         .prototype(scope, parent_id)
         .ok_or_else(|| anyhow!("missing intrinsic parent prototype `{}`", parent.name))?;
-    Ok((constructor, prototype))
+    Ok((interface, prototype))
 }
