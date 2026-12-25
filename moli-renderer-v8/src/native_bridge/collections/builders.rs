@@ -83,7 +83,7 @@ struct HtmlCollectionPrototypeMembersDeclaration {
         method,
         length = 1,
         enumerable,
-        callback = collection_named_item_callback
+        resolved_callback = collection_named_item_callback
     )]
     named_item: (),
 
@@ -137,6 +137,9 @@ struct NodeListPrototypeMembersDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLFormControlsCollection)]
 struct FormControlsCollectionPrototypeDeclaration {
+    #[webapi(method, length = 1, enumerable, resolved_callback = form_controls_named_item_callback)]
+    named_item: (),
+
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
         symbol = "iterator"

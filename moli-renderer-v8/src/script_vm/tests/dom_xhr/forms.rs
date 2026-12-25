@@ -1093,6 +1093,41 @@ fn detached_select_and_option_track_selection_state() {
 }
 
 #[test]
+fn form_controls_named_item_owns_the_radio_list_semantics_and_checks_receivers() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-controls-named-item-overload.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<input id="pair" name="pair"><button name="pair"></button>';
+  const controls = form.elements;
+  const proto = HTMLFormControlsCollection.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'namedItem');
+  if (!descriptor || !descriptor.enumerable || descriptor.value.length !== 1) return 'descriptor';
+  const base = HTMLCollection.prototype.namedItem;
+  const own = descriptor.value;
+  if (base === own || base.call(controls, 'pair') !== form.firstChild) return 'base lookup';
+  const list = own.call(controls, 'pair');
+  if (!(list instanceof RadioNodeList) || list.length !== 2) return 'duplicates';
+  form.lastChild.remove();
+  if (list.length !== 1 || controls.namedItem('pair') !== form.firstChild) return 'live';
+  if (controls.namedItem('') !== null) return 'empty';
+  let reads = 0;
+  try { own.call(form.children, {toString() { ++reads; return 'pair'; }}); return 'receiver'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return reads ? 'converted' : 'ok';
+})()
+"##,
+        )
+        .expect("give HTMLFormControlsCollection its own namedItem operation");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn option_nearest_ancestor_select_controls_list_form_index_and_selectedness() {
     let mut vm = new_storage_test_vm("https://option-nearest-select.test/");
 
