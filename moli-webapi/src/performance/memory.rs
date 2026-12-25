@@ -95,7 +95,9 @@ fn memory_info_getter<'s>(
     let Some(slot) = callback_data_item(scope, &args, MEMORY_SLOTS, "MemoryInfo attribute") else {
         return;
     };
-    let Some(value) = get_private_value(scope, args.this(), slot) else {
+    let Some(value) = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .and_then(|target| get_private_value(scope, target, slot))
+    else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
