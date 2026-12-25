@@ -2485,7 +2485,22 @@ impl<'a> TElement for StyleElement<'a> {
                 .copied()
                 .unwrap_or_else(|| Size2D::new(None, None));
         }
-        inline_container_size(self.host(), self.handle())
+        // Before the first layout, definite dimensions are available from
+        // the cascade. Percentages and intrinsic sizes need actual layout.
+        use style::values::computed::length::Size;
+        let Some(data) = self.borrow_data() else {
+            return Size2D::new(None, None);
+        };
+        let Some(style) = data.styles.get_primary() else {
+            return Size2D::new(None, None);
+        };
+        let length = |size: Size| match size {
+            Size::LengthPercentage(length) => {
+                length.0.to_length().map(|px| Au::from_f32_px(px.px()))
+            }
+            _ => None,
+        };
+        Size2D::new(length(style.clone_width()), length(style.clone_height()))
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
@@ -2501,34 +2516,6 @@ impl<'a> TElement for StyleElement<'a> {
             .selector_flags_for_document(self.document(), self.handle())
             & ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING
     }
-}
-
-fn inline_container_size(host: &DomHost, handle: NodeId) -> Size2D<Option<Au>> {
-    let Some(style) = host.get_attribute(handle, "style") else {
-        return Size2D::new(None, None);
-    };
-    let mut width = None;
-    let mut height = None;
-    for declaration in moli_css_parse::parse_declaration_list(
-        &style,
-        moli_css_parse::DeclarationParseOptions {
-            canonicalize_property_name: true,
-            unescape_value_semicolons: false,
-            preserve_empty_values: false,
-        },
-    ) {
-        let parsed = moli_css_parse::parse_px_length(
-            &declaration.value,
-            moli_css_parse::UnitlessLength::ZeroOnly,
-        )
-        .map(|px| Au::from_f32_px(px.max(0.0) as f32));
-        match declaration.name.as_str() {
-            "width" => width = parsed,
-            "height" => height = parsed,
-            _ => {}
-        }
-    }
-    Size2D::new(width, height)
 }
 
 impl SelectorsElement for StyleElement<'_> {

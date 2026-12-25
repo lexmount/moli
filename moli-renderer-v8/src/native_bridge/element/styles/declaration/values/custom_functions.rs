@@ -1,4 +1,6 @@
 use super::*;
+use crate::css_custom_function::{CustomCssProjectionRule, custom_function_body};
+use style::stylesheets::container_rule::ContainerConditions;
 
 impl ComputedStyleRead<'_> {
     /// Evaluate the token stream already selected by the style sample. Only
@@ -36,11 +38,20 @@ impl ComputedStyleRead<'_> {
         );
         // A definition with container queries can require a style walk.
         // Evaluate each distinct name once, including failed lookups.
+        if calls.iter().any(|(_, name)| {
+            functions
+                .get(name.as_ref())
+                .is_some_and(|f| !f.container_results.is_empty())
+        }) {
+            // Size dependencies hidden inside a function do not tag the
+            // consuming custom property as using container units.
+            let _ = self.read_after_measuring_containers();
+        }
         let mut evaluated = HashMap::new();
         for (_, name) in &calls {
             evaluated.entry(name.as_ref()).or_insert_with(|| {
                 let function = functions.get(name.as_ref())?;
-                evaluate_custom_function(self.runtime, handle, function, self.context)
+                evaluate_custom_function(self.runtime, handle, function)
             });
         }
         let mut parts = Vec::new();
@@ -178,19 +189,8 @@ pub(super) struct CustomCssFunction {
 
 #[derive(Clone, Debug)]
 pub(super) struct CustomCssFunctionContainerResult {
-    pub(super) container_name: String,
-    pub(super) width_px: f64,
+    pub(super) conditions: ContainerConditions,
     pub(super) result: String,
-}
-
-struct CustomFunctionRuleText {
-    pub(super) name: String,
-    pub(super) block: String,
-}
-
-pub(super) struct CustomFunctionContainerRuleText {
-    pub(super) css_text: String,
-    pub(super) block: String,
 }
 
 fn visible_custom_functions_for_scope(
@@ -267,162 +267,97 @@ pub(super) fn collect_custom_functions_from_css(
     css_text: &str,
     functions: &mut HashMap<String, CustomCssFunction>,
 ) {
-    for rule in custom_function_rule_texts(css_text) {
-        if let Some(function) = parse_custom_css_function(&rule.block) {
-            functions.insert(rule.name, function);
+    for rule in custom_css_projection_at_rules(css_text) {
+        if rule.name.eq_ignore_ascii_case("function")
+            && let Some(name) = custom_function_name(&rule.prelude)
+            && let Some(function) =
+                parse_custom_css_function(rule.block.as_deref().unwrap_or_default())
+        {
+            functions.insert(name, function);
         }
     }
 }
 
 fn custom_function_name(prelude: &str) -> Option<String> {
-    let trimmed = prelude.trim();
-    let open = trimmed.find('(')?;
-    let name = trimmed[..open].trim();
-    let after_open = &trimmed[open + 1..];
-    let close = after_open.find(')')?;
-    if !after_open[..close].trim().is_empty() {
-        return None;
-    }
-    if !name.starts_with("--") || name.len() == 2 {
-        return None;
-    }
-    Some(name.to_owned())
+    let mut input = Parser::new(prelude);
+    let name = input.expect_function().ok()?.to_string();
+    input
+        .parse_nested_block(|args| {
+            args.expect_exhausted()
+                .map_err(cssparser::ParseError::<()>::from)
+        })
+        .ok()?;
+    (name.starts_with("--") && name.len() > 2).then_some(name)
 }
 
 fn parse_custom_css_function(block: &str) -> Option<CustomCssFunction> {
-    let declarations = moli_css_parse::parse_declaration_list(
-        block,
-        moli_css_parse::DeclarationParseOptions {
-            canonicalize_property_name: false,
-            unescape_value_semicolons: true,
-            preserve_empty_values: false,
-        },
-    );
-    let result = declarations
-        .into_iter()
-        .rev()
-        .find(|declaration| declaration.name.eq_ignore_ascii_case("result"))
-        .map(|declaration| declaration.value);
+    let mut result = None;
     let mut container_results = Vec::new();
-    for rule in custom_function_container_rule_texts(block) {
-        let Some(container) = parse_custom_function_container_rule(&rule) else {
-            continue;
-        };
-        container_results.push(container);
+    for item in custom_function_body(block) {
+        match item {
+            CustomCssProjectionRule::Result(value) => {
+                result = Some(value);
+                // A later unconditional result overrides all previous branches.
+                container_results.clear();
+            }
+            CustomCssProjectionRule::AtRule(rule) => {
+                let rule = rule.into_rule();
+                if !rule.name.eq_ignore_ascii_case("container") {
+                    continue;
+                }
+                let Some(conditions) =
+                    moli_css_parse::parse_container_rule_with_stylo(&rule.css_text, Clone::clone)
+                else {
+                    continue;
+                };
+                let Some(result) = rule.block.as_deref().and_then(|body| {
+                    custom_function_body(body)
+                        .into_iter()
+                        .rev()
+                        .find_map(|item| match item {
+                            CustomCssProjectionRule::Result(value) => Some(value),
+                            _ => None,
+                        })
+                }) else {
+                    continue;
+                };
+                container_results.push(CustomCssFunctionContainerResult { conditions, result });
+            }
+            CustomCssProjectionRule::Qualified => {}
+        }
     }
-    if result.is_none() && container_results.is_empty() {
-        return None;
-    }
-    Some(CustomCssFunction {
+    (result.is_some() || !container_results.is_empty()).then_some(CustomCssFunction {
         result,
         container_results,
     })
-}
-
-fn parse_custom_function_container_rule(
-    rule: &CustomFunctionContainerRuleText,
-) -> Option<CustomCssFunctionContainerResult> {
-    let view = moli_css_parse::parse_condition_rule_view_with_stylo(&rule.css_text)?;
-    if view.rule_type != CssRuleType::Container {
-        return None;
-    }
-    let width_px = container_query_width_equality_px(view.container_query.as_deref()?)?;
-    let declarations = moli_css_parse::parse_declaration_list(
-        &rule.block,
-        moli_css_parse::DeclarationParseOptions {
-            canonicalize_property_name: false,
-            unescape_value_semicolons: true,
-            preserve_empty_values: false,
-        },
-    );
-    let result = declarations
-        .into_iter()
-        .rev()
-        .find(|declaration| declaration.name.eq_ignore_ascii_case("result"))?
-        .value;
-    Some(CustomCssFunctionContainerResult {
-        container_name: view.container_name.unwrap_or_default(),
-        width_px,
-        result,
-    })
-}
-
-fn custom_function_rule_texts(css_text: &str) -> Vec<CustomFunctionRuleText> {
-    custom_css_projection_at_rules(css_text)
-        .into_iter()
-        .filter_map(|rule| {
-            if !rule.name.eq_ignore_ascii_case("function") {
-                return None;
-            }
-            Some(CustomFunctionRuleText {
-                name: custom_function_name(&rule.prelude)?,
-                block: rule.block?,
-            })
-        })
-        .collect()
-}
-
-pub(super) fn custom_function_container_rule_texts(
-    block: &str,
-) -> Vec<CustomFunctionContainerRuleText> {
-    custom_css_projection_at_rules(block)
-        .into_iter()
-        .filter_map(|rule| {
-            if !rule.name.eq_ignore_ascii_case("container") {
-                return None;
-            }
-            Some(CustomFunctionContainerRuleText {
-                css_text: rule.css_text,
-                block: rule.block?,
-            })
-        })
-        .collect()
-}
-
-fn container_query_width_equality_px(query: &str) -> Option<f64> {
-    let query = query.trim();
-    let inner = query.strip_prefix('(')?.strip_suffix(')')?.trim();
-    let (feature, value) = inner.split_once('=')?;
-    if feature.trim() != "width" {
-        return None;
-    }
-    moli_css_parse::parse_px_length(value, moli_css_parse::UnitlessLength::ZeroOnly)
 }
 
 fn evaluate_custom_function(
     runtime: &PageScriptHost,
     handle: DomHandle,
     function: &CustomCssFunction,
-    context: StyleComputationContext,
 ) -> Option<String> {
-    for container in &function.container_results {
-        if named_container_width(runtime, handle, &container.container_name, context)
-            .is_some_and(|width| css_px_values_equal(width, container.width_px))
-        {
-            return Some(container.result.clone());
-        }
+    if function.container_results.is_empty() {
+        return function.result.clone();
     }
-    function.result.clone()
-}
-
-fn named_container_width(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    container_name: &str,
-    context: StyleComputationContext,
-) -> Option<f64> {
-    let mut current = flat_tree_element_parent(runtime, handle);
-    let mut visited = HashSet::new();
-    while let Some(candidate) = current {
-        if !visited.insert(candidate) {
-            return None;
-        }
-        if element_is_named_size_container(runtime, candidate, container_name, context) {
-            return inline_width_px(runtime, candidate);
-        }
-        current = flat_tree_element_parent(runtime, candidate);
-    }
-    None
+    runtime
+        .with_query_containers(handle, |stylist, element| {
+            let mut flags = style::computed_value_flags::ComputedValueFlags::empty();
+            function
+                .container_results
+                .iter()
+                .rev()
+                .find(|rule| {
+                    rule.conditions.0.iter().any(|condition| {
+                        condition
+                            .matches(stylist, element, None, &mut flags)
+                            .to_bool(false)
+                    })
+                })
+                .map(|rule| rule.result.clone())
+        })
+        .flatten()
+        .or_else(|| function.result.clone())
 }
 
 pub(super) fn flat_tree_element_parent(
@@ -451,63 +386,4 @@ pub(super) fn flat_tree_element_parent(
         .node(parent)
         .is_some_and(Node::is_element)
         .then_some(parent)
-}
-
-fn element_is_named_size_container(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    container_name: &str,
-    context: StyleComputationContext,
-) -> bool {
-    let name = style_property_value_with_context(
-        runtime,
-        handle,
-        StyleMode::Computed,
-        "container-name",
-        context,
-    );
-    if !container_name_list_contains(&name, container_name) {
-        return false;
-    }
-    let ty = style_property_value_with_context(
-        runtime,
-        handle,
-        StyleMode::Computed,
-        "container-type",
-        context,
-    );
-    container_type_is_size_container(&ty)
-}
-
-fn container_name_list_contains(value: &str, container_name: &str) -> bool {
-    value.split_whitespace().any(|name| name == container_name)
-}
-
-pub(super) fn container_type_is_size_container(value: &str) -> bool {
-    value
-        .split_whitespace()
-        .any(|ty| matches!(ty, "size" | "inline-size"))
-}
-
-fn inline_width_px(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    let read = ComputedStyleRead::new(runtime, handle);
-    inline_width_px_with_resolution(runtime, handle, read.resolution_context())
-}
-
-pub(super) fn inline_width_px_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    let inline = style_property_value(runtime, handle, StyleMode::Inline, "width");
-    let computed = if inline.is_empty() {
-        resolution.computed_property(runtime, handle, "width")
-    } else {
-        inline
-    };
-    moli_css_parse::parse_px_length(&computed, moli_css_parse::UnitlessLength::ZeroOnly)
-}
-
-fn css_px_values_equal(left: f64, right: f64) -> bool {
-    (left - right).abs() < 0.001
 }
