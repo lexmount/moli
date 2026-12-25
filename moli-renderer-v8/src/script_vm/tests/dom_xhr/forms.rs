@@ -941,6 +941,36 @@ fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
 }
 
 #[test]
+fn input_incremental_follows_presence_and_survives_type_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-incremental-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.createElement('input');
+  if (input.incremental !== false || 'incremental' in document.createElement('textarea')) return 'default';
+  input.setAttribute('incremental', 'false');
+  input.type = 'search';
+  if (!input.incremental || !input.cloneNode().incremental) return 'presence';
+  input.incremental = 0;
+  if (input.hasAttribute('incremental')) return 'remove';
+  input.incremental = 'false';
+  if (input.getAttribute('incremental') !== '') return 'reflect';
+  input.removeAttribute('incremental');
+  const {get} = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'incremental');
+  try { get.call(document.body); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return get.call(input) === false ? 'ok' : 'removed';
+})()
+"##,
+        )
+        .expect("reflect incremental across input type changes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn pattern_applicability_tracks_input_type_and_multiple_email_values_across_documents() {
     let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattyp.test/");
     let result = vm
