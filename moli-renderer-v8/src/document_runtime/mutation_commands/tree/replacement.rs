@@ -1,7 +1,10 @@
 use super::{
     insertion_plan::{TreeInsertionPlan, TreeInsertionPlanOptions},
     live_ranges::apply_live_ranges_child_insertion,
-    policy::{TreeMutationSourceProfile, TreeNoncePolicy, TreeReactionDispatchPolicy},
+    policy::{
+        TreeMutationSideEffectSource, TreeMutationSourceProfile, TreeNoncePolicy,
+        TreeReactionDispatchPolicy,
+    },
     removal::TreeRemovalPlan,
 };
 use crate::{
@@ -87,6 +90,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            TreeMutationSideEffectSource::JsDomApi,
             TreeInsertionPlanOptions::replacement(
                 old_child,
                 fragment_children.is_some() && !self.dom_host.is_shadow_root(new_child),

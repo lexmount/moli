@@ -6,7 +6,7 @@ use super::{
     insertion_plan::{
         TreeInsertionPlan, TreeInsertionPlanOptions, TreeInsertionSelectednessPolicy,
     },
-    policy::{TreeMutationSourceProfile, TreeReactionDispatchPolicy},
+    policy::{TreeMutationSideEffectSource, TreeMutationSourceProfile, TreeReactionDispatchPolicy},
 };
 use crate::{
     custom_elements,
@@ -61,6 +61,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            TreeMutationSideEffectSource::ParserTreeSink,
             TreeInsertionPlanOptions::insert(
                 None,
                 fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
@@ -95,6 +96,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            TreeMutationSideEffectSource::ParserTreeSink,
             TreeInsertionPlanOptions::insert(
                 reference_child,
                 fragment_children.is_some() && !self.dom_host.is_shadow_root(child),

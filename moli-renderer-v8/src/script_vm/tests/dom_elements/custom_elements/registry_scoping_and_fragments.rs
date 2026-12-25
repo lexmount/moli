@@ -1440,8 +1440,8 @@ fn attach_shadow_default_registry_uses_owner_document_default() {
               const nullRoot = document
                 .createElement("wpt-null-host")
                 .attachShadow({ mode: "open", customElementRegistry: null });
-              const nestedHost = document.createElement("wpt-nested-host");
-              nullRoot.appendChild(nestedHost);
+              nullRoot.innerHTML = "<wpt-nested-host></wpt-nested-host>";
+              const nestedHost = nullRoot.firstElementChild;
               const nestedDefaultRoot = nestedHost.attachShadow({ mode: "open" });
 
               const explicitNullRoot = document
@@ -1479,18 +1479,16 @@ fn removing_from_shadow_tree_preserves_non_default_registry_association() {
               const scopedRoot = document
                 .createElement("wpt-scoped-root")
                 .attachShadow({ mode: "open", customElementRegistry: registry });
-              const scopedWrapper = document.createElement("div");
-              const scopedChild = document.createElement("wpt-scoped-child");
-              scopedWrapper.appendChild(scopedChild);
-              scopedRoot.appendChild(scopedWrapper);
+              scopedRoot.innerHTML = "<div><wpt-scoped-child></wpt-scoped-child></div>";
+              const scopedWrapper = scopedRoot.firstElementChild;
+              const scopedChild = scopedWrapper.firstElementChild;
 
               const nullRoot = document
                 .createElement("wpt-null-root")
                 .attachShadow({ mode: "open", customElementRegistry: null });
-              const nullWrapper = document.createElement("section");
-              const nullChild = document.createElement("wpt-null-child");
-              nullWrapper.appendChild(nullChild);
-              nullRoot.appendChild(nullWrapper);
+              nullRoot.innerHTML = "<section><wpt-null-child></wpt-null-child></section>";
+              const nullWrapper = nullRoot.firstElementChild;
+              const nullChild = nullWrapper.firstElementChild;
 
               const beforeScoped = scopedChild.customElementRegistry === registry;
               const beforeNull = nullChild.customElementRegistry;
