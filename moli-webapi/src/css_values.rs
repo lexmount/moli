@@ -1,5 +1,4 @@
 use crate::interfaces as web_api_interfaces;
-use cssparser::{Parser, Token};
 use moli_v8_util::{
     get_private_object, get_private_value, set_private_value, throw_type_error, v8_string,
 };
@@ -193,16 +192,6 @@ pub enum StyleValue {
 }
 
 impl StyleValue {
-    pub fn from_text(text: &str, allow_keyword: bool) -> Self {
-        if let Some((value, unit)) = parse_single_unit_value(text) {
-            return Self::Unit { value, unit };
-        }
-        if allow_keyword && let Some(keyword) = parse_single_keyword_value(text) {
-            return Self::Keyword(keyword);
-        }
-        Self::Opaque(text.to_owned())
-    }
-
     pub fn bind<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         match self {
             Self::Unit { value, unit } => CssUnitValueObjectDeclaration::new(value, unit)
@@ -218,49 +207,6 @@ impl StyleValue {
     }
 }
 
-fn parse_single_keyword_value(text: &str) -> Option<String> {
-    let input = text;
-    let mut parser = Parser::new(input);
-    parser
-        .parse_entirely(|input| match input.next()?.clone() {
-            Token::Ident(keyword) => Ok(keyword.to_string()),
-            _ => Err(cssparser::ParseError::<()>::custom(())),
-        })
-        .ok()
-}
-
-fn parse_single_unit_value(text: &str) -> Option<(f64, String)> {
-    let input = text;
-    let mut parser = Parser::new(input);
-    parser
-        .parse_entirely(|input| {
-            let token = input.next()?.clone();
-            match token {
-                Token::Number { value, .. } => Ok((f64::from(value), "number".to_owned())),
-                Token::Percentage { unit_value, .. } => {
-                    // CSSUnitValue exposes percentages in the 0–100 scale.
-                    // Prefer the serialized magnitude over a normalized f32.
-                    let magnitude = text
-                        .trim()
-                        .strip_suffix('%')
-                        .and_then(|number| number.parse::<f64>().ok())
-                        .filter(|value| value.is_finite())
-                        .unwrap_or_else(|| f64::from(unit_value * 100.0));
-                    Ok((magnitude, "percent".to_owned()))
-                }
-                Token::Dimension { value, unit, .. } => {
-                    let unit = unit.to_ascii_lowercase();
-                    if normalize_unit_name(&unit).is_none() {
-                        return Err(cssparser::ParseError::<()>::custom(()));
-                    }
-                    Ok((f64::from(value), unit))
-                }
-                _ => Err(cssparser::ParseError::<()>::custom(())),
-            }
-        })
-        .ok()
-}
-
 fn normalize_unit_name(unit: &str) -> Option<String> {
     if unit == "%" {
         return Some("percent".to_owned());
@@ -269,7 +215,7 @@ fn normalize_unit_name(unit: &str) -> Option<String> {
     VALID_UNIT_NAMES.contains(&unit.as_str()).then_some(unit)
 }
 
-fn css_style_value_to_string_callback<'s>(
+pub fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,

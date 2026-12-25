@@ -309,6 +309,14 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSUnparsedValue::DESCRIPTOR,
+        kind: ConstructorKind::CssUnparsedValue,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSVariableReferenceValue::DESCRIPTOR,
+        kind: ConstructorKind::CssVariableReferenceValue,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CSSUnitValue::DESCRIPTOR,
         kind: ConstructorKind::CssUnitValue,
     },

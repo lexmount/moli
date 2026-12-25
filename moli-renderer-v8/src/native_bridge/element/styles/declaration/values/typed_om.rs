@@ -10,7 +10,7 @@ use super::{
     computed_style_applies_with_observation,
 };
 use crate::native_bridge::element::styles::{
-    MapValueSelection, computed_names::computed_property_names_with_custom,
+    MapValueSelection, StyleMapValue, computed_names::computed_property_names_with_custom,
 };
 use crate::style_engine::is_enumerated_longhand;
 
@@ -47,7 +47,7 @@ impl ComputedStyleRead<'_> {
         &self,
         property: &str,
         selection: MapValueSelection,
-    ) -> Vec<StyleValue> {
+    ) -> Vec<StyleMapValue> {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return Vec::new();
         };
@@ -61,7 +61,7 @@ impl ComputedStyleRead<'_> {
 
     pub(in crate::native_bridge::element::styles) fn typed_om_entries(
         &self,
-    ) -> Vec<(String, Vec<StyleValue>)> {
+    ) -> Vec<(String, Vec<StyleMapValue>)> {
         if !self.map_applies() {
             return Vec::new();
         }
@@ -83,7 +83,7 @@ impl ComputedStyleRead<'_> {
         property: &str,
         style: Option<&StyloComputedStyleSnapshot>,
         selection: MapValueSelection,
-    ) -> Vec<StyleValue> {
+    ) -> Vec<StyleMapValue> {
         if let Some(snapshot) = style
             && let Ok(id) = PropertyId::parse_enabled_for_all_content(property)
         {
@@ -111,7 +111,7 @@ impl ComputedStyleRead<'_> {
         if text.is_empty() && !is_enumerated_longhand(property) {
             return Vec::new();
         }
-        vec![StyleValue::Opaque(text)]
+        vec![StyleMapValue::Simple(StyleValue::Opaque(text))]
     }
 
     fn map_serialization(
@@ -132,19 +132,21 @@ impl ComputedStyleRead<'_> {
         item: &dyn ComputedItem,
         property: &str,
         style: &StyloComputedStyleSnapshot,
-    ) -> StyleValue {
-        match item.reify() {
+    ) -> StyleMapValue {
+        let simple = match item.reify() {
             Some(TypedValue::Numeric(NumericValue::Unit(unit))) => StyleValue::Unit {
                 value: f64::from(unit.value),
                 unit: unit.unit,
             },
             Some(TypedValue::Keyword(keyword)) => StyleValue::Keyword(keyword.0),
-            Some(TypedValue::Unparsed(_)) => {
-                let mut text = item.css_text();
-                if !super::dashed_no_arg_function_calls(&text).is_empty() {
-                    text = self.serialize_property(property, Some(style));
+            Some(TypedValue::Unparsed(mut segments)) => {
+                use style::typed_om::UnparsedSegment;
+                if let [UnparsedSegment::String(text)] = segments.as_mut_slice()
+                    && !super::dashed_no_arg_function_calls(text).is_empty()
+                {
+                    *text = self.serialize_property(property, Some(style));
                 }
-                StyleValue::from_text(text.trim(), false)
+                return StyleMapValue::Unparsed(segments);
             }
             _ => {
                 let text = item.css_text();
@@ -154,6 +156,7 @@ impl ComputedStyleRead<'_> {
                 .unwrap_or(text);
                 StyleValue::Opaque(text)
             }
-        }
+        };
+        StyleMapValue::Simple(simple)
     }
 }

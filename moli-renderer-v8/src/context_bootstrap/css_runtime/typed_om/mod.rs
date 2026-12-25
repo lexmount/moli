@@ -1,15 +1,21 @@
 use crate::{
     detached_css_style::css_style_declaration_exposes_property_name,
     native_bridge,
-    util::{get_private_object, set_private_value, throw_type_error, v8_string},
+    util::{get_private_object, get_private_value, set_private_value, throw_type_error, v8_string},
     webidl, window_host,
 };
-use moli_webapi_declare::WebApiFunctionTemplate;
+use cssparser::{Parser, Token};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 mod map;
-use moli_webapi::css_values as values;
+mod unparsed;
+mod values;
 
-pub(in crate::context_bootstrap) use values::{
+pub(in crate::context_bootstrap) use unparsed::{
+    css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
+};
+
+pub(in crate::context_bootstrap) use moli_webapi::css_values::{
     css_keyword_value_constructor_callback, css_unit_value_constructor_callback,
 };
 
@@ -18,6 +24,7 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    unparsed::install_template_bindings(scope, template, interface_name);
     map::install_computed_style_map_template_bindings(scope, template, interface_name);
     values::install_typed_value_template_bindings(scope, template, interface_name);
 }

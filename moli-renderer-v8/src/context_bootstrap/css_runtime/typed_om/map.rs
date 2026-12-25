@@ -365,7 +365,7 @@ fn canonical_map_property_name(property: &str) -> Option<String> {
 
 fn style_values_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    values: Vec<moli_webapi::css_values::StyleValue>,
+    values: Vec<native_bridge::element::StyleMapValue>,
 ) -> v8::Local<'s, v8::Array> {
     let values = values
         .into_iter()
