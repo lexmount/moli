@@ -36,7 +36,7 @@ pub(crate) fn single_custom_css_function_projection(
     let mut style_sheet = StyleSheetParser::new(&mut input, &mut parser);
     let parsed = match style_sheet.next()? {
         Ok(CustomCssProjectionRule::AtRule(parsed)) => parsed,
-        Ok(CustomCssProjectionRule::Qualified) | Err(_) => return None,
+        _ => return None,
     };
     if style_sheet.next().is_some() || !parsed.name.eq_ignore_ascii_case("function") {
         return None;
@@ -44,14 +44,14 @@ pub(crate) fn single_custom_css_function_projection(
     Some(parsed.into_rule())
 }
 
-struct ParsedCustomCssProjectionAtRule {
+pub(crate) struct ParsedCustomCssProjectionAtRule {
     name: String,
     prelude: String,
     block: Option<String>,
 }
 
 impl ParsedCustomCssProjectionAtRule {
-    fn into_rule(self) -> CustomCssProjectionAtRule {
+    pub(crate) fn into_rule(self) -> CustomCssProjectionAtRule {
         let css_text = custom_css_projection_at_rule_css_text(
             &self.name,
             &self.prelude,
@@ -66,7 +66,8 @@ impl ParsedCustomCssProjectionAtRule {
     }
 }
 
-enum CustomCssProjectionRule {
+pub(crate) enum CustomCssProjectionRule {
+    Result(String),
     AtRule(ParsedCustomCssProjectionAtRule),
     Qualified,
 }
@@ -77,6 +78,49 @@ struct CustomCssProjectionAtRulePrelude {
 }
 
 struct CustomCssProjectionRuleTextParser;
+
+/// A function body can interleave descriptors and nested conditional
+/// rules. A stylesheet parser would consume the first conditional block
+/// after a descriptor as the body of a qualified rule.
+pub(crate) fn custom_function_body(text: &str) -> Vec<CustomCssProjectionRule> {
+    let mut input = Parser::new(text);
+    let mut parser = CustomCssProjectionRuleTextParser;
+    cssparser::RuleBodyParser::new(&mut input, &mut parser)
+        .flatten()
+        .collect()
+}
+
+impl<'i> cssparser::DeclarationParser<'i> for CustomCssProjectionRuleTextParser {
+    type Declaration = CustomCssProjectionRule;
+    type Error = ();
+
+    fn parse_value<'t>(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _: &cssparser::ParserState,
+    ) -> Result<Self::Declaration, ParseError<Self::Error>> {
+        if !name.eq_ignore_ascii_case("result") || input.is_exhausted() {
+            return Err(ParseError::custom(()));
+        }
+        let start = input.position();
+        input.expect_no_error_token()?;
+        Ok(CustomCssProjectionRule::Result(
+            input.slice_from(start).trim().to_owned(),
+        ))
+    }
+}
+
+impl<'i> cssparser::RuleBodyItemParser<'i, CustomCssProjectionRule, ()>
+    for CustomCssProjectionRuleTextParser
+{
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
 
 impl<'i> AtRuleParser<'i> for CustomCssProjectionRuleTextParser {
     type Prelude = CustomCssProjectionAtRulePrelude;

@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+use style::stylesheets::CssRuleType;
 
 impl ComputedStyleRead<'_> {
     pub(crate) fn css_lifecycle_is_rendered(&self) -> bool {

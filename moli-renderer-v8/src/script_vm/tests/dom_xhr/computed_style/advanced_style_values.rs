@@ -1611,6 +1611,36 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
+fn computed_custom_functions_match_native_container_ranges_and_cascade_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-container.test/",
+        r#"<!doctype html><style>
+        @function --answer() {
+            result: fallback;
+            @container (width: 60px) { result: equal; }
+            @container card (40px < width < 70px) and (height >= 20px) { result: range; }
+            @container card (width > 70px) { result: large; }
+        }
+        #parent { container: card / size; width: 60px !important; height: 25px; }
+        #target { --v: --answer(); }
+        </style><div id="parent" style="width: 99px"><div id="target"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    assert_eq!(vm.eval(r#"(() => {
+        const p = document.getElementById('parent');
+        const read = () => getComputedStyle(document.getElementById('target')).getPropertyValue('--v');
+        const results = [read()];
+        p.style.height = '10px';
+        results.push(read());
+        p.style.setProperty('width', '80px', 'important');
+        results.push(read());
+        p.style.containerName = 'other';
+        results.push(read());
+        return results.join('|');
+    })()"#).unwrap(), "range|equal|large|fallback");
+}
+
+#[test]
 fn custom_function_provenance_probe_preserves_the_retained_style_world() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-retained-world.test/",

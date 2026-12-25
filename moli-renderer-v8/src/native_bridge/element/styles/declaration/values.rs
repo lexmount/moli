@@ -20,8 +20,8 @@ use crate::{
 };
 use cssparser::{Parser, Token, serialize_identifier, serialize_string};
 use moli_selector::html_directionality;
-use std::collections::{HashMap, HashSet};
-use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, stylesheets::CssRuleType};
+use std::collections::HashMap;
+use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
 
 use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;

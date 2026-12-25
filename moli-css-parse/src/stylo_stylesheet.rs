@@ -543,7 +543,8 @@ pub fn parse_container_rule_condition_snapshot_with_stylo(
     })
 }
 
-fn parse_container_rule_with_stylo<T>(
+/// Visit the native conditions without serializing the CSSOM snapshot.
+pub fn parse_container_rule_with_stylo<T>(
     css_text: &str,
     read: impl FnOnce(&style::stylesheets::container_rule::ContainerConditions) -> T,
 ) -> Option<T> {

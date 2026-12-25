@@ -1998,6 +1998,36 @@ impl PageScriptHost {
             .animation_device_for_root_style(document, root)
     }
 
+    fn sampled_container_sizes(
+        &self,
+        document: DomHandle,
+    ) -> Option<std::rc::Rc<moli_selector::QueryContainerSizes>> {
+        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
+            && !self.layout_pass_active.get()
+        {
+            self.document_layout_state
+                .borrow()
+                .frozen_container_sizes(document)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn with_query_containers<R>(
+        &self,
+        handle: DomHandle,
+        read: impl FnOnce(&style::stylist::Stylist, moli_selector::StyloElement<'_>) -> R,
+    ) -> Option<R> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        self.style_engine.with_query_containers(
+            self.dom_host(),
+            document,
+            handle,
+            self.sampled_container_sizes(document),
+            read,
+        )
+    }
+
     pub(crate) fn project_animation_values(
         &self,
         document: DomHandle,
@@ -2006,14 +2036,7 @@ impl PageScriptHost {
         values: &[crate::animation_model::EffectSample],
         mut style_context: crate::style_engine::AnimationStyleContext<'_>,
     ) -> style::servo_arc::Arc<style::properties::ComputedValues> {
-        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
-            && !self.layout_pass_active.get()
-        {
-            style_context.container_sizes = self
-                .document_layout_state
-                .borrow()
-                .frozen_container_sizes(document);
-        }
+        style_context.container_sizes = self.sampled_container_sizes(document);
         self.style_engine.project_animation_values(
             self.dom_host(),
             document,

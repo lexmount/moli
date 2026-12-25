@@ -658,7 +658,6 @@ pub(super) fn css_numeric_context_with_viewport_and_resolution(
     viewport: StyleViewport,
     resolution: StyleResolutionContext<'_>,
 ) -> moli_css_parse::CssNumericContext {
-    let width = nearest_size_container_width(runtime, handle, resolution).unwrap_or(100.0);
     let (font_size, line_height) =
         computed_font_metrics(handle, resolution).unwrap_or((16.0, 16.0));
     let root_font_size = runtime
@@ -678,11 +677,31 @@ pub(super) fn css_numeric_context_with_viewport_and_resolution(
         .height
         .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_height);
     moli_css_parse::CssNumericContext {
-        container_lengths: Some(moli_css_parse::ContainerQueryLengthContext {
-            width_px: width,
-            height_px: width,
-            inline_size_px: width,
-            block_size_px: width,
+        container_lengths: runtime.with_query_containers(handle, |stylist, element| {
+            use style::{
+                dom::TElement, stylesheets::container_rule::ContainerSizeQuery,
+                values::computed::Context,
+            };
+            let sizes = ContainerSizeQuery::for_element(element, None, false).get();
+            let vertical = element
+                .borrow_data()
+                .as_ref()
+                .and_then(|d| d.styles.get_primary())
+                .is_some_and(|style| style.writing_mode.is_vertical());
+            Context::for_media_query_evaluation(
+                stylist.device(),
+                stylist.quirks_mode(),
+                |context| {
+                    let width_px = f64::from(sizes.get_container_width(context).to_f32_px());
+                    let height_px = f64::from(sizes.get_container_height(context).to_f32_px());
+                    moli_css_parse::ContainerQueryLengthContext {
+                        width_px,
+                        height_px,
+                        inline_size_px: if vertical { height_px } else { width_px },
+                        block_size_px: if vertical { width_px } else { height_px },
+                    }
+                },
+            )
         }),
         font_size_px: Some(font_size),
         root_font_size_px: Some(root_font_size),
@@ -695,41 +714,6 @@ pub(super) fn css_numeric_context_with_viewport_and_resolution(
         sibling_index: None,
         sibling_count: None,
     }
-}
-
-fn nearest_size_container_width(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    let mut current = flat_tree_element_parent(runtime, handle);
-    let mut visited = HashSet::new();
-    while let Some(candidate) = current {
-        if !visited.insert(candidate) {
-            return None;
-        }
-        if element_is_size_container(runtime, candidate, resolution) {
-            return inline_width_px_with_resolution(runtime, candidate, resolution);
-        }
-        current = flat_tree_element_parent(runtime, candidate);
-    }
-    None
-}
-
-fn element_is_size_container(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> bool {
-    let container = resolution.computed_property(runtime, handle, "container");
-    if container
-        .split_once('/')
-        .is_some_and(|(_, ty)| container_type_is_size_container(ty))
-    {
-        return true;
-    }
-    let ty = resolution.computed_property(runtime, handle, "container-type");
-    container_type_is_size_container(&ty)
 }
 
 fn format_css_seconds(seconds: f64) -> String {
