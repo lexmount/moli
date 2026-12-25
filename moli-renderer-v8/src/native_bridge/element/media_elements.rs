@@ -116,7 +116,7 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
     ready_state: (),
     #[webapi(accessor_property = "networkState", getter = media_network_state_getter_function)]
     network_state: (),
-    #[webapi(accessor_property = "textTracks", getter = media_text_tracks_getter_function)]
+    #[webapi(accessor_property = "textTracks", resolved_getter = media_text_tracks_getter_function)]
     text_tracks: (),
     #[webapi(
         accessor_property,
