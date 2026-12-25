@@ -1099,3 +1099,42 @@ fn legacy_css_clip_applies_to_filter_output() {
     assert_eq!(pixel(198, 45), [0, 128, 0, 255]);
     assert_eq!(pixel(202, 45), [255, 255, 255, 255]);
 }
+
+#[test]
+fn ancestor_overflow_clips_filter_output_but_own_overflow_clips_the_source() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+        body { margin: 0; background: white }
+        .frame { position: absolute; top: 20px; width: 40px; height: 40px; overflow: hidden }
+        .frame > div { width: 80px; height: 40px; background: red }
+        #blur { left: 20px; border-radius: 12px }
+        #blur > div { filter: blur(4px) }
+        #shadow { left: 100px; overflow: clip }
+        #shadow > div { margin-left: 40px; width: 40px; filter: drop-shadow(-40px 0 green) }
+        #own { left: 180px; clip: rect(0, 80px, 40px, 0); filter: drop-shadow(20px 0 blue) }
+        </style>
+        <div class=frame id=blur><div></div></div>
+        <div class=frame id=shadow><div></div></div>
+        <div class=frame id=own><div></div></div>"#,
+    );
+    let snapshot = vm
+        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(280, 80, 1.0))
+        .unwrap()
+        .unwrap();
+    let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+    let pixel = |x, y| {
+        let index = ((y * image.width + x) * 4) as usize;
+        &image.rgba[index..index + 4]
+    };
+    // Blur samples beyond the right edge, but its output respects the rounded clip.
+    assert_eq!(pixel(62, 40), [255; 4]);
+    assert_eq!(pixel(21, 21), [255; 4]);
+    assert_eq!(pixel(58, 40), [255, 0, 0, 255]);
+    // Only the shadow of an entirely clipped child falls inside its parent.
+    assert_eq!(pixel(120, 40), [0, 128, 0, 255]);
+    assert_eq!(pixel(160, 40), [255; 4]);
+    // The same box owns both clip types. Its overflow clips the child before
+    // filtering, while the wider CSS clip leaves room for the resulting shadow.
+    assert_eq!(pixel(230, 40), [0, 0, 255, 255]);
+    assert_eq!(pixel(250, 40), [255; 4]);
+}

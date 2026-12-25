@@ -32,9 +32,9 @@ use text::{
 
 use crate::{
     LayoutBoxId, LayoutClipChainId, LayoutClipKind, LayoutElementCategory, LayoutError,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutOutputBoxId, LayoutRect,
-    LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic, PaintDiagnosticSeverity,
-    PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape, PaintSnapshot,
+    LayoutFormControlKind, LayoutInputControlKind, LayoutRect, LayoutReplacedKind, LayoutWorld,
+    PaintColor, PaintDiagnostic, PaintDiagnosticSeverity, PaintEdgeSizes, PaintFragment,
+    PaintPixelGrid, PaintShape, PaintSnapshot,
     capture::ResolvedPaintCapture,
     projection::{PaintProjection, PaintSpace},
     stacking::PaintOrderEvent,
@@ -65,7 +65,9 @@ struct ActivePaintClipChain {
     nodes: Vec<LayoutClipChainId>,
     // Open layout effects between this source and the nearest backdrop root.
     backdrop_depth: usize,
-    filter_output_clips: Vec<LayoutOutputBoxId>,
+    // A box can own both a CSS clip on itself and an overflow clip on its
+    // descendants. Only the clips enclosing the filter move to its output.
+    filter_output_clips: Vec<LayoutClipKind>,
 }
 
 impl ActivePaintClipChain {
@@ -110,10 +112,9 @@ impl ActivePaintClipChain {
     {
         let previous_count = self.filter_output_clips.len();
         for id in paint_clip_chain(projection, clip, &self.filter_output_clips) {
-            if let LayoutClipKind::CssRect(owner) = projection.clip_chain[id.index()].kind {
-                push_clip_node(projection, id, snapshot);
-                self.filter_output_clips.push(owner);
-            }
+            push_clip_node(projection, id, snapshot);
+            self.filter_output_clips
+                .push(projection.clip_chain[id.index()].kind);
         }
         self.filter_output_clips.len() - previous_count
     }
@@ -586,7 +587,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
     projection: &PaintProjection<'_, N>,
     mut region: PaintCullRegion,
     mut clip: Option<LayoutClipChainId>,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     grid: PaintPixelGrid,
 ) -> PaintCullRegion {
     // A pixel-moving filter takes its source beyond the capture bounds.
@@ -597,7 +598,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
         let node = &projection.clip_chain[id.index()];
         match node.kind {
             LayoutClipKind::Viewport => {}
-            LayoutClipKind::CssRect(owner) if filter_output_clips.contains(&owner) => {}
+            kind if filter_output_clips.contains(&kind) => {}
             _ => {
                 let space = projection.paint_spaces[node.coordinate_space.index()];
                 // Match the coordinates used by push_clip_node, including
@@ -621,7 +622,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
 fn paint_clip_chain<N>(
     projection: &PaintProjection<'_, N>,
     clip: Option<LayoutClipChainId>,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
 ) -> Vec<LayoutClipChainId>
 where
     N: Copy + Debug + Eq + Hash,
@@ -630,13 +631,8 @@ where
     let mut current = clip;
     while let Some(id) = current {
         let node = &projection.clip_chain[id.index()];
-        // The viewport and any hoisted CSS clips already wrap this paint.
-        let needed = match node.kind {
-            LayoutClipKind::Viewport => false,
-            LayoutClipKind::CssRect(owner) => !filter_output_clips.contains(&owner),
-            LayoutClipKind::Overflow(_) => true,
-        };
-        if needed {
+        // The viewport and any clips around a filter already wrap this paint.
+        if node.kind != LayoutClipKind::Viewport && !filter_output_clips.contains(&node.kind) {
             chain.push(id);
         }
         current = node.parent;
@@ -695,7 +691,7 @@ fn push_clip_node<N>(
 fn push_clip_chain<N>(
     projection: &PaintProjection<'_, N>,
     clip: Option<LayoutClipChainId>,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     snapshot: &mut PaintSnapshot,
 ) -> usize
 where
@@ -792,7 +788,7 @@ fn style_has_canvas_background(style: &crate::ResolvedLayoutStyle) -> bool {
 fn project_box_background<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     propagated_background: Option<LayoutBoxId>,
     include_backgrounds: bool,
     cull: PaintCullRegion,
@@ -912,7 +908,7 @@ fn project_box_background<N>(
 fn project_background_text_clip_mask<N>(
     projection: &PaintProjection<'_, N>,
     root: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     scope: TextClipMaskScope,
     cull: PaintCullRegion,
     metrics: &mut PaintProjectionMetrics,
@@ -965,7 +961,7 @@ fn project_background_text_clip_mask<N>(
 fn project_box_text_clip_mask<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     scope: TextClipMaskScope,
     cull: PaintCullRegion,
     metrics: &mut PaintProjectionMetrics,
@@ -1147,7 +1143,7 @@ fn project_replaced_placeholder<N: Copy + Debug + Eq + Hash>(
 fn project_inline_contents<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     selected_fragment: Option<usize>,
     include_backgrounds: bool,
     cull: PaintCullRegion,
