@@ -301,6 +301,47 @@ fn detached_node_alias_arguments_preserve_native_identity() {
 }
 
 #[test]
+fn media_session_aliases_update_the_original_window_owned_session() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [navigator.mediaSession];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const proto = MediaSession.prototype;
+  assertAlias(read(MediaSession, 'playbackState') === 'none', 'initial');
+  write(MediaSession, 'playbackState', 'playing');
+  assertAlias(target.playbackState === 'playing', 'write');
+  target.playbackState = 'paused';
+  assertAlias(read(MediaSession, 'playbackState') === 'paused', 'read');
+  proto.setActionHandler.call(alias, 'play', () => {});
+  proto.setActionHandler.call(alias, 'play', null);
+  proto.setPositionState.call(alias, {duration: 12, position: 1});
+  reject(() => proto.setPositionState.call(alias, {duration: 1, position: 5}));
+  reject(() => proto.setPositionState.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn ice_candidate_aliases_preserve_parsed_fields_and_signal_only_original_values() {
     let mut vm = native_node_alias_test_vm(
         r#"
