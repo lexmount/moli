@@ -1648,12 +1648,9 @@ pub(super) fn parse_non_negative_dimension(
     handle: DomHandle,
     name: &str,
 ) -> Option<u32> {
-    runtime
-        .dom_host()
-        .dom()
-        .element(handle)?
-        .attribute(name)?
-        .trim()
-        .parse()
-        .ok()
+    let raw = runtime.dom_host().dom().element(handle)?.attribute(name)?;
+    let raw = raw.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+    let digits = raw.strip_prefix('+').unwrap_or(raw);
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    digits[..end].parse().ok()
 }
