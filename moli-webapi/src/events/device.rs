@@ -27,48 +27,48 @@ const INTERVAL: &str = "__moliDeviceInterval";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DeviceOrientationEvent, enumerable)]
 struct OrientationPrototype {
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, ALPHA))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ALPHA))]
     alpha: (),
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, BETA))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, BETA))]
     beta: (),
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, GAMMA))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, GAMMA))]
     gamma: (),
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, ABSOLUTE))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ABSOLUTE))]
     absolute: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DeviceMotionEvent, enumerable)]
 struct MotionPrototype {
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, ACCELERATION))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ACCELERATION))]
     acceleration: (),
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, ACCELERATION_WITH_GRAVITY))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ACCELERATION_WITH_GRAVITY))]
     acceleration_including_gravity: (),
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, ROTATION_RATE))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ROTATION_RATE))]
     rotation_rate: (),
-    #[webapi(accessor_property, getter = event_payload_getter, data = v8str(scope, INTERVAL))]
+    #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, INTERVAL))]
     interval: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DeviceMotionEventAcceleration, enumerable)]
 struct AccelerationPrototype {
-    #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, X))]
+    #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, X))]
     x: (),
-    #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, Y))]
+    #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, Y))]
     y: (),
-    #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, Z))]
+    #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, Z))]
     z: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DeviceMotionEventRotationRate, enumerable)]
 struct RotationRatePrototype {
-    #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, ALPHA))]
+    #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, ALPHA))]
     alpha: (),
-    #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, BETA))]
+    #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, BETA))]
     beta: (),
-    #[webapi(accessor_property, getter = vector_getter, data = v8str(scope, GAMMA))]
+    #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, GAMMA))]
     gamma: (),
 }
 
@@ -163,22 +163,24 @@ pub fn install_device_event_template_bindings<'s>(
 
 fn event_payload_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let name = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = event_private_value(scope, args.this(), &name) {
+    if let Some(value) = event_private_value(scope, instance.target(), &name) {
         rv.set(value);
     }
 }
 
 fn vector_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let name = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &name) {
+    if let Some(value) = get_private_value(scope, instance.target(), &name) {
         rv.set(value);
     }
 }
