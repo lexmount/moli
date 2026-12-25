@@ -1331,6 +1331,20 @@ pub(super) struct HtmlFontElementLegacyPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLMarqueeElement, enumerable)]
 pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
     #[webapi(
+        accessor_property = "direction",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MarqueeDirection
+    )]
+    direction: (),
+    #[webapi(
+        accessor_property = "behavior",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MarqueeBehavior
+    )]
+    behavior: (),
+    #[webapi(
         accessor_property = "trueSpeed",
         getter = html_true_speed_getter_function,
         setter = html_true_speed_setter_function
