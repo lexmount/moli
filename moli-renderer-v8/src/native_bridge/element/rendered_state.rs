@@ -1,5 +1,6 @@
 use moli_webapi::element_visibility::parse_check_visibility_options;
 use smallvec::SmallVec;
+use style::values::computed::UserSelect;
 
 use crate::{
     document_runtime::DomHandle,
@@ -32,6 +33,7 @@ pub(super) enum ElementBoxState {
 pub(super) struct ElementRenderedStyle {
     pub(super) display: ComputedDisplayKind,
     effective_zoom: f32,
+    user_select: UserSelect,
     pub(super) visibility_visible: bool,
     pub(super) hides_contents: bool,
     pub(super) opacity_zero: bool,
@@ -43,13 +45,18 @@ pub(super) struct ElementRenderedStyle {
 impl ElementRenderedStyle {
     pub(super) fn read_in_scope(scope: &mut StyleObservation<'_>, handle: DomHandle) -> Self {
         let style = scope.read(handle);
-        let effective_zoom = style
-            .computed_values()
-            .map_or(1.0, |values| values.effective_zoom.value());
+        let values = style.computed_values();
+        let effective_zoom = values
+            .as_ref()
+            .map_or(1.0, |style| style.effective_zoom.value());
+        let user_select = values
+            .as_ref()
+            .map_or(UserSelect::Auto, |style| style.get_ui().user_select);
         if let Some(facts) = style.rendered_style_facts() {
             return Self {
                 display: facts.display,
                 effective_zoom,
+                user_select,
                 visibility_visible: facts.visibility_visible,
                 hides_contents: facts.hides_contents,
                 opacity_zero: facts.opacity_zero,
@@ -63,6 +70,7 @@ impl ElementRenderedStyle {
         Self {
             display: style.display().into(),
             effective_zoom,
+            user_select,
             visibility_visible: true,
             hides_contents: false,
             opacity_zero: false,
@@ -299,10 +307,26 @@ pub(super) fn node_current_css_zoom_getter_function<'s>(
     rv.set(v8::Number::new(scope, zoom).into());
 }
 
-pub(crate) fn selection_text_display(
+pub(crate) struct SelectionTextStyle {
+    pub(crate) display: ComputedDisplayKind,
+    pub(crate) user_select: UserSelect,
+    pub(crate) preserve_spaces: bool,
+}
+
+pub(crate) fn selection_text_style(
     styles: &mut StyleObservation<'_>,
     handle: DomHandle,
-) -> Option<ComputedDisplayKind> {
+) -> Option<SelectionTextStyle> {
     let style = ElementRenderedStyle::read_in_scope(styles, handle);
-    (style.display != ComputedDisplayKind::None && !style.hides_contents).then_some(style.display)
+    (style.display != ComputedDisplayKind::None && !style.hides_contents).then_some(
+        SelectionTextStyle {
+            display: style.display,
+            user_select: style.user_select,
+            preserve_spaces: matches!(
+                style.white_space_collapse,
+                ComputedWhiteSpaceCollapseKind::Preserve
+                    | ComputedWhiteSpaceCollapseKind::BreakSpaces
+            ),
+        },
+    )
 }

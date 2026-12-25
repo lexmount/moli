@@ -718,7 +718,7 @@ pub(super) fn inherited_computed_style_value(
     initial: &str,
 ) -> String {
     inherited_style_parent(runtime, handle)
-        .map(|parent| style_property_value(runtime, parent, StyleMode::Computed, property))
+        .map(|parent| ComputedStyleRead::new(runtime, parent).property(property))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| initial.to_owned())
 }
@@ -728,18 +728,6 @@ pub(super) fn inherited_style_parent(
     handle: DomHandle,
 ) -> Option<DomHandle> {
     flat_tree_element_parent(runtime, handle)
-}
-
-pub(crate) fn style_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    property: &str,
-) -> String {
-    if mode == StyleMode::Computed {
-        return ComputedStyleRead::new(runtime, handle).property(property);
-    }
-    style_property_value_with_viewport_width(runtime, handle, mode, property, None)
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_value_with_viewport_width(

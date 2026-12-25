@@ -133,9 +133,8 @@ impl<'a> StyleResolutionContext<'a> {
             .and_then(read)
     }
 
-    fn raw_property(self, handle: DomHandle, property: &str) -> String {
-        self.with_style(handle, |style| style.property_value(property))
-            .unwrap_or_default()
+    fn sampled_values(self, handle: DomHandle) -> Option<ServoArc<ComputedValues>> {
+        Some(self.observation.value_style_for(handle)?.computed_values())
     }
 }
 
@@ -556,6 +555,4 @@ pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
     style_property_names_with_context, style_property_priority,
 };
 pub(super) use self::specified_values::computed_style_default_value;
-pub(crate) use self::specified_values::{
-    css_animation_effect_keyframes, style_property_value, with_inline_longhand,
-};
+pub(crate) use self::specified_values::{css_animation_effect_keyframes, with_inline_longhand};
