@@ -1,8 +1,9 @@
 pub(super) use moli_webapi::media_cue_values::vtt_cue_constructor_callback;
 pub(crate) use moli_webapi::media_cue_values::{
     TEXT_TRACK_CUE_ALIGN_SLOT, TEXT_TRACK_CUE_END_TIME_SLOT, TEXT_TRACK_CUE_ID_SLOT,
-    TEXT_TRACK_CUE_LINE_SLOT, TEXT_TRACK_CUE_ONENTER_SLOT, TEXT_TRACK_CUE_ONEXIT_SLOT,
-    TEXT_TRACK_CUE_PAUSE_ON_EXIT_SLOT, TEXT_TRACK_CUE_POSITION_SLOT, TEXT_TRACK_CUE_SIZE_SLOT,
+    TEXT_TRACK_CUE_LINE_ALIGN_SLOT, TEXT_TRACK_CUE_LINE_SLOT, TEXT_TRACK_CUE_ONENTER_SLOT,
+    TEXT_TRACK_CUE_ONEXIT_SLOT, TEXT_TRACK_CUE_PAUSE_ON_EXIT_SLOT,
+    TEXT_TRACK_CUE_POSITION_ALIGN_SLOT, TEXT_TRACK_CUE_POSITION_SLOT, TEXT_TRACK_CUE_SIZE_SLOT,
     TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT, TEXT_TRACK_CUE_START_TIME_SLOT, TEXT_TRACK_CUE_TEXT_SLOT,
     TEXT_TRACK_CUE_TRACK_SLOT, TEXT_TRACK_CUE_VERTICAL_SLOT,
 };
@@ -139,12 +140,18 @@ struct VttCueTemplateDeclaration {
     )]
     line: (),
 
+    #[webapi(accessor_property = "lineAlign", getter = text_track_cue_slot_getter, setter = text_track_cue_line_align_setter, data = v8str(scope, TEXT_TRACK_CUE_LINE_ALIGN_SLOT))]
+    line_align: (),
+
     #[webapi(
         accessor_property,
         resolved_getter = text_track_cue_position_getter,
         resolved_setter = text_track_cue_position_setter
     )]
     position: (),
+
+    #[webapi(accessor_property = "positionAlign", getter = text_track_cue_slot_getter, setter = text_track_cue_position_align_setter, data = v8str(scope, TEXT_TRACK_CUE_POSITION_ALIGN_SLOT))]
+    position_align: (),
 
     #[webapi(
         accessor_property,
@@ -899,6 +906,95 @@ fn text_track_cue_size_setter<'s>(
         return;
     }
     set_private_number(scope, receiver, TEXT_TRACK_CUE_SIZE_SLOT, value);
+}
+
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "LineAlignSetting", rename_all = "lowercase")]
+enum LineAlignSetting {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "PositionAlignSetting")]
+enum PositionAlignSetting {
+    #[webidl(token = "line-left")]
+    LineLeft,
+    #[webidl(token = "center")]
+    Center,
+    #[webidl(token = "line-right")]
+    LineRight,
+    #[webidl(token = "auto")]
+    Auto,
+}
+
+fn text_track_cue_slot_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated VTTCue receiver");
+    let slot = v8::Local::<v8::String>::try_from(args.data())
+        .expect("cue attribute native callback data")
+        .to_rust_string_lossy(scope);
+    rv.set(get_private_value(scope, receiver, &slot).expect("cue initialized attribute"));
+}
+
+fn set_enum_attribute<'s, E: webidl::WebIdlEnum>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    member: &'static str,
+    slot: &'static str,
+) {
+    let value = match webidl::convert::<webidl::DomString>(
+        scope,
+        value,
+        webidl::Context::member("VTTCue", member),
+    ) {
+        Ok(value) => value.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    if E::parse_token(&value).is_some() {
+        set_private_string(scope, receiver, slot, &value);
+    }
+}
+
+fn text_track_cue_line_align_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated VTTCue receiver");
+    set_enum_attribute::<LineAlignSetting>(
+        scope,
+        receiver,
+        args.get(0),
+        "lineAlign",
+        TEXT_TRACK_CUE_LINE_ALIGN_SLOT,
+    );
+}
+
+fn text_track_cue_position_align_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated VTTCue receiver");
+    set_enum_attribute::<PositionAlignSetting>(
+        scope,
+        receiver,
+        args.get(0),
+        "positionAlign",
+        TEXT_TRACK_CUE_POSITION_ALIGN_SLOT,
+    );
 }
 
 fn text_track_cue_align_getter<'s>(

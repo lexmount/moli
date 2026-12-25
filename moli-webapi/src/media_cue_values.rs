@@ -20,6 +20,9 @@ pub const TEXT_TRACK_CUE_VERTICAL_SLOT: &str = "__moliTextTrackCueVertical";
 
 pub const TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT: &str = "__moliTextTrackCueSnapToLines";
 
+pub const TEXT_TRACK_CUE_LINE_ALIGN_SLOT: &str = "__moliTextTrackCueLineAlign";
+pub const TEXT_TRACK_CUE_POSITION_ALIGN_SLOT: &str = "__moliTextTrackCuePositionAlign";
+
 pub const TEXT_TRACK_CUE_LINE_SLOT: &str = "__moliTextTrackCueLine";
 
 pub const TEXT_TRACK_CUE_POSITION_SLOT: &str = "__moliTextTrackCuePosition";
@@ -69,8 +72,14 @@ struct VttCuePrivateStateDeclaration {
     #[webapi(slot = TEXT_TRACK_CUE_SNAP_TO_LINES_SLOT, constructor_default = true)]
     _snap_to_lines: bool,
 
+    #[webapi(slot = TEXT_TRACK_CUE_LINE_ALIGN_SLOT, constructor_default = "start")]
+    _line_align: &'static str,
+
     #[webapi(slot = TEXT_TRACK_CUE_LINE_SLOT, constructor_default = "auto")]
     _line: &'static str,
+
+    #[webapi(slot = TEXT_TRACK_CUE_POSITION_ALIGN_SLOT, constructor_default = "auto")]
+    _position_align: &'static str,
 
     #[webapi(slot = TEXT_TRACK_CUE_POSITION_SLOT, constructor_default = "auto")]
     _position: &'static str,
