@@ -5319,6 +5319,36 @@ fn video_dimensions_parse_html_integer_prefixes_with_the_signed_limit() {
 }
 
 #[test]
+fn media_preserves_pitch_is_independent_of_rates_attributes_and_other_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-preserves-pitch-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const {get, set} = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'preservesPitch');
+  const audio = new Audio();
+  const video = document.createElement('video');
+  if (!get.call(audio) || !get.call(video)) return 'initial';
+  set.call(audio, 0);
+  audio.playbackRate = 1.5;
+  if (audio.preservesPitch || !video.preservesPitch || audio.hasAttribute('preservespitch')) return 'state';
+  audio.setAttribute('preservespitch', 'true');
+  if (audio.preservesPitch) return 'attribute';
+  audio.preservesPitch = 'false';
+  if (!audio.preservesPitch) return 'boolean';
+  try { set.call(document.body, true); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("retain the preservesPitch preference on media elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_loading_and_dimensions_only_reflect_local_attributes() {
     let mut vm = new_storage_html_test_vm(
         "https://media-loading-and-dimensions-only-reflect-local-attributes.test/",

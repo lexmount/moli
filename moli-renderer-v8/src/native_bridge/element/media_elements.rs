@@ -94,6 +94,8 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
         setter = media_playback_rate_setter_function
     )]
     playback_rate: (),
+    #[webapi(accessor_property = "preservesPitch", resolved_getter = media::media_preserves_pitch_getter, resolved_setter = media::media_preserves_pitch_setter)]
+    preserves_pitch: (),
     #[webapi(
         accessor_property = "defaultPlaybackRate",
         getter = media_default_playback_rate_getter_function,

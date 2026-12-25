@@ -571,6 +571,22 @@ impl DomHost {
         did_change
     }
 
+    pub fn set_media_preserves_pitch(&mut self, handle: DomHandle, preserves_pitch: bool) -> bool {
+        let did_change = {
+            let Some(element) = self
+                .node_mut(handle)
+                .and_then(|node| node.data_mut().as_element_mut())
+            else {
+                return false;
+            };
+            element.set_media_preserves_pitch(preserves_pitch)
+        };
+        if did_change {
+            self.record_mutation(MutationScope::LocalState, [handle]);
+        }
+        did_change
+    }
+
     pub fn set_media_volume(&mut self, handle: DomHandle, volume: f64) -> bool {
         let did_change = {
             let Some(element) = self

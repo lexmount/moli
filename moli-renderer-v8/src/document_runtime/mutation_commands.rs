@@ -1649,6 +1649,15 @@ impl DocumentRuntime {
         self.dom_host.set_media_paused(handle, paused)
     }
 
+    pub(crate) fn set_media_preserves_pitch(
+        &mut self,
+        handle: DomHandle,
+        preserves_pitch: bool,
+    ) -> bool {
+        self.dom_host
+            .set_media_preserves_pitch(handle, preserves_pitch)
+    }
+
     pub(crate) fn set_media_volume(&mut self, handle: DomHandle, volume: f64) -> bool {
         self.dom_host.set_media_volume(handle, volume)
     }
