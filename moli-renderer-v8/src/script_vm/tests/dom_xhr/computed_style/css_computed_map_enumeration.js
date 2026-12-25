@@ -38,7 +38,9 @@
     check(values.length === names.length, 'values cardinality');
     entries.forEach(([name, list], i) => {
         check(list.length > 0 && list.every(value => value instanceof CSSStyleValue), 'typed entry: ' + name);
-        same(list.map(String), map.getAll(name).map(String), 'getAll agrees: ' + name);
+        const direct = map.getAll(name);
+        same(list.map(String), direct.map(String), 'getAll agrees: ' + name);
+        same(list.map(v => v.constructor), direct.map(v => v.constructor), 'value classes agree: ' + name);
         same(values[i].map(String), list.map(String), 'values agree: ' + name);
     });
     const receiver = {};

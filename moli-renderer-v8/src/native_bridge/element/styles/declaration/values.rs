@@ -514,7 +514,9 @@ impl<'a> ComputedStyleRead<'a> {
         ))
     }
 
-    pub(in crate::native_bridge::element::styles) fn custom_property_names(&self) -> Vec<String> {
+    pub(in crate::native_bridge::element::styles) fn custom_property_names(
+        &self,
+    ) -> Vec<style::custom_properties::Name> {
         self.with_style_sample(None, |_, style| {
             style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names)
         })

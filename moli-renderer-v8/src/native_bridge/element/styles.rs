@@ -42,6 +42,7 @@ pub(crate) use named::{live_style_named_property_value, set_live_style_named_pro
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
 
 pub(crate) use style::moli_declaration_block::StyleMapValue;
+pub(crate) type StyleMapEntries = Vec<(std::borrow::Cow<'static, str>, Vec<StyleMapValue>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MapValueSelection {
