@@ -173,7 +173,7 @@ fn failed_performance_observer_finalization_is_terminal() {
                 .set_integrity_level(scope, v8::IntegrityLevel::Frozen),
             Some(true)
         );
-        interface.assert_failed(scope, "failed to define `supportedEntryTypes` value");
+        interface.assert_failed(scope, "failed to define `supportedEntryTypes` accessor");
     });
 }
 

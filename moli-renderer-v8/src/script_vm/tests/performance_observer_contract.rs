@@ -68,12 +68,16 @@ fn supported_entry_types_is_a_frozen_same_object_attribute_per_realm() {
 (() => {
   const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
   const key = 'supportedEntryTypes';
-  for (const C of [PerformanceObserver, child.PerformanceObserver]) {
+  for (const realm of [window, child]) {
+    const C = realm.PerformanceObserver;
     const d = Object.getOwnPropertyDescriptor(C, key);
     if (!d.enumerable || !d.configurable || d.set !== undefined || typeof d.get !== 'function')
       return 'descriptor';
+    if (d.get.name !== 'get supportedEntryTypes' || d.get.length !== 0) return 'getter';
     const types = C[key];
     if (!Array.isArray(types) || !Object.isFrozen(types) || types !== C[key]) return 'identity';
+    if (Object.getPrototypeOf(types) !== realm.Array.prototype) return 'array realm';
+    if (d.get.call(null) !== types) return 'static getter';
     if (Reflect.set(C, key, []) || Reflect.set(types, 0, 'changed')) return 'writable';
     if (!types.includes('mark') || !types.includes('measure')) return 'entries';
   }
