@@ -228,6 +228,9 @@ where
         }
         let mut world = LayoutWorld::new(root, self.source.root_is_document_element());
         world.quirks_mode = self.source.quirks_mode();
+        if !root_generates_principal_box && world.root_is_document_element {
+            world.unboxed_root_uses_dark_scheme = self.source.page_uses_dark_scheme();
+        }
         let root_box = world.root();
         if root_generates_principal_box {
             world.map_source(source_root, root_box);

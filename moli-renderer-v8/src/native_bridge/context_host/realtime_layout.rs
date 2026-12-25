@@ -9,9 +9,7 @@ use std::{
 
 use moli_dom::native::{LayoutTargetChange, LayoutUpdateScope};
 #[cfg(feature = "devtools")]
-use moli_layout::{
-    FrozenLayoutTree, LayoutRect, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld,
-};
+use moli_layout::{FrozenLayoutTree, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld};
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult,
     LayoutSourceChange, LayoutSourceUpdate, LayoutViewport,
@@ -390,6 +388,18 @@ impl PageScriptHost {
         self.realtime_screen_layout_is_current()
     }
 
+    pub(crate) fn frame_paint_request(
+        &self,
+        frame: DomHandle,
+        paint: moli_layout::EmbeddedFramePaintRequest,
+    ) -> moli_layout::EmbeddedFramePaintRequest {
+        if self.child_current_document_is_initial_empty(frame) {
+            paint.for_initial_empty_document()
+        } else {
+            paint
+        }
+    }
+
     #[cfg(feature = "devtools")]
     pub(crate) fn paint_current_screen_layout(
         &self,
@@ -475,7 +485,7 @@ impl PageScriptHost {
         retained: &RetainedLayoutWorld<DomHandle>,
         tree: &FrozenLayoutTree<DomHandle>,
         capture: PaintCaptureRequest,
-        cull_rect: Option<LayoutRect>,
+        frame_paint: Option<moli_layout::EmbeddedFramePaintRequest>,
         images: &crate::native_bridge::CssImagePaintSnapshot,
         paint_geometry: &RefCell<HashMap<DomHandle, crate::layout_renderer::SvgGeometry>>,
     ) -> Result<PaintSnapshot, LayoutError> {
@@ -534,12 +544,12 @@ impl PageScriptHost {
         retained.paint(
             tree,
             capture,
-            cull_rect,
+            frame_paint,
             &css_image,
             &replaced_image,
             &solve_svg,
             &inline_svg,
-            &mut |frame, capture, cull_rect| {
+            &mut |frame, paint| {
                 let Some(document) = self.child_browsing_context_document_handle(frame.source)
                 else {
                     return Ok(None);
@@ -562,19 +572,17 @@ impl PageScriptHost {
                 };
                 let (work, child_tree) =
                     placement().ok_or(LayoutError::PaintProjectionNotRequested)?;
-                let mut snapshot = self.paint_retained_document(
+                let paint = self.frame_paint_request(frame.source, paint);
+                self.paint_retained_document(
                     layouts,
                     work,
                     child_tree,
-                    capture,
-                    cull_rect,
+                    paint.capture(),
+                    Some(paint),
                     images,
                     paint_geometry,
-                )?;
-                if self.child_current_document_is_initial_empty(frame.source) {
-                    snapshot.canvas_is_dark = None;
-                }
-                Ok(Some(snapshot))
+                )
+                .map(Some)
             },
         )
     }

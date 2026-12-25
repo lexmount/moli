@@ -671,13 +671,8 @@ fn build_page_document_layout<'host>(
             let child_request = if let Some(paint) = paint
                 && visible
             {
-                let capture = moli_layout::PaintCaptureRequest {
-                    include_backgrounds: paint.include_backgrounds,
-                    base_background_color: moli_layout::PaintColor::TRANSPARENT,
-                    ..moli_layout::PaintCaptureRequest::viewport()
-                };
-                LayoutPassRequest::with_capture(viewport, request.reason, capture)
-                    .with_paint_cull_rect(paint.cull_rect)
+                let paint = runtime.frame_paint_request(frame, paint);
+                LayoutPassRequest::with_frame_paint(viewport, request.reason, paint)
             } else {
                 LayoutPassRequest::new(viewport, request.reason)
             }
@@ -701,7 +696,7 @@ fn build_page_document_layout<'host>(
                     .or_default()
                     .layout_services(),
             );
-            let (tree, mut snapshot, work) = build_page_document_layout(
+            let (tree, snapshot, work) = build_page_document_layout(
                 runtime,
                 root,
                 &mut services.borrow_mut(),
@@ -721,11 +716,6 @@ fn build_page_document_layout<'host>(
                 None,
             )?
             .into_embedded_snapshot();
-            if runtime.child_current_document_is_initial_empty(frame)
-                && let Some(paint) = &mut snapshot.paint
-            {
-                paint.canvas_is_dark = None;
-            }
             feedback.embedded.insert(
                 document,
                 DocumentLayoutPublication::new(Some(frame), owner, tree, work, None),

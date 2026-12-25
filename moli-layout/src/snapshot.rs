@@ -1208,9 +1208,6 @@ pub struct PaintSnapshot {
     pub viewport_to_surface: PaintTransform2D,
     /// Color composited over the whole output before any fragments.
     pub canvas_color: PaintColor,
-    /// Whether the root element uses the dark color scheme, or `None` when the
-    /// canvas of a frame stays transparent whatever its owner element uses.
-    pub canvas_is_dark: Option<bool>,
     /// Basic document overflow extent for this layout demand.
     ///
     /// This is independent of device pixel ratio and excludes fixed-position
@@ -1242,7 +1239,6 @@ impl PaintSnapshot {
             raster_crop: None,
             viewport_to_surface: PaintTransform2D::IDENTITY,
             canvas_color,
-            canvas_is_dark: None,
             content_size: PaintSize::new(viewport.css_width as f32, viewport.css_height as f32),
             fragments: Vec::new(),
             print_canvas_end: 0,
