@@ -41,6 +41,11 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     )]
     active_element: (),
     #[webapi(
+        accessor_property = "pointerLockElement",
+        getter = super::super::pointer_lock::pointer_lock_element_getter
+    )]
+    pointer_lock_element: (),
+    #[webapi(
         accessor_property = "fullscreenElement",
         enumerable,
         getter = super::super::fullscreen::fullscreen_element_getter,
