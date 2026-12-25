@@ -530,7 +530,7 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::ContentVisibilityAutoStateChangeEvent::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
+        kind: ConstructorKind::ContentVisibilityAutoStateChangeEvent,
     },
     ConstructorSpec {
         interface: web_api_interfaces::DOMException::DESCRIPTOR,

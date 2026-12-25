@@ -1644,6 +1644,10 @@ pub(crate) fn finish_context_bootstrap(
         ("MessageEvent", "MessageEvent"),
         ("StorageEvent", "StorageEvent"),
         ("PageTransitionEvent", "PageTransitionEvent"),
+        (
+            "ContentVisibilityAutoStateChangeEvent",
+            "ContentVisibilityAutoStateChangeEvent",
+        ),
         ("PageRevealEvent", "PageRevealEvent"),
         ("PageSwapEvent", "PageSwapEvent"),
         ("PopStateEvent", "PopStateEvent"),

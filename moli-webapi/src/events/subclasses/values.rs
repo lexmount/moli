@@ -91,6 +91,15 @@ pub(super) struct PageTransitionInit {
 }
 
 #[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "ContentVisibilityAutoStateChangeEventInit", snapshot)]
+pub(super) struct ContentVisibilityAutoStateChangeInit {
+    #[webidl(inherit)]
+    base: EventInit,
+    #[webidl(default = false)]
+    skipped: bool,
+}
+
+#[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "PageRevealEventInit", snapshot)]
 pub(super) struct PageRevealInit<'s> {
     #[webidl(inherit)]
@@ -119,6 +128,7 @@ pub(super) enum ValueEventInit<'s> {
     PopState(PopStateInit<'s>),
     HashChange(HashChangeInit),
     PageTransition(PageTransitionInit),
+    ContentVisibilityAutoStateChange(ContentVisibilityAutoStateChangeInit),
     PageReveal(PageRevealInit<'s>),
     PageSwap(PageSwapInit<'s>),
 }
@@ -160,6 +170,13 @@ impl<'s> ValueEventInit<'s> {
             EventSubclassKind::PageTransitionEvent => {
                 Self::PageTransition(parse_event_dictionary(scope, args, "PageTransitionEvent")?)
             }
+            EventSubclassKind::ContentVisibilityAutoStateChangeEvent => {
+                Self::ContentVisibilityAutoStateChange(parse_event_dictionary(
+                    scope,
+                    args,
+                    "ContentVisibilityAutoStateChangeEvent",
+                )?)
+            }
             _ => unreachable!("only value event kinds use ValueEventInit"),
         })
     }
@@ -174,6 +191,7 @@ impl<'s> ValueEventInit<'s> {
             Self::PopState(init) => &init.base,
             Self::HashChange(init) => &init.base,
             Self::PageTransition(init) => &init.base,
+            Self::ContentVisibilityAutoStateChange(init) => &init.base,
             Self::PageReveal(init) => &init.base,
             Self::PageSwap(init) => &init.base,
         };
@@ -194,6 +212,7 @@ impl<'s> ValueEventInit<'s> {
             Self::PopState(init) => init.initialize_snapshot(scope, event),
             Self::HashChange(init) => init.initialize_snapshot(scope, event),
             Self::PageTransition(init) => init.initialize_snapshot(scope, event),
+            Self::ContentVisibilityAutoStateChange(init) => init.initialize_snapshot(scope, event),
             Self::PageReveal(init) => init.initialize_snapshot(scope, event),
             Self::PageSwap(init) => init.initialize_snapshot(scope, event),
         }
