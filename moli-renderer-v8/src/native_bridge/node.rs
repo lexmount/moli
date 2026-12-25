@@ -162,26 +162,49 @@ declare_parent_node_prototype!(
     enumerable
 );
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "ChildNode", enumerable)]
-struct ChildNodePrototypeDeclaration {
-    #[webapi(method, length = 0, callback = node_before_callback)]
-    before: (),
-    #[webapi(method, length = 0, callback = node_after_callback)]
-    after: (),
-    #[webapi(method, length = 0, callback = node_replace_with_callback)]
-    replace_with: (),
-    #[webapi(method, length = 0, callback = node_remove_callback)]
-    remove: (),
+macro_rules! declare_child_node {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            struct $declaration {
+                #[webapi(method, length = 0, callback = node_before_callback)]
+                before: (),
+                #[webapi(method, length = 0, callback = node_after_callback)]
+                after: (),
+                #[webapi(method, length = 0, callback = node_replace_with_callback)]
+                replace_with: (),
+                #[webapi(method, length = 0, callback = node_remove_callback)]
+                remove: (),
+            }
+        )+
+    };
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "NonDocumentTypeChildNode", enumerable)]
-struct NonDocumentTypeChildNodePrototypeDeclaration {
-    #[webapi(accessor_property, getter = non_document_type_child_node_previous_element_sibling_getter_function)]
-    previous_element_sibling: (),
-    #[webapi(accessor_property, getter = non_document_type_child_node_next_element_sibling_getter_function)]
-    next_element_sibling: (),
+declare_child_node! {
+    DocumentTypeChildNodeDeclaration => DocumentType,
+    ElementChildNodeDeclaration => Element,
+    CharacterDataChildNodeDeclaration => CharacterData,
+}
+
+macro_rules! declare_sibling_accessors {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            struct $declaration {
+                #[webapi(accessor_property, getter = non_document_type_child_node_previous_element_sibling_getter_function)]
+                previous_element_sibling: (),
+                #[webapi(accessor_property, getter = non_document_type_child_node_next_element_sibling_getter_function)]
+                next_element_sibling: (),
+            }
+        )+
+    };
+}
+
+declare_sibling_accessors! {
+    ElementSiblingDeclaration => Element,
+    CharacterDataSiblingDeclaration => CharacterData,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -699,13 +722,19 @@ pub(crate) fn install_node_template_bindings<'s>(
     } else if matches!(interface_name, "DocumentFragment" | "Element") {
         ParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
     }
-    if matches!(interface_name, "DocumentType" | "Element" | "CharacterData") {
-        ChildNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    }
-    if matches!(interface_name, "Element" | "CharacterData") {
-        NonDocumentTypeChildNodePrototypeDeclaration::initialize_prototype_template(
-            scope, prototype,
-        );
+    match interface_name {
+        "DocumentType" => {
+            DocumentTypeChildNodeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "Element" => {
+            ElementChildNodeDeclaration::initialize_prototype_template(scope, prototype);
+            ElementSiblingDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "CharacterData" => {
+            CharacterDataChildNodeDeclaration::initialize_prototype_template(scope, prototype);
+            CharacterDataSiblingDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        _ => {}
     }
     if interface_name == "DocumentType" {
         DocumentTypePrototypeDeclaration::initialize_prototype_template(scope, prototype);
