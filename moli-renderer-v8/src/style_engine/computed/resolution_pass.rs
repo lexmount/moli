@@ -672,10 +672,15 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                     });
                 // A change of formatting context can change used child displays
                 // even when none of the inherited properties changed.
-                let damage =
-                    record_screen_restyle(world, element, &previous, &data, child_hint, || {
-                        displays.is_none_or(|(old, new)| old != new) || *descendants
-                    });
+                let damage = record_screen_restyle(
+                    self.host,
+                    world,
+                    element,
+                    &previous,
+                    &data,
+                    child_hint,
+                    || displays.is_none_or(|(old, new)| old != new) || *descendants,
+                );
                 data.flags.remove(ElementDataFlags::WAS_RESTYLED);
                 data.damage = pending_damage | damage;
                 if previous.get_primary().is_some() {

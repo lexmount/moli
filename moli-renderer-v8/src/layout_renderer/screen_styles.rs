@@ -23,11 +23,10 @@ pub(crate) fn screen_targets_allow_layout_reuse(
     supported_damage: ServoRestyleDamage,
 ) -> anyhow::Result<Vec<DomHandle>> {
     let host = runtime.dom_host();
-    // Embedded HTML and slot inheritance still need the retained layout pass.
+    // Embedded HTML in SVG still needs the retained layout pass.
     if targets.iter().any(|&(root, _)| {
         !host.is_connected(root)
             || host.owner_document_handle(root) != Some(document)
-            || host.containing_shadow_root(root).is_some()
             || (host.svg_element(root).is_none()
                 && std::iter::successors(host.parent_node(root), |&node| host.parent_node(node))
                     .any(|node| host.svg_element(node).is_some()))
@@ -45,8 +44,14 @@ pub(crate) fn screen_targets_allow_layout_reuse(
                 continue;
             }
             visited.insert(handle, scope);
+            // An ordinary branch inside a shadow tree has the same DOM and
+            // inheritance children. Fall back at every distribution boundary
+            // before following child_handles, including slots reached through
+            // a subtree restyle.
             if host.shadow_root_handle(handle).is_some()
                 || host.assigned_slot_for_node(handle).is_some()
+                || (host.is_html_element_named(handle, "slot")
+                    && host.containing_shadow_root(handle).is_some())
             {
                 bail!("unsupported_style_tree");
             }
