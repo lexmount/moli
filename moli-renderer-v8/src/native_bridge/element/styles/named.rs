@@ -1,6 +1,5 @@
 use super::declaration::{
-    StyleMode, is_style_intrinsic_name, resolve_known_style_property_name,
-    resolve_style_property_name, style_property_count_with_context,
+    StyleMode, style_property_count_with_context, style_property_exists,
     style_property_index_exists_with_context, style_property_name_at_with_context,
     style_runtime_and_handle_from_object,
 };
@@ -15,46 +14,42 @@ use crate::{
 pub(crate) fn live_style_named_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    raw_key: &str,
+    property: &str,
 ) -> Option<String> {
-    if is_style_intrinsic_name(raw_key) {
+    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
+        throw_type_error(scope, "Illegal invocation");
         return None;
-    }
-    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
-    let runtime = unsafe { &*runtime_ptr };
+    };
     if style_object_forces_empty_computed(scope, style, mode) {
-        return resolve_known_style_property_name(raw_key).map(|_| String::new());
+        return Some(String::new());
     }
-    let property = resolve_style_property_name(runtime, handle, mode, raw_key)?;
-    read_live_style_property(scope, style, runtime, handle, mode, &property)
+    let runtime = unsafe { &*runtime_ptr };
+    if !style_property_exists(runtime, handle, mode, property) {
+        return Some(String::new());
+    }
+    read_live_style_property(scope, style, runtime, handle, mode, property)
 }
 
 pub(crate) fn set_live_style_named_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    raw_key: &str,
+    property: &str,
     value: v8::Local<'s, v8::Value>,
-) -> bool {
+) {
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
-        return false;
+        throw_type_error(scope, "Illegal invocation");
+        return;
     };
-    if is_style_intrinsic_name(raw_key) {
-        return false;
+    if !style_property_exists(unsafe { &*runtime_ptr }, handle, mode, property) {
+        return;
     }
-    let property = {
-        let runtime = unsafe { &*runtime_ptr };
-        let Some(property) = resolve_style_property_name(runtime, handle, mode, raw_key) else {
-            return false;
-        };
-        property
-    };
     let Some(value) = css_style_declaration_property_value(scope, value) else {
-        return true;
+        return;
     };
     // Do not retain a native runtime lookup across author string conversion.
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         throw_type_error(scope, "Illegal invocation");
-        return true;
+        return;
     };
     if mode == StyleMode::Computed {
         crate::native_bridge::throw_dom_exception(
@@ -63,17 +58,16 @@ pub(crate) fn set_live_style_named_property_value<'s>(
             7,
             "Cannot modify a read-only CSSStyleDeclaration.",
         );
-        return true;
+        return;
     }
     super::methods::set_live_inline_style_property(
         scope,
         runtime_ptr,
         handle,
-        &property,
+        property,
         &value,
         false,
     );
-    true
 }
 
 pub(super) fn style_indexed_getter<'s>(

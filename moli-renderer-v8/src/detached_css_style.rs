@@ -902,7 +902,9 @@ fn install_style_property_template_accessor<'s>(
     getter: impl v8::MapFnTo<v8::FunctionCallback>,
     setter: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-    if let Some(name_value) = v8_string(scope, name) {
+    // Preserve the public accessor spelling and store its CSS name as
+    // callback data. Aliases and camel case are fixed at installation.
+    if let Some(name_value) = v8_string(scope, &canonical_style_property_identifier(name)) {
         let data = name_value.into();
         install_lightweight_style_template_accessor(
             scope,
@@ -1445,43 +1447,6 @@ fn style_css_text_setter_callback<'s>(
     let _ = set_lightweight_css_style_css_text(scope, style, &parsed.value);
 }
 
-fn lightweight_style_named_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    if !is_lightweight_style_object(scope, style) {
-        return None;
-    }
-    Some(style_property_value(
-        scope,
-        style,
-        &canonical_style_property_identifier(name),
-    ))
-}
-
-fn set_lightweight_style_named_property_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: v8::Local<'s, v8::Value>,
-) -> bool {
-    if !is_lightweight_style_object(scope, style) {
-        return false;
-    }
-    if let Some(value) = crate::css_style::css_style_declaration_property_value(scope, value) {
-        set_style_entry(
-            scope,
-            style,
-            &canonical_style_property_identifier(name),
-            &value,
-            false,
-        );
-        notify_style_changed(scope, style);
-    }
-    true
-}
-
 fn css_style_properties_property_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1515,27 +1480,15 @@ fn style_named_property_getter_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    let name = canonical_style_property_identifier(&name.to_rust_string_lossy(scope));
-    if !is_lightweight_style_object(scope, args.this()) {
-        if !crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
-            throw_type_error(scope, "Illegal invocation");
-            return;
-        }
-        let value = crate::native_bridge::element::live_style_named_property_value(
-            scope,
-            args.this(),
-            &name,
-        )
-        .unwrap_or_default();
-        if let Some(value) = v8_string(scope, &value) {
-            rv.set(value.into());
-        } else {
-            rv.set_empty_string();
-        }
+    let name = name.to_rust_string_lossy(scope);
+    let value = if is_lightweight_style_object(scope, args.this()) {
+        Some(style_property_value(scope, args.this(), &name))
+    } else {
+        crate::native_bridge::element::live_style_named_property_value(scope, args.this(), &name)
+    };
+    let Some(value) = value else {
         return;
-    }
-    let value = lightweight_style_named_property_value(scope, args.this(), &name)
-        .expect("already checked for a lightweight declaration");
+    };
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -1553,13 +1506,8 @@ fn style_named_property_setter_callback<'s>(
     };
     let value = args.get(0);
     let name = name.to_rust_string_lossy(scope);
-    let name = canonical_style_property_identifier(&name);
     if !is_lightweight_style_object(scope, args.this()) {
-        if !crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
-            throw_type_error(scope, "Illegal invocation");
-            return;
-        }
-        let _ = crate::native_bridge::element::set_live_style_named_property_value(
+        crate::native_bridge::element::set_live_style_named_property_value(
             scope,
             args.this(),
             &name,
@@ -1567,7 +1515,10 @@ fn style_named_property_setter_callback<'s>(
         );
         return;
     }
-    let _ = set_lightweight_style_named_property_value(scope, args.this(), &name, value);
+    if let Some(value) = crate::css_style::css_style_declaration_property_value(scope, value) {
+        set_style_entry(scope, args.this(), &name, &value, false);
+        notify_style_changed(scope, args.this());
+    }
 }
 
 fn style_set_property_callback<'s>(

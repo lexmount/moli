@@ -13,8 +13,8 @@ pub(crate) use observation::{ComputedStyleRead, StyleObservation};
 use parse::style_entries;
 pub(super) use parse::{set_inline_style_css_text, set_inline_style_property};
 pub(super) use properties::{
-    all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, is_style_intrinsic_name,
-    resolve_known_style_property_name, resolve_style_property_name, transition_shorthand_longhands,
+    all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_property_exists,
+    transition_shorthand_longhands,
 };
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 #[cfg(any(feature = "devtools", test))]

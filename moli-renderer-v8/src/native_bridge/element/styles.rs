@@ -360,8 +360,14 @@ fn style_object_computation_context<'s>(
     mode: StyleMode,
 ) -> StyleComputationContext {
     let read_document = style_object_read_document(scope, style);
-    let viewport = live_computed_style_viewport(scope, style)
-        .unwrap_or_else(|| style_object_viewport(scope, style));
+    // The caller already resolved this declaration's receiver. Only popup
+    // declarations have a pinned read document and use the stored viewport.
+    let live_viewport = if mode == StyleMode::Computed && read_document.is_none() {
+        live_computed_style_viewport(scope, runtime, handle)
+    } else {
+        None
+    };
+    let viewport = live_viewport.unwrap_or_else(|| style_object_viewport(scope, style));
     let mut context = StyleComputationContext::new(viewport).with_read_document(read_document);
     if mode == StyleMode::Computed
         && runtime.layout_policy().is_realtime()
@@ -378,29 +384,19 @@ fn style_object_computation_context<'s>(
     context
 }
 
-fn live_computed_style_viewport<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
+fn live_computed_style_viewport(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
 ) -> Option<StyleViewport> {
-    let Ok((runtime_ptr, BridgeHandle::ComputedStyle(handle, descriptor))) =
-        bridge_handle_from_object(scope, style)
-    else {
-        return None;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    match descriptor.target {
-        ComputedStyleTargetKey::Dynamic | ComputedStyleTargetKey::ChildFrame(_) => {
-            if let Some(frame) = computed_style_target_child_frame_handle(scope, runtime, handle) {
-                return iframe_handle_viewport(runtime, frame);
-            }
-            let document = runtime.dom_host().owner_document_handle(handle)?;
-            if !computed_style_target_is_in_document_flat_tree(runtime, handle, document) {
-                return None;
-            }
-            Some(style_viewport_for_document(runtime, document))
-        }
-        ComputedStyleTargetKey::PopupDocument(_) => None,
+    if let Some(frame) = computed_style_target_child_frame_handle(scope, runtime, handle) {
+        return iframe_handle_viewport(runtime, frame);
     }
+    let document = runtime.dom_host().owner_document_handle(handle)?;
+    if !computed_style_target_is_in_document_flat_tree(runtime, handle, document) {
+        return None;
+    }
+    Some(style_viewport_for_document(runtime, document))
 }
 
 fn style_object_property_count_with_context<'s>(
