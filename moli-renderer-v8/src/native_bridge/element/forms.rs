@@ -36,21 +36,6 @@ use super::{
 };
 use std::str::FromStr;
 
-pub(super) fn is_interactive_content(element: &Element) -> bool {
-    if element.namespace() != "http://www.w3.org/1999/xhtml" {
-        return false;
-    }
-    match element.local_name() {
-        "button" | "details" | "embed" | "iframe" | "select" | "textarea" => true,
-        "a" | "area" => element.has_attribute("href"),
-        "audio" | "video" => element.has_attribute("controls"),
-        "img" => element.has_attribute("usemap"),
-        "input" => element.input_type() != InputType::Hidden,
-        "label" => true,
-        _ => false,
-    }
-}
-
 mod autocomplete;
 mod form_element;
 mod input;

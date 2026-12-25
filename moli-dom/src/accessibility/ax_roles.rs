@@ -1,3 +1,4 @@
+use super::ax_menu::MenuRoles;
 use crate::{
     NodeData, NodeId,
     forms::InputType,
@@ -49,11 +50,20 @@ impl AxRole {
 
 /// Resolve native and ARIA semantics before traversing the accessible name.
 pub(super) fn ax_role(document: &DomHost, node: &Node) -> AxRole {
+    ax_role_with_menus(document, node, &mut MenuRoles::default())
+}
+
+pub(super) fn ax_role_with_menus(document: &DomHost, node: &Node, menus: &mut MenuRoles) -> AxRole {
     AxRole::Fixed(match node.kind() {
         NodeData::Document(_) => "RootWebArea",
         NodeData::DocumentType(_) => "none",
         NodeData::Element(element) => {
-            let implicit = || implicit_role(document, node.id(), element);
+            let mut implicit = || {
+                menus
+                    .role(document, node.id(), element)
+                    .map(AxRole::Fixed)
+                    .unwrap_or_else(|| implicit_role(document, node.id(), element))
+            };
             return match aria_role(document, node, element, true) {
                 Some("none") => AxRole::Presentational,
                 // WAI-ARIA 9.1 skips unnamed form and region tokens, then

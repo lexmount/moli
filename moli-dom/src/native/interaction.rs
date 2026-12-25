@@ -24,7 +24,7 @@ impl ContentEditableState {
         }
     }
 
-    fn is_editable(self) -> bool {
+    pub(crate) fn is_editable(self) -> bool {
         matches!(self, Self::True | Self::PlaintextOnly)
     }
 }
@@ -54,6 +54,20 @@ impl FocusTarget {
 }
 
 impl Element {
+    pub fn is_interactive_content(&self) -> bool {
+        if self.namespace() != HTML_NS {
+            return false;
+        }
+        match self.local_name() {
+            "button" | "details" | "embed" | "iframe" | "label" | "select" | "textarea" => true,
+            "a" | "area" => self.has_attribute("href"),
+            "audio" | "video" => self.has_attribute("controls"),
+            "img" => self.has_attribute("usemap"),
+            "input" => self.input_type() != InputType::Hidden,
+            _ => false,
+        }
+    }
+
     /// The raw target of a navigable HTML or SVG hyperlink, including an empty
     /// target. URL resolution uses the element's owner document.
     pub fn hyperlink_href(&self) -> Option<&str> {

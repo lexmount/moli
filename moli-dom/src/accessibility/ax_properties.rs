@@ -347,7 +347,7 @@ fn ax_embedded_control_value(
 /// directly as text without any option descendants.
 fn ax_selected_aria_options(
     document: &DomHost,
-    projection: &AxTreeProjection<'_, '_>,
+    projection: &mut AxTreeProjection<'_, '_>,
     owner: NodeId,
 ) -> Result<Option<Vec<NodeId>>, AxUnavailable> {
     let mut selected = None;
@@ -569,7 +569,7 @@ fn ax_is_text_control(element: &Element) -> bool {
 }
 
 pub(super) fn ax_name_comes_from_contents(
-    projection: &AxTreeProjection<'_, '_>,
+    projection: &mut AxTreeProjection<'_, '_>,
     node: &Node,
     element: &Element,
     role: &str,
@@ -604,7 +604,7 @@ pub(super) fn ax_name_comes_from_contents(
         || matches!(element.local_name(), "caption" | "figcaption" | "legend")
 }
 
-fn ax_row_name_comes_from_contents(projection: &AxTreeProjection<'_, '_>, node: &Node) -> bool {
+fn ax_row_name_comes_from_contents(projection: &mut AxTreeProjection<'_, '_>, node: &Node) -> bool {
     let mut ancestor = node.parent_node_id();
     while let Some(ancestor_id) = ancestor {
         let Some(ancestor_node) = projection.document.node(ancestor_id) else {
@@ -818,6 +818,16 @@ pub(super) fn ax_properties(
             }
             if element.is_html_element("button") {
                 properties.push(ax_token_property("invalid", "false"));
+            }
+            if matches!(
+                role,
+                "menuitemcheckbox" | "menuitemradio" | "checkbox" | "radio"
+            ) && element.is_checkable_menu_item()
+            {
+                properties.push(ax_tristate_property(
+                    "checked",
+                    if element.checked() { "true" } else { "false" },
+                ));
             }
             if element.is_html_element("hr") {
                 properties.push(ax_bool_property("settable", "booleanOrUndefined", true));
