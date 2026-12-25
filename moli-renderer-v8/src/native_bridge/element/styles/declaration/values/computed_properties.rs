@@ -142,6 +142,18 @@ pub(super) fn computed_style_property_value_after_style_update(
         return value;
     }
 
+    if !context.boxless_document
+        && let Some(style) = prepared_style
+        && let Some(value) = resolved_box_property(
+            runtime,
+            handle,
+            property,
+            style.computed_values_ref(),
+            resolution,
+        )
+    {
+        return value;
+    }
     let raw_value = if let Some(style) = prepared_style {
         style
             .resolved_property_value(property)

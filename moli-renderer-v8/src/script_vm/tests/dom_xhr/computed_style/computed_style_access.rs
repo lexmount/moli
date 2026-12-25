@@ -2475,3 +2475,34 @@ fn computed_style_uses_resolved_colors_and_shadow_layers_from_the_same_sample() 
             "rgb(0, 0, 0) 1px 1px 0px|color(srgb 0.5 0.5 0.5) 1px 1px 0px"
         ));
 }
+
+#[test]
+fn computed_style_box_lengths_use_the_winning_declaration_and_update_the_basis() {
+    let mut vm = new_parsed_test_vm("https://cssom-box-values.test/", "<!doctype html><body>");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    assert_eq!(vm.eval(r#"
+(() => {
+    const sheet = document.createElement('style');
+    sheet.textContent = `
+        #parent { width: 400px; height: 200px }
+        #child {
+           position: relative; font-size: 12px;
+           width: 50% !important; height: 25% !important;
+           margin-left: calc(10% + 2px) !important; right: 1.5em !important;
+        }
+    `;
+    document.head.appendChild(sheet);
+    const parent = document.createElement('div'), child = document.createElement('div');
+    parent.id = 'parent'; child.id = 'child';
+    child.style.cssText = 'width: 10%; height: 70%; margin-left: 20%; right: 9px';
+    parent.appendChild(child);
+    document.body.appendChild(parent);
+    const style = getComputedStyle(child);
+    const read = () => [style.width, style.height, style.marginLeft, style.left, style.right].join(',');
+    const first = read();
+    parent.style.width = '500px';
+    parent.style.height = '320px';
+    return first + '|' + read();
+})()
+"#).unwrap(), "200px,50px,42px,-18px,18px|250px,80px,52px,-18px,18px");
+}
