@@ -1088,8 +1088,13 @@ where
                 batch_members.extend(boundary.members.iter().copied());
             }
             let root_inline_owner = world.boxes[root].inline_context_owner;
-            reused_inline_contexts +=
-                crate::inline::prepare_inline_contexts_for_boxes(world, services, true, Some(root));
+            reused_inline_contexts += crate::inline::prepare_inline_contexts_for_boxes(
+                world,
+                services,
+                true,
+                Some(root),
+                &[],
+            );
             world.boxes[root].inline_context_owner = root_inline_owner;
         }
     }
@@ -1220,12 +1225,30 @@ where
         DocumentLayoutMode::Retained { invalidated } => (true, invalidated),
     };
     let phase_started = Instant::now();
+    // Reconnection resets inline roles. Validate local placements first,
+    // while the previous numeric links are available. Dense box indices
+    // remain fixed from here until numeric style preparation.
+    let local_lines = if retain_inline
+        && reuse_numeric_layout
+        && inline_scope.is_none()
+        && world.numeric_tree.is_none()
+        && world.layout_results.is_some()
+    {
+        world
+            .boxes
+            .keyed()
+            .map(|(id, _)| crate::inline::has_local_line_placements(world, id))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let reused_inline_contexts = if retain_inline {
         crate::inline::prepare_inline_contexts_for_boxes(
             world,
             services,
             true,
             inline_scope.as_ref().map(|(s, _)| s.root),
+            &local_lines,
         )
     } else {
         prepare_inline_contexts(world, services);
@@ -1245,12 +1268,12 @@ where
             invalidated.push(id);
         }
     } else {
-        // Only a validated inline edit may carry local results across a
-        // topology change. Other document solves need a matching graph.
+        // Retained line positions cannot validate the old overflow projection.
+        // On document solves the projection still needs a matching graph.
         if world.numeric_tree.is_none() {
             world.layout_results = None;
         }
-        prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated);
+        prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated, &local_lines);
         // Only simple text still paints in the same order after rewrapping.
         stable_order &= invalidated.iter().all(|&id| {
             let item = &world.boxes[id];
@@ -1445,6 +1468,7 @@ fn prepare_numeric_styles<N>(
     world: &mut LayoutWorld<N>,
     reuse_numeric_layout: bool,
     invalidated: &mut Vec<crate::LayoutBoxId>,
+    local_lines: &[bool],
 ) where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
@@ -1466,7 +1490,9 @@ fn prepare_numeric_styles<N>(
                 item.inline_context_owner
             };
             let needs_lines = paragraph.is_some_and(|owner| {
-                !same_graph
+                let keep = same_graph
+                    || (!local_lines.is_empty() && local_lines[world.boxes.index_of(owner)]);
+                !keep
                     || world.boxes[owner]
                         .inline_layout
                         .as_ref()

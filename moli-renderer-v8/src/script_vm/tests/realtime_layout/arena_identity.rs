@@ -354,6 +354,58 @@ fn retained_paragraphs_keep_layout_cache_across_sibling_edits() {
 }
 
 #[test]
+fn reconnecting_an_unrelated_paragraph_keeps_local_inline_block_placements() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; font:16px/20px monospace }
+            #row { width:220px }
+            span { display:inline-block }
+            .cell { position:relative; width:20% }
+            .cell::after { display:inline-block; content:'x'; width:4px }
+            .cell.hide::after { content:none }
+            .number { width:75% }
+            [inert] { position:absolute; inset:0 }
+        </style>
+        <div id=row><span class=cell id=changing><span id=one>1</span><span id=two inert>2</span></span><span class=cell id=stable><span class=number id=active>11</span><span id=absolute inert>22</span></span></div>"#,
+    );
+    let ids = [
+        "row", "changing", "one", "two", "stable", "active", "absolute",
+    ];
+    vm.eval(
+        "for(let i=0;i<6;i++){
+            const extra=stable.cloneNode(true);
+            extra.removeAttribute('id');
+            for (const child of extra.children) child.removeAttribute('id');
+            row.append(extra);
+        }
+        const flip=()=>{one.toggleAttribute('inert');two.toggleAttribute('inert');return stable.offsetWidth};
+        stable.offsetWidth",
+    ).unwrap();
+    assert_eq!(vm.eval("String(flip())").unwrap(), "44");
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(!metrics.retained_numeric_tree, "{metrics:?}");
+    assert!(metrics.retained_numeric_layout_hits >= 6, "{metrics:?}");
+    assert_published_layout_matches_fresh(&mut vm, &ids, "digit switch");
+    for edit in [
+        "row.style.width='110px'",
+        "stable.classList.add('hide')",
+        "active.firstChild.data='three words'",
+        "stable.style.fontSize='24px'",
+        "absolute.style.inset='auto'",
+        "stable.style.position='static'",
+        "row.style.direction='rtl'",
+        "row.style.display='flex'",
+        "row.style.writingMode='vertical-rl'",
+        "row.style.cssText=''",
+        "stable.append(active)",
+        "changing.append(absolute)",
+    ] {
+        vm.eval(&format!("{edit};flip()")).unwrap();
+        assert_published_layout_matches_fresh(&mut vm, &ids, edit);
+    }
+}
+
+#[test]
 fn retained_atomic_inlines_follow_new_constraints_and_child_edits() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
