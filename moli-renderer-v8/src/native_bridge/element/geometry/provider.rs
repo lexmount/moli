@@ -280,32 +280,78 @@ pub(in crate::native_bridge) fn resolve_interpolated_transform(
     handle: DomHandle,
     computed: &style::properties::ComputedValues,
 ) -> Option<String> {
-    use style::values::computed::{
-        TransformBox, TransformOperation, length::Length, transform::Matrix3D,
-    };
-    use style_traits::ToCss;
-
-    let style = computed.get_box();
-    if !style
+    use style::values::computed::TransformOperation;
+    // commitStyles preserves a computed transform list unless interpolation
+    // has deferred a matrix operation until the reference box is known.
+    computed
+        .get_box()
         .transform
         .0
         .iter()
         .any(|op| matches!(op, TransformOperation::InterpolateMatrix { .. }))
-    {
-        return None;
-    }
+        .then(|| {
+            resolved_transform_matrix(computed, || {
+                transform_reference_box(runtime, handle, computed)
+            })
+        })?
+}
+
+pub(in crate::native_bridge::element) fn transform_reference_box(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    computed: &style::properties::ComputedValues,
+) -> Option<moli_layout::LayoutSize> {
+    use style::values::computed::TransformBox;
     let metrics = read_element_metrics(runtime, handle).ok()??;
-    let size = match style.transform_box {
+    Some(match computed.get_box().transform_box {
         TransformBox::ContentBox | TransformBox::FillBox => metrics.content_size,
         _ => metrics.offset_size,
+    })
+}
+
+pub(in crate::native_bridge::element) fn resolved_transform_matrix(
+    computed: &style::properties::ComputedValues,
+    reference_size: impl FnOnce() -> Option<moli_layout::LayoutSize>,
+) -> Option<String> {
+    use style::properties::{LonghandId, PropertyId};
+    use style::values::{
+        computed::{TransformOperation as Op, length::Length, transform::Matrix3D},
+        resolved::{Context, ToResolvedValue},
     };
-    let reference_box = euclid::default::Rect::new(
-        euclid::default::Point2D::new(Length::new(0.0), Length::new(0.0)),
-        euclid::default::Size2D::new(Length::new(size.width), Length::new(size.height)),
-    );
-    let (matrix, _) = style
-        .transform
-        .to_transform_3d_matrix(Some(&reference_box))
+    use style_traits::ToCss;
+
+    let transform = &computed.get_box().transform;
+    if transform.0.is_empty() {
+        return Some("none".to_owned());
+    }
+    let needs_box = transform.0.iter().any(|op| match op {
+        Op::Translate(x, y) | Op::Translate3D(x, y, _) => x.has_percentage() || y.has_percentage(),
+        Op::TranslateX(v) | Op::TranslateY(v) => v.has_percentage(),
+        Op::InterpolateMatrix { .. } => true,
+        _ => false,
+    });
+    let reference = if needs_box {
+        let size = reference_size()?;
+        Some(euclid::default::Rect::new(
+            euclid::default::Point2D::new(Length::new(0.0), Length::new(0.0)),
+            euclid::default::Size2D::new(Length::new(size.width), Length::new(size.height)),
+        ))
+    } else {
+        None
+    };
+    // The reference box is in CSS pixels. Resolve absolute lengths into
+    // the same space before composing translations and perspective.
+    let unzoomed = (!computed.effective_zoom.is_one()).then(|| {
+        transform.clone().to_resolved_value(&Context {
+            style: computed,
+            for_property: PropertyId::NonCustom(LonghandId::Transform.into()),
+            current_longhand: Some(LonghandId::Transform),
+        })
+    });
+    let (matrix, _) = unzoomed
+        .as_ref()
+        .unwrap_or(transform)
+        .to_transform_3d_matrix(reference.as_ref())
         .ok()?;
     let matrix = Matrix3D::from(matrix);
     Some(

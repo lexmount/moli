@@ -1335,6 +1335,41 @@ fn svg_special_presentation_attributes_follow_element_scopes_and_cascade() {
 }
 
 #[test]
+fn computed_transform_uses_the_current_reference_box_and_css_pixels() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-transform-box.test/",
+        r#"<div id=target style="width:100px;height:60px;zoom:2;transform:translate(calc(50% - 2px), 25%)"></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"(() => {
+        const target = document.querySelector('#target');
+        const style = getComputedStyle(target);
+        const values = [style.transform];
+        target.style.width = '160px';
+        values.push(style.transform);
+        target.style.transform = 'translate3d(5px, 10px, 8px)';
+        values.push(style.transform);
+        target.style.transform = 'perspective(100px)';
+        values.push(style.transform);
+        target.style.transform = 'none';
+        values.push(style.transform);
+        return values.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "matrix(1, 0, 0, 1, 48, 15)|matrix(1, 0, 0, 1, 78, 15)|",
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 10, 8, 1)|",
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.01, 0, 0, 0, 1)|none"
+        )
+    );
+}
+
+#[test]
 fn computed_transform_scale_serializes_as_matrix() {
     let mut vm = new_parsed_test_vm(
         "https://computed-transform-scale.test/",
