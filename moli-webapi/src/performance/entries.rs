@@ -282,16 +282,27 @@ struct PerformanceEntryPrototypeMethodsDeclaration {
     to_json: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "PerformanceEntryDetail")]
-struct PerformanceEntryDetailPrototypeAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = performance_entry_detail_attribute_getter_callback,
-        data = callback_data_index_value(scope, 0),
-        enumerable
-    )]
-    detail: (),
+macro_rules! declare_entry_detail {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner)]
+            struct $declaration {
+                #[webapi(
+                    accessor_property,
+                    getter = performance_entry_detail_attribute_getter_callback,
+                    data = callback_data_index_value(scope, 0),
+                    enumerable
+                )]
+                detail: (),
+            }
+        )+
+    };
+}
+
+declare_entry_detail! {
+    MarkDetail => PerformanceMark,
+    MeasureDetail => PerformanceMeasure,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -484,10 +495,11 @@ pub fn install_performance_entry_template_bindings<'s>(
                 scope, prototype,
             );
         }
-        "PerformanceMark" | "PerformanceMeasure" => {
-            PerformanceEntryDetailPrototypeAccessorsDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
+        "PerformanceMark" => {
+            MarkDetail::initialize_prototype_template(scope, prototype);
+        }
+        "PerformanceMeasure" => {
+            MeasureDetail::initialize_prototype_template(scope, prototype);
         }
         "PerformanceResourceTiming" => {
             PerformanceResourceTimingPrototypeMethodsDeclaration::initialize_prototype_template(

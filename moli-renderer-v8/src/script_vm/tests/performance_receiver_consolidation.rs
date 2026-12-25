@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn mark_and_measure_detail_getters_reject_sibling_entry_types() {
+    let mut vm = new_parsed_test_vm(
+        "https://timing-detail-prototype-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const mark = performance.mark('start', {detail: {id: 1}});
+  const measure = performance.measure('elapsed', {start: 0, end: 4, detail: {id: 2}});
+  for (const [C, entry, other] of [[PerformanceMark, mark, measure], [PerformanceMeasure, measure, mark]]) {
+    const get = Object.getOwnPropertyDescriptor(C.prototype, 'detail').get;
+    if (get.call(entry) !== entry.detail) return 'detail identity';
+    try { get.call(other); return 'accepted ' + other.entryType; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("restrict detail access to the declaring entry type");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_bindings_validate_native_receivers_before_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://performance_receiver_consolidation.test/",
