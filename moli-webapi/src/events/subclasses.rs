@@ -147,6 +147,7 @@ impl<'s> SubclassInit<'s> {
             | EventSubclassKind::PopStateEvent
             | EventSubclassKind::HashChangeEvent
             | EventSubclassKind::PageTransitionEvent
+            | EventSubclassKind::ContentVisibilityAutoStateChangeEvent
             | EventSubclassKind::PageRevealEvent
             | EventSubclassKind::PageSwapEvent => {
                 Self::Values(values::ValueEventInit::parse(scope, args, kind)?)
@@ -407,6 +408,7 @@ pub fn build_template<'s>(
         | EventSubclassKind::PopStateEvent
         | EventSubclassKind::HashChangeEvent
         | EventSubclassKind::PageTransitionEvent
+        | EventSubclassKind::ContentVisibilityAutoStateChangeEvent
         | EventSubclassKind::PageRevealEvent
         | EventSubclassKind::PageSwapEvent
         | EventSubclassKind::PromiseRejectionEvent

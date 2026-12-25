@@ -67,6 +67,12 @@ struct PageTransitionEventTemplateDeclaration {
     #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "persisted"))]
     persisted: (),
 }
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ContentVisibilityAutoStateChangeEvent, enumerable)]
+struct ContentVisibilityAutoStateChangeEventTemplateDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "skipped"))]
+    skipped: (),
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HashChangeEvent, enumerable)]
@@ -202,6 +208,9 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
         "PageTransitionEvent" => {
             EventTemplateDeclaration::new::<PageTransitionEventTemplateDeclaration>()
         }
+        "ContentVisibilityAutoStateChangeEvent" => EventTemplateDeclaration::new::<
+            ContentVisibilityAutoStateChangeEventTemplateDeclaration,
+        >(),
         "PageRevealEvent" => EventTemplateDeclaration::new::<PageRevealEventTemplateDeclaration>(),
         "PageSwapEvent" => EventTemplateDeclaration::new::<PageSwapEventTemplateDeclaration>(),
         "MessageEvent" => EventTemplateDeclaration::new::<MessageEventTemplateMethodsDeclaration>(),

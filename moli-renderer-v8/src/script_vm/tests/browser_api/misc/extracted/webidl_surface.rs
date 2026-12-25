@@ -139,6 +139,37 @@ fn document_fullscreen_reflects_the_absence_of_a_fullscreen_element() {
 }
 
 #[test]
+fn content_visibility_auto_state_change_snapshots_inherited_event_init_and_skipped() {
+    let mut vm = new_parsed_test_vm(
+        "https://content-visibility-change-event.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const C=ContentVisibilityAutoStateChangeEvent;
+  if (new C('test').skipped!==false) return 'default';
+  const reads=[];
+  const e=new C('contentvisibilityautostatechange',{
+    get bubbles(){reads.push('bubbles');return true;},
+    get skipped(){reads.push('skipped');return 1;},
+  });
+  if (!(e instanceof C && e instanceof Event) || !e.skipped || !e.bubbles) return 'values';
+  if (reads.join(',')!=='bubbles,skipped' || Object.hasOwn(e,'skipped')) return 'dictionary';
+  const d=Object.getOwnPropertyDescriptor(C.prototype,'skipped');
+  if (d.set || !d.enumerable || d.get.call(e)!==true) return 'descriptor';
+  try { d.get.call(new Event('test')); return 'brand'; }
+  catch (e) {if (!(e instanceof TypeError)) throw e;}
+  return 'ok';
+})()
+"##,
+        )
+        .expect("implement ContentVisibilityAutoStateChangeEvent construction");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webidl_attribute_setters_preserve_undefined_and_replaceable_semantics() {
     let mut vm = new_storage_test_vm("https://webidl-attribute-setters.test/");
 

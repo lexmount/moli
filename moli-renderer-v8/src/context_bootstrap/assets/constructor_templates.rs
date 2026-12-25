@@ -300,6 +300,10 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::PageTransitionEvent => {
             build_event_subclass_template(scope, EventSubclassKind::PageTransitionEvent)
         }
+        ConstructorKind::ContentVisibilityAutoStateChangeEvent => build_event_subclass_template(
+            scope,
+            EventSubclassKind::ContentVisibilityAutoStateChangeEvent,
+        ),
         ConstructorKind::FontFaceSetLoadEvent => {
             build_event_subclass_template(scope, EventSubclassKind::FontFaceSetLoadEvent)
         }
