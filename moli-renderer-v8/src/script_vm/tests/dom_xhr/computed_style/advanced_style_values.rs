@@ -637,6 +637,33 @@ fn computed_style_resolves_animation_math_against_query_container_width() {
 }
 
 #[test]
+fn computed_timing_functions_follow_the_cascade_for_longhands_and_shorthands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-easing-cascade.test/",
+        r#"<style>
+            #target {animation-timing-function: step-start !important;
+                     transition-timing-function: steps(3, jump-both) !important}
+        </style><div id="target" style="animation: spin 1s ease-in; transition: width 2s ease-out"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el=document.getElementById('target');
+        const style=getComputedStyle(el);
+        return [style.animationTimingFunction,style.transitionTimingFunction,
+                style.animation.includes('steps(1, start)'),
+                style.transition.includes('steps(3, jump-both)'),
+                el.style.animationTimingFunction,el.style.transitionTimingFunction].join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "steps(1, start)|steps(3, jump-both)|true|true|ease-in|ease-out"
+    );
+}
+
+#[test]
 fn computed_style_serializes_animation_timing_function_css_easing_math() {
     let mut vm = new_parsed_test_vm(
         "https://css-easing-computed.test/",

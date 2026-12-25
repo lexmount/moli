@@ -29,8 +29,8 @@ use super::super::ComputedStyleExportValues;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::{used_horizontal_margins_from_layout_snapshot, used_size_from_layout_snapshot};
 use super::{
-    StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands,
-    normalize_css_integer_token, style_entries, transition_shorthand_longhands,
+    StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_entries,
+    transition_shorthand_longhands,
 };
 
 fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {

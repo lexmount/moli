@@ -30,25 +30,3 @@ pub(super) use values::{
 pub(crate) use values::{
     css_animation_effect_keyframes, raw_inline_style_property_value, style_property_value,
 };
-
-fn normalize_css_integer_token(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    let (negative, digits) = match trimmed.as_bytes().first() {
-        Some(b'+') => (false, &trimmed[1..]),
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(_) => (false, trimmed),
-        None => return None,
-    };
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let significant = digits.trim_start_matches('0');
-    if significant.is_empty() {
-        return Some("0".to_owned());
-    }
-    if negative {
-        Some(format!("-{significant}"))
-    } else {
-        Some(significant.to_owned())
-    }
-}
