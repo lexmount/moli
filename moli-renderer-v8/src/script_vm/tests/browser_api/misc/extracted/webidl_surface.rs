@@ -170,6 +170,36 @@ fn content_visibility_auto_state_change_snapshots_inherited_event_init_and_skipp
 }
 
 #[test]
+fn text_encoder_results_belong_to_the_encoder_and_keep_partial_write_counts() {
+    let mut vm = new_parsed_test_vm(
+        "https://textencoder-result-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[window,w], [w,window]]) {
+    const encoder = new owner.TextEncoder();
+    const proto = caller.TextEncoder.prototype;
+    const bytes = proto.encode.call(encoder, 'aé');
+    if (!(bytes instanceof owner.Uint8Array) || bytes.join() !== '97,195,169') return 'bytes';
+    const dest = new caller.Uint8Array(3);
+    const result = proto.encodeInto.call(encoder, 'é😀', dest);
+    if (Object.getPrototypeOf(result) !== owner.Object.prototype) return 'record';
+    if (result.read !== 1 || result.written !== 2 || dest.join() !== '195,169,0') return 'write';
+    try { proto.encode.call(encoder, Symbol()); return 'symbol'; } catch (e) { if (!(e instanceof caller.TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("allocate encoder results in the TextEncoder realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webidl_attribute_setters_preserve_undefined_and_replaceable_semantics() {
     let mut vm = new_storage_test_vm("https://webidl-attribute-setters.test/");
 
