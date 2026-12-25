@@ -12,9 +12,11 @@ const CSS_UNIT_VALUE_VALUE_SLOT: &str = "__moliCssUnitValueValue";
 const CSS_UNIT_VALUE_UNIT_SLOT: &str = "__moliCssUnitValueUnit";
 
 const VALID_UNIT_NAMES: &[&str] = &[
-    "number", "percent", "em", "ex", "ch", "ic", "rem", "lh", "rlh", "vw", "vh", "vi", "vb",
-    "vmin", "vmax", "cm", "mm", "q", "in", "pt", "pc", "px", "deg", "grad", "rad", "turn", "s",
-    "ms", "hz", "khz", "dpi", "dpcm", "dppx", "fr",
+    "number", "percent", "em", "ex", "ch", "ic", "cap", "rem", "lh", "rlh", "rcap", "rch", "ric",
+    "rex", "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin",
+    "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin",
+    "cqmax", "vw", "vh", "vi", "vb", "vmin", "vmax", "cm", "mm", "q", "in", "pt", "pc", "px",
+    "deg", "grad", "rad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "fr",
 ];
 
 #[derive(WebApiObject)]
@@ -247,6 +249,9 @@ fn parse_single_unit_value(text: &str) -> Option<(f64, String)> {
 }
 
 fn normalize_unit_name(unit: &str) -> Option<String> {
+    if unit == "%" {
+        return Some("percent".to_owned());
+    }
     let unit = unit.to_ascii_lowercase();
     VALID_UNIT_NAMES.contains(&unit.as_str()).then_some(unit)
 }
