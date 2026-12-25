@@ -594,6 +594,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         SpecializedTemplateInstaller::HtmlSelectElement,
         InstanceCleanup::None,
     ),
+    descriptor(
+        web_api_interfaces::HTMLSelectedContentElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
     specialized_descriptor(
         web_api_interfaces::HTMLOptionElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,

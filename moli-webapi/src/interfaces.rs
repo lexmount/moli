@@ -400,6 +400,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     HTMLQuoteElement: HTMLElement;
     HTMLScriptElement: HTMLElement;
     HTMLSelectElement: HTMLElement;
+    HTMLSelectedContentElement: HTMLElement;
     HTMLSlotElement: HTMLElement;
     HTMLSourceElement: HTMLElement;
     HTMLSpanElement: HTMLElement;

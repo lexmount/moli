@@ -69,6 +69,7 @@ pub fn html_element_interface_name(local_name: &str) -> &'static str {
         "progress" => "HTMLProgressElement",
         "script" => "HTMLScriptElement",
         "select" => "HTMLSelectElement",
+        "selectedcontent" => "HTMLSelectedContentElement",
         "slot" => "HTMLSlotElement",
         "source" => "HTMLSourceElement",
         "span" => "HTMLSpanElement",
