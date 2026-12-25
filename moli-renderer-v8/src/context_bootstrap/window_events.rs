@@ -119,6 +119,7 @@ pub(crate) const WINDOW_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onsecuritypolicyviolation",
     "onseeked",
     "onseeking",
+    "onsearch",
     "onselect",
     "onselectionchange",
     "onselectstart",

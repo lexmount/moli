@@ -1397,6 +1397,43 @@ fn event_listener_object_identity_uses_dynamic_handle_event_without_hidden_cache
 }
 
 #[test]
+fn search_handler_dispatch_bubbles_from_the_input_to_its_document_and_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://search-event-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.body.appendChild(document.createElement('input'));
+  input.type = 'search';
+  if (!Object.hasOwn(Element.prototype, 'onsearch') || input.onsearch !== null) return 'element';
+  input.setAttribute('onsearch', 'this.inlineRan = true');
+  input.dispatchEvent(new Event('search'));
+  if (!input.inlineRan) return 'inline';
+  const div = document.createElement('div');
+  div.setAttribute('onsearch', 'this.inlineRan = true');
+  div.dispatchEvent(new Event('search'));
+  if (div.inlineRan) return 'inline on div';
+  const calls = [];
+  for (const [target, label] of [[input,'input'],[document,'document'],[window,'window']]) {
+    target.onsearch = function(e) { if (this === target && e.target === input) calls.push(label); };
+  }
+  input.dispatchEvent(new Event('search', {bubbles: true}));
+  input.onsearch = null;
+  input.dispatchEvent(new Event('search'));
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  if (child.onsearch !== null) return 'child';
+  return calls.join(',') === 'input,document,window' ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register search handlers on elements, documents and windows");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_open_retires_window_document_and_descendant_event_callbacks() {
     let mut vm = new_storage_test_vm("https://document-open-event-callbacks.test/");
 

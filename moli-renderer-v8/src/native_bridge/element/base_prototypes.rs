@@ -186,6 +186,14 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
 #[webapi(interface = web_api_interfaces::Element)]
 pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
     #[webapi(
+        accessor_property = "onsearch",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onsearch")
+    )]
+    onsearch: (),
+    #[webapi(
         method,
         length = 0,
         enumerable,
