@@ -2018,6 +2018,34 @@ fn content_visibility_and_scroll_snap_handlers_share_global_event_dispatch() {
 }
 
 #[test]
+fn navigation_navigate_exposes_one_required_url_and_validates_before_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://navigation-navigate-optional-options.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const w of [window, child]) {
+    const d = Object.getOwnPropertyDescriptor(w.Navigation.prototype, 'navigate');
+    if (d.value.length !== 1 || !d.enumerable || !d.writable || !d.configurable) return 'descriptor';
+    let reads = 0;
+    const url = {toString() { ++reads; return '#new'; }};
+    try { d.value.call({}, url); return 'receiver'; } catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    try { d.value.call(w.navigation); return 'missing'; } catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    if (reads) return 'conversion';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("count only the URL as required by navigate");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn window_bridge_and_bookkeeping_are_private_across_realms() {
     let mut vm = new_storage_test_vm("https://private-window-state.test/");
     assert_eq!(
