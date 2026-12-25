@@ -409,14 +409,12 @@ fn emit_context<N>(
     for context in stacking.negative {
         emit_context(world, context.id, sequence, inline, events);
     }
-    let outlines = std::mem::take(&mut flow.outlines);
     emit_flow(world, flow, sequence, inline, events);
+    events.push(PaintOrderEvent::BoxOutline(root));
     emit_entries(world, stacking.positioned, sequence, inline, events);
     for context in stacking.positive {
         emit_context(world, context.id, sequence, inline, events);
     }
-    events.extend(outlines.into_iter().map(PaintOrderEvent::BoxOutline));
-    events.push(PaintOrderEvent::BoxOutline(root));
     events.push(PaintOrderEvent::PopStackingContext(root));
 }
 

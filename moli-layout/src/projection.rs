@@ -1589,10 +1589,9 @@ where
         }
     }
 
-    /// A scroller that owns a stacking context paints its controls inside
-    /// that context after the outlines. Other controls follow clipped content
-    /// and local paint group ends. Deferred outlines can paint after unrelated
-    /// stacking contexts.
+    /// A scroller that owns a stacking context paints its controls at the end
+    /// of that context. Other controls follow clipped content and local paint
+    /// group ends.
     fn place_scrollbar_events(&mut self, root_end: usize) {
         let root = self.world.root;
         let root_owner = self.world.output_id(root);
@@ -1600,12 +1599,12 @@ where
         if self.scrollbar_controls.is_empty() {
             return;
         }
-        let root_outline = root_end - 2;
-        debug_assert_eq!(events[root_outline], PaintOrderEvent::BoxOutline(root));
+        let root_pop = root_end - 1;
+        debug_assert_eq!(events[root_pop], PaintOrderEvent::PopStackingContext(root));
         if self.scrollbar_controls.len() == 1 && self.scrollbar_controls[0].owner == root_owner {
             self.paint_metadata
                 .events
-                .insert(root_outline, PaintOrderEvent::Scrollbar(root));
+                .insert(root_pop, PaintOrderEvent::Scrollbar(root));
             return;
         }
 
@@ -1663,7 +1662,7 @@ where
                 let owner = control.owner.index();
                 let content_clip = self.paint_metadata.boxes[owner].content_clip?.index();
                 let before = if control.owner == root_owner {
-                    root_outline
+                    root_pop
                 } else if let Some(end) = context_ends[slot] {
                     end
                 } else {
