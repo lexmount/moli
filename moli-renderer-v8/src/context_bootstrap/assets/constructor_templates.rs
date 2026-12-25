@@ -947,7 +947,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
                 web_api_interfaces::HTMLImageElement,
                 image_constructor_callback
             ))
-            .length(2)
+            .length(0)
             .build(scope)
         }
         ConstructorKind::Audio => {
@@ -955,7 +955,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
                 web_api_interfaces::HTMLAudioElement,
                 audio_constructor_callback
             ))
-            .length(1)
+            .length(0)
             .build(scope)
         }
         ConstructorKind::StyleSheet
