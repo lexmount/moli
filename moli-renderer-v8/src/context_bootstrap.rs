@@ -175,6 +175,7 @@ pub(crate) use range_algorithms::{
 };
 mod range_live;
 mod range_surface;
+mod rendered_text;
 mod resize_observer_runtime;
 pub(crate) use resize_observer_runtime::queue_resize_observer_checks;
 #[cfg(test)]

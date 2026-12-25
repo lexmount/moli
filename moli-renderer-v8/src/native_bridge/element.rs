@@ -91,6 +91,8 @@ mod popover;
 mod query;
 mod reflection;
 mod rendered_state;
+pub(crate) use content::rendered_element_ignores_dom_children;
+pub(crate) use rendered_state::ElementRenderedStyle;
 mod script_execution;
 mod shadow_dom;
 mod shared;
