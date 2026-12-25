@@ -935,6 +935,24 @@ fn set_button_element_reflection<'s>(
     let Some((runtime_ptr, owner)) = button_setter_receiver(scope, source, property) else {
         return;
     };
+    set_element_reference(
+        scope,
+        (runtime_ptr, owner),
+        value,
+        "HTMLButtonElement",
+        property,
+        attribute,
+    );
+}
+
+fn set_element_reference<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    (runtime_ptr, owner): (*mut PageScriptHost, DomHandle),
+    value: v8::Local<'s, v8::Value>,
+    interface: &'static str,
+    property: &'static str,
+    attribute: &'static str,
+) {
     if value.is_null_or_undefined() {
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             let _ = unsafe { &mut *runtime_ptr }
@@ -950,7 +968,7 @@ fn set_button_element_reflection<'s>(
     let reference = match webidl::convert::<ElementReflectionValue<'_>>(
         scope,
         value,
-        webidl::Context::member("HTMLButtonElement", property),
+        webidl::Context::member(interface, property),
     ) {
         Ok(reference) => reference,
         Err(error) => {
@@ -976,7 +994,7 @@ fn set_button_element_reflection<'s>(
     });
 }
 
-fn set_wrapped_button_element_or_null<'s>(
+fn set_wrapped_reflected_element_or_null<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
     runtime_ptr: *mut PageScriptHost,
@@ -996,32 +1014,36 @@ fn set_wrapped_button_element_or_null<'s>(
     set_wrapped_handle_or_null_for_receiver(scope, rv, runtime_ptr, source, Some(target));
 }
 
-pub(in crate::native_bridge) fn button_interest_for_element_getter_function<'s>(
+pub(in crate::native_bridge) fn interest_for_element_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let source = args.this();
-    let Some((runtime_ptr, source_handle)) =
-        button_getter_receiver(scope, source, "interestForElement")
+    let Ok((runtime_ptr, source_handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, source)
     else {
         rv.set_null();
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "interestfor");
-    set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
+    set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
-pub(in crate::native_bridge) fn button_interest_for_element_setter_function<'s>(
+pub(in crate::native_bridge) fn interest_for_element_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_button_element_reflection(
+    let Ok(owner) = node_runtime_and_handle_from_object_or_detached(scope, args.this()) else {
+        return;
+    };
+    set_element_reference(
         scope,
-        args.this(),
+        owner,
         args.get(0),
+        "InterestInvokerElement",
         "interestForElement",
         "interestfor",
     );
@@ -1042,7 +1064,7 @@ pub(in crate::native_bridge) fn button_popover_target_element_getter_function<'s
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "popovertarget");
-    set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
+    set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
 pub(in crate::native_bridge) fn button_popover_target_element_setter_function<'s>(
@@ -1107,7 +1129,7 @@ pub(in crate::native_bridge) fn button_command_for_element_getter_function<'s>(
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "commandfor");
-    set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
+    set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
 pub(in crate::native_bridge::element) fn popover_command_action(

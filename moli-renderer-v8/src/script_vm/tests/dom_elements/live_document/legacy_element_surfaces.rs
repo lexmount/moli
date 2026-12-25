@@ -528,6 +528,40 @@ fn frame_legacy_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn interest_invoker_links_resolve_ids_and_keep_explicit_element_references() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-invoker-hyperlink-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const target=document.createElement('div');
+  target.id='target';
+  const other=document.createElement('div');
+  document.body.append(target,other);
+  for (const el of [document.createElement('a'), document.createElement('area'),
+                    document.createElementNS('http://www.w3.org/2000/svg','a'), document.createElement('button')]) {
+    document.body.append(el);
+    el.setAttribute('interestfor','target');
+    if (el.interestForElement!==target) return 'lookup '+el.localName;
+    el.interestForElement=other;
+    if (el.interestForElement!==other || el.getAttribute('interestfor')!=='') return 'explicit';
+    try { el.interestForElement={}; return 'conversion'; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+    el.interestForElement=null;
+    if (el.interestForElement!==null || el.hasAttribute('interestfor')) return 'clear';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose interestForElement on HTML and SVG hyperlinks");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
