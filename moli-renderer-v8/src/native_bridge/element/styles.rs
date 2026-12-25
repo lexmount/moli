@@ -47,6 +47,7 @@ use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query}
 /// An owned value snapshot. V8 objects are allocated later, in the map's realm.
 pub(crate) enum StyleMapValue {
     Typed(style::typed_om::TypedValue),
+    SpecifiedCalculation(style::typed_om::NumericValue),
     Opaque(String),
 }
 
@@ -74,6 +75,43 @@ const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_SLOT: &str =
     "__moliStyleDeclarationComputedPropertyCount";
 const STYLE_DECLARATION_COMPUTED_PROPERTY_COUNT_KEY_SLOT: &str =
     "__moliStyleDeclarationComputedPropertyCountKey";
+
+/// Read the current inline declaration block, including changes made through
+/// CSSOM and style attributes. Only return an owned snapshot to the bindings.
+pub(crate) fn with_inline_style_declarations<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    read: impl FnOnce(&moli_css_parse::CssDeclarationBlock) -> R,
+) -> Option<R> {
+    let (runtime, handle) = node_runtime_and_handle_from_object_or_detached(scope, element).ok()?;
+    let state = unsafe { &*runtime }.element_inline_style_declaration_state(handle);
+    Some(match state.as_deref() {
+        Some(state) => read(&state.block),
+        None => read(&Default::default()),
+    })
+}
+
+pub(crate) fn edit_inline_style_declaration<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    change: Option<(&str, &str)>,
+) {
+    let Ok((runtime, handle)) = node_runtime_and_handle_from_object_or_detached(scope, element)
+    else {
+        return;
+    };
+    // Typed OM uses the current or backup reaction queue, with no new
+    // synchronous [CEReactions] scope. Empty deletions must be silent.
+    if let Some((name, value)) = change {
+        declaration::set_inline_style_property(scope, runtime, handle, name, value, false);
+    } else if unsafe { &*runtime }
+        .element_inline_style_declaration_state(handle)
+        .is_some_and(|state| !state.block.is_empty())
+    {
+        let base = style_base_url(unsafe { &*runtime }, handle);
+        declaration::set_inline_style_css_text(scope, runtime, handle, "", &base);
+    }
+}
 
 /// Commit a computed effect's longhands as one style attribute update. Native
 /// state is installed before custom-element reactions can reenter script.

@@ -56,6 +56,13 @@ struct ComputedStylePropertyMapDeclaration<'s> {
     style: v8::Local<'s, v8::Object>,
 }
 
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::StylePropertyMap)]
+struct DeclaredStylePropertyMapDeclaration<'s> {
+    #[webapi(slot = STYLE_PROPERTY_MAP_STYLE_SLOT)]
+    owner: v8::Local<'s, v8::Object>,
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSKeywordValue, enumerable)]
 struct CssKeywordValuePrototypeDeclaration {
@@ -110,6 +117,15 @@ pub fn new_style_property_map_read_only<'s>(
     ComputedStylePropertyMapDeclaration::new(style)
         .bind(scope)
         .expect("computed StylePropertyMap declaration should bind")
+}
+
+pub fn new_declared_style_property_map<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    DeclaredStylePropertyMapDeclaration::new(owner)
+        .bind(scope)
+        .expect("declared StylePropertyMap should bind")
 }
 
 pub fn style_property_map_style<'s>(

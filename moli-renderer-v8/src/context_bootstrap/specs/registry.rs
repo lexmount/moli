@@ -397,6 +397,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::CssMatrixComponent,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CSSUnitValue::DESCRIPTOR,
         kind: ConstructorKind::CssUnitValue,
     },

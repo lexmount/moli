@@ -139,25 +139,23 @@ fn commit_inline_style_declaration(
     style_input_changed: bool,
 ) {
     let text = state.css_text();
-    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let base_url_changed = base_url.as_ref().is_some_and(|base| {
-            runtime
-                .existing_element_inline_style_base_url(handle)
-                .unwrap_or_else(|| runtime.element_inline_style_base_url(handle))
-                != *base
-        });
-        runtime.set_style_attribute_from_cssom_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            CssomStyleAttribute::with_text(state, text.clone(), true),
-            &text,
-            base_url_changed || style_input_changed,
-        );
-        // Complete the commit before invoking attributeChangedCallback.
-        if let Some(base_url) = base_url {
-            runtime.set_element_inline_style_base_url(handle, base_url);
-        }
+    let runtime = unsafe { &mut *runtime_ptr };
+    let base_url_changed = base_url.as_ref().is_some_and(|base| {
+        runtime
+            .existing_element_inline_style_base_url(handle)
+            .unwrap_or_else(|| runtime.element_inline_style_base_url(handle))
+            != *base
     });
+    runtime.set_style_attribute_from_cssom_appending_to_current_reaction_queue(
+        scope,
+        runtime_ptr,
+        handle,
+        CssomStyleAttribute::with_text(state, text.clone(), true),
+        &text,
+        base_url_changed || style_input_changed,
+    );
+    // Complete the commit before invoking attributeChangedCallback.
+    if let Some(base_url) = base_url {
+        runtime.set_element_inline_style_base_url(handle, base_url);
+    }
 }

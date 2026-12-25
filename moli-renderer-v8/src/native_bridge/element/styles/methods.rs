@@ -67,14 +67,16 @@ pub(super) fn set_live_inline_style_property(
     if style::properties::PropertyId::parse_enabled_for_all_content(name).is_err() {
         return;
     }
-    if !set_inline_style_property(scope, runtime_ptr, handle, name, value, priority) {
-        crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
-            scope,
-            runtime_ptr,
-            handle,
-            "style",
-        );
-    }
+    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        if !set_inline_style_property(scope, runtime_ptr, handle, name, value, priority) {
+            crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
+                scope,
+                runtime_ptr,
+                handle,
+                "style",
+            );
+        }
+    });
 }
 
 pub(crate) fn style_get_property_value_callback<'s>(

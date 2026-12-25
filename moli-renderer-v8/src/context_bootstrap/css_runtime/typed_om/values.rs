@@ -17,15 +17,34 @@ pub(super) fn native_unit_name(unit: String) -> String {
     }
 }
 
+const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
+
+pub(super) fn associated_property<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    let name = get_private_value(scope, object, ASSOCIATED_PROPERTY)?;
+    Some(
+        v8::Local::<v8::String>::try_from(name)
+            .ok()?
+            .to_rust_string_lossy(scope),
+    )
+}
+
 impl StyleMapValue {
     pub(super) fn bind<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
+        property: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let value = match self {
+            Self::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
             Self::Typed(value) => value,
             Self::Opaque(text) => {
-                return Some(moli_webapi::css_values::new_style_value(scope, text));
+                let object = moli_webapi::css_values::new_style_value(scope, text);
+                let name = v8_string(scope, property)?;
+                set_private_value(scope, object, ASSOCIATED_PROPERTY, name.into());
+                return Some(object);
             }
         };
         // Exhaustive so a new Stylo representation must choose a Web API binding.
