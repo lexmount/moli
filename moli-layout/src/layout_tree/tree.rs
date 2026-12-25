@@ -6,7 +6,7 @@ use std::{
     hash::Hash,
     num::NonZeroU32,
     ops::Deref,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, pass::InlineSvgViewport};
@@ -275,6 +275,8 @@ pub struct FrozenLayoutTree<N> {
     /// Dense box storage for this publication. Geometry and paint metadata
     /// use these indices, while tree relationships and fragment order are explicit.
     pub boxes: Vec<FrozenLayoutBox<N>>,
+    /// A search hint only. Readers always validate the source in this tree.
+    pub(super) last_principal_index: AtomicUsize,
     pub fragments: super::LayoutFragments,
     pub(crate) inline_box_models: Vec<LayoutFragmentBoxModel>,
     /// Control records are in box order and only present for boxes with geometry.
@@ -950,6 +952,7 @@ where
             content_size,
             root_box,
             boxes,
+            last_principal_index: AtomicUsize::new(0),
             fragments: super::LayoutFragments::new(fragments),
             inline_box_models,
             scrollbar_controls: Vec::new(),
