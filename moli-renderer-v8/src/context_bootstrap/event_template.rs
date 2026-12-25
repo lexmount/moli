@@ -214,7 +214,7 @@ struct InputEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "dataTransfer"))]
     data_transfer: (),
 
-    #[webapi(method, length = 0, callback = input_event_get_target_ranges_callback)]
+    #[webapi(method, length = 0, resolved_callback = input_event_get_target_ranges_callback)]
     get_target_ranges: (),
 
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]

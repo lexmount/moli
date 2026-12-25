@@ -935,6 +935,43 @@ fn node_alias_dom_calls_reject_author_and_revoked_proxies_without_traps() {
 }
 
 #[test]
+fn input_event_target_range_snapshots_survive_borrowed_native_calls() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const node = document.createTextNode('abc');
+        const range = new StaticRange({startContainer: node, startOffset: 1, endContainer: node, endOffset: 3});
+        globalThis.nodeAliasTargets = [new InputEvent('beforeinput', {targetRanges: [range]}), node];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const ranges = InputEvent.prototype.getTargetRanges;
+  const first = ranges.call(alias);
+  const second = ranges.call(alias);
+  assertAlias(first !== second && first.length === 1, 'fresh list');
+  assertAlias(second[0].startContainer === nodeAliasTargets[1], 'same node');
+  assertAlias(second[0].startOffset === 1 && second[0].endOffset === 3, 'offsets');
+  first.pop();
+  assertAlias(target.getTargetRanges().length === 1, 'retained list');
+  reject(() => ranges.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn session_description_aliases_share_native_fields_and_create_independent_snapshots() {
     let mut vm = native_node_alias_test_vm(
         r#"
