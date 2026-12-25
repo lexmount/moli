@@ -2013,6 +2013,41 @@ fn standalone_event_targets_invoke_capture_before_bubble() {
 }
 
 #[test]
+fn legacy_before_clipboard_handlers_cancel_dispatch_and_support_content_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://before-clipboard-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const element = document.body.appendChild(document.createElement('div'));
+  for (const type of ['beforecopy', 'beforecut', 'beforepaste']) {
+    const key = 'on' + type;
+    if (!Object.hasOwn(Element.prototype, key) || key in window) return 'owner';
+    for (const target of [element, document]) {
+      let calls = 0;
+      target[key] = function(e) { if (this === target && e.type === type) ++calls; return false; };
+      if (target.dispatchEvent(new Event(type, {cancelable:true})) || calls !== 1) return 'cancel';
+      target[key] = null;
+      target.dispatchEvent(new Event(type));
+      if (calls !== 1) return 'clear';
+    }
+    element.setAttribute(key, 'this.lastType = event.type');
+    element.dispatchEvent(new Event(type));
+    if (element.lastType !== type) return 'inline';
+    element.removeAttribute(key);
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose legacy beforecopy, beforecut and beforepaste handlers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
     let mut vm = new_storage_test_vm("https://sparse-dispatch.test/");
     let result = vm

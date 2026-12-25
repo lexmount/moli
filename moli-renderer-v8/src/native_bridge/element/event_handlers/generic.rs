@@ -190,6 +190,9 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
 const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &["onfullscreenchange", "onfullscreenerror"];
 
 const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onbeforecopy",
+    "onbeforecut",
+    "onbeforepaste",
     "onfreeze",
     "onpointerlockchange",
     "onpointerlockerror",
@@ -574,6 +577,9 @@ pub(crate) fn inline_handler_event_type<'a>(
     // These IDL properties forward to Window, but have no HTML source form.
     if matches!(name, "onrejectionhandled" | "onunhandledrejection") {
         return None;
+    }
+    if matches!(name, "onbeforecopy" | "onbeforecut" | "onbeforepaste") {
+        return (!window).then_some(event_type);
     }
     let on_window = (element.is_html_element("body") || element.is_html_element("frameset"))
         && BODY_WINDOW_PROPERTIES.contains(&name);
