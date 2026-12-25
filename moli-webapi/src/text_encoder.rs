@@ -13,9 +13,9 @@ struct TextEncoderObjectDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextEncoder, enumerable)]
 struct TextEncoderPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = text_encoder_encode_callback)]
+    #[webapi(method, length = 0, resolved_callback = text_encoder_encode_callback)]
     encode: (),
-    #[webapi(method, length = 2, callback = text_encoder_encode_into_callback)]
+    #[webapi(method, length = 2, resolved_callback = text_encoder_encode_into_callback)]
     encode_into: (),
     #[webapi(
         accessor_property,
@@ -68,6 +68,7 @@ pub fn text_encoder_constructor_callback<'s>(
 }
 fn text_encoder_encode_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -76,6 +77,10 @@ fn text_encoder_encode_callback<'s>(
         return;
     };
     let encoded = parsed.input.into_bytes();
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(array) = new_uint8_array_from_bytes(scope, encoded) {
         rv.set(array.into());
     } else {
@@ -84,6 +89,7 @@ fn text_encoder_encode_callback<'s>(
 }
 fn text_encoder_encode_into_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -113,6 +119,10 @@ fn text_encoder_encode_into_callback<'s>(
         );
     }
 
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let result = TextEncoderEncodeIntoResultDeclaration {
         read: read_chars,
         written,
