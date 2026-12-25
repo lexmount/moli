@@ -1,4 +1,3 @@
-use super::*;
 use crate::detached_css_style::css_style_declaration_exposes_property_name;
 
 pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property_value(
@@ -28,27 +27,13 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
         return false;
     }
 
-    if super::stylo_supports_property_value(&canonical_property, value) {
-        return true;
-    }
-
-    let value_lower = value
-        .trim_matches([' ', '\n', '\r', '\t', '\x0c'])
-        .to_ascii_lowercase();
-    if values::is_css_wide_keyword(&value_lower) {
-        return true;
-    }
-
-    legacy_css_supports_property_value(&property.to_ascii_lowercase(), &value_lower)
-}
-
-fn legacy_css_supports_property_value(property: &str, value: &str) -> bool {
-    property == "background-image" && values::is_legacy_webkit_background_image_like(value)
+    super::stylo_supports_property_value(&canonical_property, value)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::css_supports_condition_text;
+    use super::css_supports_property_value;
 
     #[test]
     fn css_supports_matches_chromium_for_former_gecko_property_gates() {
@@ -131,14 +116,10 @@ mod tests {
     }
 
     #[test]
-    fn css_supports_background_image_basic_values_do_not_need_legacy_helper() {
+    fn css_supports_background_image_basic_values() {
         assert!(css_supports_property_value("background-image", "none"));
         assert!(css_supports_property_value(
             "background-image",
-            r#"url("/plain.png")"#
-        ));
-        assert!(!values::is_legacy_webkit_background_image_like("none"));
-        assert!(!values::is_legacy_webkit_background_image_like(
             r#"url("/plain.png")"#
         ));
     }
@@ -284,23 +265,39 @@ mod tests {
     }
 
     #[test]
-    fn css_supports_accepts_legacy_webkit_gradient_background_images() {
-        assert!(css_supports_property_value(
-            "background-image",
-            "-webkit-radial-gradient(1px 2px, 3% 4%, red, blue)"
-        ));
-        assert!(!css_supports_property_value(
-            "background-image",
-            "-webkit-radial-gradient(1px 2px, 3% 4% red, blue)"
-        ));
-        assert!(!css_supports_property_value(
-            "background-image",
-            "-webkit-radial-gradient(1px 2px, -3% 4%, red, blue)"
-        ));
-        assert!(css_supports_property_value(
-            "background-image",
-            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.001 * sign(1em - 1px)), blue))"
-        ));
+    fn css_supports_uses_the_declaration_grammar_for_webkit_gradients() {
+        for value in [
+            "-webkit-radial-gradient(1px 2px, 3% 4%, red, blue)",
+            "-webkit-radial-gradient(1px 2px, 0% 4%, red, blue)",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.001 * sign(1em - 1px)), blue))",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(50% + 0.001% * sign(1em - 1px)), rebeccapurple))",
+        ] {
+            assert!(
+                css_supports_property_value("background-image", value),
+                "{value}"
+            );
+            assert!(
+                css_supports_condition_text(&format!("(background-image: {value})")),
+                "{value}"
+            );
+        }
+        for value in [
+            "-webkit-radial-gradient(1px 2px, 3% 4% red, blue)",
+            "-webkit-radial-gradient(1px 2px, -3% 4%, red, blue)",
+            "-webkit-radial-gradient(nonsense, 3% 4%, red, blue)",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(bad), blue))",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(1em), blue))",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.001 * sign(1em - 1px)), #xyz))",
+        ] {
+            assert!(
+                !css_supports_property_value("background-image", value),
+                "{value}"
+            );
+            assert!(
+                !css_supports_condition_text(&format!("(background-image: {value})")),
+                "{value}"
+            );
+        }
     }
 
     #[test]

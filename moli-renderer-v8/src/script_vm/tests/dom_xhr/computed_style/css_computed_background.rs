@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn computed_webkit_gradient_resolves_numeric_offsets_with_the_element_font() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-gradient-stop.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  el.style.backgroundImage =
+      '-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.25 * sign(1em - 10px)), blue))';
+  const style = getComputedStyle(el);
+  el.style.fontSize = '8px';
+  const first = style.backgroundImage;
+  el.style.fontSize = '20px';
+  return first + "|" + style.backgroundImage;
+})()
+"#).expect("resolve the offset after a font size change");
+    let (first, second) = result.split_once('|').unwrap();
+    assert!(first.contains("25%"), "{result}");
+    assert!(second.contains("75%"), "{result}");
+}
+
+#[test]
 fn computed_background_repeats_position_and_drops_excess_sizes_when_images_shrink() {
     let mut vm = new_parsed_test_vm(
         "https://background-layer-count-refresh.test/base.html",

@@ -1,6 +1,5 @@
 mod condition;
 mod properties;
-mod values;
 
 pub(crate) use condition::css_supports_condition_text;
 
