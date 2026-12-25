@@ -125,6 +125,31 @@ fn disabled_fieldset_clicks_follow_the_first_legend_after_reordering() {
 }
 
 #[test]
+fn summary_interactive_children_keep_their_own_click_action() {
+    let mut vm = new_storage_html_test_vm("https://summary-content-activation.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const details=document.body.appendChild(document.createElement('details'));
+            details.innerHTML='<summary><textarea></textarea><select><option>one</option></select><embed><label><span>label text</span></label><span>title</span></summary>';
+            const summary=details.firstElementChild;
+            let clicks=0;
+            summary.addEventListener('click',()=>++clicks);
+            for (const selector of ['textarea','select','embed','label span','summary > span']) {
+                const target=summary.querySelector(selector);
+                for(const dispatch of [false,true]) {
+                    details.open=false;
+                    if (dispatch) target.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+                    else target.click();
+                    if (details.open!==(selector==='summary > span')) return selector+':'+dispatch;
+                }
+            }
+            return clicks===10 ? 'ok' : 'clicks '+clicks;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_submission_target_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-form-submission-target-reflection.test/");
     let result = vm
