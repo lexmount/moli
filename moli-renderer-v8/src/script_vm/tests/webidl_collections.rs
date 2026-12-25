@@ -69,6 +69,38 @@ fn dom_token_list_noop_toggle_and_replacement_serialize_differently() {
 }
 
 #[test]
+fn borrowed_headers_collections_preserve_cookie_order_and_live_iterator_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://headers-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const headers = new w.Headers([['x-b','two'], ['x-a','one']]);
+  const p = Headers.prototype;
+  const pairs = p.entries.call(headers);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(headers.entries())) return 'prototype';
+  const pair = pairs.next().value;
+  if (!(pair instanceof w.Array) || pair.join() !== 'x-a,one') return 'pair';
+  headers.append('x-c','three');
+  if (pairs.next().value[0] !== 'x-b' || pairs.next().value[0] !== 'x-c') return 'live';
+  headers.append('Set-Cookie','a=1');
+  const first = p.getSetCookie.call(headers);
+  headers.append('set-cookie','b=2');
+  const next = p.getSetCookie.call(headers);
+  if (!(first instanceof w.Array) || !(next instanceof w.Array)) return 'array';
+  return first.join() === 'a=1' && next.join() === 'a=1,b=2' ? 'ok' : 'cookies';
+})()
+"##,
+        )
+        .expect("allocate Headers iterators and cookie lists in the Headers realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn generated_maplike_and_setlike_for_each_use_typed_callback_semantics() {
     let mut vm = new_storage_test_vm("https://generated-collection-callback.test/");
 
