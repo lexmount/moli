@@ -947,6 +947,8 @@ fn ensure_data_transfer_types_snapshot<'s>(
     } else {
         Vec::new()
     };
+    let context = owner.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let types_array = crate::util::serialize_v8_array(scope, types.as_slice())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     types_array

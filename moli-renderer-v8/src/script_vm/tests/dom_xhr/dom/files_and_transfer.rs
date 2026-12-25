@@ -1387,6 +1387,36 @@ fn data_transfer_types_lazily_publishes_first_snapshot_after_mutation() {
 }
 
 #[test]
+fn borrowed_data_transfer_types_freezes_replacements_in_the_owner_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://datatransfer-types-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[w, window], [window, w]]) {
+    const transfer = new owner.DataTransfer();
+    transfer.setData('text/plain', 'first');
+    const read = Object.getOwnPropertyDescriptor(caller.DataTransfer.prototype, 'types').get;
+    const first = read.call(transfer);
+    if (!(first instanceof owner.Array) || first !== transfer.types || !Object.isFrozen(first)) return 'snapshot';
+    transfer.setData('text/html', '<b>second</b>');
+    const next = read.call(transfer);
+    if (next === first || next !== transfer.types || !Object.isFrozen(next) || !(next instanceof owner.Array)) return 'next';
+    if (first.join() !== 'text/plain' || next.join() !== 'text/plain,text/html') return 'contents';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("freeze DataTransfer types in the owner realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn data_transfer_types_snapshot_tracks_file_and_failed_item_mutations() {
     let mut vm = new_storage_test_vm("https://data-transfer-file-types-cache.test/");
 
