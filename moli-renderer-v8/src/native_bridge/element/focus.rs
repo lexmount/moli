@@ -954,10 +954,53 @@ fn sequential_focus_order_for_children(
             (1, 0, entry.order)
         }
     });
-    entries
+    let mut candidates = entries
         .into_iter()
         .flat_map(|entry| entry.handles)
-        .collect()
+        .collect();
+    retain_radio_tab_stops(runtime, &mut candidates, active);
+    candidates
+}
+
+// Pick a group's stop before searching in either direction. Only consider
+// sequential candidates, so a hidden, disabled or negative-tabindex checked
+// radio cannot displace the first available member. Keep the chosen radio at
+// its own position relative to intervening controls.
+fn retain_radio_tab_stops(
+    runtime: &PageScriptHost,
+    candidates: &mut Vec<DomHandle>,
+    active: Option<DomHandle>,
+) {
+    use std::collections::{HashMap, HashSet, hash_map::Entry};
+    let dom = runtime.dom_host();
+    let mut stops = HashMap::new();
+    let mut skipped = HashSet::new();
+    for &candidate in candidates.iter() {
+        let Some(group) = dom.radio_group_key(candidate) else {
+            continue;
+        };
+        match stops.entry(group) {
+            Entry::Vacant(entry) => {
+                entry.insert(candidate);
+            }
+            Entry::Occupied(mut entry) => {
+                let skip = if dom
+                    .node(candidate)
+                    .and_then(Node::as_element)
+                    .is_some_and(|radio| radio.checked())
+                {
+                    entry.insert(candidate)
+                } else {
+                    candidate
+                };
+                skipped.insert(skip);
+            }
+        }
+    }
+    if !skipped.is_empty() {
+        // Keep a previously focused member as the navigation start for this step.
+        candidates.retain(|candidate| Some(*candidate) == active || !skipped.contains(candidate));
+    }
 }
 
 fn collect_sequential_focus_entries(
