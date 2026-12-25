@@ -8,6 +8,7 @@ use super::backing_store::{
 };
 use super::color::{canvas_srgb_components, serialize_canvas_color};
 use super::helpers::{DrawImageCoordinates, parse_draw_image_args};
+use super::path::{canvas_raster_region, stroke_raster_region};
 use super::path2d::path_2d_object;
 use super::state::{
     CanvasStyle, StyleSlot, canvas_path_state, canvas_style, canvas_text_baseline,
@@ -1704,30 +1705,19 @@ fn rasterize_canvas_fragment<'s>(
         pattern, operation, ..
     } = paint;
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        let (bounds, transform) = match &mut fragment {
+        let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        let (region, transform) = match &mut fragment {
             PaintFragment::Fill {
                 shape, transform, ..
-            } => (canvas_raster_bounds(shape.bounds()), transform),
+            } => (
+                canvas_raster_region(surface, shape.bounds(), 0.0, *transform),
+                transform,
+            ),
             PaintFragment::Stroke(stroke) => {
-                // Include square caps and the farthest permitted miter join.
-                let outset = f64::from(stroke.width) * f64::from(stroke.miter_limit.max(1.0));
-                (
-                    canvas_raster_bounds(stroke.path.bounds).inflate(outset, outset),
-                    &mut stroke.transform,
-                )
+                (stroke_raster_region(surface, stroke), &mut stroke.transform)
             }
             _ => unreachable!("Canvas path drawing only rasterizes fills and strokes"),
         };
-        let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        let transformed_bounds =
-            kurbo::Affine::new(transform.coefficients).transform_rect_bbox(bounds);
-        let region =
-            if bounds.is_finite() && transformed_bounds.is_finite() && transform.is_finite() {
-                // Retain the antialiased fringe and preserve the canvas pixel grid.
-                surface.intersect(transformed_bounds.inflate(1.0, 1.0).expand())
-            } else {
-                surface
-            };
         let region_width = region.width() as u32;
         let region_height = region.height() as u32;
         if region_width == 0 || region_height == 0 {
@@ -1798,13 +1788,6 @@ fn composite_canvas_region(
         }
         draw_row(left as u32, y, &mut row[left..right]);
     }
-}
-
-fn canvas_raster_bounds(rect: moli_layout::PaintRect) -> kurbo::Rect {
-    kurbo::Rect::from_origin_size(
-        (f64::from(rect.x), f64::from(rect.y)),
-        (f64::from(rect.width), f64::from(rect.height)),
-    )
 }
 
 #[derive(webidl::WebIdlArgs)]

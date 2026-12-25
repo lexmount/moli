@@ -761,6 +761,30 @@ fn canvas_path_rasterization_clips_to_the_bitmap_with_transformed_caps() {
 }
 
 #[test]
+fn canvas_stroke_crop_preserves_overlapping_subpaths_and_acute_miters() {
+    canvas_pixels(
+        r#"
+        ctx.fillRect(0,0,96,96);
+        ctx.globalCompositeOperation = 'copy';
+        ctx.globalAlpha = 0.5;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.translate(0,20);
+        for (const x of [8,8,104]) {
+            ctx.moveTo(x,0);
+            ctx.quadraticCurveTo(x+10,20,x+20,0);
+        }
+        ctx.moveTo(44,20);
+        ctx.lineTo(50,-10);
+        ctx.lineTo(56,20);
+        ctx.stroke();
+        "#,
+        &[(6, 20), (18, 30), (18, 24), (50, 5), (85, 50)],
+        &[128, 128, 0, 128, 0],
+    );
+}
+
+#[test]
 fn canvas_path_drawing_uses_native_bitmap_dimensions() {
     let mut vm = new_storage_test_vm("https://canvas-paths.test/");
     let actual = vm
