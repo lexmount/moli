@@ -654,6 +654,11 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             {
                 continue;
             }
+            // Chromium creates no layout for HTML inside a resource. This also ends
+            // the recursion of HTML that uses the resource around it.
+            if descriptor.kind == ForeignObject && self.purpose == SvgPurpose::Resource {
+                continue;
+            }
             let Some(computed) = self.reads.svg_computed_values(child) else {
                 self.incomplete_bounds += 1;
                 continue;
