@@ -443,6 +443,12 @@ impl<'a> StyleObservation<'a> {
         self.runtime
     }
 
+    pub(crate) fn page_uses_dark_scheme(&mut self, document: DomHandle) -> bool {
+        self.observation_inputs(Some(document), document)
+            .environment()
+            .page_uses_dark_scheme()
+    }
+
     /// The used value of user-select:auto follows flat-tree ancestors.
     /// Cursor feedback, mouse selection and highlighting must agree.
     pub(crate) fn allows_text_selection(

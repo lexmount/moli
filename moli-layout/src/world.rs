@@ -651,6 +651,7 @@ where
     /// The root is the document element only for a complete document source.
     /// Subtree and synthetic sources still use the same internal root slot.
     pub(crate) root_is_document_element: bool,
+    pub(crate) unboxed_root_uses_dark_scheme: bool,
     pub(crate) quirks_mode: style::context::QuirksMode,
     pub(crate) environment: crate::LayoutEnvironment,
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
@@ -1097,6 +1098,7 @@ where
             display_contents_mapping: HashMap::new(),
             root,
             root_is_document_element,
+            unboxed_root_uses_dark_scheme: false,
             quirks_mode: style::context::QuirksMode::NoQuirks,
             environment: crate::LayoutEnvironment::default(),
             viewport_scroll_policy: ViewportScrollPolicy::default(),

@@ -141,6 +141,11 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         }) == Some(self.root)
     }
 
+    fn page_uses_dark_scheme(&self) -> bool {
+        self.document
+            .is_some_and(|document| self.styles.borrow_mut().page_uses_dark_scheme(document))
+    }
+
     fn quirks_mode(&self) -> style::context::QuirksMode {
         self.document
             .and_then(|document| self.host().node(document))
