@@ -332,6 +332,39 @@ fn detached_node_alias_setters_update_backing() {
 }
 
 #[test]
+fn clipboard_item_aliases_retain_presentation_and_type_list_identity() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new ClipboardItem({'text/plain':'sample'}, {presentationStyle:'inline'})];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(ClipboardItem, 'types') === target.types, 'same list');
+  assertAlias(target.types[0] === 'text/plain', 'format');
+  assertAlias(read(ClipboardItem, 'presentationStyle') === 'inline', 'style');
+  reject(() => read(ClipboardItem, 'types', new Proxy(target, {})));
+  reject(() => read(ClipboardItem, 'presentationStyle', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_node_alias_clone_and_root_preserve_detached_semantics() {
     let mut vm = native_node_alias_test_vm(
         r#"
