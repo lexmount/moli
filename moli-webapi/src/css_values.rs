@@ -25,6 +25,13 @@ struct CssStyleValueObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::CSSImageValue)]
+struct CssImageValueObjectDeclaration {
+    #[webapi(slot = CSS_STYLE_VALUE_TEXT_SLOT)]
+    text: String,
+}
+
+#[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSKeywordValue)]
 struct CssKeywordValueObjectDeclaration {
     #[webapi(slot = CSS_KEYWORD_VALUE_VALUE_SLOT)]
@@ -183,26 +190,31 @@ pub fn css_unit_value_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
-/// A value ready to bind in the style map's realm. Computed numbers keep
-/// their original precision until JavaScript requests a string.
-pub enum StyleValue {
-    Unit { value: f64, unit: String },
-    Keyword(String),
-    Opaque(String),
+pub fn new_keyword_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: String,
+) -> v8::Local<'s, v8::Object> {
+    CssKeywordValueObjectDeclaration::new(value)
+        .bind(scope)
+        .expect("CSSKeywordValue declaration should bind")
 }
 
-impl StyleValue {
-    pub fn bind<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-        match self {
-            Self::Unit { value, unit } => new_unit_value(scope, value, unit),
-            Self::Keyword(keyword) => CssKeywordValueObjectDeclaration::new(keyword)
-                .bind(scope)
-                .expect("CSSKeywordValue declaration should bind"),
-            Self::Opaque(text) => CssStyleValueObjectDeclaration::new(text)
-                .bind(scope)
-                .expect("CSSStyleValue declaration should bind"),
-        }
-    }
+pub fn new_style_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    text: String,
+) -> v8::Local<'s, v8::Object> {
+    CssStyleValueObjectDeclaration::new(text)
+        .bind(scope)
+        .expect("CSSStyleValue declaration should bind")
+}
+
+pub fn new_image_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    text: String,
+) -> v8::Local<'s, v8::Object> {
+    CssImageValueObjectDeclaration::new(text)
+        .bind(scope)
+        .expect("CSSImageValue declaration should bind")
 }
 
 pub fn normalize_unit_name(unit: &str) -> Option<String> {
@@ -248,30 +260,38 @@ pub fn serialize_unit_value<'s>(
     })
 }
 
-pub fn css_style_value_to_string_callback<'s>(
+/// Read the internal scalar or serialized value without calling author code.
+pub fn serialize_style_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    if let Some(text) = serialize_unit_value(scope, object) {
+        return Some(text);
+    }
+    if let Some(keyword) = css_keyword_value(scope, object) {
+        let mut text = String::with_capacity(keyword.len());
+        cssparser::serialize_identifier(&keyword, &mut text)
+            .expect("writing to a String cannot fail");
+        return Some(text);
+    }
+    let text = get_private_value(scope, object, CSS_STYLE_VALUE_TEXT_SLOT)?;
+    Some(
+        v8::Local::<v8::String>::try_from(text)
+            .ok()?
+            .to_rust_string_lossy(scope),
+    )
+}
+
+fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize_unit_value(scope, args.this()) {
-        if let Some(text) = v8_string(scope, &text) {
-            rv.set(text.into());
-        }
-        return;
+    if let Some(text) = serialize_style_value(scope, args.this())
+        && let Some(text) = v8_string(scope, &text)
+    {
+        rv.set(text.into());
     }
-    if let Some(keyword) = css_keyword_value(scope, args.this()) {
-        let mut text = String::with_capacity(keyword.len());
-        cssparser::serialize_identifier(&keyword, &mut text)
-            .expect("writing to a String cannot fail");
-        if let Some(value) = v8_string(scope, &text) {
-            rv.set(value.into());
-        }
-        return;
-    }
-    let text = get_private_value(scope, args.this(), CSS_STYLE_VALUE_TEXT_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .unwrap_or_else(|| v8::String::empty(scope));
-    rv.set(text.into());
 }
 
 fn css_keyword_value_value_getter_callback<'s>(

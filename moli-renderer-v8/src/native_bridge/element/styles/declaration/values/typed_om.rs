@@ -1,8 +1,7 @@
-use moli_webapi::css_values::StyleValue;
 use std::ops::ControlFlow;
 use style::{
     properties::PropertyId,
-    typed_om::{ComputedItem, NumericValue, TypedValue},
+    typed_om::{ComputedItem, TypedValue, UnparsedSegment},
 };
 
 use super::{
@@ -111,7 +110,7 @@ impl ComputedStyleRead<'_> {
         if text.is_empty() && !is_enumerated_longhand(property) {
             return Vec::new();
         }
-        vec![StyleMapValue::Simple(StyleValue::Opaque(text))]
+        vec![StyleMapValue::Opaque(text)]
     }
 
     fn map_serialization(
@@ -133,33 +132,20 @@ impl ComputedStyleRead<'_> {
         property: &str,
         style: &StyloComputedStyleSnapshot,
     ) -> StyleMapValue {
-        let simple = match item.reify() {
-            Some(TypedValue::Numeric(NumericValue::Unit(unit))) => StyleValue::Unit {
-                value: f64::from(unit.value),
-                unit: unit.unit,
-            },
-            Some(TypedValue::Numeric(value @ NumericValue::Math(_))) => {
-                return StyleMapValue::Math(Box::new(value));
+        if let Some(mut value) = item.reify() {
+            if let TypedValue::Unparsed(segments) = &mut value
+                && let [UnparsedSegment::String(text)] = segments.as_mut_slice()
+                && !super::dashed_no_arg_function_calls(text).is_empty()
+            {
+                *text = self.serialize_property(property, Some(style));
             }
-            Some(TypedValue::Keyword(keyword)) => StyleValue::Keyword(keyword.0),
-            Some(TypedValue::Unparsed(mut segments)) => {
-                use style::typed_om::UnparsedSegment;
-                if let [UnparsedSegment::String(text)] = segments.as_mut_slice()
-                    && !super::dashed_no_arg_function_calls(text).is_empty()
-                {
-                    *text = self.serialize_property(property, Some(style));
-                }
-                return StyleMapValue::Unparsed(segments);
-            }
-            _ => {
-                let text = item.css_text();
-                let text = super::computed_shadow_text(property, &text, || {
-                    style.property_value("color").unwrap_or_default()
-                })
-                .unwrap_or(text);
-                StyleValue::Opaque(text)
-            }
-        };
-        StyleMapValue::Simple(simple)
+            return StyleMapValue::Typed(value);
+        }
+        let text = item.css_text();
+        let text = super::computed_shadow_text(property, &text, || {
+            style.property_value("color").unwrap_or_default()
+        })
+        .unwrap_or(text);
+        StyleMapValue::Opaque(text)
     }
 }

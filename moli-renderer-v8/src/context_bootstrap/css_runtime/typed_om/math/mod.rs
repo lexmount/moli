@@ -373,7 +373,7 @@ fn type_array<'s>(
     v8::Array::new_with_elements(scope, &entries)
 }
 
-fn numeric_type<'s>(
+pub(super) fn numeric_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<NumericType> {
@@ -396,6 +396,9 @@ fn numeric_type<'s>(
         .and_then(|index| ALL_NUMERIC_BASE_TYPES.get(index).copied());
     NumericType::from_exponents(powers, hint)
 }
+
+pub(super) use conversion::to_unit_number;
+pub(super) use graph::equals as equal_values;
 
 fn type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,

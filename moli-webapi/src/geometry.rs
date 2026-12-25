@@ -1373,38 +1373,9 @@ pub(crate) fn dom_matrix_clone_data_from_instance<'s>(
     let is_2d = dom_matrix_is_2d(scope, object);
     let mut components = dom_matrix_components(scope, object);
     if is_2d {
-        components = DomMatrixComponents {
-            m11: components.m11,
-            m12: components.m12,
-            m21: components.m21,
-            m22: components.m22,
-            m41: components.m41,
-            m42: components.m42,
-            ..DomMatrixComponents::identity()
-        };
+        components = components.flattened_2d();
     }
-    Some((
-        mutable,
-        is_2d,
-        [
-            components.m11,
-            components.m12,
-            components.m13,
-            components.m14,
-            components.m21,
-            components.m22,
-            components.m23,
-            components.m24,
-            components.m31,
-            components.m32,
-            components.m33,
-            components.m34,
-            components.m41,
-            components.m42,
-            components.m43,
-            components.m44,
-        ],
-    ))
+    Some((mutable, is_2d, components.to_array()))
 }
 
 pub fn build_dom_matrix_clone_object<'s>(
@@ -2376,35 +2347,12 @@ fn dom_matrix_attribute_value_preserves_2d(slot: &'static str, value: f64) -> bo
     }
 }
 
-fn dom_matrix_array_values(
-    components: DomMatrixComponents,
-) -> [f64; DOM_MATRIX_TYPED_ARRAY_LENGTH] {
-    [
-        components.m11,
-        components.m12,
-        components.m13,
-        components.m14,
-        components.m21,
-        components.m22,
-        components.m23,
-        components.m24,
-        components.m31,
-        components.m32,
-        components.m33,
-        components.m34,
-        components.m41,
-        components.m42,
-        components.m43,
-        components.m44,
-    ]
-}
-
 fn build_dom_matrix_float32_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     components: DomMatrixComponents,
 ) -> v8::Local<'s, v8::Value> {
     let mut bytes = Vec::with_capacity(DOM_MATRIX_TYPED_ARRAY_LENGTH * std::mem::size_of::<f32>());
-    for value in dom_matrix_array_values(components) {
+    for value in components.to_array() {
         bytes.extend_from_slice(&(value as f32).to_ne_bytes());
     }
     let backing_store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
@@ -2419,7 +2367,7 @@ fn build_dom_matrix_float64_array<'s>(
     components: DomMatrixComponents,
 ) -> v8::Local<'s, v8::Value> {
     let mut bytes = Vec::with_capacity(DOM_MATRIX_TYPED_ARRAY_LENGTH * std::mem::size_of::<f64>());
-    for value in dom_matrix_array_values(components) {
+    for value in components.to_array() {
         bytes.extend_from_slice(&value.to_ne_bytes());
     }
     let backing_store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();

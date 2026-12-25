@@ -46,9 +46,8 @@ use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query}
 
 /// An owned value snapshot. V8 objects are allocated later, in the map's realm.
 pub(crate) enum StyleMapValue {
-    Simple(moli_webapi::css_values::StyleValue),
-    Math(Box<style::typed_om::NumericValue>),
-    Unparsed(style::typed_om::UnparsedValue),
+    Typed(style::typed_om::TypedValue),
+    Opaque(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
