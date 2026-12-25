@@ -1247,22 +1247,33 @@ struct SvgGeometryElementPrototypeAccessorsDeclaration {
     path_length: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "SVGAnimatedPoints", interface = web_api_interfaces::SVGElement, enumerable)]
-struct SvgAnimatedPointsPrototypeAccessorsDeclaration {
-    #[webapi(
-        accessor_property = "points",
-        resolved_getter = svg_animated_points_getter,
-        data = callback_data_index_value(scope, 0)
-    )]
-    points: (),
+macro_rules! declare_animated_points {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            struct $declaration {
+                #[webapi(
+                    accessor_property = "points",
+                    resolved_getter = svg_animated_points_getter,
+                    data = callback_data_index_value(scope, 0)
+                )]
+                points: (),
 
-    #[webapi(
-        accessor_property = "animatedPoints",
-        resolved_getter = svg_animated_points_getter,
-        data = callback_data_index_value(scope, 1)
-    )]
-    animated_points: (),
+                #[webapi(
+                    accessor_property = "animatedPoints",
+                    resolved_getter = svg_animated_points_getter,
+                    data = callback_data_index_value(scope, 1)
+                )]
+                animated_points: (),
+            }
+        )+
+    };
+}
+
+declare_animated_points! {
+    SvgPolygonPoints => SVGPolygonElement,
+    SvgPolylinePoints => SVGPolylineElement,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -2323,10 +2334,11 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
                 scope, prototype,
             );
         }
-        "SVGPolygonElement" | "SVGPolylineElement" => {
-            SvgAnimatedPointsPrototypeAccessorsDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
+        "SVGPolygonElement" => {
+            SvgPolygonPoints::initialize_prototype_template(scope, prototype);
+        }
+        "SVGPolylineElement" => {
+            SvgPolylinePoints::initialize_prototype_template(scope, prototype);
         }
         "SVGMarkerElement" => {
             SvgMarkerElementPrototypeAccessorsDeclaration::initialize_prototype_template(

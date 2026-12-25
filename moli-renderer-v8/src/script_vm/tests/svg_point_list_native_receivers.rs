@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn polygon_and_polyline_point_getters_distinguish_their_owners() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-points-declaring-element.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const make = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const polygon = make('polygon'), polyline = make('polyline');
+  for (const [el, other] of [[polygon, polyline], [polyline, polygon]]) {
+    for (const key of ['points', 'animatedPoints']) {
+      const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), key).get;
+      const list = get.call(el);
+      el.setAttribute('points', '1,2 3,4');
+      if (get.call(el) !== list || list.numberOfItems !== 2) return 'live ' + key;
+      try { get.call(other); return 'accepted ' + key; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("distinguish polygon and polyline point list receivers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_point_list_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-point-list-native-receivers.test/");
     let result = vm.eval(r#"
