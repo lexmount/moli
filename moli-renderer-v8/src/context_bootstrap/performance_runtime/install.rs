@@ -98,28 +98,28 @@ struct PerformancePrototypeCommonAccessorsDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Performance", enumerable, receiver = web_api_interfaces::Performance::is_instance)]
+#[webapi(fragment, prototype = "Performance", enumerable, receiver = [web_api_interfaces::Performance])]
 struct PerformancePrototypeWindowAccessorsDeclaration {
     #[webapi(accessor_property, getter = super::memory::performance_memory_getter)]
     memory: (),
 
     #[webapi(
         accessor_property,
-        getter = performance_attribute_getter_callback,
+        resolved_getter = performance_attribute_getter_callback,
         data = callback_data_index_value(scope, 0)
     )]
     timing: (),
 
     #[webapi(
         accessor_property,
-        getter = performance_attribute_getter_callback,
+        resolved_getter = performance_attribute_getter_callback,
         data = callback_data_index_value(scope, 1)
     )]
     navigation: (),
 
     #[webapi(
         accessor_property,
-        getter = performance_attribute_getter_callback,
+        resolved_getter = performance_attribute_getter_callback,
         data = callback_data_index_value(scope, 2)
     )]
     event_counts: (),
@@ -659,6 +659,7 @@ fn performance_time_origin_getter<'s>(
 
 fn performance_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -671,19 +672,19 @@ fn performance_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     if let Some(subobject) = super::lazy_subobjects::PerformanceSubobject::from_slot(slot) {
-        match super::lazy_subobjects::ensure_performance_subobject(scope, args.this(), subobject) {
+        match super::lazy_subobjects::ensure_performance_subobject(
+            scope,
+            instance.target(),
+            subobject,
+        ) {
             Ok(value) => rv.set(value),
             Err(error) => throw_type_error(scope, &error.to_string()),
         }
         return;
     }
     rv.set(
-        performance_slot_value(scope, args.this(), slot)
+        performance_slot_value(scope, instance.target(), slot)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
