@@ -1890,6 +1890,38 @@ fn object_param_and_data_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn select_type_is_readonly_and_follows_the_native_multiple_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-type-live-mode.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el = document.createElement('select');
+  const d = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'type');
+  if (!d || d.set || !d.enumerable || el.type !== 'select-one') return 'default';
+  el.multiple = true;
+  document.body.append(el);
+  Object.defineProperty(el,'multiple',{value:false});
+  if (el.type !== 'select-multiple') return 'multiple';
+  document.implementation.createHTMLDocument().adoptNode(el);
+  el.removeAttribute('multiple');
+  if (el.type !== 'select-one') return 'adopted';
+  el.setAttribute('multiple','false');
+  if (el.type !== 'select-multiple') return 'boolean';
+  try { d.get.call(document.createElement('input')); return 'brand'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("derive the select type from its multiple state");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn multiple_select_selectedness_tracks_flags_and_the_current_owner() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
