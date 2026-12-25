@@ -112,6 +112,46 @@ fn assert_node_private_state_is_backing_only(vm: &mut StandaloneScriptVmHarness)
 }
 
 #[test]
+fn registered_attr_arguments_share_their_native_state_when_attached_and_removed() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const attr = document.createAttribute('data-test');
+        attr.value = 'before';
+        globalThis.nodeAliasTargets = [attr];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const el = document.createElement('div');
+  assertAlias(el.setAttributeNode(alias) === null, 'attach');
+  assertAlias(el.getAttributeNode('data-test') === target, 'canonical attribute');
+  assertAlias(read(Attr, 'ownerElement') === el, 'owner');
+  assertAlias(el.setAttributeNodeNS(alias) === alias, 'same owner');
+  el.setAttribute('data-test', 'after');
+  assertAlias(target.value === 'after', 'backing');
+  assertAlias(el.removeAttributeNode(alias) === alias && !target.ownerElement, 'detach');
+  reject(() => el.setAttributeNode(new Proxy(target, {})));
+  reject(() => el.setAttributeNode(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_factories_keep_private_state_only_on_backing_objects() {
     let mut vm = native_node_alias_test_vm(
         r#"
