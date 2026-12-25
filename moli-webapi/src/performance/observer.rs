@@ -1,4 +1,4 @@
-use moli_webapi_declare::WebApiObject;
+use moli_v8_util::v8str;
 use moli_webidl::{self as webidl, SnapshotPrototype, WebIdlDictionarySerialize};
 
 #[derive(webidl::WebIdlArgs)]
@@ -20,11 +20,12 @@ pub struct PerformanceObserverInit {
     pub observed_type: Option<String>,
 }
 
-#[derive(WebApiObject)]
-#[webapi(fragment, prototype = "PerformanceObserver")]
-struct PerformanceObserverConstructorDeclaration {
-    #[webapi(data_property = "supportedEntryTypes")]
-    supported_entry_types: &'static [&'static str],
+fn supported_entry_types_getter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set(args.data());
 }
 
 pub fn finalize_performance_observer_realm_bindings<'s>(
@@ -32,9 +33,34 @@ pub fn finalize_performance_observer_realm_bindings<'s>(
     constructor: v8::Local<'s, v8::Object>,
     supported_entry_types: &'static [&'static str],
 ) -> anyhow::Result<()> {
-    PerformanceObserverConstructorDeclaration::new(supported_entry_types)
-        .initialize(scope, constructor)
-        .map_err(|error| anyhow::anyhow!("failed to finalize PerformanceObserver: {error}"))
+    let values: Vec<v8::Local<'s, v8::Value>> = supported_entry_types
+        .iter()
+        .map(|name| v8str(scope, name).into())
+        .collect();
+    let entries = v8::Array::new_with_elements(scope, &values);
+    anyhow::ensure!(
+        entries.set_integrity_level(scope, v8::IntegrityLevel::Frozen) == Some(true),
+        "failed to freeze supported entry types"
+    );
+    let getter = v8::Function::builder(supported_entry_types_getter)
+        .data(entries.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+        .ok_or_else(|| anyhow::anyhow!("failed to build supportedEntryTypes getter"))?;
+    getter.set_name(v8str(scope, "get supportedEntryTypes"));
+    let mut descriptor =
+        v8::PropertyDescriptor::new_from_get_set(getter.into(), v8::undefined(scope).into());
+    descriptor.set_enumerable(true);
+    descriptor.set_configurable(true);
+    anyhow::ensure!(
+        constructor.define_property(
+            scope,
+            v8str(scope, "supportedEntryTypes").into(),
+            &descriptor
+        ) == Some(true),
+        "failed to finalize PerformanceObserver: failed to define `supportedEntryTypes` value"
+    );
+    Ok(())
 }
 
 #[derive(webidl::WebIdlDictionary)]
