@@ -2004,6 +2004,35 @@ pub(super) struct HtmlFrameElementLegacyPrototypeDeclaration {
     content_window: (),
 }
 
+fn iframe_allow_payment_request_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        instance.target(),
+        "allowpaymentrequest",
+        rv,
+    );
+}
+
+fn iframe_allow_payment_request_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        instance.target(),
+        "allowpaymentrequest",
+        args.get(0),
+    );
+    rv.set_undefined();
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable)]
 pub(super) struct HtmlIFrameElementPrototypeDeclaration {
@@ -2059,6 +2088,12 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
         setter = node_allow_fullscreen_setter_function
     )]
     allow_fullscreen: (),
+    #[webapi(
+        accessor_property = "allowPaymentRequest",
+        resolved_getter = iframe_allow_payment_request_getter,
+        resolved_setter = iframe_allow_payment_request_setter
+    )]
+    allow_payment_request: (),
     #[webapi(
         accessor_property,
         getter = node_credentialless_getter_function,
