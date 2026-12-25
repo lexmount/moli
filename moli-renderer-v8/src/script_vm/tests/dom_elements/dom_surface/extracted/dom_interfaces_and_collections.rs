@@ -952,6 +952,36 @@ fn legacy_platform_objects_use_webidl_property_descriptors_and_key_order() {
 }
 
 #[test]
+fn typed_lengths_accept_relative_families_and_canonicalize_percentage_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-length-unit-families.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const name of ['cap','rcap','rch','ric','rex',
+      ...['sv','lv','dv','cq'].flatMap(prefix =>
+        ['w','h','i','b','min','max'].map(axis => prefix + axis))]) {
+    const value = new CSSUnitValue(2, name.toUpperCase());
+    if (value.unit !== name || value.toString() !== '2'+name) return name;
+  }
+  const percent = new CSSUnitValue(3, '%');
+  if (percent.unit !== 'percent' || String(percent) !== '3%') return 'percent';
+  for (const bad of ['dv', 'cqwidth', 'svmin ', '%%']) {
+    try { new CSSUnitValue(1, bad); return bad; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("recognize relative lengths and the percent unit alias");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_src_reflects_the_current_owner_document_base_and_query_encoding() {
     let mut vm = new_storage_html_test_vm("https://input.test/page/index.html");
     vm.document_runtime
