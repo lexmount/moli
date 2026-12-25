@@ -1993,6 +1993,34 @@ fn dom_matrix_window_operations_use_webidl_descriptors() {
 }
 
 #[test]
+fn notification_close_is_a_shared_operation_with_cross_realm_brand_checks() {
+    let mut vm = new_parsed_test_vm(
+        "https://notification-close-operation.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const a = new Notification('a');
+  const b = new Notification('b');
+  const proto = Notification.prototype;
+  const d = Object.getOwnPropertyDescriptor(proto, 'close');
+  if (!d || !d.enumerable || !d.configurable || !d.writable || d.value.length) return 'descriptor';
+  if (Object.hasOwn(a, 'close') || a.close !== b.close || a.close !== d.value) return 'shared';
+  if (a.close() !== undefined || a.close() !== undefined) return 'nonpersistent';
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  if (w.Notification.prototype.close.call(b) !== undefined) return 'borrowed';
+  try { d.value.call(Object.create(proto)); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("share close through the Notification prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_point_from_point_has_a_webidl_operation_descriptor() {
     let mut vm = new_storage_test_vm("https://geometry-descriptors.test/");
     assert_eq!(

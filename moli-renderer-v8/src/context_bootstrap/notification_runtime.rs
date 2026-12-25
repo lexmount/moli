@@ -99,14 +99,14 @@ struct NotificationObjectDeclaration<'scope> {
 
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
-
-    #[webapi(method, enumerable, callback = notification_close_callback)]
-    close: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Notification)]
 struct NotificationPrototypeDeclaration {
+    #[webapi(method, length = 0, enumerable, resolved_callback = notification_close_callback)]
+    close: (),
+
     #[webapi(
         accessor_property = "onclick",
         getter = simple_event_target_handler_getter_callback,
@@ -402,7 +402,6 @@ fn initialize_notification_object<'s>(
         require_interaction: metadata.require_interaction,
         actions: action_array,
         event_listeners: (),
-        close: (),
     }
     .initialize(scope, notification)
     .expect("Notification declaration should initialize");
@@ -755,10 +754,11 @@ fn notification_actions_getter_callback<'s>(
 
 fn notification_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some(record_id) = notification_private_u64(scope, this, NOTIFICATION_RECORD_ID_SLOT) else {
         return;
     };
