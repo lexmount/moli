@@ -1016,6 +1016,38 @@ fn materialize_response_object_preserves_redirected_slot() {
         .expect("redirected response should materialize");
 }
 
+#[test]
+fn double_slash_paths_keep_their_logical_segments_across_component_writes() {
+    let mut vm = new_parsed_test_vm(
+        "https://url-hierarchical-path-guard.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const obj of [new URL('custom:/'), document.createElement('a'), document.createElement('area')]) {
+    for (const path of ['//p', '/.//p', '/..//p']) {
+      obj.href='custom:/?q#f';
+      obj.pathname=path;
+      if (obj.href!=='custom:/.//p?q#f' || obj.pathname!=='//p' || obj.host!=='') return 'guard';
+      obj.pathname='next';
+      if (obj.href!=='custom:/next?q#f') return 'drop guard';
+    }
+    for (const key of ['host','hostname']) {
+      obj.href='custom:/.//p?q#f';
+      obj[key]='host';
+      if (obj.href!=='custom://host//p?q#f' || obj.pathname!=='//p') return key;
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("preserve hostless double-slash paths across component setters");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn filtered_response_materialization_preserves_urls_across_clone_and_cache() {
     use crate::types::FetchResponseType::{Opaque, OpaqueRedirect};

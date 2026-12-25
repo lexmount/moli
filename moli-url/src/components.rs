@@ -1,5 +1,29 @@
 use std::borrow::Cow;
-use url::Url;
+use url::{Position, Url};
+
+/// A path beginning with two slashes needs a "/." separator when no authority
+/// is present. The component setter may have kept the previous separator.
+/// Use the component offsets, since the unguarded serialization itself can
+/// already look like it has an authority.
+fn reconcile_path_prefix(url: &mut Url, has_authority: bool) {
+    let prefix = if !has_authority && url.path().starts_with("//") {
+        "/."
+    } else {
+        ""
+    };
+    if &url[Position::AfterPort..Position::BeforePath] == prefix {
+        return;
+    }
+    let serialized = format!(
+        "{}{}{}",
+        &url[..Position::AfterPort],
+        prefix,
+        &url[Position::BeforePath..]
+    );
+    if let Ok(canonical) = Url::parse(&serialized) {
+        *url = canonical;
+    }
+}
 
 /// Apply the Web API host setter, including its partial host/port updates.
 pub fn set_host(url: &mut Url, value: &str) {
@@ -20,6 +44,9 @@ pub fn set_host(url: &mut Url, value: &str) {
     {
         return;
     }
+    if !url.has_authority() {
+        reconcile_path_prefix(&mut updated, true);
+    }
     *url = updated;
 }
 
@@ -27,7 +54,10 @@ pub fn set_host(url: &mut Url, value: &str) {
 pub fn set_hostname(url: &mut Url, value: &str) {
     // In particular, file URLs must treat a tab/newline-only input as an empty
     // host, including rust-url's early check before entering its host parser.
-    let _ = url::quirks::set_hostname(url, &strip_tabs_and_newlines(value));
+    let had_authority = url.has_authority();
+    if url::quirks::set_hostname(url, &strip_tabs_and_newlines(value)).is_ok() && !had_authority {
+        reconcile_path_prefix(url, true);
+    }
 }
 
 /// Apply the Web API port setter, distinguishing an empty value from empty input.
@@ -49,10 +79,14 @@ pub fn set_pathname(url: &mut Url, value: &str) {
     let value = strip_tabs_and_newlines(value);
     // rust-url represents an empty host like a missing host. An authority
     // distinguishes them: non-special URLs with an empty host can have no path.
-    if value.is_empty() && url.has_authority() {
+    let has_authority = url.has_authority();
+    if value.is_empty() && has_authority {
         url.set_path(&value);
     } else {
         url::quirks::set_pathname(url, &value);
+    }
+    if !has_authority {
+        reconcile_path_prefix(url, false);
     }
 }
 
