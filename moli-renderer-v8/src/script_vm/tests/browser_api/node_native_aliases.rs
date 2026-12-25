@@ -480,6 +480,45 @@ fn detached_node_aliases_follow_adoption_through_dom_methods() {
 }
 
 #[test]
+fn devicechange_handler_aliases_use_the_native_media_devices_listener_list() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [navigator.mediaDevices];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const key = 'ondevicechange';
+  const set = Object.getOwnPropertyDescriptor(MediaDevices.prototype, key).set;
+  const seen = [];
+  target.ondevicechange = () => seen.push('original');
+  assertAlias(read(MediaDevices, key) === target.ondevicechange, 'shared');
+  set.call(alias, () => seen.push('replacement'));
+  target.dispatchEvent(new Event('devicechange'));
+  set.call(alias, null);
+  target.dispatchEvent(new Event('devicechange'));
+  assertAlias(target.ondevicechange === null && seen.join() === 'replacement', 'delivery');
+  reject(() => read(MediaDevices, key, new Proxy(target, {})));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_alias_caches_preserve_canonical_attribute_identity() {
     let mut vm = native_node_alias_test_vm(
         r#"
