@@ -2128,6 +2128,35 @@ fn table_cell_span_writes_preserve_values_outside_the_getter_limits() {
 }
 
 #[test]
+fn detached_image_dimensions_parse_unsigned_prefixes_and_html_whitespace() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-dimension-integer-prefix.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input=document.createElement('input');
+  input.type='image';
+  for (const el of [new Image(), input]) {
+    for (const [raw, n] of [[' \t+12.5px',12],['50%',50],['4猫',4],['33e3',33],
+                             ['-2',0],['\v65',0],['\u00a07',0],['4294967296',0]]) {
+      for (const name of ['width','height']) {
+        el.setAttribute(name,raw);
+        if (el[name]!==n || el.getAttribute(name)!==raw) return name+' '+raw;
+      }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("parse HTML integer prefixes in image dimensions");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn image_and_input_dimensions_use_unqualified_attributes_on_each_read() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm
