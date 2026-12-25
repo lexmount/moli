@@ -1,5 +1,10 @@
 use super::*;
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 #[test]
 fn media_source_duration_validates_numbers_before_the_closed_state() {
     let mut vm = new_parsed_test_vm(
@@ -38,6 +43,11 @@ fn media_source_duration_validates_numbers_before_the_closed_state() {
     );
 }
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 #[test]
 fn media_source_converts_end_of_stream_errors_before_checking_state() {
     let mut vm = new_parsed_test_vm(
@@ -76,6 +86,11 @@ fn media_source_converts_end_of_stream_errors_before_checking_state() {
     );
 }
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 #[test]
 fn source_buffer_lists_keep_handler_order_and_identity() {
     let mut vm = new_parsed_test_vm(

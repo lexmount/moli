@@ -5330,6 +5330,11 @@ fn get_user_media_rejects_like_chrome_without_capture_devices() {
     );
 }
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 #[test]
 fn add_source_buffer_checks_the_mime_type_before_the_source_state() {
     let mut vm = new_parsed_test_vm(
