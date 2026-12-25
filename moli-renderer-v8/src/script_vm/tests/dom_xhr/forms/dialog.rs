@@ -507,6 +507,38 @@ fn dialog_close_command_keeps_the_result_of_a_reentrant_close() {
     assert_eq!(result, r#"[false,"inner"]"#);
 }
 
+#[test]
+fn dialog_close_methods_have_no_required_arguments_and_accept_an_optional_return_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-close-arguments.test/",
+        "<!doctype html><body><dialog></dialog>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  return JSON.stringify(['close', 'requestClose'].map(method => {
+    const values = [dialog[method].length];
+    for (const args of [[], [undefined], [null], [''], ['result']]) {
+      dialog.returnValue = 'initial';
+      dialog.show();
+      dialog[method](...args);
+      if (dialog.open) throw new Error(method + ' left the dialog open');
+      values.push(dialog.returnValue);
+    }
+    return values;
+  }));
+})()
+"#,
+        )
+        .expect("close a dialog with omitted and explicit return values");
+    assert_eq!(
+        result,
+        r#"[[0,"initial","initial","null","","result"],[0,"initial","initial","null","","result"]]"#
+    );
+}
+
 #[tokio::test]
 async fn dialog_request_close_ignores_recursive_cancel_and_queues_close() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -536,7 +568,6 @@ async fn dialog_request_close_ignores_recursive_cancel_and_queues_close() {
   dialog.showModal();
   dialog.requestClose('outer');
   return JSON.stringify({
-    length: dialog.requestClose.length,
     cancelCount,
     open: dialog.open,
     returnValue: dialog.returnValue,
@@ -549,7 +580,7 @@ async fn dialog_request_close_ignores_recursive_cancel_and_queues_close() {
 
     assert_eq!(
         before_close,
-        r#"{"length":1,"cancelCount":1,"open":false,"returnValue":"outer","events":["cancel:false:true"]}"#
+        r#"{"cancelCount":1,"open":false,"returnValue":"outer","events":["cancel:false:true"]}"#
     );
 
     assert!(

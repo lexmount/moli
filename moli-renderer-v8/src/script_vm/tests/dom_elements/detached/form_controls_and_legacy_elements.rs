@@ -1252,9 +1252,10 @@ fn detached_simple_structural_accessors_use_owner_prototypes() {
       assert(!own(HTMLElement.prototype, name), `${name} should not live on HTMLElement`);
     }
   }
-  method(HTMLDialogElement.prototype, "show", 0);
-  method(HTMLDialogElement.prototype, "showModal", 0);
-  method(HTMLDialogElement.prototype, "close", 1);
+  const dialogMethods = ["show", "showModal", "close", "requestClose"];
+  for (const name of dialogMethods) {
+    method(HTMLDialogElement.prototype, name, 0);
+  }
 
   const detachedDoc = document.implementation.createHTMLDocument("");
   for (const [doc, label] of [[document, "live"], [detachedDoc, "detached"]]) {
@@ -1303,7 +1304,7 @@ fn detached_simple_structural_accessors_use_owner_prototypes() {
     assert(delete dialog.returnValue, `${label}.returnValue delete`);
     assert(dialog.returnValue === "done", `${label}.returnValue after delete`);
 
-    for (const name of ["show", "showModal", "close"]) {
+    for (const name of dialogMethods) {
       assert(!own(dialog, name), `${label}.dialog.${name} should not be own`);
     }
     assert(!Object.prototype.hasOwnProperty.call(dialog, "__moliDialogHandle"), `${label}.dialog private handle should not be own`);
