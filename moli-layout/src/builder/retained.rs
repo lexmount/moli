@@ -13,13 +13,13 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
+// Keeping a size container's box does not freeze its size. Document
+// measurement still checks query feedback, and scoped layout rejects
+// size containers in validate_scope_member.
 fn can_refresh_style(style: &ResolvedLayoutStyle) -> bool {
     style.uses_horizontal_writing_mode()
         && (!style.is_out_of_flow() || style.is_absolute_positioned())
         && !style.is_floated()
-        && style
-            .stylo_computed_values()
-            .is_none_or(|values| !values.clone_container_type().is_size_container_type())
 }
 
 /// Reusable boxes can be refreshed without reconstructing their own principal
@@ -60,6 +60,7 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
             | LayoutBoxKind::TableCell
             | LayoutBoxKind::LineBreak
             | LayoutBoxKind::Text
+            | LayoutBoxKind::FormControl
     ) && layout_box.element_semantics.as_ref().is_none_or(|element| {
         // Image fallback children are generated from resource and attribute
         // state and must be rebuilt with the image box.
@@ -72,6 +73,9 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
                     | LayoutElementCategory::Table(_)
                     | LayoutElementCategory::List(_)
                     | LayoutElementCategory::LineBreak
+                    // Buttons lay out their own children. Replaced controls
+                    // synthesize content from native state on every pass.
+                    | LayoutElementCategory::FormControl(LayoutFormControlKind::Button)
             )
     }) && can_refresh_style(&layout_box.style)
         && (!crate::table::is_table_root(layout_box.kind)
@@ -178,6 +182,7 @@ fn forced_visit_paths<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
     let special_boxes = world.boxes.values().filter_map(|layout_box| {
         let node = layout_box.source?;
         (!can_refresh_box(layout_box)
+            || layout_box.kind == LayoutBoxKind::FormControl
             || layout_box.text_selection.is_some()
             || layout_box.style.display().is_list_item())
         .then_some(node)

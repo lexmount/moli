@@ -1224,6 +1224,76 @@ fn cleared_list_stays_below_the_heading_when_an_earlier_float_shrinks() {
 }
 
 #[test]
+fn unrelated_flex_edit_keeps_button_layout_and_checks_new_state() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex }
+            #spacer { width:10px }
+            button { display:inline-flex; padding:0; border:0 }
+            button:disabled span { width:60px }
+            span { width:40px; height:15px }
+        </style>
+        <div id=spacer></div><button id=control><span>1</span></button>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        const read=()=>[control.getBoundingClientRect().left,control.offsetWidth].join(',');
+        read()
+    "#
+        )
+        .unwrap(),
+        "10,40"
+    );
+    assert_eq!(
+        vm.eval("spacer.style.width='30px'; read()").unwrap(),
+        "30,40"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_eq!(vm.eval("control.disabled=true; read()").unwrap(), "30,60");
+    assert_eq!(
+        vm.eval("control.append(control.firstChild.cloneNode(true)); read()")
+            .unwrap(),
+        "30,120"
+    );
+    assert_eq!(vm.eval("control.disabled=false; read()").unwrap(), "30,80");
+}
+
+#[test]
+fn retained_size_container_rechecks_queries_when_its_parent_resizes() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex }
+            #spacer { width:10px }
+            #outer { width:240px }
+            #card { container-type:inline-size }
+            #item { width:50cqw; height:10px }
+            @container (min-width:300px) { #item { height:20px } }
+        </style>
+        <div id=spacer></div><div id=outer><div id=card><div id=item>item</div></div></div>"#,
+    );
+    assert_eq!(
+        vm.eval("const read=()=>[item.getBoundingClientRect().left,item.offsetWidth,item.offsetHeight].join(','); read()").unwrap(),
+        "10,120,10"
+    );
+    assert_eq!(
+        vm.eval("spacer.style.width='30px'; read()").unwrap(),
+        "30,120,10"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_eq!(
+        vm.eval("outer.style.width='320px'; read()").unwrap(),
+        "30,160,20"
+    );
+    assert_eq!(
+        vm.eval("outer.style.width='140px'; read()").unwrap(),
+        "30,70,10"
+    );
+}
+
+#[test]
 fn realtime_reuses_numeric_links_until_box_roles_change() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{margin:0;overflow:hidden}",
