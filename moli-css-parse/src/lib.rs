@@ -14,7 +14,6 @@ mod font_palette;
 mod font_selection;
 mod math;
 mod media;
-mod numeric_literals;
 pub use media::MediaQueryNotFound;
 mod root_margin;
 mod stylesheet_imports;
@@ -31,7 +30,9 @@ pub use color::{
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
-pub use cssom_property::{parse_cssom_property, parse_cssom_property_without_document};
+pub use cssom_property::{
+    parse_cssom_property, parse_cssom_property_without_document, parse_typed_property,
+};
 pub use declaration::{
     CssDeclaration, DeclarationParseOptions, parse_declaration_list,
     parse_declaration_list_with_source_check,
@@ -59,7 +60,6 @@ pub use media::{
     delete_media_query_list_medium, evaluate_media_query_list, media_query_list_items,
     normalize_media_query_list, parse_media_query_list_with_context, screen_media_query_matches,
 };
-pub use numeric_literals::CssNumericLiterals;
 pub use root_margin::{normalize_root_margin, root_margin_components};
 pub use style::moli_declaration_block::{
     CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,

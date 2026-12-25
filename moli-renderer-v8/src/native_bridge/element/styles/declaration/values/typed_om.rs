@@ -89,10 +89,7 @@ impl ComputedStyleRead<'_> {
             let values = snapshot.computed_values_ref();
             let mut items = Vec::new();
             let mut visit = |item: &dyn StyleItem| {
-                items.push(match item.reify() {
-                    Some(value) => StyleMapValue::Typed(value),
-                    None => StyleMapValue::Opaque(item.css_text()),
-                });
+                items.push(StyleMapValue::from_item(item));
                 match selection {
                     MapValueSelection::First => ControlFlow::Break(()),
                     MapValueSelection::All => ControlFlow::Continue(()),

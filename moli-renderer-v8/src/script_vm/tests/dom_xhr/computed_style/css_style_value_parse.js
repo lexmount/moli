@@ -52,6 +52,8 @@
     ['WiDtH', '10PX', 10, 'px'], ['width', '0', 0, 'px'],
     ['width', '25%', 25, 'percent'], ['line-height', '2', 2, 'number'],
     ['opacity', '25%', 0.25, 'number'], ['transition-duration', '2s', 2, 's'],
+    ['order', '-0', -0, 'number'], ['opacity', '3.1%', 0.031, 'number'],
+    ['background-size', '2.111111111111111px auto', 2.111111111111111, 'px'],
     ['width', '3.14px', 3.14, 'px'], ['width', '3.14%', 3.14, 'percent'],
     ['width', '0.123456789123456789px', 0.123456789123456789, 'px'],
     ['line-height', '3.14', 3.14, 'number'], ['opacity', '3.14%', 3.14 * 0.01, 'number'],

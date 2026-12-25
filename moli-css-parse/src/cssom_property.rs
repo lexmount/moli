@@ -38,6 +38,24 @@ pub fn parse_cssom_property_without_document(
     })
 }
 
+/// Parse a CSSStyleValue in its source URL context, retaining precise units.
+pub fn parse_typed_property(
+    name: &str,
+    value: &str,
+    url_data: Option<&UrlExtraData>,
+) -> Option<ParsedCssomProperty> {
+    if !cssom_value_allowed(value) {
+        return None;
+    }
+    let parse = |context: &style::parser::ParserContext<'_>| {
+        ParsedCssomProperty::parse_typed(name, value, context)
+    };
+    match url_data {
+        Some(url) => parse(&style_context(url, QuirksMode::NoQuirks)),
+        None => with_detached_style_context(parse),
+    }
+}
+
 fn cssom_value_allowed(value: &str) -> bool {
     !value.is_empty()
         && (!value.contains(';') || crate::escape_top_level_semicolons(value) == value)

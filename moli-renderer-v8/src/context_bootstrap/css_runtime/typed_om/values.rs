@@ -9,14 +9,6 @@ pub(super) use moli_webapi::css_values::{
     new_unit_value as unit_value, normalize_unit_name,
 };
 
-pub(super) fn native_unit_name(unit: String) -> String {
-    if unit == "%" {
-        "percent".to_owned()
-    } else {
-        unit
-    }
-}
-
 const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
 
 pub(super) fn associated_property<'s>(
@@ -31,45 +23,45 @@ pub(super) fn associated_property<'s>(
     )
 }
 
-impl StyleMapValue {
-    pub(super) fn bind<'s>(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-        property: &str,
-    ) -> Option<v8::Local<'s, v8::Object>> {
-        let value = match self {
-            Self::SpecifiedUnit(unit) => {
-                let calc = unit.is_calculation();
-                let object = unit_value(scope, unit.value, unit.unit);
-                return if calc {
-                    math::unit_calculation(scope, object)
-                } else {
-                    Some(object)
-                };
-            }
-            Self::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
-            Self::Typed(value) => value,
-            Self::Opaque(text) => {
-                let object = moli_webapi::css_values::new_style_value(scope, text);
-                let name = v8_string(scope, property)?;
-                set_private_value(scope, object, ASSOCIATED_PROPERTY, name.into());
-                return Some(object);
-            }
-        };
-        // Exhaustive so a new Stylo representation must choose a Web API binding.
-        Some(match value {
-            TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
-            TypedValue::Numeric(NumericValue::Unit(unit)) => {
-                unit_value(scope, f64::from(unit.value), native_unit_name(unit.unit))
-            }
-            TypedValue::Numeric(value) => math::from_native(scope, &value)?,
-            TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
-            TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
-            TypedValue::Image(image) => {
-                moli_webapi::css_values::new_image_value(scope, image.to_css_string())
-            }
-        })
-    }
+pub(super) fn bind<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    item: StyleMapValue,
+    property: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let value = match item {
+        StyleMapValue::SpecifiedUnit(unit) => {
+            let calc = unit.is_calculation();
+            let object = unit_value(scope, unit.value, unit.unit);
+            return if calc {
+                math::unit_calculation(scope, object)
+            } else {
+                Some(object)
+            };
+        }
+        StyleMapValue::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
+        StyleMapValue::Typed(value) => value,
+        StyleMapValue::Opaque(text) => {
+            let object = moli_webapi::css_values::new_style_value(scope, text);
+            let name = v8_string(scope, property)?;
+            set_private_value(scope, object, ASSOCIATED_PROPERTY, name.into());
+            return Some(object);
+        }
+    };
+    // Exhaustive so a new Stylo representation must choose a Web API binding.
+    Some(match value {
+        TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
+        TypedValue::Numeric(NumericValue::Unit(unit)) => unit_value(
+            scope,
+            f64::from(unit.value),
+            unit.css_unit_name().to_owned(),
+        ),
+        TypedValue::Numeric(value) => math::from_native(scope, &value)?,
+        TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
+        TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
+        TypedValue::Image(image) => {
+            moli_webapi::css_values::new_image_value(scope, image.to_css_string())
+        }
+    })
 }
 
 #[derive(WebApiFunctionTemplate)]

@@ -1,12 +1,7 @@
 use super::*;
 use crate::{native_bridge::element::StyleMapValue, web_api_interfaces};
 use std::ops::ControlFlow;
-use style::{
-    context::QuirksMode,
-    moli_declaration_block::with_detached_style_context,
-    parser::Parse,
-    typed_om::{NumericValue, ToTyped, TypedValue, numeric_declaration::NumericDeclaration},
-};
+use style::moli_declaration_block::with_detached_style_context;
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
@@ -84,23 +79,17 @@ fn parse_values<'s>(
     let args = webidl::parse_args::<ParseArgs>(scope, args)?;
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let property = &args.property;
-    let parsed = parse_property(property, &args.css_text, base_url(scope).as_ref());
+    let url = base_url(scope).map(Into::into);
+    let parsed = moli_css_parse::parse_typed_property(property, &args.css_text, url.as_ref());
     let Some(parsed) = parsed else {
         throw_type_error(scope, "Invalid CSS property or value");
         return None;
     };
 
     let name = map::canonical_map_property_name(property).unwrap_or_else(|| property.to_owned());
-    let mut source = moli_css_parse::CssNumericLiterals::new(&args.css_text);
     let mut result = Vec::new();
-    let visited = parsed.visit_specified_items(&mut |item| {
-        let value = match item.reify() {
-            Some(TypedValue::Numeric(NumericValue::Unit(unit))) => {
-                Some(bind_unit(scope, unit, &mut source, result.len()))
-            }
-            Some(value) => StyleMapValue::Typed(value).bind(scope, &name),
-            None => StyleMapValue::Opaque(item.css_text()).bind(scope, &name),
-        };
+    let visited = parsed.visit_style_values(&mut |item| {
+        let value = values::bind(scope, item, &name);
         let Some(value) = value else {
             return ControlFlow::Break(());
         };
@@ -116,26 +105,9 @@ fn parse_values<'s>(
     }
     // Shorthands with no independent Typed OM representation stay whole.
     if result.is_empty() {
-        result.push(
-            StyleMapValue::Opaque(parsed.value()?)
-                .bind(scope, &name)?
-                .into(),
-        );
+        result.push(values::bind(scope, StyleMapValue::Opaque(parsed.value()?), &name)?.into());
     }
     Some(result)
-}
-
-fn bind_unit<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    unit: style::typed_om::UnitValue,
-    source: &mut moli_css_parse::CssNumericLiterals<'_>,
-    index: usize,
-) -> v8::Local<'s, v8::Object> {
-    let name = values::native_unit_name(unit.unit);
-    let number = source
-        .value_for(index, &name)
-        .unwrap_or(f64::from(unit.value));
-    values::unit_value(scope, number, name)
 }
 
 fn numeric_parse_callback<'s>(
@@ -148,29 +120,13 @@ fn numeric_parse_callback<'s>(
     };
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let numeric = with_detached_style_context(|context| {
-        Parser::new(&args.css_text)
-            .parse_entirely(|p| NumericDeclaration::parse(context, p))
-            .ok()?
-            .to_numeric_value()
+        StyleMapValue::parse_numeric(&args.css_text, context)
     });
     let Some(value) = numeric else {
         webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS numeric expression");
         return;
     };
-    let mut source = Parser::new(&args.css_text);
-    let object = match value {
-        NumericValue::Unit(unit) => Some(bind_unit(
-            scope,
-            unit,
-            &mut moli_css_parse::CssNumericLiterals::new(&args.css_text),
-            0,
-        )),
-        _ if matches!(source.next(), Ok(Token::Function(name)) if name.eq_ignore_ascii_case("calc")) => {
-            math::from_calculation(scope, &value)
-        }
-        _ => math::from_native(scope, &value),
-    };
-    if let Some(object) = object {
+    if let Some(object) = values::bind(scope, value, "") {
         rv.set(object.into());
     }
 }
@@ -183,24 +139,4 @@ pub(super) fn base_url(scope: &mut v8::PinScope<'_, '_>) -> Option<url::Url> {
         host.subresource_request_environment(&loader, binding.dispatch_scope())?
             .base_url,
     )
-}
-
-pub(super) fn parse_property(
-    property: &str,
-    css_text: &str,
-    base: Option<&url::Url>,
-) -> Option<moli_css_parse::ParsedCssomProperty> {
-    if Parser::new(css_text).next().is_err() {
-        None
-    } else if let Some(url) = base {
-        moli_css_parse::parse_cssom_property(
-            property,
-            css_text,
-            false,
-            &url.clone().into(),
-            QuirksMode::NoQuirks,
-        )
-    } else {
-        moli_css_parse::parse_cssom_property_without_document(property, css_text, false)
-    }
 }

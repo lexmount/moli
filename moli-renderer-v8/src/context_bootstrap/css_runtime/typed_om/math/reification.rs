@@ -37,7 +37,7 @@ fn bind<'s>(
     while let Some(next) = work.pop() {
         match next {
             Work::Value(NumericValue::Unit(unit)) => {
-                let name = values::native_unit_name(unit.unit.clone());
+                let name = unit.css_unit_name().to_owned();
                 objects.push(values::unit_value(scope, f64::from(unit.value), name));
             }
             Work::Value(NumericValue::Math(value)) => {
