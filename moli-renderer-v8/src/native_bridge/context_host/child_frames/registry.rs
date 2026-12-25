@@ -1084,6 +1084,54 @@ impl PageScriptHost {
         self.drop_child_browsing_context_handles(&handles, ChildHistoryRetirement::Preserve);
     }
 
+    pub(crate) fn moving_into_disconnecting_subtree(&self, parent: DomHandle) -> bool {
+        self.disconnecting_frame_roots.iter().any(|&root| {
+            self.dom_host()
+                .is_host_including_inclusive_ancestor(root, parent)
+        })
+    }
+
+    /// An intercepted navigation may synchronously move more frames into the
+    /// outgoing subtree. Keep the DOM intact until the callbacks have run.
+    pub(crate) fn cancel_interceptions_before_tree_removal(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        root: DomHandle,
+    ) -> bool {
+        let host = unsafe { &*host_ptr };
+        if host.child_browsing_contexts.is_empty() || !host.dom_host().is_connected(root) {
+            return false;
+        }
+        let handles = host
+            .dom_host()
+            .child_browsing_context_host_candidate_handles_in_subtree_in_document_order(root);
+        let mut canceled = false;
+        for handle in handles {
+            let host = unsafe { &mut *host_ptr };
+            // A previous handler may have moved this frame out of the subtree.
+            if canceled
+                && !host
+                    .dom_host()
+                    .is_host_including_inclusive_ancestor(root, handle)
+            {
+                continue;
+            }
+            let Some(window) = host.child_window_proxy_records.live_window(scope, handle) else {
+                continue;
+            };
+            let Some(context) = window.get_creation_context(scope) else {
+                continue;
+            };
+            host.disconnecting_frame_roots.push(root);
+            let scope = &mut v8::ContextScope::new(scope, context);
+            canceled |=
+                crate::context_bootstrap::cancel_interception_before_frame_removal(scope, window);
+            let removed = unsafe { &mut *host_ptr }.disconnecting_frame_roots.pop();
+            debug_assert_eq!(removed, Some(root));
+        }
+        canceled
+    }
+
     /// Removing a frame owner from the DOM destroys its nested history.
     pub(crate) fn drop_child_browsing_context_subtree_with_window_realm(
         scope: &mut v8::PinScope<'_, '_>,

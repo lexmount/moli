@@ -515,6 +515,7 @@ impl PageScriptHost {
             document_activity: moli_page_types::DocumentActivity::default(),
             initial_empty_main_document: false,
             subframe_loading_disabled_documents: Rc::default(),
+            disconnecting_frame_roots: Vec::new(),
             wpt_extensions_enabled: false,
             network_offline: false,
             navigator_overrides: moli_page_types::NavigatorOverrides {

@@ -1609,6 +1609,96 @@ async fn navigation_cancellation_uses_dispatch_state_instead_of_author_cancelabi
 }
 
 #[tokio::test]
+async fn move_before_rechecks_the_tree_after_child_navigation_cancellation() {
+    for (change, expected) in [
+        ("none", "first,moved,ok|true|false|true"),
+        (
+            "detach",
+            "first,moved,HierarchyRequestError|false|false|true",
+        ),
+        ("reference", "first,moved,NotFoundError|false|true|false"),
+    ] {
+        let server = StaticHttpServer::spawn(2).await;
+        let parent_url = server.base_url().join("parent").unwrap();
+        let loader = static_http_loader([]);
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader(parent_url.as_str(), &loader);
+        vm.eval(&format!("globalThis.change = {change:?};"))
+            .unwrap();
+        vm.eval(
+            r#"
+            const container = document.body || document.documentElement ||
+                document.appendChild(document.createElement('html'));
+            const outer = document.createElement('div');
+            const holder = document.createElement('div');
+            const wrapper = document.createElement('div');
+            const target = document.createElement('div');
+            const reference = document.createElement('span');
+            container.append(outer, holder, wrapper);
+            outer.attachShadow({mode:'open'}).append(target);
+            target.append(reference);
+            let loaded = 0;
+            function makeFrame(parent, path) {
+                const frame = document.createElement('iframe');
+                frame.src = new URL(path, location.href).href;
+                frame.onload = () => ++loaded;
+                parent.append(frame);
+                return frame;
+            }
+            const first = makeFrame(outer, '/first');
+            const moved = makeFrame(wrapper, '/moved');
+            "#,
+        )
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "String(loaded)",
+            "2",
+            "child frame loads",
+        )
+        .await;
+        let result = vm
+            .eval(
+                r##"(() => {
+                const events = [];
+                function intercept(frame, onerror) {
+                    const nav = frame.contentWindow.navigation;
+                    nav.addEventListener('navigate', e => {
+                        e.intercept({handler: () => new Promise(() => {})});
+                    }, {once: true});
+                    nav.addEventListener('navigateerror', onerror);
+                    nav.navigate('#pending').finished.catch(() => {});
+                }
+                const oldWindow = moved.contentWindow;
+                intercept(moved, () => {
+                    events.push('moved');
+                    if (change === 'detach') wrapper.remove();
+                    if (change === 'reference') reference.remove();
+                });
+                holder.moveBefore(wrapper, null);
+                if (events.length || oldWindow !== moved.contentWindow) return 'ordinary move';
+                intercept(first, () => {
+                    events.push('first');
+                    try {
+                        target.moveBefore(wrapper, reference);
+                        events.push('ok');
+                    } catch (e) {
+                        events.push(e.name);
+                    }
+                });
+                outer.remove();
+                return [events, wrapper.parentNode === target, moved.isConnected,
+                        moved.contentWindow === null].join('|');
+            })()"##,
+            )
+            .unwrap();
+        assert_eq!(result, expected, "{change}");
+        assert_eq!(server.finish_targets().await.len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn navigation_retirement_reentry_preserves_successor_window() {
     for pending_sibling in [false, true] {
         let server = StaticHttpServer::spawn(if pending_sibling { 2 } else { 1 }).await;

@@ -392,39 +392,18 @@ fn node_move_before_after_argument_validation(
     child: DomHandle,
     reference_child: Option<DomHandle>,
 ) {
-    let runtime = unsafe { &*runtime_ptr };
-    if !node_move_before_is_valid_parent(runtime, parent)
-        || !node_move_before_is_valid_child(runtime, child)
-        || node_is_host_including_inclusive_ancestor(runtime, child, parent)
-        || node_move_before_shadow_including_root(runtime, parent)
-            != node_move_before_shadow_including_root(runtime, child)
-    {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
+    let can_move = |scope: &mut v8::PinScope<'_, '_>| {
+        node_move_before_preconditions(scope, runtime_ptr, parent, child, reference_child)
+    };
+    if !can_move(scope) {
         return;
     }
-    if let Some(reference_child) = reference_child
-        && runtime
-            .dom_host()
-            .node(reference_child)
-            .and_then(Node::parent_node)
-            != Some(parent)
+    // Regular moves preserve the frame. A move into a subtree being removed
+    // can run navigateerror handlers, which can change either endpoint.
+    if unsafe { &*runtime_ptr }.moving_into_disconnecting_subtree(parent)
+        && PageScriptHost::cancel_interceptions_before_tree_removal(scope, runtime_ptr, child)
+        && !can_move(scope)
     {
-        throw_dom_exception(
-            scope,
-            "NotFoundError",
-            8,
-            "The node before which the node is to be moved is not a child of this node.",
-        );
-        return;
-    }
-    if reference_child == Some(child) {
-        return;
-    }
-    if !runtime
-        .dom_host()
-        .validate_document_sequence(parent, reference_child, &[child], &[child])
-    {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     }
 
@@ -441,6 +420,51 @@ fn node_move_before_after_argument_validation(
     if !moved {
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
     }
+}
+
+fn node_move_before_preconditions(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    parent: DomHandle,
+    child: DomHandle,
+    reference_child: Option<DomHandle>,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    if !node_move_before_is_valid_parent(runtime, parent)
+        || !node_move_before_is_valid_child(runtime, child)
+        || node_is_host_including_inclusive_ancestor(runtime, child, parent)
+        || node_move_before_shadow_including_root(runtime, parent)
+            != node_move_before_shadow_including_root(runtime, child)
+    {
+        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
+        return false;
+    }
+    if let Some(reference_child) = reference_child
+        && runtime
+            .dom_host()
+            .node(reference_child)
+            .and_then(Node::parent_node)
+            != Some(parent)
+    {
+        throw_dom_exception(
+            scope,
+            "NotFoundError",
+            8,
+            "The node before which the node is to be moved is not a child of this node.",
+        );
+        return false;
+    }
+    if reference_child == Some(child) {
+        return false;
+    }
+    if !runtime
+        .dom_host()
+        .validate_document_sequence(parent, reference_child, &[child], &[child])
+    {
+        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
+        return false;
+    }
+    true
 }
 
 use self::node_can_contain_children as node_move_before_is_valid_parent;

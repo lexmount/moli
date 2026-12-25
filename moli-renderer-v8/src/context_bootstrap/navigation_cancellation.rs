@@ -203,6 +203,17 @@ pub(crate) enum NavigationCancellationReason {
     LocalWindowRetirement,
 }
 
+/// Deliver the pending interception's abort and navigateerror while the frame
+/// is still in its tree. Window retirement settles the other navigation work.
+pub(crate) fn cancel_interception_before_frame_removal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+) -> bool {
+    crate::util::get_private_object(scope, window, super::WINDOW_NAVIGATION_SLOT).is_some_and(
+        |navigation| cancel_active_intercepted_same_document_navigation(scope, navigation),
+    )
+}
+
 pub(crate) fn inform_about_canceled_navigation_for_window<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
