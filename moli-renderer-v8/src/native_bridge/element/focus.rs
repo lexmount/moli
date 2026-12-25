@@ -374,13 +374,13 @@ pub(super) fn focus_dialog_autofocus_target(
     } else {
         first_delegates_focus_descendant(runtime, dialog, true)
     };
-    let Some(target) = selected else {
-        return;
-    };
+    // Opening the dialog consumes document autofocus even without a delegate.
     if runtime.dom_host().owner_document_handle(dialog) == Some(runtime.document_handle()) {
         runtime.mark_autofocus_processed();
     }
-    focus_element(scope, runtime_ptr, target);
+    if let Some(target) = selected {
+        focus_element(scope, runtime_ptr, target);
+    }
 }
 
 fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
