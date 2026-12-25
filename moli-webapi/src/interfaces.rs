@@ -254,6 +254,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSSkewY: CSSTransformComponent;
     CSSPerspective: CSSTransformComponent;
     CSSMatrixComponent: CSSTransformComponent;
+    StylePropertyMap: StylePropertyMapReadOnly;
     CSSUnitValue: CSSNumericValue;
     Cache;
     CacheStorage;

@@ -84,24 +84,13 @@ fn parse_values<'s>(
     let args = webidl::parse_args::<ParseArgs>(scope, args)?;
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let property = &args.property;
-    let parsed = if Parser::new(&args.css_text).next().is_err() {
-        None
-    } else if let Some(url) = base_url(scope) {
-        moli_css_parse::parse_cssom_property(
-            property,
-            &args.css_text,
-            false,
-            &url.into(),
-            QuirksMode::NoQuirks,
-        )
-    } else {
-        moli_css_parse::parse_cssom_property_without_document(property, &args.css_text, false)
-    };
+    let parsed = parse_property(property, &args.css_text, base_url(scope).as_ref());
     let Some(parsed) = parsed else {
         throw_type_error(scope, "Invalid CSS property or value");
         return None;
     };
 
+    let name = map::canonical_map_property_name(property).unwrap_or_else(|| property.to_owned());
     let mut source = moli_css_parse::CssNumericLiterals::new(&args.css_text);
     let mut result = Vec::new();
     let visited = parsed.visit_specified_items(&mut |item| {
@@ -109,8 +98,8 @@ fn parse_values<'s>(
             Some(TypedValue::Numeric(NumericValue::Unit(unit))) => {
                 Some(bind_unit(scope, unit, &mut source, result.len()))
             }
-            Some(value) => StyleMapValue::Typed(value).bind(scope),
-            None => StyleMapValue::Opaque(item.css_text()).bind(scope),
+            Some(value) => StyleMapValue::Typed(value).bind(scope, &name),
+            None => StyleMapValue::Opaque(item.css_text()).bind(scope, &name),
         };
         let Some(value) = value else {
             return ControlFlow::Break(());
@@ -127,7 +116,11 @@ fn parse_values<'s>(
     }
     // Shorthands with no independent Typed OM representation stay whole.
     if result.is_empty() {
-        result.push(StyleMapValue::Opaque(parsed.value()?).bind(scope)?.into());
+        result.push(
+            StyleMapValue::Opaque(parsed.value()?)
+                .bind(scope, &name)?
+                .into(),
+        );
     }
     Some(result)
 }
@@ -190,4 +183,24 @@ pub(super) fn base_url(scope: &mut v8::PinScope<'_, '_>) -> Option<url::Url> {
         host.subresource_request_environment(&loader, binding.dispatch_scope())?
             .base_url,
     )
+}
+
+pub(super) fn parse_property(
+    property: &str,
+    css_text: &str,
+    base: Option<&url::Url>,
+) -> Option<moli_css_parse::ParsedCssomProperty> {
+    if Parser::new(css_text).next().is_err() {
+        None
+    } else if let Some(url) = base {
+        moli_css_parse::parse_cssom_property(
+            property,
+            css_text,
+            false,
+            &url.clone().into(),
+            QuirksMode::NoQuirks,
+        )
+    } else {
+        moli_css_parse::parse_cssom_property_without_document(property, css_text, false)
+    }
 }

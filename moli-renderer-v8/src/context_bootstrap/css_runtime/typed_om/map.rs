@@ -8,9 +8,10 @@ use crate::webidl_iterator::{
     SnapshotWebIdlIteratorKind, invoke_webidl_collection_for_each_callback,
     new_snapshot_webidl_iterator, prepare_webidl_collection_for_each_callback,
 };
-use moli_webapi::css_values::{
-    new_style_property_map_read_only, style_property_map_style as map_style_object,
-};
+use moli_webapi::css_values::new_style_property_map_read_only;
+mod source;
+mod writable;
+use source::MapSource;
 
 const ELEMENT_COMPUTED_STYLE_MAP_SLOT: &str = "__moliElementComputedStyleMap";
 #[derive(WebApiFunctionTemplate)]
@@ -59,6 +60,7 @@ pub(super) fn install_computed_style_map_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    writable::install(scope, template, interface_name);
     let prototype = template.prototype_template(scope);
     match interface_name {
         "Element" => {
@@ -136,13 +138,11 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(values) =
-        computed_style_map_values_from_object(scope, style, &property, MapValueSelection::First)
-    else {
+    let Some(values) = style.values(scope, &property, MapValueSelection::First) else {
         return;
     };
     if let Some(value) = values.into_iter().next() {
-        if let Some(object) = value.bind(scope) {
+        if let Some(object) = value.bind(scope, &property) {
             rv.set(object.into());
         }
     } else {
@@ -163,12 +163,10 @@ fn style_property_map_get_all_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(values) =
-        computed_style_map_values_from_object(scope, style, &property, MapValueSelection::All)
-    else {
+    let Some(values) = style.values(scope, &property, MapValueSelection::All) else {
         return;
     };
-    if let Some(array) = style_values_array(scope, values) {
+    if let Some(array) = style_values_array(scope, &property, values) {
         rv.set(array.into());
     }
 }
@@ -182,7 +180,7 @@ fn style_property_map_has_callback<'s>(
     let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
         return;
     };
-    if let Some(has) = computed_style_map_has_from_object(scope, style, &property) {
+    if let Some(has) = style.has(scope, &property) {
         rv.set_bool(has);
     }
 }
@@ -193,11 +191,11 @@ fn style_property_map_size_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = map_style_object(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance.target()) else {
         throw_style_property_map_illegal_invocation(scope, "get size");
         return;
     };
-    let Some(names) = computed_style_property_names_from_object(scope, style) else {
+    let Some(names) = style.property_names(scope) else {
         return;
     };
     let size = names.len().min(u32::MAX as usize) as u32;
@@ -210,7 +208,7 @@ fn style_property_map_entries_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = map_style_object(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance.target()) else {
         throw_style_property_map_illegal_invocation(scope, "entries");
         return;
     };
@@ -218,7 +216,7 @@ fn style_property_map_entries_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(items) = computed_style_map_entries_from_object(scope, style) else {
+    let Some(items) = style.entries(scope) else {
         return;
     };
     let mut entries = Vec::with_capacity(items.len());
@@ -226,7 +224,7 @@ fn style_property_map_entries_callback<'s>(
         let Some(key) = v8_string(scope, &property) else {
             return;
         };
-        let Some(values) = style_values_array(scope, values) else {
+        let Some(values) = style_values_array(scope, &property, values) else {
             return;
         };
         entries.push(v8::Array::new_with_elements(scope, &[key.into(), values.into()]).into());
@@ -241,11 +239,11 @@ fn style_property_map_keys_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = map_style_object(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance.target()) else {
         throw_style_property_map_illegal_invocation(scope, "keys");
         return;
     };
-    let Some(names) = computed_style_property_names_from_object(scope, style) else {
+    let Some(names) = style.property_names(scope) else {
         return;
     };
     let Some(context) = instance.target().get_creation_context(scope) else {
@@ -267,7 +265,7 @@ fn style_property_map_values_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = map_style_object(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance.target()) else {
         throw_style_property_map_illegal_invocation(scope, "values");
         return;
     };
@@ -275,12 +273,12 @@ fn style_property_map_values_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(items) = computed_style_map_entries_from_object(scope, style) else {
+    let Some(items) = style.entries(scope) else {
         return;
     };
     let mut values = Vec::with_capacity(items.len());
-    for (_, item) in items {
-        let Some(array) = style_values_array(scope, item) else {
+    for (property, item) in items {
+        let Some(array) = style_values_array(scope, &property, item) else {
             return;
         };
         values.push(array.into());
@@ -295,7 +293,7 @@ fn style_property_map_for_each_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(style) = map_style_object(scope, instance.target()) else {
+    let Some(style) = MapSource::from_map(scope, instance.target()) else {
         throw_style_property_map_illegal_invocation(scope, "forEach");
         return;
     };
@@ -311,7 +309,7 @@ fn style_property_map_for_each_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(items) = computed_style_map_entries_from_object(scope, style) else {
+    let Some(items) = style.entries(scope) else {
         return;
     };
     let mut snapshot = Vec::with_capacity(items.len());
@@ -319,7 +317,7 @@ fn style_property_map_for_each_callback<'s>(
         let Some(key) = v8_string(scope, &property) else {
             return;
         };
-        let Some(array) = style_values_array(scope, values) else {
+        let Some(array) = style_values_array(scope, &property, values) else {
             return;
         };
         snapshot.push((key, array));
@@ -345,8 +343,8 @@ fn map_style_and_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     map: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(v8::Local<'s, v8::Object>, String)> {
-    let style = map_style_object(scope, map).or_else(|| {
+) -> Option<(MapSource<'s>, String)> {
+    let style = MapSource::from_map(scope, map).or_else(|| {
         throw_style_property_map_illegal_invocation(scope, "property lookup");
         None
     })?;
@@ -358,13 +356,13 @@ fn map_style_and_property<'s>(
     Some((style, property))
 }
 
-fn canonical_map_property_name(property: &str) -> Option<String> {
-    if property.trim() != property || property.is_empty() {
-        return None;
-    }
+pub(super) fn canonical_map_property_name(property: &str) -> Option<String> {
     if property.starts_with("--") {
         return moli_css_parse::is_cssom_custom_property_name(property)
             .then(|| property.to_owned());
+    }
+    if property.trim() != property || property.is_empty() {
+        return None;
     }
     let property = moli_css_parse::canonical_style_property_name(&property.to_ascii_lowercase());
     css_style_declaration_exposes_property_name(&property).then_some(property)
@@ -372,11 +370,16 @@ fn canonical_map_property_name(property: &str) -> Option<String> {
 
 fn style_values_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    property: &str,
     values: Vec<native_bridge::element::StyleMapValue>,
 ) -> Option<v8::Local<'s, v8::Array>> {
     let values = values
         .into_iter()
-        .map(|value| value.bind(scope).map(v8::Local::<v8::Value>::from))
+        .map(|value| {
+            value
+                .bind(scope, property)
+                .map(v8::Local::<v8::Value>::from)
+        })
         .collect::<Option<Vec<_>>>()?;
     Some(v8::Array::new_with_elements(scope, &values))
 }

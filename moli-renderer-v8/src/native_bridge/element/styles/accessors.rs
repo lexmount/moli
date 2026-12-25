@@ -116,7 +116,9 @@ pub(crate) fn style_css_text_setter_callback<'s>(
         return;
     }
     let base_url = style_base_url(unsafe { &*runtime_ptr }, handle);
-    set_inline_style_css_text(scope, runtime_ptr, handle, &parsed.value, &base_url);
+    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        set_inline_style_css_text(scope, runtime_ptr, handle, &parsed.value, &base_url);
+    });
     rv.set_undefined();
 }
 
