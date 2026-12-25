@@ -449,7 +449,7 @@ struct DocumentEventTemplateMethodsDeclaration {
     #[webapi(method = "hasFocus", length = 0, callback = document_has_focus_callback)]
     has_focus: (),
 
-    #[webapi(method = "getSelection", length = 0, callback = document_get_selection_callback)]
+    #[webapi(method = "getSelection", length = 0, resolved_callback = document_get_selection_callback)]
     get_selection: (),
 }
 

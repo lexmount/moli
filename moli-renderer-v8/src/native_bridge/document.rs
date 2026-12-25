@@ -1590,18 +1590,21 @@ fn document_html_collection_getter<'s>(
     rv.set(collection.into());
 }
 
+pub(crate) fn associated_window_for_document_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (runtime_ptr, handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, document).ok()?;
+    document_associated_window_for_object(scope, runtime_ptr, handle, document)
+}
+
 fn document_default_view_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    match document_associated_window_for_object(scope, runtime_ptr, handle, args.this()) {
+    match associated_window_for_document_receiver(scope, args.this()) {
         Some(window) => rv.set(window.into()),
         None => rv.set_null(),
     }
