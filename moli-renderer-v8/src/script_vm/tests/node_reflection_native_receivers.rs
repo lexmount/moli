@@ -56,6 +56,36 @@ fn node_reflection_native_receivers_reject_forgery_before_conversion_in_the_call
 }
 
 #[test]
+fn table_structural_methods_are_enumerable_on_their_declaring_prototype() {
+    let mut vm = new_parsed_test_vm(
+        "https://table-structural-method-descriptors.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const proto = HTMLTableElement.prototype;
+  const keys = Object.keys(proto);
+  for (const name of ['createCaption', 'deleteCaption', 'createTHead', 'deleteTHead',
+                      'createTFoot', 'deleteTFoot', 'createTBody', 'insertRow', 'deleteRow']) {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (!keys.includes(name) || !d.configurable || !d.writable) return name;
+    if (d.value.length !== (name === 'deleteRow' ? 1 : 0)) return 'length ' + name;
+  }
+  const table = document.createElement('table');
+  const row = proto.insertRow.call(table);
+  if (row !== table.rows[0] || row.parentNode !== table.tBodies[0]) return 'row';
+  proto.deleteRow.call(table, 0);
+  return table.rows.length === 0 ? 'ok' : 'delete';
+})()
+"##,
+        )
+        .expect("enumerate structural methods on the table prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn table_legacy_string_reflections_observe_attribute_changes_and_null() {
     let mut vm = new_storage_html_test_vm("https://table-string-reflectors.test/");
     let result = vm.eval(r##"
