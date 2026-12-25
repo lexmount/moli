@@ -159,7 +159,7 @@ struct UiEventTemplateMethodsDeclaration {
 
     #[webapi(accessor_property = "view", getter = event_platform_attribute_getter, data = crate::util::v8str(scope, "view"))]
     view: (),
-    #[webapi(accessor_property = "detail", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "detail"))]
+    #[webapi(accessor_property = "detail", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "detail"))]
     detail: (),
     #[webapi(accessor_property = "which", getter = ui_event_which_getter_function, data = crate::util::v8str(scope, "which"))]
     which: (),
@@ -187,7 +187,7 @@ struct FocusEventTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextEvent, enumerable)]
 struct TextEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "data", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
+    #[webapi(accessor_property = "data", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
     data: (),
 
     #[webapi(method = "initTextEvent", length = 1, callback = text_event_init_callback)]
@@ -197,7 +197,7 @@ struct TextEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CompositionEvent, enumerable)]
 struct CompositionEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "data", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
+    #[webapi(accessor_property = "data", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
     data: (),
 
     #[webapi(
@@ -211,19 +211,19 @@ struct CompositionEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::InputEvent, enumerable)]
 struct InputEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "dataTransfer"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "dataTransfer"))]
     data_transfer: (),
 
     #[webapi(method, length = 0, callback = input_event_get_target_ranges_callback)]
     get_target_ranges: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
     data: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "isComposing"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "isComposing"))]
     is_composing: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "inputType"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "inputType"))]
     input_type: (),
 }
 
@@ -242,37 +242,37 @@ struct KeyboardEventTemplateMethodsDeclaration {
     #[webapi(constant = "DOM_KEY_LOCATION_NUMPAD", value = 3u32)]
     dom_key_location_numpad: (),
 
-    #[webapi(accessor_property = "key", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "key"))]
+    #[webapi(accessor_property = "key", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "key"))]
     key: (),
 
-    #[webapi(accessor_property = "code", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "code"))]
+    #[webapi(accessor_property = "code", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "code"))]
     code: (),
 
-    #[webapi(accessor_property = "location", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "location"))]
+    #[webapi(accessor_property = "location", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "location"))]
     location: (),
 
-    #[webapi(accessor_property = "ctrlKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "ctrlKey"))]
+    #[webapi(accessor_property = "ctrlKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "ctrlKey"))]
     ctrl_key: (),
 
-    #[webapi(accessor_property = "shiftKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "shiftKey"))]
+    #[webapi(accessor_property = "shiftKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "shiftKey"))]
     shift_key: (),
 
-    #[webapi(accessor_property = "altKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "altKey"))]
+    #[webapi(accessor_property = "altKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "altKey"))]
     alt_key: (),
 
-    #[webapi(accessor_property = "metaKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "metaKey"))]
+    #[webapi(accessor_property = "metaKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "metaKey"))]
     meta_key: (),
 
-    #[webapi(accessor_property = "repeat", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "repeat"))]
+    #[webapi(accessor_property = "repeat", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "repeat"))]
     repeat: (),
 
-    #[webapi(accessor_property = "isComposing", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "isComposing"))]
+    #[webapi(accessor_property = "isComposing", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "isComposing"))]
     is_composing: (),
 
-    #[webapi(accessor_property = "charCode", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "charCode"))]
+    #[webapi(accessor_property = "charCode", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "charCode"))]
     char_code: (),
 
-    #[webapi(accessor_property = "keyCode", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "keyCode"))]
+    #[webapi(accessor_property = "keyCode", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "keyCode"))]
     key_code: (),
 
     #[webapi(method = "initKeyboardEvent", length = 1, callback = keyboard_event_init_callback)]
@@ -289,37 +289,37 @@ struct KeyboardEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MouseEvent, enumerable)]
 struct MouseEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "screenX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenX"))]
+    #[webapi(accessor_property = "screenX", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenX"))]
     screen_x: (),
-    #[webapi(accessor_property = "screenY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenY"))]
+    #[webapi(accessor_property = "screenY", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenY"))]
     screen_y: (),
-    #[webapi(accessor_property = "clientX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "clientX"))]
+    #[webapi(accessor_property = "clientX", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "clientX"))]
     client_x: (),
-    #[webapi(accessor_property = "clientY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "clientY"))]
+    #[webapi(accessor_property = "clientY", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "clientY"))]
     client_y: (),
-    #[webapi(accessor_property = "button", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "button"))]
+    #[webapi(accessor_property = "button", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "button"))]
     button: (),
-    #[webapi(accessor_property = "buttons", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "buttons"))]
+    #[webapi(accessor_property = "buttons", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "buttons"))]
     buttons: (),
-    #[webapi(accessor_property = "ctrlKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "ctrlKey"))]
+    #[webapi(accessor_property = "ctrlKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "ctrlKey"))]
     ctrl_key: (),
-    #[webapi(accessor_property = "altKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "altKey"))]
+    #[webapi(accessor_property = "altKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "altKey"))]
     alt_key: (),
-    #[webapi(accessor_property = "shiftKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "shiftKey"))]
+    #[webapi(accessor_property = "shiftKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "shiftKey"))]
     shift_key: (),
-    #[webapi(accessor_property = "metaKey", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "metaKey"))]
+    #[webapi(accessor_property = "metaKey", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "metaKey"))]
     meta_key: (),
-    #[webapi(accessor_property = "movementX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "movementX"))]
+    #[webapi(accessor_property = "movementX", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "movementX"))]
     movement_x: (),
-    #[webapi(accessor_property = "movementY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "movementY"))]
+    #[webapi(accessor_property = "movementY", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "movementY"))]
     movement_y: (),
-    #[webapi(accessor_property = "pageX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pageX"))]
+    #[webapi(accessor_property = "pageX", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pageX"))]
     page_x: (),
-    #[webapi(accessor_property = "pageY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pageY"))]
+    #[webapi(accessor_property = "pageY", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pageY"))]
     page_y: (),
-    #[webapi(accessor_property = "x", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "x"))]
+    #[webapi(accessor_property = "x", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "x"))]
     x: (),
-    #[webapi(accessor_property = "y", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "y"))]
+    #[webapi(accessor_property = "y", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "y"))]
     y: (),
 
     #[webapi(method = "getModifierState", length = 1, resolved_callback = event_get_modifier_state_callback)]
@@ -350,20 +350,20 @@ struct MouseEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WheelEvent, enumerable)]
 struct WheelEventTemplateConstantsDeclaration {
-    #[webapi(accessor_property = "deltaMode", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaMode"))]
+    #[webapi(accessor_property = "deltaMode", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaMode"))]
     delta_mode: (),
-    #[webapi(accessor_property = "deltaX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaX"))]
+    #[webapi(accessor_property = "deltaX", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaX"))]
     delta_x: (),
-    #[webapi(accessor_property = "deltaY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaY"))]
+    #[webapi(accessor_property = "deltaY", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaY"))]
     delta_y: (),
-    #[webapi(accessor_property = "deltaZ", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaZ"))]
+    #[webapi(accessor_property = "deltaZ", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaZ"))]
     delta_z: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDeltaX"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDeltaX"))]
     wheel_delta_x: (),
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDeltaY"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDeltaY"))]
     wheel_delta_y: (),
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDelta"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDelta"))]
     wheel_delta: (),
 
     #[webapi(constant = "DOM_DELTA_PIXEL", value = 0u32)]
@@ -379,32 +379,32 @@ struct WheelEventTemplateConstantsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PointerEvent, enumerable)]
 struct PointerEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "pointerId", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pointerId"))]
+    #[webapi(accessor_property = "pointerId", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pointerId"))]
     pointer_id: (),
-    #[webapi(accessor_property = "width", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "width"))]
+    #[webapi(accessor_property = "width", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "width"))]
     width: (),
-    #[webapi(accessor_property = "height", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "height"))]
+    #[webapi(accessor_property = "height", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "height"))]
     height: (),
-    #[webapi(accessor_property = "pressure", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pressure"))]
+    #[webapi(accessor_property = "pressure", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pressure"))]
     pressure: (),
-    #[webapi(accessor_property = "tangentialPressure", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "tangentialPressure"))]
+    #[webapi(accessor_property = "tangentialPressure", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "tangentialPressure"))]
     tangential_pressure: (),
-    #[webapi(accessor_property = "tiltX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "tiltX"))]
+    #[webapi(accessor_property = "tiltX", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "tiltX"))]
     tilt_x: (),
-    #[webapi(accessor_property = "tiltY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "tiltY"))]
+    #[webapi(accessor_property = "tiltY", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "tiltY"))]
     tilt_y: (),
-    #[webapi(accessor_property = "twist", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "twist"))]
+    #[webapi(accessor_property = "twist", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "twist"))]
     twist: (),
-    #[webapi(accessor_property = "altitudeAngle", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "altitudeAngle"))]
+    #[webapi(accessor_property = "altitudeAngle", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "altitudeAngle"))]
     altitude_angle: (),
-    #[webapi(accessor_property = "azimuthAngle", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "azimuthAngle"))]
+    #[webapi(accessor_property = "azimuthAngle", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "azimuthAngle"))]
     azimuth_angle: (),
-    #[webapi(accessor_property = "pointerType", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pointerType"))]
+    #[webapi(accessor_property = "pointerType", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pointerType"))]
     pointer_type: (),
-    #[webapi(accessor_property = "isPrimary", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "isPrimary"))]
+    #[webapi(accessor_property = "isPrimary", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "isPrimary"))]
     is_primary: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "persistentDeviceId"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "persistentDeviceId"))]
     persistent_device_id: (),
 
     #[webapi(
@@ -461,16 +461,16 @@ struct CommandEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = interaction_event_source_getter)]
     source: (),
 
-    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "command"))]
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "command"))]
     command: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ToggleEvent, enumerable)]
 struct ToggleEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "oldState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "oldState"))]
+    #[webapi(accessor_property = "oldState", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "oldState"))]
     old_state: (),
-    #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "newState"))]
+    #[webapi(accessor_property = "newState", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "newState"))]
     new_state: (),
     #[webapi(accessor_property, getter = interaction_event_source_getter)]
     source: (),
