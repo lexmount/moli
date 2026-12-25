@@ -234,6 +234,15 @@ moli_webapi_declare::declare_web_api_catalog! {
 
     CSSUnparsedValue: CSSStyleValue;
     CSSVariableReferenceValue;
+    CSSMathValue: CSSNumericValue;
+    CSSNumericArray;
+    CSSMathSum: CSSMathValue;
+    CSSMathProduct: CSSMathValue;
+    CSSMathMin: CSSMathValue;
+    CSSMathMax: CSSMathValue;
+    CSSMathClamp: CSSMathValue;
+    CSSMathNegate: CSSMathValue;
+    CSSMathInvert: CSSMathValue;
     CSSUnitValue: CSSNumericValue;
     Cache;
     CacheStorage;

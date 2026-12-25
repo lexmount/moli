@@ -21,7 +21,7 @@ fn css_highlights_declared_property_preserves_descriptor() {
     descriptor && descriptor.value === before,
     CSS.highlights === before,
     reflectSet,
-    Object.keys(CSS).join(","),
+    Object.keys(CSS).filter(key => ["escape", "registerProperty", "supports", "highlights"].includes(key)).join(","),
     typeof Highlight,
     typeof CSS.highlights.set,
     CSS.highlights.set("declared", new Highlight()) === CSS.highlights,

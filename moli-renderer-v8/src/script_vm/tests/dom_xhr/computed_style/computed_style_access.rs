@@ -229,7 +229,8 @@ fn computed_style_map_reifies_background_and_mask_layers_independently() {
     if (map.get(name).value !== 25 || values[0].unit !== 'percent' ||
         values[6].value !== 5 || values[6].unit !== 'px') return name + ' units';
     if (values[3].value !== 'contain' || values[4].value !== 'auto') return name + ' keywords';
-    for (const i of [1, 2, 5]) {
+    if (!(values[5] instanceof CSSMathSum) || String(values[5]) !== 'calc(50% + 2px)') return name + ' math';
+    for (const i of [1, 2]) {
       if (values[i].constructor !== CSSStyleValue || String(values[i]) !== css[i])
         return name + ' layer ' + i + ': ' + values[i] + ' vs ' + css[i];
     }
@@ -274,7 +275,7 @@ fn computed_style_map_keeps_typed_siblings_of_opaque_values() {
     return 'lost precision: ' + positions[0].value;
   if (positions[2].value !== 25 || positions[2].unit !== 'percent') return 'percentage';
   for (const i of [1, 3]) {
-    if (positions[i].constructor !== CSSStyleValue) return 'expression ' + i;
+    if (!(positions[i] instanceof CSSMathSum)) return 'expression ' + i;
   }
   el.style.backgroundImage = 'url("data:,a,b"), none';
   const images = map.getAll('background-image');
@@ -319,7 +320,7 @@ fn computed_style_map_preserves_computed_width_before_layout_resolution() {
         const used = css.width;
         target.style.width = 'calc(50% + 2px)';
         const calc = map.get('width');
-        JSON.stringify([percent.unit, percent.value, used, calc.constructor === CSSStyleValue,
+        JSON.stringify([percent.unit, percent.value, used, calc instanceof CSSMathSum,
                         String(calc), css.width])
     "#,
         )

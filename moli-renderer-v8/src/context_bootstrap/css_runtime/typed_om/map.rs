@@ -142,7 +142,9 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     if let Some(value) = values.into_iter().next() {
-        rv.set(value.bind(scope).into());
+        if let Some(object) = value.bind(scope) {
+            rv.set(object.into());
+        }
     } else {
         rv.set_undefined();
     }
@@ -166,7 +168,9 @@ fn style_property_map_get_all_callback<'s>(
     else {
         return;
     };
-    rv.set(style_values_array(scope, values).into());
+    if let Some(array) = style_values_array(scope, values) {
+        rv.set(array.into());
+    }
 }
 
 fn style_property_map_has_callback<'s>(
@@ -217,17 +221,16 @@ fn style_property_map_entries_callback<'s>(
     let Some(items) = computed_style_map_entries_from_object(scope, style) else {
         return;
     };
-    let entries = items
-        .into_iter()
-        .map(|(property, values)| {
-            let property_value = v8_string(scope, &property)
-                .map(v8::Local::<v8::Value>::from)
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            let values = style_values_array(scope, values);
-            v8::Array::new_with_elements(scope, &[property_value, values.into()])
-        })
-        .map(v8::Local::<v8::Value>::from)
-        .collect::<Vec<_>>();
+    let mut entries = Vec::with_capacity(items.len());
+    for (property, values) in items {
+        let Some(key) = v8_string(scope, &property) else {
+            return;
+        };
+        let Some(values) = style_values_array(scope, values) else {
+            return;
+        };
+        entries.push(v8::Array::new_with_elements(scope, &[key.into(), values.into()]).into());
+    }
     let entries = v8::Array::new_with_elements(scope, &entries);
     set_style_property_map_iterator(scope, entries, &mut rv);
 }
@@ -275,11 +278,13 @@ fn style_property_map_values_callback<'s>(
     let Some(items) = computed_style_map_entries_from_object(scope, style) else {
         return;
     };
-    let values = items
-        .into_iter()
-        .map(|(_, values)| style_values_array(scope, values))
-        .map(v8::Local::<v8::Value>::from)
-        .collect::<Vec<_>>();
+    let mut values = Vec::with_capacity(items.len());
+    for (_, item) in items {
+        let Some(array) = style_values_array(scope, item) else {
+            return;
+        };
+        values.push(array.into());
+    }
     let values = v8::Array::new_with_elements(scope, &values);
     set_style_property_map_iterator(scope, values, &mut rv);
 }
@@ -309,14 +314,16 @@ fn style_property_map_for_each_callback<'s>(
     let Some(items) = computed_style_map_entries_from_object(scope, style) else {
         return;
     };
-    let snapshot = items
-        .into_iter()
-        .filter_map(|(property, values)| {
-            let property_value = v8_string(scope, &property)?;
-            let values = style_values_array(scope, values);
-            Some((property_value, values))
-        })
-        .collect::<Vec<_>>();
+    let mut snapshot = Vec::with_capacity(items.len());
+    for (property, values) in items {
+        let Some(key) = v8_string(scope, &property) else {
+            return;
+        };
+        let Some(array) = style_values_array(scope, values) else {
+            return;
+        };
+        snapshot.push((key, array));
+    }
     for (property, values) in snapshot {
         if invoke_webidl_collection_for_each_callback(
             scope,
@@ -366,12 +373,12 @@ fn canonical_map_property_name(property: &str) -> Option<String> {
 fn style_values_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: Vec<native_bridge::element::StyleMapValue>,
-) -> v8::Local<'s, v8::Array> {
+) -> Option<v8::Local<'s, v8::Array>> {
     let values = values
         .into_iter()
-        .map(|value| v8::Local::<v8::Value>::from(value.bind(scope)))
-        .collect::<Vec<_>>();
-    v8::Array::new_with_elements(scope, &values)
+        .map(|value| value.bind(scope).map(v8::Local::<v8::Value>::from))
+        .collect::<Option<Vec<_>>>()?;
+    Some(v8::Array::new_with_elements(scope, &values))
 }
 
 fn set_style_property_map_iterator<'s>(
