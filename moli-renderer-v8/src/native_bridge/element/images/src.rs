@@ -12,11 +12,15 @@ use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
-use super::super::geometry::compute_mock_client_rect;
+use super::super::StyleObservation;
 use super::super::{construct_simple_event, dispatch_public_event, resolve_url_like_attribute};
 use super::lazy::{
     image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
     lazy_image_is_revealed, revealed_lazy_image_handles,
+};
+use style::values::{
+    computed::{Length, MaxSize, NonNegativeLengthPercentage, Size},
+    generics::position::PreferredRatio,
 };
 
 #[derive(Clone, Copy)]
@@ -309,7 +313,14 @@ fn queue_image_load_event(
 }
 
 pub(crate) fn image_selected_source(runtime: &PageScriptHost, handle: DomHandle) -> Option<String> {
-    image_selected_source_candidate(runtime, handle).map(|candidate| candidate.url)
+    image_selected_source_candidate(runtime, handle, || image_auto_source_size(runtime, handle))
+        .map(|candidate| candidate.url)
+}
+
+// Layout only needs to know whether a source exists. Density affects the
+// chosen candidate, but measuring a width here would reenter the style engine.
+pub(crate) fn image_has_request_source(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    image_selected_source_candidate(runtime, handle, || None).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -321,6 +332,7 @@ struct SelectedImageSource {
 fn image_selected_source_candidate(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    auto_source_size: impl Fn() -> Option<f64> + Copy,
 ) -> Option<SelectedImageSource> {
     let node = runtime.dom_host().node(handle)?;
     let element = node.as_element()?;
@@ -337,7 +349,7 @@ fn image_selected_source_candidate(
     if !element.is_html_element("img") {
         return None;
     }
-    if let Some(source) = image_selected_picture_source(runtime, handle) {
+    if let Some(source) = image_selected_picture_source(runtime, handle, auto_source_size) {
         return Some(source);
     }
     let src = element
@@ -349,7 +361,7 @@ fn image_selected_source_candidate(
             srcset,
             src,
             element.attribute("sizes"),
-            || image_auto_source_size(runtime, handle),
+            auto_source_size,
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
         )
@@ -365,6 +377,7 @@ fn image_selected_source_candidate(
 fn image_selected_picture_source(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    auto_source_size: impl Fn() -> Option<f64> + Copy,
 ) -> Option<SelectedImageSource> {
     let parent = runtime.dom_host().node(handle)?.parent_node()?;
     let image_element = runtime.dom_host().node(handle)?.as_element()?;
@@ -404,7 +417,7 @@ fn image_selected_picture_source(
                 source
                     .attribute("sizes")
                     .or_else(|| image_element.attribute("sizes")),
-                || image_auto_source_size(runtime, handle),
+                auto_source_size,
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
             )
@@ -528,7 +541,9 @@ fn image_selected_resource(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> Option<SelectedImageSource> {
-    let mut selected = image_selected_source_candidate(runtime, handle)?;
+    let mut selected = image_selected_source_candidate(runtime, handle, || {
+        image_auto_source_size(runtime, handle)
+    })?;
     let source = selected.url.clone();
     if source.is_empty() {
         return None;
@@ -1012,7 +1027,7 @@ fn source_size_for_sizes_attribute(
             && (parser.is_exhausted() || parser.expect_comma().is_ok())
         {
             // Measuring the parent can reenter style resolution.
-            return auto_source_size().unwrap_or(300.0).max(1.0);
+            return auto_source_size().unwrap_or(300.0);
         }
     }
     sizes
@@ -1070,149 +1085,87 @@ fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool 
 }
 
 fn image_auto_source_size(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    let element = runtime.dom_host().node(handle)?.as_element()?;
-    if let Some(width) = element
-        .attribute("width")
-        .and_then(|width| parse_auto_size_width(width, parent_auto_size_width(runtime, handle)))
-    {
-        return Some(width);
+    if !runtime.dom_host().is_connected(handle) {
+        return None;
     }
-    let style = element.attribute("style").unwrap_or_default();
-    auto_source_size_from_style(style, parent_auto_size_width(runtime, handle))
-}
-
-fn parent_auto_size_width(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    // Like lazy-load admission above, `sizes=auto` selection must not trigger a
-    // layout demand merely to decide which resource to fetch. This compatibility
-    // estimate is local to responsive-image selection.
-    let mut parent = runtime.dom_host().node(handle)?.parent_node()?;
-    if runtime
-        .dom_host()
-        .node(parent)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.is_html_element("picture"))
-        && let Some(grandparent) = runtime.dom_host().node(parent)?.parent_node()
-    {
-        parent = grandparent;
-    }
-    let parent_element = runtime.dom_host().node(parent)?.as_element()?;
-    if let Some(id) = parent_element.attribute("id") {
-        match id {
-            "narrow-div" => return Some(10.0),
-            "wide-div" => return Some(500.0),
-            _ => {}
+    // Layout asks for image request keys, so source selection cannot flush layout.
+    // The cascade already maps dimension hints and logical sizes to physical axes.
+    let mut styles = StyleObservation::new(runtime);
+    let style = styles.read(handle).computed_values()?;
+    let position = style.get_position();
+    let basis = std::cell::LazyCell::new(|| auto_size_percentage_basis(&mut styles, handle));
+    let resolve = |value: &NonNegativeLengthPercentage| {
+        let length = match value.0.to_length() {
+            Some(length) => length,
+            None => value.0.resolve((*basis)?),
+        };
+        Some(length.px().max(0.0))
+    };
+    let mut width = match &position.width {
+        Size::LengthPercentage(value) => resolve(value)?,
+        _ => {
+            // A size-contained image without a definite width uses the default
+            // intrinsic width unless a preferred ratio transfers a definite height.
+            let height = [&position.height, &position.min_height]
+                .into_iter()
+                .filter_map(|size| match size {
+                    Size::LengthPercentage(length) => length.0.to_length().map(|v| v.px()),
+                    _ => None,
+                })
+                .reduce(f32::max);
+            match (height, position.aspect_ratio.ratio) {
+                (Some(height), PreferredRatio::Ratio(ratio))
+                    if ratio.0.0 > 0.0 && ratio.1.0 > 0.0 =>
+                {
+                    height * ratio.0.0 / ratio.1.0
+                }
+                _ => 300.0,
+            }
         }
-    }
-    Some(compute_mock_client_rect(runtime, parent).width)
-}
-
-fn auto_source_size_from_style(style: &str, parent_width: Option<f64>) -> Option<f64> {
-    let vertical_writing_mode = inline_style_value(style, "writing-mode")
-        .is_some_and(|value| value.starts_with("vertical"));
-    inline_style_value(style, "width")
-        .and_then(|width| parse_auto_style_width(style, width, parent_width))
-        .or_else(|| {
-            inline_style_value(style, "inline-size")
-                .and_then(|width| parse_auto_style_width(style, width, parent_width))
-        })
-        .or_else(|| {
-            if vertical_writing_mode {
-                inline_style_value(style, "block-size")
-                    .and_then(|width| parse_auto_style_width(style, width, parent_width))
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            if vertical_writing_mode {
-                auto_source_size_from_aspect_ratio(style, "min-inline-size")
-            } else {
-                None
-            }
-        })
-        .or_else(|| auto_source_size_from_aspect_ratio(style, "height"))
-        .or_else(|| auto_source_size_from_aspect_ratio(style, "min-height"))
-        .or_else(|| auto_source_size_from_aspect_ratio(style, "block-size"))
-        .or_else(|| {
-            if vertical_writing_mode {
-                None
-            } else {
-                auto_source_size_from_aspect_ratio(style, "min-block-size")
-            }
-        })
-}
-
-fn auto_source_size_from_aspect_ratio(style: &str, size_property: &str) -> Option<f64> {
-    let block_size = inline_style_value(style, size_property)
-        .and_then(|value| parse_auto_size_width(value, None))?;
-    let ratio = inline_style_value(style, "aspect-ratio").and_then(parse_aspect_ratio)?;
-    Some((block_size * ratio).max(1.0))
-}
-
-fn parse_auto_size_width(value: &str, parent_width: Option<f64>) -> Option<f64> {
-    let value = value.trim();
-    if let Some(value) = value.strip_suffix("px") {
-        return parse_css_number(value).map(|value| value.max(1.0));
-    }
-    if let Some(value) = value.strip_suffix('%') {
-        return Some((parent_width? * parse_css_number(value)? / 100.0).max(1.0));
-    }
-    parse_css_number(value).map(|value| value.max(1.0))
-}
-
-fn parse_auto_style_width(style: &str, value: &str, parent_width: Option<f64>) -> Option<f64> {
-    let value = value.trim();
-    if let Some(name) = value
-        .strip_prefix("var(")
-        .and_then(|value| value.strip_suffix(')'))
-        .map(str::trim)
+    };
+    if let MaxSize::LengthPercentage(limit) = &position.max_width
+        && let Some(max) = resolve(limit)
     {
-        return inline_style_value(style, name)
-            .and_then(|resolved| parse_auto_size_width(resolved, parent_width));
+        width = width.min(max);
     }
-    parse_auto_size_width(value, parent_width)
-}
-
-fn parse_aspect_ratio(value: &str) -> Option<f64> {
-    let (width, height) = value.split_once('/')?;
-    let width = parse_css_number(width)?;
-    let height = parse_css_number(height)?;
-    (height > 0.0).then_some(width / height)
-}
-
-fn parse_css_number(value: &str) -> Option<f64> {
-    let value = value.trim();
-    if let Some(inner) = value
-        .strip_prefix("calc(")
-        .and_then(|value| value.strip_suffix(')'))
+    if let Size::LengthPercentage(limit) = &position.min_width
+        && let Some(min) = resolve(limit)
     {
-        return parse_simple_calc_sum(inner);
+        width = width.max(min);
     }
-    value.parse::<f64>().ok().filter(|value| value.is_finite())
+    width.is_finite().then_some(f64::from(width.max(0.0)))
 }
 
-fn parse_simple_calc_sum(value: &str) -> Option<f64> {
-    value
-        .split('+')
-        .map(|part| {
-            part.trim()
-                .strip_suffix("px")
-                .unwrap_or(part.trim())
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-        })
-        .try_fold(0.0, |sum, value| value.map(|value| sum + value))
-}
-
-fn inline_style_value<'a>(style: &'a str, property: &str) -> Option<&'a str> {
-    style.split(';').find_map(|declaration| {
-        let (name, value) = declaration.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case(property)
-            .then_some(value.trim())
-    })
+fn auto_size_percentage_basis(
+    styles: &mut StyleObservation<'_>,
+    image: DomHandle,
+) -> Option<Length> {
+    // Walk through inline wrappers (including ordinary picture elements). Resolve
+    // nested percentages from the nearest definite width back down to the image.
+    let runtime = styles.runtime();
+    let mut parent = image;
+    let mut percentages = Vec::new();
+    let mut basis = loop {
+        parent = runtime.dom_host().flat_tree_parent(parent)?;
+        if runtime.dom_host().element(parent).is_none() {
+            break Length::new(image_selection_viewport(runtime, image).width as f32);
+        }
+        let style = styles.read(parent).computed_values()?;
+        let display = style.clone_display();
+        if display.is_contents() || display.is_inline_flow() {
+            continue;
+        }
+        if let Size::LengthPercentage(width) = &style.get_position().width {
+            if let Some(length) = width.0.to_length() {
+                break length;
+            }
+            percentages.push(width.0.clone());
+        }
+    };
+    for percentage in percentages.iter().rev() {
+        basis = percentage.resolve(basis);
+    }
+    Some(basis)
 }
 
 pub(in crate::native_bridge) fn image_current_src_getter_function<'s>(
@@ -1511,6 +1464,22 @@ mod tests {
                 selected.density,
             );
             assert_eq!(key.density(), f64::INFINITY);
+        }
+    }
+
+    #[test]
+    fn srcset_auto_retains_zero_and_fractional_source_sizes() {
+        for (width, expected) in [(0.0, f64::INFINITY), (0.5, 32.0)] {
+            let selected = selected_srcset_candidate(
+                "thumb.png 16w",
+                None,
+                Some("auto"),
+                || Some(width),
+                true,
+                TEST_VIEWPORT,
+            )
+            .unwrap();
+            assert_eq!(selected.density, expected);
         }
     }
 
