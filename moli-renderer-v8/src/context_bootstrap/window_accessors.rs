@@ -26,10 +26,9 @@ pub(super) use document::{WINDOW_DOCUMENT_SLOT, window_document, window_document
 pub(crate) use document::{
     bind_current_child_window_document, retain_window_document_in_retired_realm,
 };
-pub(super) use helpers::{observable_window_scroll_axis, realtime_scroll_root};
 pub(super) use helpers::{
-    window_child_context_handle, window_current_dispatch_scope, window_document_handle,
-    window_viewport_surface,
+    observable_window_scroll_axis, window_child_context_handle, window_current_dispatch_scope,
+    window_document_handle, window_viewport_surface,
 };
 pub(crate) use helpers::{window_host_ptr, window_scroll_position};
 pub(super) use interceptors::{

@@ -6,6 +6,7 @@ use super::{
     navigation_callbacks::{
         window_history_getter, window_location_getter, window_navigation_getter,
     },
+    runtime_state::{window_surface_replaceable_name, window_surface_replaceable_setter},
     selection_surface::window_get_selection_callback,
     trusted_types::trusted_types_factory_getter,
     web_storage::{window_local_storage_getter, window_session_storage_getter},
@@ -269,19 +270,49 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_opener_getter, setter = window_opener_setter, setter_access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     opener: (),
 
-    #[webapi(accessor_property, getter = window_inner_width_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_inner_width_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "innerWidth"),
+        access_policy = require_same_origin_window_receiver
+    )]
     inner_width: (),
 
-    #[webapi(accessor_property, getter = window_inner_height_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_inner_height_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "innerHeight"),
+        access_policy = require_same_origin_window_receiver
+    )]
     inner_height: (),
 
-    #[webapi(accessor_property, getter = window_outer_width_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_outer_width_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "outerWidth"),
+        access_policy = require_same_origin_window_receiver
+    )]
     outer_width: (),
 
-    #[webapi(accessor_property, getter = window_outer_height_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_outer_height_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "outerHeight"),
+        access_policy = require_same_origin_window_receiver
+    )]
     outer_height: (),
 
-    #[webapi(accessor_property, getter = window_device_pixel_ratio_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_device_pixel_ratio_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "devicePixelRatio"),
+        access_policy = require_same_origin_window_receiver
+    )]
     device_pixel_ratio: (),
 
     #[webapi(accessor_property, getter = window_credentialless_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
@@ -325,16 +356,40 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_visual_viewport_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     visual_viewport: (),
 
-    #[webapi(accessor_property, getter = window_scroll_x_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_x_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "scrollX"),
+        access_policy = require_same_origin_window_receiver
+    )]
     scroll_x: (),
 
-    #[webapi(accessor_property, getter = window_scroll_y_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_y_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "scrollY"),
+        access_policy = require_same_origin_window_receiver
+    )]
     scroll_y: (),
 
-    #[webapi(accessor_property, getter = window_scroll_x_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_x_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "pageXOffset"),
+        access_policy = require_same_origin_window_receiver
+    )]
     page_x_offset: (),
 
-    #[webapi(accessor_property, getter = window_scroll_y_getter, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_y_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "pageYOffset"),
+        access_policy = require_same_origin_window_receiver
+    )]
     page_y_offset: (),
 }
 

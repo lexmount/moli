@@ -144,7 +144,7 @@ pub(in crate::context_bootstrap) fn window_current_dispatch_scope<'s>(
         .then(|| identity.dispatch_scope())
 }
 
-pub(in crate::context_bootstrap) fn realtime_scroll_root<'s>(
+fn realtime_scroll_root<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {

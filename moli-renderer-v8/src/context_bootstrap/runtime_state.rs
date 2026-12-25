@@ -14,8 +14,7 @@ use super::{
     trusted_types::{UnsafeHtmlDocumentArgs, install_trusted_types_runtime_state},
     web_storage::{window_local_storage_getter, window_session_storage_getter},
     window_accessors::{
-        WINDOW_DOCUMENT_SLOT, window_document_getter_template, window_inner_width_getter,
-        window_length_getter, window_outer_height_getter,
+        WINDOW_DOCUMENT_SLOT, window_document_getter_template, window_length_getter,
     },
     window_runtime::build_legacy_storage_info_object,
     window_template::install_window_named_properties_object,
@@ -151,7 +150,7 @@ struct WindowLegacySurfaceAccessorsDeclaration<'scope> {
         getter = window_surface_slot_getter,
         setter = window_surface_replaceable_setter,
         data = self.navigator_slot,
-        setter_data = callback_data_index_value(scope, window_surface_replaceable_name_index("clientInformation").unwrap()), access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+        setter_data = window_surface_replaceable_name(scope, "clientInformation"), access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     client_information: (),
     #[webapi(
         accessor_property,
@@ -159,7 +158,7 @@ struct WindowLegacySurfaceAccessorsDeclaration<'scope> {
         getter = window_surface_slot_getter,
         setter = window_surface_replaceable_setter,
         data = self.external_slot,
-        setter_data = callback_data_index_value(scope, window_surface_replaceable_name_index("external").unwrap()), access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
+        setter_data = window_surface_replaceable_name(scope, "external"), access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     external: (),
 }
 
@@ -312,11 +311,8 @@ struct WindowLegacyAliasAccessorsDeclaration {
 #[webapi(fragment, prototype = "Window", enumerable, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowAdditionalReplaceableAccessorsDeclaration<'scope> {
     origin_name: v8::Local<'scope, v8::Value>,
-    inner_width_name: v8::Local<'scope, v8::Value>,
     length_name: v8::Local<'scope, v8::Value>,
     event_name: v8::Local<'scope, v8::Value>,
-    outer_height_name: v8::Local<'scope, v8::Value>,
-    scroll_x_name: v8::Local<'scope, v8::Value>,
     screen_left_name: v8::Local<'scope, v8::Value>,
     screen_top_name: v8::Local<'scope, v8::Value>,
     screen_x_name: v8::Local<'scope, v8::Value>,
@@ -327,12 +323,6 @@ struct WindowAdditionalReplaceableAccessorsDeclaration<'scope> {
         setter = window_surface_replaceable_setter,
         setter_data = self.origin_name, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     origin: (),
-    #[webapi(
-        accessor_property = "innerWidth",
-        getter = window_inner_width_getter,
-        setter = window_surface_replaceable_setter,
-        setter_data = self.inner_width_name, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
-    inner_width: (),
     #[webapi(
         accessor_property,
         getter = window_length_getter,
@@ -345,18 +335,6 @@ struct WindowAdditionalReplaceableAccessorsDeclaration<'scope> {
         setter = window_surface_replaceable_setter,
         setter_data = self.event_name, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     event: (),
-    #[webapi(
-        accessor_property = "outerHeight",
-        getter = window_outer_height_getter,
-        setter = window_surface_replaceable_setter,
-        setter_data = self.outer_height_name, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
-    outer_height: (),
-    #[webapi(
-        accessor_property = "scrollX",
-        getter = window_scroll_x_replaceable_getter,
-        setter = window_surface_replaceable_setter,
-        setter_data = self.scroll_x_name, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
-    scroll_x: (),
     #[webapi(
         accessor_property = "screenLeft",
         getter = window_screen_position_getter,
@@ -519,25 +497,6 @@ fn window_origin_replaceable_getter<'s>(
         })
         .unwrap_or_else(|| v8str(scope, "null").into());
     rv.set(value);
-}
-
-fn window_scroll_x_replaceable_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    if let Some((host, root)) = super::window_accessors::realtime_scroll_root(scope, args.this()) {
-        rv.set_double(unsafe { &*host }.observable_scroll_position(scope, root).0);
-        return;
-    }
-    let value = get_private_value(scope, args.this(), WINDOW_SCROLL_X_SLOT)
-        .or_else(|| {
-            let global = scope.get_current_context().global(scope);
-            get_private_value(scope, global, WINDOW_SCROLL_X_SLOT)
-        })
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0);
-    rv.set(v8::Number::new(scope, value).into());
 }
 
 fn window_screen_position_getter<'s>(
@@ -725,7 +684,7 @@ fn window_surface_slot_getter<'s>(
     }
 }
 
-fn window_surface_replaceable_setter<'s>(
+pub(super) fn window_surface_replaceable_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
@@ -850,66 +809,18 @@ fn install_public_window_surface_accessors<'s>(
         WINDOW_SURFACE_CALLBACK_DATA_REGISTRY_SLOT,
         callback_data_registry.into(),
     );
-    let navigation_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("navigation").unwrap(),
-    );
-    let screen_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("screen").unwrap(),
-    );
-    let performance_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("performance").unwrap(),
-    );
-    let scheduler_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("scheduler").unwrap(),
-    );
-    let visual_viewport_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("visualViewport").unwrap(),
-    );
-    let origin_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("origin").unwrap(),
-    );
-    let inner_width_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("innerWidth").unwrap(),
-    );
-    let length_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("length").unwrap(),
-    );
-    let event_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("event").unwrap(),
-    );
-    let outer_height_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("outerHeight").unwrap(),
-    );
-    let scroll_x_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("scrollX").unwrap(),
-    );
-    let screen_left_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("screenLeft").unwrap(),
-    );
-    let screen_top_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("screenTop").unwrap(),
-    );
-    let screen_x_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("screenX").unwrap(),
-    );
-    let screen_y_name = callback_data_index_value(
-        scope,
-        window_surface_replaceable_name_index("screenY").unwrap(),
-    );
+    let navigation_name = window_surface_replaceable_name(scope, "navigation");
+    let screen_name = window_surface_replaceable_name(scope, "screen");
+    let performance_name = window_surface_replaceable_name(scope, "performance");
+    let scheduler_name = window_surface_replaceable_name(scope, "scheduler");
+    let visual_viewport_name = window_surface_replaceable_name(scope, "visualViewport");
+    let origin_name = window_surface_replaceable_name(scope, "origin");
+    let length_name = window_surface_replaceable_name(scope, "length");
+    let event_name = window_surface_replaceable_name(scope, "event");
+    let screen_left_name = window_surface_replaceable_name(scope, "screenLeft");
+    let screen_top_name = window_surface_replaceable_name(scope, "screenTop");
+    let screen_x_name = window_surface_replaceable_name(scope, "screenX");
+    let screen_y_name = window_surface_replaceable_name(scope, "screenY");
 
     WindowPublicSurfaceAccessorsDeclaration {
         history_slot,
@@ -953,21 +864,15 @@ fn install_public_window_surface_accessors<'s>(
     .initialize(scope, global)?;
     WindowAdditionalReplaceableAccessorsDeclaration {
         origin_name,
-        inner_width_name,
         length_name,
         event_name,
-        outer_height_name,
-        scroll_x_name,
         screen_left_name,
         screen_top_name,
         screen_x_name,
         screen_y_name,
         origin: (),
-        inner_width: (),
         length: (),
         event: (),
-        outer_height: (),
-        scroll_x: (),
         screen_left: (),
         screen_top: (),
         screen_x: (),
@@ -1051,10 +956,15 @@ fn window_surface_slot_index(slot: &str) -> Option<usize> {
         .position(|candidate| *candidate == slot)
 }
 
-fn window_surface_replaceable_name_index(name: &str) -> Option<usize> {
-    WINDOW_SURFACE_REPLACEABLE_NAMES
+pub(super) fn window_surface_replaceable_name<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    name: &'static str,
+) -> v8::Local<'s, v8::Value> {
+    let index = WINDOW_SURFACE_REPLACEABLE_NAMES
         .iter()
         .position(|candidate| *candidate == name)
+        .unwrap_or_else(|| panic!("Window replaceable property `{name}` is not registered"));
+    callback_data_index_value(scope, index)
 }
 
 const WINDOW_SURFACE_SLOTS: &[&str] = &[
@@ -1082,16 +992,21 @@ const WINDOW_SURFACE_REPLACEABLE_NAMES: &[&str] = &[
     "scheduler",
     "visualViewport",
     "origin",
-    "innerWidth",
     "length",
     "event",
+    "innerWidth",
+    "innerHeight",
+    "outerWidth",
     "outerHeight",
+    "devicePixelRatio",
     "scrollX",
+    "scrollY",
+    "pageXOffset",
+    "pageYOffset",
     "screenLeft",
     "screenTop",
     "screenX",
     "screenY",
-    "scheduler",
 ];
 
 fn child_context_handle_from_owner<'s>(
