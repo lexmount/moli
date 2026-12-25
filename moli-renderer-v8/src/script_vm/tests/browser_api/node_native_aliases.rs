@@ -797,6 +797,40 @@ fn devicechange_handler_aliases_use_the_native_media_devices_listener_list() {
 }
 
 #[test]
+fn lazy_performance_subobjects_preserve_cached_identity_through_native_aliases() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [performance];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['timing', 'navigation', 'eventCounts']) {
+    const first = read(Performance, key);
+    assertAlias(first === target[key] && first === read(Performance, key, alias), key);
+    assertAlias(typeof first === 'object' && first !== null, 'value ' + key);
+  }
+  reject(() => read(Performance, 'timing', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_alias_caches_preserve_canonical_attribute_identity() {
     let mut vm = native_node_alias_test_vm(
         r#"
