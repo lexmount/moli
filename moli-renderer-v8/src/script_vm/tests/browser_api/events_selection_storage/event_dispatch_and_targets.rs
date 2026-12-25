@@ -1430,6 +1430,33 @@ fn document_open_retires_window_document_and_descendant_event_callbacks() {
 }
 
 #[test]
+fn document_prerenderingchange_preserves_handler_order_and_ownership() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-prerendering-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const key = 'onprerenderingchange';
+  if (key in window || key in document.body || document[key] !== null) return 'exposure';
+  const calls = [];
+  document[key] = () => calls.push('old');
+  document.addEventListener('prerenderingchange', () => calls.push('listener'));
+  document[key] = function(e) { if (this === document && e.target === this) calls.push('new'); };
+  document.dispatchEvent(new Event('prerenderingchange'));
+  document[key] = null;
+  document.dispatchEvent(new Event('prerenderingchange'));
+  return calls.join(',') === 'new,listener,listener' ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register prerenderingchange handlers on Document");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn child_document_open_retires_window_and_document_event_callbacks() {
     let mut vm = new_storage_test_vm("https://child-document-open-event-callbacks.test/");
     vm.eval(

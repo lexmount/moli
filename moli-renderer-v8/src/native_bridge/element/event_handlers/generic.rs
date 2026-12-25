@@ -193,6 +193,7 @@ const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onfreeze",
     "onpointerlockchange",
     "onpointerlockerror",
+    "onprerenderingchange",
     "onreadystatechange",
     "onresume",
     "onvisibilitychange",
