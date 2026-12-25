@@ -2142,6 +2142,13 @@ pub(super) struct HtmlBaseElementUrlPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable)]
 pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
     #[webapi(
+        accessor_property = "imageSizes",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::LinkImageSizes
+    )]
+    image_sizes: (),
+    #[webapi(
         accessor_property,
         getter = link_sizes_getter_function,
         setter = link_sizes_setter_function
