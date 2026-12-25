@@ -758,6 +758,38 @@ fn detached_node_aliases_follow_adoption_through_dom_methods() {
 }
 
 #[test]
+fn notification_display_fields_and_data_share_the_native_record() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new Notification('Calendar', {
+          body: 'Meeting', data: {n: 2}, lang: 'zh', silent: true, requireInteraction: true
+        })];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['title', 'body', 'lang', 'silent', 'timestamp', 'data', 'requireInteraction', 'actions', 'vibrate']) {
+    assertAlias(read(Notification, key) === target[key], key);
+  }
+  assertAlias(read(Notification, 'data').n === 2 && read(Notification, 'body') === 'Meeting', 'payload');
+  reject(() => read(Notification, 'body', {}));
+  reject(() => read(Notification, 'title', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn devicechange_handler_aliases_use_the_native_media_devices_listener_list() {
     let mut vm = native_node_alias_test_vm(
         r#"
