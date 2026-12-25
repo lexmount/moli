@@ -1768,7 +1768,7 @@ pub(super) fn return_fetch_priority<'s>(
     rv.set(value.into());
 }
 
-// HTMLImageElement.decoding: sync / async / auto. Missing/invalid -> "auto".
+// HTML and SVG image elements share the same decoding keywords.
 pub(in crate::native_bridge) fn html_decoding_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
