@@ -59,13 +59,6 @@ impl LayoutSizeReads {
     }
 }
 
-pub(super) fn used_size_from_layout_snapshot(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<LayoutUsedSize> {
-    lookup_size(runtime, size_document(runtime, handle)?, handle)
-}
-
 pub(super) fn used_horizontal_margins_from_layout_snapshot(
     runtime: &PageScriptHost,
     handle: DomHandle,

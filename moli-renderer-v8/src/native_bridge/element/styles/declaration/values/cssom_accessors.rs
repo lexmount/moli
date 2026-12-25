@@ -133,7 +133,6 @@ mod tests {
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
         collect_custom_functions_from_css, custom_function_container_rule_texts, format_css_number,
         format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
-        normalize_computed_color_functions,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
@@ -273,40 +272,6 @@ mod tests {
         assert!(
             !rules[0].css_text.contains("--next"),
             "custom-function container projection must not capture trailing rules"
-        );
-    }
-
-    #[test]
-    fn normalize_computed_color_functions_replaces_only_full_system_color_tokens() {
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px MenuText", None),
-            "rgb(0, 0, 0) 1px 1px"
-        );
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px menutext", None),
-            "rgb(0, 0, 0) 1px 1px"
-        );
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px NotMenuText", None),
-            "1px 1px NotMenuText"
-        );
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px menutext, 2px 2px linktext", None),
-            "rgb(0, 0, 0) 1px 1px, rgb(0, 0, 238) 2px 2px"
-        );
-        assert_eq!(
-            normalize_computed_color_functions(
-                "1px 1px color-mix(in srgb, rgb(0,0,0), white)",
-                None
-            ),
-            "1px 1px color-mix(in srgb, rgb(0,0,0), white)"
-        );
-        assert_eq!(
-            normalize_computed_color_functions(
-                "1px 1px currentcolor, 2px 2px LinkText",
-                Some("rgb(10, 20, 30)")
-            ),
-            "rgb(10, 20, 30) 1px 1px, rgb(0, 0, 238) 2px 2px"
         );
     }
 
