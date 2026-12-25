@@ -164,7 +164,7 @@ struct UiEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "which", getter = ui_event_which_getter_function, data = crate::util::v8str(scope, "which"))]
     which: (),
 
-    #[webapi(method = "initUIEvent", length = 1, callback = ui_event_init_callback)]
+    #[webapi(method = "initUIEvent", length = 1, resolved_callback = ui_event_init_callback)]
     init_ui_event: (),
 
     #[webapi(
@@ -203,7 +203,7 @@ struct CompositionEventTemplateMethodsDeclaration {
     #[webapi(
         method = "initCompositionEvent",
         length = 1,
-        callback = composition_event_init_callback
+        resolved_callback = composition_event_init_callback
     )]
     init_composition_event: (),
 }
@@ -275,7 +275,7 @@ struct KeyboardEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "keyCode", resolved_getter = event_value_attribute_getter, data = crate::util::v8str(scope, "keyCode"))]
     key_code: (),
 
-    #[webapi(method = "initKeyboardEvent", length = 1, callback = keyboard_event_init_callback)]
+    #[webapi(method = "initKeyboardEvent", length = 1, resolved_callback = keyboard_event_init_callback)]
     init_keyboard_event: (),
 
     #[webapi(
@@ -343,7 +343,7 @@ struct MouseEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "layerY", getter = window_host::mouse_event_layer_y_getter)]
     layer_y: (),
 
-    #[webapi(method = "initMouseEvent", length = 1, callback = mouse_event_init_callback)]
+    #[webapi(method = "initMouseEvent", length = 1, resolved_callback = mouse_event_init_callback)]
     init_mouse_event: (),
 }
 

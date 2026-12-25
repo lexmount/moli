@@ -169,10 +169,14 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
             prototype.set(v8str(scope, "getPredictedEvents").into(), predicted.into());
         }
         if kind == EventSubclassKind::KeyboardEvent {
-            let method = v8::FunctionTemplate::new(scope, subclasses::keyboard_event_init_callback);
-            template
-                .prototype_template(scope)
-                .set(v8str(scope, "initKeyboardEvent").into(), method.into());
+            #[derive(moli_webapi_declare::WebApiFunctionTemplate)]
+            #[webapi(interface = interfaces::KeyboardEvent, enumerable)]
+            struct Methods {
+                #[webapi(method = "initKeyboardEvent", length = 1, resolved_callback = subclasses::keyboard_event_init_callback)]
+                init_keyboard_event: (),
+            }
+            let declaration = subclasses::EventTemplateDeclaration::new::<Methods>();
+            (declaration.install)(scope, template);
         }
         if kind == EventSubclassKind::TouchEvent {
             moli_webapi::touch::install_touch_template_bindings(scope, template, "TouchEvent");

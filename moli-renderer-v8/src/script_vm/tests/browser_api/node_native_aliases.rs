@@ -491,6 +491,38 @@ fn clipboard_item_aliases_retain_presentation_and_type_list_identity() {
 }
 
 #[test]
+fn legacy_ui_initializers_preserve_detail_coordinates_and_composition_payloads() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new UIEvent('a'), new MouseEvent('b'),
+          new CompositionEvent('c'), new KeyboardEvent('d')];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  UIEvent.prototype.initUIEvent.call(alias, 'view', true, false, window, 7);
+  assertAlias(target.type === 'view' && target.detail === 7 && target.view === window, 'ui');
+  MouseEvent.prototype.initMouseEvent.call(nodeAliases[1], 'click', true, true, window, 1, 0, 0, 12, 9);
+  assertAlias(nodeAliasTargets[1].clientX === 12 && nodeAliasTargets[1].clientY === 9, 'mouse');
+  CompositionEvent.prototype.initCompositionEvent.call(nodeAliases[2], 'compositionend', false, false, window, 'abc');
+  assertAlias(nodeAliasTargets[2].data === 'abc', 'composition');
+  KeyboardEvent.prototype.initKeyboardEvent.call(nodeAliases[3], 'keydown', true, true, window, 'x', 0);
+  assertAlias(nodeAliasTargets[3].type === 'keydown' && nodeAliasTargets[3].bubbles, 'keyboard');
+  reject(() => UIEvent.prototype.initUIEvent.call(revokedNodeAlias, 'rejected'));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_node_alias_clone_and_root_preserve_detached_semantics() {
     let mut vm = native_node_alias_test_vm(
         r#"
