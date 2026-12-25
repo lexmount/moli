@@ -1504,6 +1504,49 @@ fn pixel(image: &RasterImage, x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
+fn canvas_clip_masks_intersect_independent_paths_and_preserve_holes() {
+    use moli_layout::{PaintFillRule, PaintPathElement as E, PaintPoint as P};
+    let square = |x: f32, y: f32, width: f32| {
+        [
+            E::MoveTo(P::new(x, y)),
+            E::LineTo(P::new(x + width, y)),
+            E::LineTo(P::new(x + width, y + width)),
+            E::LineTo(P::new(x, y + width)),
+            E::Close,
+        ]
+    };
+    let ring = CanvasClip {
+        path: PaintPath {
+            bounds: PaintRect::new(0., 0., 16., 16.),
+            elements: square(0., 0., 16.)
+                .into_iter()
+                .chain(square(4., 4., 8.))
+                .collect(),
+        },
+        fill_rule: PaintFillRule::EvenOdd,
+    };
+    let right = CanvasClip {
+        path: PaintPath {
+            bounds: PaintRect::new(8., 0., 16., 16.),
+            elements: square(8., 0., 16.).to_vec(),
+        },
+        fill_rule: PaintFillRule::NonZero,
+    };
+    let mask = raster_canvas_clip_mask(16, 16, &[ring, right]).unwrap();
+    assert_eq!(pixel(&mask, 2, 2)[3], 0);
+    assert_eq!(pixel(&mask, 10, 8)[3], 0);
+    assert_eq!(pixel(&mask, 14, 8), [255; 4]);
+    assert_eq!(pixel(&mask, 8, 2), [255; 4]);
+}
+
+#[test]
+fn empty_canvas_clip_stack_covers_the_surface_and_respects_size_limits() {
+    let mask = raster_canvas_clip_mask(3, 2, &[]).unwrap();
+    assert_eq!(mask.rgba, [255; 24]);
+    assert!(raster_canvas_clip_mask(u32::MAX, u32::MAX, &[]).is_err());
+}
+
+#[test]
 fn nested_paths_preserve_nonzero_and_evenodd_fill_rules() {
     use moli_layout::{PaintFillRule, PaintPath, PaintPathElement as E, PaintPoint as P};
     let path = PaintPath {
