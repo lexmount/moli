@@ -384,7 +384,13 @@ fn style_values_for_property<'s>(
     components
         .into_iter()
         .map(|component| {
-            values::style_value_from_text(scope, component.trim(), !property.starts_with("--"))
+            let component = component.trim();
+            let component = if property == "background-size" {
+                component.strip_suffix(" auto").unwrap_or(component)
+            } else {
+                component
+            };
+            values::style_value_from_text(scope, component, !property.starts_with("--"))
         })
         .collect()
 }

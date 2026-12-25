@@ -184,6 +184,37 @@ fn single_token_computed_shorthands_keep_the_base_style_value_type() {
 }
 
 #[test]
+fn background_size_with_automatic_second_axis_exposes_the_first_typed_component() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-size-single-axis.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.body;
+  const m=el.computedStyleMap();
+  for (const [raw,n,unit] of [['28px',28,'px'],['25% auto',25,'percent']]) {
+    el.style.backgroundSize=raw;
+    const v=m.get('background-size');
+    if (!(v instanceof CSSUnitValue) || v.unit!==unit || v.value!==n) return raw;
+  }
+  for (const raw of ['auto 15px','12px 17px']) {
+    el.style.backgroundSize=raw;
+    if (String(m.get('background-size'))!==raw) return raw;
+  }
+  el.style.backgroundSize='cover';
+  if (m.get('background-size').value!=='cover') return 'cover';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reify background sizes with an automatic second axis");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_margin_recompresses_after_a_single_longhand_changes() {
     let mut vm = new_parsed_test_vm(
         "https://computed-margin-recompression.test/base.html",
