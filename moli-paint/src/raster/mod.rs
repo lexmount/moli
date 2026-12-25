@@ -15,6 +15,8 @@ mod svg_filter;
 mod svg_image;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "molio")]
+mod text_shadow;
 
 #[cfg(feature = "molio")]
 use crate::geometry::to_backend_rect;
@@ -295,10 +297,29 @@ impl RasterCache {
         // alignment so edges take the same coverage path as a full viewport.
         let start = start / TILE_HEIGHT * TILE_HEIGHT;
         let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
+        let full = (start == 0 && end == layout.height) || filter_depth > 0;
+        if full {
+            self.text_shadows.begin_frame(snapshot, layout);
+        }
         let mut resources = self.resources(layout.byte_len);
-        let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
+        let target = if full {
             resources.viewport = true;
-            render_snapshot_with_resources(snapshot, layout, filter_depth, pixels, &mut resources)?;
+            match render_snapshot_with_resources(
+                snapshot,
+                layout,
+                filter_depth,
+                pixels,
+                &mut resources,
+            ) {
+                Err(PaintError::ImageBudget | PaintError::TransientRasterBudgetExceeded { .. })
+                    if self.text_shadows.used_bitmap() =>
+                {
+                    // Converted bitmaps also count against the job's budget. A
+                    // cold paint can fit even if the retained images did not.
+                    render_snapshot(snapshot, layout, filter_depth, pixels)?;
+                }
+                result => result?,
+            }
             pixels
         } else {
             render_bands(

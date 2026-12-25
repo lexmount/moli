@@ -54,6 +54,8 @@ impl RasterizedSvg {
 pub struct RasterCache {
     #[cfg(feature = "molio")]
     pub(super) viewport: Option<super::ViewportRenderer>,
+    #[cfg(feature = "molio")]
+    pub(super) text_shadows: super::text_shadow::ShadowCache,
     images: LinkedHashMap<SvgRasterKey, RasterizedSvg>,
     bytes: usize,
     paint: u64,
