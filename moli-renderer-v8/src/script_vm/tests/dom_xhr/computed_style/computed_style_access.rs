@@ -1628,6 +1628,38 @@ fn inert_iframes_remain_windowless_after_src_and_srcdoc_changes() {
 }
 
 #[test]
+fn typed_style_map_retains_computed_sizes_and_unitless_line_height() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-computed-before-used-values.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  document.body.append(el);
+  el.style.cssText='font-size:16px;width:50%;height:25%;margin-left:12.5%;min-width:auto;line-height:1.5';
+  const map=el.computedStyleMap();
+  const old=map.get('width');
+  for (const [name,n] of [['width',50],['height',25],['margin-left',12.5]]) {
+    const entry=map.get(name);
+    if (entry.unit!=='percent' || entry.value!==n) return name;
+  }
+  if (map.get('min-width').value!=='auto') return 'minimum';
+  const line=map.get('line-height');
+  if (line.unit!=='number' || line.value!==1.5 || getComputedStyle(el).lineHeight!=='24px') return 'line-height';
+  el.style.width='32px';
+  if (old.value!==50 || map.get('width').value!==32) return 'snapshot';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("read computed sizes and line heights before used-value resolution");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_line_height_resolves_numbers_and_percentages() {
     let mut vm = new_storage_test_vm("https://computed-line-height.test/");
 
