@@ -5,6 +5,34 @@
         try { fn(); } catch (error) { check(error instanceof C, String(error)); return; }
         throw new Error('expected ' + C.name);
     };
+    {
+        const first = CSS.px(1);
+        const sum = new CSSMathSum(first, CSS.em(2), CSS.percent(3), CSS.in(1));
+        const list = new CSSTransformValue([
+            new CSSTranslate(sum, CSS.px(0)),
+            new CSSRotate(new CSSMathSum(CSS.deg(90), CSS.turn(1))),
+            new CSSSkew(new CSSMathProduct(CSS.deg(90), 2), new CSSMathProduct(CSS.turn(1), 2)),
+        ]);
+        check(String(list) === 'translate(calc(3% + 2em + 1px + 96px), 0px) rotate(calc(90deg + 360deg)) skew(calc(2 * 90deg), calc(2 * 360deg))', 'canonical transform arguments');
+        check(String(sum) === 'calc(1px + 2em + 3% + 1in)' && sum.values[0] === first, 'standalone graph remains in source order');
+        first.value = 4;
+        check(String(list).includes('2em + 4px + 96px'), 'fresh operand snapshot');
+        const nested = new CSSMathSum(CSS.px(7), new CSSMathSum(CSS.em(3), CSS.px(2)));
+        check(String(new CSSPerspective(nested)) === 'perspective(calc(3em + 7px + 2px))', 'stable nested sum');
+        const diff = new CSSMathSum(CSS.px(2), new CSSMathNegate(CSS.em(1)));
+        check(String(new CSSPerspective(diff)) === 'perspective(calc(-1em + 2px))', 'preserve sign when sorting');
+        const neg = x => new CSSMathNegate(x);
+        check(String(new CSSPerspective(neg(neg(CSS.px(1))))) === 'perspective(calc(1px))', 'double negation');
+        check(String(new CSSPerspective(neg(CSS.px(-1)))) === 'perspective(calc(1px))', 'negated negative literal');
+        const pair = new CSSMathSum(CSS.px(1), CSS.em(2));
+        check(String(new CSSPerspective(neg(pair))) === 'perspective(calc(-2em - 1px))', 'distribute sign over sum');
+        check(String(new CSSPerspective(new CSSMathSum(pair, neg(pair)))) === 'perspective(calc(2em - 2em + 1px - 1px))', 'signed shared subgraph');
+        check(String(new CSSPerspective(neg(new CSSMathMin(CSS.px(1), CSS.em(2))))) === 'perspective(calc(-1 * min(1px, 2em)))', 'negated expression');
+        check(String(new CSSRotate(new CSSMathMin(CSS.deg(90), CSS.turn(1)))) === 'rotate(calc(90deg))', 'absolute comparison');
+        check(String(new CSSScale(new CSSMathInvert(2), 2)) === 'scale(calc(0.5), 2)', 'root inverse');
+        const product = new CSSMathProduct(CSS.px(7), new CSSMathInvert(CSS.number(2)));
+        check(String(new CSSPerspective(product)) === 'perspective(calc(0.5 * 7px))', 'unitless reciprocal');
+    }
     const matrix = (actual, expected) => {
         check(actual instanceof DOMMatrix, 'native matrix result');
         const a = actual.toFloat64Array(), b = expected.toFloat64Array();

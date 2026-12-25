@@ -257,23 +257,31 @@ pub fn serialize_unit_value<'s>(
 ) -> Option<String> {
     let unit = css_unit_value_unit(scope, object)?;
     let value = css_unit_value_number(scope, object)?;
+    Some(serialize_unit(value, &unit))
+}
+
+pub fn unit_suffix(unit: &str) -> &str {
+    match unit {
+        "number" => "",
+        "percent" => "%",
+        other => other,
+    }
+}
+
+pub fn serialize_unit(value: f64, unit: &str) -> String {
     let number = match value {
         f64::INFINITY => "infinity".to_owned(),
         f64::NEG_INFINITY => "-infinity".to_owned(),
         _ => moli_css_parse::format_css_numeric_literal(value),
     };
-    let suffix = match unit.as_str() {
-        "number" => "",
-        "percent" => "%",
-        other => other,
-    };
-    Some(if value.is_finite() {
+    let suffix = unit_suffix(unit);
+    if value.is_finite() {
         format!("{number}{suffix}")
     } else if suffix.is_empty() {
         number
     } else {
         format!("{number} * 1{suffix}")
-    })
+    }
 }
 
 /// Read the internal scalar or serialized value without calling author code.
