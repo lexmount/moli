@@ -14,28 +14,24 @@ use std::{
     time::Duration,
 };
 const MODE: &str = "--internal-webgl";
-// Opt in on the helper command line so either end can still be an older
-// external helper/client. Old helpers ignore the additional argument.
-const RAW_REPLIES: &str = "--webgl-raw-replies";
-// Valid postcard frames are much smaller than 2 GiB.
+// Only byte replies set the high bit of the frame length.
 const RAW_BYTES: u32 = 1 << 31;
+const MAX_POSTCARD: usize = MAX_TRANSFER + 4 * 1024 * 1024;
 static HOST: OnceLock<Option<PathBuf>> = OnceLock::new();
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// Call before initializing the VM or the asynchronous runtime. Only the
 /// helper initializes the graphics driver. It receives no script, URL or JS handles.
 pub fn initialize_executable() -> Option<bool> {
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == MODE) {
-        let raw_replies = args.next().is_some_and(|arg| arg == RAW_REPLIES);
-        return Some(serve(raw_replies).is_ok());
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == MODE) {
+        return Some(serve().is_ok());
     }
     let _ = HOST.set(std::env::current_exe().ok());
     None
 }
 
 /// For embedding applications and test harnesses that cannot host the helper
-/// themselves. Reading the environment is opt-in, just like self-hosting.
+/// themselves. The external executable must use the same WebGL protocol.
 pub fn initialize_external_helper() -> bool {
     HOST.get_or_init(|| {
         std::env::var_os("MOLI_WEBGL_EXECUTABLE")
@@ -60,63 +56,71 @@ enum Request {
     Discard,
 }
 
-fn send(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
-    let bytes = postcard::to_allocvec(value).map_err(|_| io::ErrorKind::InvalidData)?;
-    write_frame(w, &bytes, false)
-}
-
-fn write_frame(w: &mut impl Write, bytes: &[u8], raw: bool) -> io::Result<()> {
-    let tag = if raw { RAW_BYTES } else { 0 };
+fn write_frame(w: &mut impl Write, bytes: &[u8], tag: u32) -> io::Result<()> {
     w.write_all(&(bytes.len() as u32 | tag).to_le_bytes())?;
     w.write_all(bytes)?;
     w.flush()
 }
 
-fn receive<T: DeserializeOwned>(
-    r: &mut impl Read,
-    raw_reply: Option<fn(Vec<u8>) -> T>,
-) -> io::Result<T> {
+fn send_postcard(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+    let bytes = postcard::to_allocvec(value).map_err(|_| io::ErrorKind::InvalidData)?;
+    write_frame(w, &bytes, 0)
+}
+
+fn send_reply(w: &mut impl Write, value: &Value) -> io::Result<()> {
+    match value {
+        // Avoid copying the entire pixel buffer into and out of a postcard frame.
+        Value::Bytes(bytes) => write_frame(w, bytes, RAW_BYTES),
+        _ => send_postcard(w, value),
+    }
+}
+
+fn read_header(r: &mut impl Read) -> io::Result<u32> {
     let mut len = [0; 4];
     r.read_exact(&mut len)?;
-    let header = u32::from_le_bytes(len);
-    let len = (header & !RAW_BYTES) as usize;
-    let raw = if header & RAW_BYTES != 0 {
-        if len > MAX_TRANSFER {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Some(raw_reply.ok_or(io::ErrorKind::InvalidData)?)
-    } else {
-        if len > MAX_TRANSFER + 4 * 1024 * 1024 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        None
-    };
+    Ok(u32::from_le_bytes(len))
+}
+
+fn read_payload(r: &mut impl Read, len: usize, limit: usize) -> io::Result<Vec<u8>> {
+    if len > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut bytes = vec![0; len];
     r.read_exact(&mut bytes)?;
-    match raw {
-        Some(wrap) => Ok(wrap(bytes)),
-        None => postcard::from_bytes(&bytes).map_err(|_| io::ErrorKind::InvalidData.into()),
+    Ok(bytes)
+}
+
+fn read_postcard<T: DeserializeOwned>(r: &mut impl Read, len: u32) -> io::Result<T> {
+    let bytes = read_payload(r, len as usize, MAX_POSTCARD)?;
+    postcard::from_bytes(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+fn receive_request(r: &mut impl Read) -> io::Result<Request> {
+    // A tagged length exceeds MAX_POSTCARD, so raw commands are rejected.
+    let len = read_header(r)?;
+    read_postcard(r, len)
+}
+
+fn receive_reply(r: &mut impl Read) -> io::Result<Value> {
+    let header = read_header(r)?;
+    if header & RAW_BYTES != 0 {
+        let len = (header & !RAW_BYTES) as usize;
+        return read_payload(r, len, MAX_TRANSFER).map(Value::Bytes);
+    }
+    match read_postcard(r, header)? {
+        Value::Bytes(_) => Err(io::ErrorKind::InvalidData.into()),
+        value => Ok(value),
     }
 }
 
-// A full-size snapshot used to need a second allocation and a full copy
-// both when serializing in the helper and when deserializing in the host.
-fn send_reply(w: &mut impl Write, value: &Value, raw_replies: bool) -> io::Result<()> {
-    if raw_replies && let Value::Bytes(bytes) = value {
-        write_frame(w, bytes, true)
-    } else {
-        send(w, value)
-    }
-}
-
-fn serve(raw_replies: bool) -> io::Result<()> {
+fn serve() -> io::Result<()> {
     let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
-    let Request::Create(mut cfg) = receive(&mut input, None)? else {
+    let Request::Create(mut cfg) = receive_request(&mut input)? else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let mut device = Device::new(&mut cfg).ok_or(io::ErrorKind::Unsupported)?;
-    send(&mut output, &Value::Created(cfg))?;
-    while let Ok(request) = receive(&mut input, None) {
+    send_reply(&mut output, &Value::Created(cfg))?;
+    while let Ok(request) = receive_request(&mut input) {
         let reply = match request {
             Request::Create(_) => break,
             Request::Resize(w, h) => {
@@ -138,7 +142,7 @@ fn serve(raw_replies: bool) -> io::Result<()> {
                 value
             }
         };
-        send_reply(&mut output, &reply, raw_replies)?;
+        send_reply(&mut output, &reply)?;
     }
     Ok(())
 }
@@ -180,7 +184,6 @@ impl Client {
         .ok()?;
         let Ok(mut child) = command
             .arg(MODE)
-            .arg(RAW_REPLIES)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -205,10 +208,10 @@ impl Client {
             .name("webgl-io".into())
             .spawn(move || {
                 for request in queue {
-                    if send(&mut to, &request).is_err() {
+                    if send_postcard(&mut to, &request).is_err() {
                         break;
                     }
-                    let Ok(value) = receive(&mut from, Some(Value::Bytes)) else {
+                    let Ok(value) = receive_reply(&mut from) else {
                         break;
                     };
                     if reply.send(value).is_err() {
@@ -301,38 +304,42 @@ impl Drop for Client {
 mod tests {
     use super::*;
 
-    fn receive_reply(r: &mut impl Read) -> io::Result<Value> {
-        receive(r, Some(Value::Bytes))
+    #[test]
+    fn byte_replies_round_trip_alongside_postcard_replies() {
+        let mut wire = Vec::new();
+        let bytes = vec![0, b'\n', 255, 42];
+        send_reply(&mut wire, &Value::Bytes(bytes.clone())).unwrap();
+        assert_eq!(&wire[..4], &(RAW_BYTES | 4).to_le_bytes());
+        assert_eq!(&wire[4..], bytes);
+        send_reply(&mut wire, &Value::Bytes(Vec::new())).unwrap();
+        assert_eq!(&wire[8..], &RAW_BYTES.to_le_bytes());
+        send_reply(&mut wire, &Value::Number(7.)).unwrap();
+
+        let mut reader = wire.as_slice();
+        assert!(matches!(receive_reply(&mut reader).unwrap(), Value::Bytes(v) if v == bytes));
+        assert!(matches!(receive_reply(&mut reader).unwrap(), Value::Bytes(v) if v.is_empty()));
+        assert!(matches!(
+            receive_reply(&mut reader).unwrap(),
+            Value::Number(7.)
+        ));
+        assert!(reader.is_empty());
     }
 
     #[test]
-    fn byte_replies_round_trip_alongside_postcard_replies() {
-        for raw in [false, true] {
-            let mut wire = Vec::new();
-            let bytes = vec![0, b'\n', 255, 42];
-            send_reply(&mut wire, &Value::Bytes(bytes.clone()), raw).unwrap();
-            if raw {
-                assert_eq!(&wire[4..], bytes);
-            }
-            send_reply(&mut wire, &Value::Bytes(Vec::new()), raw).unwrap();
-            send_reply(&mut wire, &Value::Number(7.), raw).unwrap();
-
-            let mut reader = wire.as_slice();
-            assert!(matches!(receive_reply(&mut reader).unwrap(), Value::Bytes(v) if v == bytes));
-            assert!(matches!(receive_reply(&mut reader).unwrap(), Value::Bytes(v) if v.is_empty()));
-            assert!(matches!(
-                receive_reply(&mut reader).unwrap(),
-                Value::Number(7.)
-            ));
-            assert!(reader.is_empty());
-        }
+    fn rejects_postcard_encoded_byte_replies() {
+        let mut wire = Vec::new();
+        send_postcard(&mut wire, &Value::Bytes(vec![42])).unwrap();
+        assert_eq!(
+            receive_reply(&mut wire.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
     fn rejects_invalid_frame_headers_before_reading_the_payload() {
         for header in [
             RAW_BYTES | (MAX_TRANSFER as u32 + 1),
-            (MAX_TRANSFER + 4 * 1024 * 1024 + 1) as u32,
+            MAX_POSTCARD as u32 + 1,
         ] {
             assert_eq!(
                 receive_reply(&mut header.to_le_bytes().as_slice())
@@ -343,7 +350,7 @@ mod tests {
         }
         // A raw byte frame cannot stand in for a command.
         assert!(
-            matches!(receive::<Request>(&mut RAW_BYTES.to_le_bytes().as_slice(), None), Err(e) if e.kind() == io::ErrorKind::InvalidData)
+            matches!(receive_request(&mut RAW_BYTES.to_le_bytes().as_slice()), Err(e) if e.kind() == io::ErrorKind::InvalidData)
         );
         assert_eq!(
             receive_reply(&mut (RAW_BYTES | 8).to_le_bytes().as_slice())
