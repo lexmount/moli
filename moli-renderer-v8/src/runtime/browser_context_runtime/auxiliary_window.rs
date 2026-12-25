@@ -3,6 +3,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
+use parking_lot::Mutex;
+
 /// Identity and lifetime of a script-created top-level browsing context.
 /// Both its opener's reference and its own Page retain this handle.
 #[derive(Clone, Debug)]
@@ -14,7 +16,7 @@ struct AuxiliaryWindowState {
     close_state: AtomicU8,
     navigation_cancellation_generation: AtomicU64,
     is_popup: AtomicBool,
-    initial_viewport: Option<moli_page_types::ViewportSurface>,
+    staged_viewport: Mutex<Option<moli_page_types::ViewportSurface>>,
     frame_sandbox: crate::document_runtime::DocumentSandboxPolicy,
 }
 
@@ -70,7 +72,7 @@ impl RendererAuxiliaryWindow {
             close_state: AtomicU8::new(AuxiliaryWindowCloseState::Open as u8),
             navigation_cancellation_generation: AtomicU64::new(0),
             is_popup: AtomicBool::new(false),
-            initial_viewport,
+            staged_viewport: Mutex::new(initial_viewport),
             frame_sandbox,
         }))
     }
@@ -154,9 +156,13 @@ impl RendererAuxiliaryWindow {
         self.0.is_popup.store(is_popup, Ordering::Release);
     }
 
-    /// The surface staged by window.open before the browser adopts the Page.
+    /// Include changes made by the opener before the browser adopts the Page.
     pub fn initial_viewport(&self) -> Option<moli_page_types::ViewportSurface> {
-        self.0.initial_viewport
+        *self.0.staged_viewport.lock()
+    }
+
+    pub(crate) fn stage_viewport(&self, surface: moli_page_types::ViewportSurface) {
+        *self.0.staged_viewport.lock() = Some(surface);
     }
 
     pub(crate) fn frame_sandbox(&self) -> crate::document_runtime::DocumentSandboxPolicy {

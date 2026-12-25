@@ -226,6 +226,18 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
     )]
     report_error: (),
 
+    #[webapi(method, length = 2, callback = geometry::move_to, access_policy = require_same_origin_window_receiver)]
+    move_to: (),
+
+    #[webapi(method, length = 2, callback = geometry::move_by, access_policy = require_same_origin_window_receiver)]
+    move_by: (),
+
+    #[webapi(method, length = 2, callback = geometry::resize_to, access_policy = require_same_origin_window_receiver)]
+    resize_to: (),
+
+    #[webapi(method, length = 2, callback = geometry::resize_by, access_policy = require_same_origin_window_receiver)]
+    resize_by: (),
+
     #[webapi(
         method,
         length = 0,

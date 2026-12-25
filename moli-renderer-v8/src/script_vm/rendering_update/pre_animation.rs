@@ -107,7 +107,12 @@ impl ScriptVm {
                                     OwnerDispatchScope::Child(frame) => unsafe { &*host_ptr }
                                         .current_child_window_event_target(frame)
                                         .map(EventTargetHandle::ChildWindow),
-                                    _ => Some(EventTargetHandle::Window),
+                                    OwnerDispatchScope::LightweightPopup(id) => {
+                                        unsafe { &*host_ptr }
+                                            .current_popup_window_event_target(id)
+                                            .map(EventTargetHandle::PopupWindow)
+                                    }
+                                    OwnerDispatchScope::Top => Some(EventTargetHandle::Window),
                                 };
                                 if let Some(event_target) = event_target {
                                     let event = crate::host::create_host_event(

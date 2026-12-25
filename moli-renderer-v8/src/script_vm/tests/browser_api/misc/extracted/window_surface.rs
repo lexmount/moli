@@ -384,6 +384,41 @@ fn window_viewport_surface_exposes_outer_dimensions() {
     );
 }
 #[test]
+fn viewport_segments_snapshot_the_native_popup_size() {
+    let mut vm = new_storage_test_vm("https://viewport.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const p = open('', '', 'popup,width=415,height=327,left=51,top=73');
+            const owner = p.viewport;
+            const first = owner.segments;
+            const bounds = r => [r.x, r.y, r.width, r.height];
+            const facts = [
+                owner === p.viewport && owner !== window.viewport,
+                Object.getPrototypeOf(owner) === p.Viewport.prototype,
+                first instanceof p.Array && Object.isFrozen(first) && first.length === 1,
+                first[0] instanceof p.DOMRect,
+            ];
+            p.innerWidth = 1;
+            p.resizeTo(250, 180);
+            const second = owner.segments;
+            facts.push(bounds(first[0]), bounds(second[0]));
+            second[0].width = 42;
+            facts.push(second[0].width, owner.segments[0].width);
+            p.close();
+            return JSON.stringify(facts);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "[true,true,true,true,[0,0,415,327],[0,0,250,180],42,250]"
+    );
+}
+
+#[test]
 fn viewport_segments_follow_the_receiver_and_retire_with_its_document() {
     let mut vm = new_parsed_test_vm(
         "https://viewport.test/",
