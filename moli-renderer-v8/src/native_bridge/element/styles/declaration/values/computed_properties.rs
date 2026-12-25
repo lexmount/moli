@@ -69,6 +69,12 @@ pub(super) fn computed_style_property_value_after_style_update(
         "mask-position" => Some(ShorthandId::MaskPosition),
         "font" => Some(ShorthandId::Font),
         "mask" => Some(ShorthandId::Mask),
+        "flex-flow" => Some(ShorthandId::FlexFlow),
+        "border" => Some(ShorthandId::Border),
+        "border-top" => Some(ShorthandId::BorderTop),
+        "border-right" => Some(ShorthandId::BorderRight),
+        "border-bottom" => Some(ShorthandId::BorderBottom),
+        "border-left" => Some(ShorthandId::BorderLeft),
         "text-emphasis" => Some(ShorthandId::TextEmphasis),
         "-webkit-text-stroke" => Some(ShorthandId::WebkitTextStroke),
         _ => None,
@@ -78,21 +84,10 @@ pub(super) fn computed_style_property_value_after_style_update(
             resolved_shorthand(style.computed_values_ref(), shorthand)
         });
     }
-    if property == "flex-flow" {
-        let direction = resolution.computed_property(runtime, handle, "flex-direction");
-        let wrap = resolution.computed_property(runtime, handle, "flex-wrap");
-        return format!("{direction} {wrap}");
-    }
     if property == "background" {
         return prepared_style.map_or_else(String::new, |style| {
             background::computed_shorthand(style.computed_values_ref())
         });
-    }
-    if property == "border" {
-        return computed_border_shorthand_value(runtime, handle, resolution);
-    }
-    if let Some(side) = border_side_shorthand_property(property) {
-        return computed_border_side_shorthand_value(runtime, handle, side, resolution);
     }
     if !context.boxless_document
         && let Some(style) = prepared_style
@@ -281,6 +276,32 @@ fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String 
         for_property: PropertyId::NonCustom(shorthand.into()),
         current_longhand: None,
     };
+    // Computed CSSOM includes initial values such as "none" and "nowrap".
+    // The specified shorthand serializers are allowed to omit those values.
+    let shorthand = match shorthand {
+        ShorthandId::Border if !uniform_border(style) => return String::new(),
+        ShorthandId::Border => ShorthandId::BorderTop,
+        other => other,
+    };
+    if matches!(
+        shorthand,
+        ShorthandId::FlexFlow
+            | ShorthandId::BorderTop
+            | ShorthandId::BorderRight
+            | ShorthandId::BorderBottom
+            | ShorthandId::BorderLeft
+    ) {
+        let mut result = String::new();
+        for id in shorthand.longhands() {
+            if !result.is_empty() {
+                result.push(' ');
+            }
+            style
+                .computed_or_resolved_value(id, Some(&mut context), &mut result)
+                .unwrap();
+        }
+        return result;
+    }
     let mut declarations = shorthand
         .longhands()
         .map(|id| style.computed_or_resolved_declaration(id, Some(&mut context)))
@@ -294,6 +315,54 @@ fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String 
         return String::new();
     }
     result
+}
+
+/// Equal resolved sides can be represented by a single border shorthand.
+/// In particular, currentcolor can match an explicit side color, and
+/// none/hidden widths resolve to zero irrespective of their specified length.
+fn uniform_border(style: &ComputedValues) -> bool {
+    use style::properties::LonghandId::*;
+    use style::values::resolved::{Context, ToResolvedValue};
+    let b = style.get_border();
+    let [top, right, bottom, left] = [
+        (
+            BorderTopWidth,
+            &b.border_top_width,
+            b.border_top_style,
+            &b.border_top_color,
+        ),
+        (
+            BorderRightWidth,
+            &b.border_right_width,
+            b.border_right_style,
+            &b.border_right_color,
+        ),
+        (
+            BorderBottomWidth,
+            &b.border_bottom_width,
+            b.border_bottom_style,
+            &b.border_bottom_color,
+        ),
+        (
+            BorderLeftWidth,
+            &b.border_left_width,
+            b.border_left_style,
+            &b.border_left_color,
+        ),
+    ]
+    .map(|(id, width, line, color)| {
+        let context = Context {
+            style,
+            for_property: style::properties::PropertyId::NonCustom(ShorthandId::Border.into()),
+            current_longhand: Some(id),
+        };
+        (
+            width.clone().to_resolved_value(&context),
+            line,
+            style.resolve_color(color),
+        )
+    });
+    top == right && top == bottom && top == left
 }
 
 /// CSSOM matches each list to its coordinating property. The declaration

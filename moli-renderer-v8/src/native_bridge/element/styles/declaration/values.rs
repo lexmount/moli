@@ -87,36 +87,6 @@ impl<'a> StyleResolutionContext<'a> {
         }
     }
 
-    fn computed_property(
-        self,
-        runtime: &PageScriptHost,
-        handle: DomHandle,
-        property: &str,
-    ) -> String {
-        let observation = self.observation;
-        let style = observation.value_style_for(handle);
-        if style.is_some() {
-            return computed_style_property_value_after_style_update(
-                runtime,
-                handle,
-                property,
-                StyleResolutionContext::observed(
-                    self.computation,
-                    observation,
-                    handle,
-                    style.as_ref(),
-                ),
-            );
-        }
-        style_property_value_with_context(
-            runtime,
-            handle,
-            StyleMode::Computed,
-            property,
-            self.computation,
-        )
-    }
-
     fn with_style<T>(
         self,
         handle: DomHandle,
