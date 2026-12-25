@@ -301,6 +301,14 @@ pub(in crate::context_bootstrap) fn window_performance_getter<'s>(
     set_receiver_slot_or_undefined(scope, &args, WINDOW_PERFORMANCE_SLOT, rv);
 }
 
+pub(in crate::context_bootstrap) fn window_viewport_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_receiver_slot_or_undefined(scope, &args, WINDOW_VIEWPORT_SLOT, rv);
+}
+
 pub(in crate::context_bootstrap) fn window_visual_viewport_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

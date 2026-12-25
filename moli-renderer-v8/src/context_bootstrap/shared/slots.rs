@@ -13,6 +13,7 @@ pub(in crate::context_bootstrap) const WINDOW_NAVIGATION_SLOT: &str = "__moliWin
 pub(in crate::context_bootstrap) const WINDOW_SCREEN_SLOT: &str = "__moliWindowScreen";
 pub(in crate::context_bootstrap) const WINDOW_CRYPTO_SLOT: &str = "__moliWindowCrypto";
 pub(in crate::context_bootstrap) const WINDOW_PERFORMANCE_SLOT: &str = "__moliWindowPerformance";
+pub(in crate::context_bootstrap) const WINDOW_VIEWPORT_SLOT: &str = "__moliWindowViewport";
 pub(in crate::context_bootstrap) const WINDOW_VISUAL_VIEWPORT_SLOT: &str =
     "__moliWindowVisualViewport";
 pub(in crate::context_bootstrap) const WINDOW_SPEECH_SYNTHESIS_SLOT: &str =

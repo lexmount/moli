@@ -765,6 +765,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     ViewTransition;
     ViewTransitionTypeSet;
     ViewTransitionTypeSetIterator = "ViewTransitionTypeSet Iterator";
+    Viewport;
     VisualViewport: EventTarget;
     WEBGLDebugRendererInfo = "WEBGL_debug_renderer_info";
     WEBGLLoseContext = "WEBGL_lose_context";

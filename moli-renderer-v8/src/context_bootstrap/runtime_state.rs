@@ -176,12 +176,14 @@ struct WindowPublicSurfaceAccessorsDeclaration<'scope> {
     custom_elements_slot: v8::Local<'scope, v8::Value>,
     crypto_slot: v8::Local<'scope, v8::Value>,
     performance_slot: v8::Local<'scope, v8::Value>,
+    viewport_slot: v8::Local<'scope, v8::Value>,
     visual_viewport_slot: v8::Local<'scope, v8::Value>,
     indexed_db_slot: v8::Local<'scope, v8::Value>,
     navigation_name: v8::Local<'scope, v8::Value>,
     screen_name: v8::Local<'scope, v8::Value>,
     performance_name: v8::Local<'scope, v8::Value>,
     scheduler_name: v8::Local<'scope, v8::Value>,
+    viewport_name: v8::Local<'scope, v8::Value>,
     visual_viewport_name: v8::Local<'scope, v8::Value>,
 
     #[webapi(
@@ -247,6 +249,16 @@ struct WindowPublicSurfaceAccessorsDeclaration<'scope> {
         access_policy = crate::context_bootstrap::require_same_origin_window_receiver
     )]
     scheduler: (),
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = window_surface_slot_getter,
+        setter = window_surface_replaceable_setter,
+        data = self.viewport_slot,
+        setter_data = self.viewport_name,
+        access_policy = crate::context_bootstrap::require_same_origin_window_receiver
+    )]
+    viewport: (),
     #[webapi(
         accessor_property = "visualViewport",
         enumerable,
@@ -631,16 +643,27 @@ fn window_surface_slot_getter<'s>(
     };
     let receiver = callback_this_object(scope, &args);
     if let Some(mut value) = detached_fallback {
-        if slot == WINDOW_SCREEN_SLOT && value.is_undefined() {
-            match super::navigator_runtime::build_window_screen(scope) {
-                Ok(screen) => {
-                    value = screen.into();
+        if value.is_undefined() {
+            let surface = match slot {
+                WINDOW_SCREEN_SLOT => super::navigator_runtime::build_window_screen(scope),
+                WINDOW_VIEWPORT_SLOT => super::navigator_runtime::build_window_viewport(scope),
+                _ => {
+                    rv.set_undefined();
+                    return;
+                }
+            };
+            match surface {
+                Ok(object) => {
+                    value = object.into();
                     let data = v8::Local::<v8::Array>::try_from(args.data())
                         .expect("detached Window fallback is backed by callback data");
                     set_window_surface_detached_fallback(scope, data, slot, value);
                 }
                 Err(error) => {
-                    throw_error(scope, &format!("Failed to materialize Screen: {error}"));
+                    throw_error(
+                        scope,
+                        &format!("Failed to materialize Window surface: {error}"),
+                    );
                     return;
                 }
             }
@@ -783,6 +806,7 @@ fn install_public_window_surface_accessors<'s>(
         window_surface_callback_data(scope, global, WINDOW_CUSTOM_ELEMENTS_SLOT);
     let crypto_slot = window_surface_callback_data(scope, global, WINDOW_CRYPTO_SLOT);
     let performance_slot = window_surface_callback_data(scope, global, WINDOW_PERFORMANCE_SLOT);
+    let viewport_slot = window_surface_callback_data(scope, global, WINDOW_VIEWPORT_SLOT);
     let visual_viewport_slot =
         window_surface_callback_data(scope, global, WINDOW_VISUAL_VIEWPORT_SLOT);
     let indexed_db_slot =
@@ -798,6 +822,7 @@ fn install_public_window_surface_accessors<'s>(
             custom_elements_slot,
             crypto_slot,
             performance_slot,
+            viewport_slot,
             visual_viewport_slot,
             indexed_db_slot,
             external_slot,
@@ -813,6 +838,7 @@ fn install_public_window_surface_accessors<'s>(
     let screen_name = window_surface_replaceable_name(scope, "screen");
     let performance_name = window_surface_replaceable_name(scope, "performance");
     let scheduler_name = window_surface_replaceable_name(scope, "scheduler");
+    let viewport_name = window_surface_replaceable_name(scope, "viewport");
     let visual_viewport_name = window_surface_replaceable_name(scope, "visualViewport");
     let origin_name = window_surface_replaceable_name(scope, "origin");
     let length_name = window_surface_replaceable_name(scope, "length");
@@ -831,12 +857,14 @@ fn install_public_window_surface_accessors<'s>(
         custom_elements_slot,
         crypto_slot,
         performance_slot,
+        viewport_slot,
         visual_viewport_slot,
         indexed_db_slot,
         navigation_name,
         screen_name,
         performance_name,
         scheduler_name,
+        viewport_name,
         visual_viewport_name,
         history: (),
         navigation: (),
@@ -847,6 +875,7 @@ fn install_public_window_surface_accessors<'s>(
         crypto: (),
         performance: (),
         scheduler: (),
+        viewport: (),
         visual_viewport: (),
         local_storage: (),
         session_storage: (),
@@ -976,6 +1005,7 @@ const WINDOW_SURFACE_SLOTS: &[&str] = &[
     WINDOW_CUSTOM_ELEMENTS_SLOT,
     WINDOW_CRYPTO_SLOT,
     WINDOW_PERFORMANCE_SLOT,
+    WINDOW_VIEWPORT_SLOT,
     WINDOW_VISUAL_VIEWPORT_SLOT,
     WINDOW_INDEXED_DB_SURFACE_SLOT,
     WINDOW_EXTERNAL_SLOT,
@@ -990,6 +1020,7 @@ const WINDOW_SURFACE_REPLACEABLE_NAMES: &[&str] = &[
     "screen",
     "performance",
     "scheduler",
+    "viewport",
     "visualViewport",
     "origin",
     "length",
@@ -1404,6 +1435,7 @@ pub(crate) fn finish_context_bootstrap(
         ("Crypto", "Crypto"),
         ("SubtleCrypto", "SubtleCrypto"),
         ("CryptoKey", "CryptoKey"),
+        ("Viewport", "Viewport"),
         ("VisualViewport", "VisualViewport"),
         ("Navigator", "Navigator"),
         ("Permissions", "Permissions"),

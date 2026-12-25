@@ -33,6 +33,9 @@ pub(super) fn build_window_lazy_surface<'s>(
         WindowLazySurface::Crypto => {
             super::super::crypto::build_window_crypto_for_receiver(scope, window)?.into()
         }
+        WindowLazySurface::Viewport => {
+            super::super::navigator_runtime::build_window_viewport(scope)?.into()
+        }
         WindowLazySurface::VisualViewport => {
             super::super::navigator_runtime::build_window_visual_viewport(scope, window)?.into()
         }
