@@ -87,7 +87,7 @@ pub(in super::super) fn serialize<'s>(
     Some(serialize_tokens(&text))
 }
 
-fn serialize_tokens(mut source: &str) -> String {
+pub(super) fn serialize_tokens(mut source: &str) -> String {
     let mut output = String::new();
     let mut previous = TokenSerializationType::Nothing;
     // Read one raw token at a time, without a component-value parser consuming

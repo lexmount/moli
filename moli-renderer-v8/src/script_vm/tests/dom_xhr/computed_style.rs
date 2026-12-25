@@ -68,6 +68,7 @@ mod css_lifecycle;
 mod css_math;
 mod css_numeric_factories;
 mod css_numeric_operations;
+mod css_style_value_parse;
 mod css_transforms;
 mod css_unparsed;
 mod css_variable_fonts;

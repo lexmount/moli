@@ -1,7 +1,7 @@
 use std::ops::ControlFlow;
 use style::{
     properties::PropertyId,
-    typed_om::{ComputedItem, TypedValue, UnparsedSegment},
+    typed_om::{StyleItem, TypedValue, UnparsedSegment},
 };
 
 use super::{
@@ -88,7 +88,7 @@ impl ComputedStyleRead<'_> {
         {
             let values = snapshot.computed_values_ref();
             let mut items = Vec::new();
-            let mut visit = |item: &dyn ComputedItem| {
+            let mut visit = |item: &dyn StyleItem| {
                 items.push(self.reify(item, property, snapshot));
                 match selection {
                     MapValueSelection::First => ControlFlow::Break(()),
@@ -128,7 +128,7 @@ impl ComputedStyleRead<'_> {
 
     fn reify(
         &self,
-        item: &dyn ComputedItem,
+        item: &dyn StyleItem,
         property: &str,
         style: &StyloComputedStyleSnapshot,
     ) -> StyleMapValue {

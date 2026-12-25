@@ -2341,7 +2341,7 @@ fn computed_map_uses_stylo_item_boundaries_and_decoded_identifiers() {
           el.style.backgroundImage = 'none, linear-gradient(red, blue), none';
           const images = map.getAll('background-image');
           if (images.length !== 3 || images[0].value !== 'none' ||
-              images[1].constructor !== CSSStyleValue || images[2].value !== 'none') return 'gradient';
+              images[1].constructor !== CSSImageValue || images[2].value !== 'none') return 'gradient';
           el.style.animationName = 'foo\\+bar, "none", none';
           const names = map.getAll('animation-name');
           if (names[0].value !== 'foo+bar' || String(names[0]) !== 'foo\\+bar' ||

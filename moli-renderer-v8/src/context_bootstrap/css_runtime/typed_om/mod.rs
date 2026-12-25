@@ -10,6 +10,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 mod indexed;
 mod map;
 mod math;
+mod parse;
 mod transforms;
 mod unparsed;
 mod values;
@@ -40,7 +41,11 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
+    profile: crate::context_bootstrap::exposed_interfaces::TemplateBuildProfile,
 ) {
+    if profile == crate::context_bootstrap::exposed_interfaces::TemplateBuildProfile::Window {
+        parse::install(scope, template, interface_name);
+    }
     unparsed::install_template_bindings(scope, template, interface_name);
     transforms::install(scope, template, interface_name);
     math::install(scope, template, interface_name);
