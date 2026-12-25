@@ -47,13 +47,13 @@ struct ClipboardItemObjectDeclaration<'scope> {
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ClipboardItem, enumerable)]
 struct ClipboardItemPrototypeDeclaration {
-    #[webapi(accessor_property, getter = clipboard_item_presentation_style_getter)]
+    #[webapi(accessor_property, resolved_getter = clipboard_item_presentation_style_getter)]
     presentation_style: (),
 
-    #[webapi(accessor_property, getter = clipboard_item_types_getter)]
+    #[webapi(accessor_property, resolved_getter = clipboard_item_types_getter)]
     types: (),
 
-    #[webapi(method, length = 1, callback = clipboard_item_get_type_callback, returns_promise)]
+    #[webapi(method, length = 1, resolved_callback = clipboard_item_get_type_callback, returns_promise)]
     get_type: (),
 }
 
@@ -235,28 +235,33 @@ fn clipboard_item_data_to_blob_callback<'s>(
 
 fn clipboard_item_presentation_style_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) =
-        get_private_value(scope, args.this(), CLIPBOARD_ITEM_PRESENTATION_STYLE_SLOT)
-    {
+    if let Some(value) = get_private_value(
+        scope,
+        instance.target(),
+        CLIPBOARD_ITEM_PRESENTATION_STYLE_SLOT,
+    ) {
         rv.set(value);
     }
 }
 
 fn clipboard_item_types_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), CLIPBOARD_ITEM_TYPES_SLOT) {
+    if let Some(value) = get_private_value(scope, instance.target(), CLIPBOARD_ITEM_TYPES_SLOT) {
         rv.set(value);
     }
 }
 
 fn clipboard_item_get_type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -267,7 +272,7 @@ fn clipboard_item_get_type_callback<'s>(
             return;
         }
     };
-    let promise = clipboard_item_data_promise(scope, args.this(), &parsed.mime_type);
+    let promise = clipboard_item_data_promise(scope, instance.target(), &parsed.mime_type);
     if let Some(promise) = promise {
         rv.set(promise.into());
         return;
