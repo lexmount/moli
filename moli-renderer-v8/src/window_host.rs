@@ -1160,19 +1160,15 @@ pub(crate) fn window_get_computed_style_callback<'s>(
         return;
     };
     let pseudo_argument = parsed.pseudo_argument();
-    let style = {
-        let scope = &mut v8::ContextScope::new(scope, receiver_context);
-        build_computed_style_object(
-            scope,
-            target_host_ptr,
-            handle,
-            child_window_handle.filter(|_| target_host_ptr == host_ptr),
-            pseudo_argument,
-        )
-        .map(|style| v8::Global::new(scope, style))
-    };
-    match style {
-        Some(style) => rv.set(v8::Local::new(scope, style).into()),
+    let scope = &mut v8::ContextScope::new(scope, receiver_context);
+    match build_computed_style_object(
+        scope,
+        target_host_ptr,
+        handle,
+        child_window_handle.filter(|_| target_host_ptr == host_ptr),
+        pseudo_argument,
+    ) {
+        Some(style) => rv.set(style.into()),
         None => rv.set_null(),
     }
 }
@@ -1226,13 +1222,17 @@ pub(crate) fn build_computed_style_object<'s>(
     let style = host
         .native_bridge_mut()
         .create_computed_style(scope, host_ptr, handle, descriptor)?;
-    let empty = v8::Boolean::new(scope, forced_empty);
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-        empty.into(),
-    );
+    // Each declaration is a fresh wrapper. Missing optional slots already
+    // represent the originating element, the default document and no override.
+    if forced_empty {
+        let empty = v8::Boolean::new(scope, true);
+        set_private_value(
+            scope,
+            style,
+            STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
+            empty.into(),
+        );
+    }
     cache_computed_style_target(
         scope,
         host,
@@ -1241,24 +1241,26 @@ pub(crate) fn build_computed_style_object<'s>(
         target_context,
         returns_empty_style,
     );
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_READ_DOCUMENT_SLOT,
-        read_document
-            .map(|document| v8::Integer::new_from_unsigned(scope, document.index_u32()).into())
-            .unwrap_or_else(|| v8::undefined(scope).into()),
-    );
-    let pseudo_value = pseudo_element
+    if let Some(document) = read_document {
+        let document = v8::Integer::new_from_unsigned(scope, document.index_u32());
+        set_private_value(
+            scope,
+            style,
+            STYLE_DECLARATION_READ_DOCUMENT_SLOT,
+            document.into(),
+        );
+    }
+    if let Some(pseudo) = pseudo_element
         .as_deref()
-        .and_then(|pseudo_element| v8_string(scope, pseudo_element).map(Into::into))
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT,
-        pseudo_value,
-    );
+        .and_then(|name| v8_string(scope, name))
+    {
+        set_private_value(
+            scope,
+            style,
+            STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT,
+            pseudo.into(),
+        );
+    }
     Some(style)
 }
 

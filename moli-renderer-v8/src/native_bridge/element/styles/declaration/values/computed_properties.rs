@@ -31,7 +31,9 @@ pub(super) fn computed_style_property_value_with_context(
     property: &str,
     context: StyleComputationContext,
 ) -> String {
-    ComputedStyleRead::new_with_context(runtime, handle, context).property(property)
+    // Both CSSOM entry points have already canonicalized and validated the name.
+    ComputedStyleRead::new_with_context(runtime, handle, context)
+        .property_in_prepared_scope(property)
 }
 
 pub(super) fn computed_style_property_value_after_style_update(

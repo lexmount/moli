@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn named_style_accessors_keep_their_spelling_and_follow_live_aliases() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-accessor.test/",
+        "<!doctype html><style>div { margin-left: 7px }</style><body><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.querySelector('div');
+  const rule = document.styleSheets[0].cssRules[0].style;
+  const live = getComputedStyle(el);
+  const {get, set} = Object.getOwnPropertyDescriptor(CSSStyleProperties.prototype, 'marginLeft');
+  const values = [get.name, set.name, get.call(rule), get.call(live)];
+  set.call(rule, '12px');
+  values.push(live['margin-left']);
+  set.call(el.style, '15px');
+  values.push(get.call(live), live.getPropertyValue('MARGIN-LEFT'));
+  el.style.webkitUserSelect = 'none';
+  values.push(live.userSelect, live.getPropertyValue('-webkit-user-select'));
+  el.remove();
+  values.push(get.call(live));
+  document.body.appendChild(el);
+  values.push(get.call(live));
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("named CSS accessors should retain the live declaration");
+    assert_eq!(
+        result,
+        "get marginLeft|set marginLeft|7px|7px|12px|15px|15px|none|none||15px"
+    );
+}
+
+#[test]
 fn unsupported_css_properties_are_not_exposed_as_declarations() {
     let mut vm = new_parsed_test_vm(
         "https://unsupported-css-properties.test/",

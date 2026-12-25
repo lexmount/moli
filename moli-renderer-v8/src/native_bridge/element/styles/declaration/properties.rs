@@ -1,27 +1,11 @@
 use crate::{
-    css_style::{canonical_style_property_identifier, canonical_style_property_name},
-    detached_css_style::css_style_declaration_exposes_property_name,
-    document_runtime::DomHandle,
+    css_style::canonical_style_property_name,
+    detached_css_style::css_style_declaration_exposes_property_name, document_runtime::DomHandle,
 };
 
 use super::super::super::super::PageScriptHost;
 use super::values::computed_style_default_value;
 use super::{StyleMode, style_entries};
-
-pub(in crate::native_bridge::element::styles) fn is_style_intrinsic_name(name: &str) -> bool {
-    matches!(
-        name,
-        "length"
-            | "cssText"
-            | "cssFloat"
-            | "setProperty"
-            | "getPropertyValue"
-            | "removeProperty"
-            | "getPropertyPriority"
-            | "item"
-            | "toString"
-    )
-}
 
 pub(in crate::native_bridge::element::styles) fn known_style_property(property: &str) -> bool {
     css_style_declaration_exposes_property_name(property)
@@ -98,7 +82,7 @@ fn inline_style_has_property(runtime: &PageScriptHost, handle: DomHandle, proper
         .any(|entry| entry.name == property)
 }
 
-fn style_property_exists(
+pub(in crate::native_bridge::element::styles) fn style_property_exists(
     runtime: &PageScriptHost,
     handle: DomHandle,
     mode: StyleMode,
@@ -108,41 +92,4 @@ fn style_property_exists(
         || inline_style_has_property(runtime, handle, property)
         || (mode == StyleMode::Computed
             && !computed_style_default_value(runtime, handle, property).is_empty())
-}
-
-fn canonical_property_name_for_named_lookup(raw_key: &str) -> Option<String> {
-    if raw_key.is_empty() || is_style_intrinsic_name(raw_key) {
-        return None;
-    }
-    if raw_key.starts_with('-') {
-        return Some(canonical_style_property_name(raw_key));
-    }
-    for prefix in ["moz", "ms", "o"] {
-        if let Some(suffix) = raw_key.strip_prefix(prefix)
-            && suffix
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_ascii_uppercase())
-        {
-            return None;
-        }
-    }
-    Some(canonical_style_property_identifier(raw_key))
-}
-
-pub(in crate::native_bridge::element::styles) fn resolve_known_style_property_name(
-    raw_key: &str,
-) -> Option<String> {
-    let property = canonical_property_name_for_named_lookup(raw_key)?;
-    known_style_property(&property).then_some(property)
-}
-
-pub(in crate::native_bridge::element::styles) fn resolve_style_property_name(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    raw_key: &str,
-) -> Option<String> {
-    let property = canonical_property_name_for_named_lookup(raw_key)?;
-    style_property_exists(runtime, handle, mode, &property).then_some(property)
 }
