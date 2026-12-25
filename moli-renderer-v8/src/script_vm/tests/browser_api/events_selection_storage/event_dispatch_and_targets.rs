@@ -1224,6 +1224,34 @@ fn callable_proxy_event_listener_does_not_require_a_string_function_name() {
 }
 
 #[test]
+fn document_selection_uses_native_window_even_if_default_view_is_shadowed() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-native-document-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const doc = w.document;
+  const get = Document.prototype.getSelection;
+  let reads = 0;
+  Object.defineProperty(doc, 'defaultView', {get() { ++reads; throw Error('shadow'); }});
+  const selection = get.call(doc);
+  if (!(selection instanceof w.Selection) || selection !== w.getSelection()) return 'realm';
+  if (selection === document.getSelection() || get.call(doc) !== selection) return 'identity';
+  const detached = document.implementation.createHTMLDocument('other');
+  Object.defineProperty(detached, 'defaultView', {value: window});
+  return !reads && get.call(detached) === null ? 'ok' : 'windowless';
+})()
+"##,
+        )
+        .expect("resolve Document.getSelection through its associated window");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_level_scroll_blocking_listeners_default_to_passive() {
     let mut vm = new_storage_test_vm("https://default-passive-events.test/");
 
