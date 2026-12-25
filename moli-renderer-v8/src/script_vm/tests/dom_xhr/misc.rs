@@ -1766,6 +1766,38 @@ fn mock_client_rects_read_display_once_and_respect_changes_on_cached_boxes() {
 }
 
 #[test]
+fn mock_geometry_preserves_shell_priority_and_recomputes_sibling_offsets() {
+    let mut vm = new_parsed_test_vm(
+        "https://mock-geometry.test/flow",
+        r#"<!doctype html><section><div id=box class="flex h-full h-screen"><div class="w-full flex-1"></div></div></section><ul><li>a</li><li>b</li><li>c</li><li>d</li></ul>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector('#box');
+  const child = box.firstElementChild;
+  const width = node => node.getBoundingClientRect().width;
+  const widths = [width(box), width(child)];
+  box.className = 'flex h-full not-h-screen';
+  widths.push(width(box), width(child));
+  box.className = 'min-h-svh';
+  widths.push(width(box), width(child));
+  const rows = Array.from(document.querySelectorAll('li'));
+  const top = i => rows[i].getBoundingClientRect().top;
+  const gap = () => top(3) - top(0);
+  const before = gap();
+  rows[1].style.height = '72px';
+  return [...widths, before, gap(), top(2) - top(1)].join('|');
+})()
+"#,
+        )
+        .expect("mock geometry should follow changes in classes and inline heights");
+    assert_eq!(result, "1920|1920|100|100|1920|1920|72|120|72");
+}
+
+#[test]
 fn switching_to_mock_geometry_drops_the_latest_real_layout_snapshot() {
     let mut vm = new_storage_test_vm("https://layout-policy-cache.test/");
     vm.eval(

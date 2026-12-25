@@ -1,6 +1,7 @@
 use crate::document_runtime::DomHandle;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 use moli_layout::{FramePlacement, LayoutPoint, LayoutTransform2D};
+use smallvec::SmallVec;
 use std::{ops::ControlFlow, time::Instant};
 
 use super::super::super::super::PageScriptHost;
@@ -162,10 +163,6 @@ fn is_viewport_mock_root(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     })
 }
 
-fn element_attribute(runtime: &PageScriptHost, handle: DomHandle, name: &str) -> Option<String> {
-    runtime.dom_host().get_attribute(handle, name)
-}
-
 fn element_is_hidden_input(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     runtime
         .dom_host()
@@ -188,45 +185,27 @@ fn display_generates_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     !matches!(style.property("display").as_str(), "none" | "contents")
 }
 
-fn class_has_token(class: &str, expected: &str) -> bool {
-    class
-        .split_ascii_whitespace()
-        .any(|token| token == expected)
+enum ShellHint {
+    Viewport,
+    FillAvailable,
 }
 
-fn is_explicit_viewport_shell_class(class: &str) -> bool {
-    class_has_token(class, "h-svh")
-        || class_has_token(class, "h-screen")
-        || class_has_token(class, "min-h-svh")
-        || class_has_token(class, "min-h-screen")
-}
-
-fn class_has_fill_available_shell_hints(class: &str) -> bool {
-    let fills_available_height = class_has_token(class, "flex-1")
-        || class_has_token(class, "h-full")
-        || class_has_token(class, "min-h-full");
-    let is_container_like = class_has_token(class, "flex")
-        || class_has_token(class, "flex-col")
-        || class_has_token(class, "w-full")
-        || class_has_token(class, "min-w-0")
-        || class_has_token(class, "min-h-0");
-    fills_available_height && is_container_like
-}
-
-fn element_class(runtime: &PageScriptHost, handle: DomHandle) -> Option<String> {
-    element_attribute(runtime, handle, "class")
-}
-
-fn has_explicit_viewport_shell_hint(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    element_class(runtime, handle)
-        .as_deref()
-        .is_some_and(is_explicit_viewport_shell_class)
-}
-
-fn has_fill_available_shell_hint(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    element_class(runtime, handle)
-        .as_deref()
-        .is_some_and(class_has_fill_available_shell_hints)
+fn shell_hint(runtime: &PageScriptHost, handle: DomHandle) -> Option<ShellHint> {
+    let class = runtime.dom_host().dom().find_attribute(handle, "class")?;
+    let mut fills_height = false;
+    let mut container = false;
+    for token in class.value().split_ascii_whitespace() {
+        match token {
+            // An explicit height takes priority even if both fill hints came first.
+            "h-svh" | "h-screen" | "min-h-svh" | "min-h-screen" => {
+                return Some(ShellHint::Viewport);
+            }
+            "flex-1" | "h-full" | "min-h-full" => fills_height = true,
+            "flex" | "flex-col" | "w-full" | "min-w-0" | "min-h-0" => container = true,
+            _ => {}
+        }
+    }
+    (fills_height && container).then_some(ShellHint::FillAvailable)
 }
 
 fn parent_chain_has_viewport_shell_context(
@@ -243,11 +222,12 @@ fn parent_chain_has_viewport_shell_context(
         if !is_mock_rendered_element(runtime, parent) {
             return false;
         }
-        if has_explicit_viewport_shell_hint(runtime, parent) {
-            return has_near_viewport_root_ancestor(runtime, parent, max_depth);
-        }
-        if !has_fill_available_shell_hint(runtime, parent) {
-            return false;
+        match shell_hint(runtime, parent) {
+            Some(ShellHint::Viewport) => {
+                return has_near_viewport_root_ancestor(runtime, parent, max_depth);
+            }
+            Some(ShellHint::FillAvailable) => {}
+            None => return false,
         }
         depth += 1;
         if depth >= max_depth {
@@ -278,19 +258,31 @@ fn has_near_viewport_root_ancestor(
     false
 }
 
-fn is_viewport_mock_shell(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    if !is_mock_rendered_element(runtime, handle) {
-        return false;
-    }
-    if has_explicit_viewport_shell_hint(runtime, handle) {
-        return has_near_viewport_root_ancestor(runtime, handle, 6);
-    }
-    has_fill_available_shell_hint(runtime, handle)
-        && parent_chain_has_viewport_shell_context(runtime, handle, 6)
+enum MockBox {
+    Viewport,
+    Flow,
+    Hidden,
 }
 
-fn is_viewport_mock_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    is_viewport_mock_root(runtime, handle) || is_viewport_mock_shell(runtime, handle)
+fn mock_box(runtime: &PageScriptHost, handle: DomHandle) -> MockBox {
+    if is_viewport_mock_root(runtime, handle) {
+        return MockBox::Viewport;
+    }
+    if !is_mock_rendered_element(runtime, handle) {
+        return MockBox::Hidden;
+    }
+    let shell = match shell_hint(runtime, handle) {
+        Some(ShellHint::Viewport) => has_near_viewport_root_ancestor(runtime, handle, 6),
+        Some(ShellHint::FillAvailable) => {
+            parent_chain_has_viewport_shell_context(runtime, handle, 6)
+        }
+        None => false,
+    };
+    if shell {
+        MockBox::Viewport
+    } else {
+        MockBox::Flow
+    }
 }
 
 fn previous_mock_rendered_flow_count(
@@ -305,14 +297,16 @@ fn previous_mock_rendered_flow_count(
     let Some(parent) = dom.parent_node(handle) else {
         return 0;
     };
-    let Some(parent_node) = dom.node(parent) else {
-        return 0;
-    };
-    let first_child = parent_node.child_ids(dom).next();
     let (mut sibling, mut count) = runtime
         .cached_mock_flow_prefix_cursor(parent)
-        .unwrap_or((first_child, 0));
-    let mut derived = Vec::new();
+        .unwrap_or_else(|| {
+            (
+                dom.node(parent).and_then(|node| node.child_ids(dom).next()),
+                0,
+            )
+        });
+    // An in-order walk normally extends the prefix by one sibling.
+    let mut derived = SmallVec::<[_; 2]>::new();
     while let Some(current) = sibling {
         derived.push((current, count));
         if current == handle {
@@ -329,10 +323,7 @@ fn previous_mock_rendered_flow_count(
     }
     runtime.cache_preceding_mock_flow_counts(derived);
     runtime.cache_mock_flow_prefix_cursor(parent, sibling, count);
-    runtime
-        .cached_preceding_mock_flow_count(handle)
-        .unwrap_or(count)
-        .min(count_limit)
+    count.min(count_limit)
 }
 
 fn mock_flow_top(runtime: &PageScriptHost, handle: DomHandle) -> f64 {
@@ -340,13 +331,12 @@ fn mock_flow_top(runtime: &PageScriptHost, handle: DomHandle) -> f64 {
 }
 
 fn uncached_mock_flow_top(runtime: &PageScriptHost, handle: DomHandle) -> f64 {
-    let mut path = Vec::new();
+    let mut path = SmallVec::<[_; 8]>::new();
     let mut current = Some(handle);
     while let Some(node) = current {
         path.push(node);
         current = mock_flow_parent(runtime, node)
-            .filter(|parent| !is_viewport_mock_box(runtime, *parent))
-            .filter(|parent| is_mock_rendered_element(runtime, *parent));
+            .filter(|parent| matches!(mock_box(runtime, *parent), MockBox::Flow));
     }
 
     // Use document-flow order rather than direct sibling order so lazyload
@@ -408,13 +398,12 @@ fn mock_element_rect(
     handle: DomHandle,
     generates_box: impl FnOnce() -> bool,
 ) -> ClientRect {
-    if is_viewport_mock_box(runtime, handle) {
-        return viewport_client_rect(runtime, handle);
+    match mock_box(runtime, handle) {
+        MockBox::Viewport => return viewport_client_rect(runtime, handle),
+        MockBox::Hidden => return zero_client_rect(),
+        MockBox::Flow => {}
     }
-    if !is_mock_rendered_element(runtime, handle)
-        || element_is_hidden_input(runtime, handle)
-        || !generates_box()
-    {
+    if element_is_hidden_input(runtime, handle) || !generates_box() {
         return zero_client_rect();
     }
     let mut rect = if runtime
@@ -562,20 +551,22 @@ fn mock_rendered_subtree_count(
 ) -> usize {
     let dom = runtime.dom_host().dom();
     let mut count: usize = 0;
-    let mut stack = vec![root];
+    let mut stack = SmallVec::<[_; 8]>::new();
+    stack.push(root);
     while let Some(handle) = stack.pop() {
         #[cfg(test)]
         runtime.note_mock_flow_subtree_node_visit_for_test();
-        if is_mock_rendered_element(runtime, handle) {
+        let Some(node) = dom.node(handle) else {
+            continue;
+        };
+        if node.is_element() && is_mock_rendered_element(runtime, handle) {
             count = count.saturating_add(mock_flow_step_count(runtime, handle));
             if count >= count_limit {
                 count = count_limit;
                 break;
             }
         }
-        if let Some(node) = dom.node(handle) {
-            stack.extend(node.child_ids(dom));
-        }
+        stack.extend(node.child_ids(dom));
     }
     count
 }
