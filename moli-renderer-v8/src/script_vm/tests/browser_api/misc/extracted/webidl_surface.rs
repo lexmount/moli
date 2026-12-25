@@ -1926,6 +1926,32 @@ fn notification_declared_surface_uses_private_slots_and_methods() {
 }
 
 #[test]
+fn notification_static_attributes_are_enumerable_configurable_getters() {
+    let mut vm = new_parsed_test_vm(
+        "https://notification-static-readonly.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const keys = Object.keys(Notification);
+  for (const k of ['permission', 'maxActions']) {
+    const d = Object.getOwnPropertyDescriptor(Notification, k);
+    if (!keys.includes(k) || !d.configurable || !d.enumerable || d.set || typeof d.get !== 'function') return k;
+    if (d.get.call(null) !== Notification[k] || Reflect.set(Notification, k, 4)) return 'static read';
+    if (k in Notification.prototype) return 'prototype';
+  }
+  if (!Number.isInteger(Notification.maxActions) || Notification.maxActions < 0) return 'limit';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose permission and maxActions as readonly static attributes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_matrix_window_operations_use_webidl_descriptors() {
     let mut vm = new_storage_test_vm("https://dommatrix-operation-descriptors.test/");
 

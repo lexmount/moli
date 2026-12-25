@@ -242,11 +242,4 @@ pub struct XmlHttpRequestConstantsDeclaration {
     _done: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Notification)]
-pub struct NotificationConstructorConstantsDeclaration {
-    #[webapi(constant = "maxActions", value = NOTIFICATION_MAX_ACTIONS)]
-    max_actions: (),
-}
-
 pub const NOTIFICATION_MAX_ACTIONS: usize = 2;
