@@ -439,6 +439,7 @@ fn resizing_a_transferred_canvas_cannot_transfer_it_again_or_detach_a_later_buff
     assert_eq!(result, "DataCloneError|4|6|3|2|3");
 }
 
+#[cfg(feature = "webgpu")]
 #[test]
 fn transferred_canvas_aliases_observe_resizing_during_serialization() {
     let mut vm = new_parsed_test_vm(
