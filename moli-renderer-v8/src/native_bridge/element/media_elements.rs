@@ -165,6 +165,12 @@ pub(super) struct HtmlVideoElementPrototypeDeclaration {
         setter = media_plays_inline_setter_function
     )]
     plays_inline: (),
+    #[webapi(
+        accessor_property = "disablePictureInPicture",
+        getter = video_disable_picture_in_picture_getter_function,
+        setter = video_disable_picture_in_picture_setter_function
+    )]
+    disable_picture_in_picture: (),
     #[webapi(accessor_property = "videoWidth", getter = media_video_width_getter_function)]
     video_width: (),
     #[webapi(accessor_property = "videoHeight", getter = media_video_height_getter_function)]

@@ -606,6 +606,8 @@ pub(super) use media::{
     media_video_width_getter_function, media_volume_getter_function, media_volume_setter_function,
     media_width_getter_function, media_width_setter_function, refresh_media_active_text_track_cues,
     track_ready_state_for_handle, track_text_track_getter_function,
+    video_disable_picture_in_picture_getter_function,
+    video_disable_picture_in_picture_setter_function,
 };
 use pointer_capture::{
     node_has_pointer_capture_callback, node_release_pointer_capture_callback,
