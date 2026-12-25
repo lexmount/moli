@@ -1328,6 +1328,13 @@ pub(super) struct HtmlFontElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::HTMLMapElement, enumerable)]
+pub(super) struct HtmlMapElementPrototypeDeclaration {
+    #[webapi(accessor_property, getter = super::query::map_areas_getter_function)]
+    areas: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLMarqueeElement, enumerable)]
 pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
     #[webapi(
