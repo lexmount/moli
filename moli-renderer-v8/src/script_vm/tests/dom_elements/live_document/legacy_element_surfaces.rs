@@ -685,6 +685,47 @@ fn resource_legacy_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn input_and_embed_reflect_unsigned_spacing_on_their_own_prototypes() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const input = document.createElement("input");
+              const embed = document.createElement("embed");
+              for (const [element, other] of [[input, embed], [embed, input]]) {
+                for (const name of ["hspace", "vspace"]) {
+                  const { get, set } = Object.getOwnPropertyDescriptor(element.constructor.prototype, name);
+                  if (element[name] !== 0) return "missing attribute";
+                  element.setAttribute(name, " +42px");
+                  if (element[name] !== 42) return "parse";
+                  element[name] = 7.5;
+                  if (element.getAttribute(name) !== "7" || Object.hasOwn(element, name)) return "write";
+                  element.removeAttribute(name);
+                  if (element[name] !== 0) return "remove";
+                  element[name] = 0x80000000;
+                  if (element.getAttribute(name) !== "0") return "overflow";
+
+                  const value = { valueOf() { throw new Error("converted before receiver check"); } };
+                  for (const accessor of [get, set]) {
+                    try {
+                      accessor.call(other, value);
+                      return "wrong receiver accepted";
+                    } catch (e) {
+                      if (!(e instanceof TypeError)) throw e;
+                    }
+                  }
+                }
+              }
+              return "ok";
+            })()
+            "#,
+        )
+        .expect("input and embed spacing reflection should evaluate");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn legacy_dimension_and_color_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/base/page.html",

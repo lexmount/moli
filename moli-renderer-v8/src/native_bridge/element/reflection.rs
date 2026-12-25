@@ -1246,8 +1246,12 @@ impl_reflection_callback_data!(NullToEmptyDomStringReflection);
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(super) enum UnsignedLongReflection {
+    EmbedHspace,
+    EmbedVspace,
     ImageHspace,
     ImageVspace,
+    InputHspace,
+    InputVspace,
     MarqueeHspace,
     MarqueeVspace,
     ObjectHspace,
@@ -1260,12 +1264,28 @@ const UNSIGNED_LONG_REFLECTION_DESCRIPTORS: &[(
     ReflectedAttributeDescriptor,
 )] = &[
     (
+        UnsignedLongReflection::EmbedHspace,
+        ReflectedAttributeDescriptor::new("HTMLEmbedElement", "hspace", "hspace"),
+    ),
+    (
+        UnsignedLongReflection::EmbedVspace,
+        ReflectedAttributeDescriptor::new("HTMLEmbedElement", "vspace", "vspace"),
+    ),
+    (
         UnsignedLongReflection::ImageHspace,
         ReflectedAttributeDescriptor::new("HTMLImageElement", "hspace", "hspace"),
     ),
     (
         UnsignedLongReflection::ImageVspace,
         ReflectedAttributeDescriptor::new("HTMLImageElement", "vspace", "vspace"),
+    ),
+    (
+        UnsignedLongReflection::InputHspace,
+        ReflectedAttributeDescriptor::new("HTMLInputElement", "hspace", "hspace"),
+    ),
+    (
+        UnsignedLongReflection::InputVspace,
+        ReflectedAttributeDescriptor::new("HTMLInputElement", "vspace", "vspace"),
     ),
     (
         UnsignedLongReflection::MarqueeHspace,
