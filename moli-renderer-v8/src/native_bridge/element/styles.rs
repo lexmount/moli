@@ -31,9 +31,7 @@ use declaration::{
     StyleComputationContext, style_property_count_with_context,
     style_runtime_and_handle_from_object,
 };
-pub(crate) use declaration::{
-    StyleMode, css_animation_effect_keyframes, style_property_value, with_inline_longhand,
-};
+pub(crate) use declaration::{StyleMode, css_animation_effect_keyframes, with_inline_longhand};
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
@@ -810,7 +808,10 @@ fn document_snapshot_style_context(
         })
     } else {
         let frame_handle = host.child_browsing_context_host_for_document_handle(document)?;
-        if style_property_value(host, frame_handle, StyleMode::Computed, "display") == "none" {
+        if ComputedStyleRead::new(host, frame_handle)
+            .display()
+            .is_none()
+        {
             return Some(DocumentSnapshotStyleComputation::HiddenChildFrame);
         }
         Some(DocumentSnapshotStyleComputation::Available {
