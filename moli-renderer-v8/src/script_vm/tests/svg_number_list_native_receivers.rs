@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn replaced_svg_text_rotation_numbers_detach_in_a_windowless_document() {
+fn svg_text_rotation_numbers_stay_live_until_removed_in_a_windowless_document() {
     let mut vm = new_parsed_test_vm(
         "https://svg-rotate-retired-item.test/base.html",
         "<!doctype html><body>",
@@ -18,14 +18,23 @@ fn replaced_svg_text_rotation_numbers_detach_in_a_windowless_document() {
   const list = text.rotate.baseVal;
   const old = list.getItem(0);
   text.setAttribute('rotate', '30 40');
+  const retained = old === list.getItem(0);
+  const updated = old.value;
+  old.value = 35;
+  const reflected = text.getAttribute('rotate');
+
+  // SVG 2 detaches only truncated items, even if the list isn't read before regrowth.
+  text.removeAttribute('rotate');
+  text.setAttribute('rotate', '30 40');
   const current = list.getItem(0);
   old.value = 50;
-  return [old !== current, old.value, current.value, text.getAttribute('rotate')].join('|');
+  return [retained, updated, reflected, old !== current, old.value, current.value,
+          text.getAttribute('rotate')].join('|');
 })()
 "#,
         )
-        .expect("detach old rotation numbers after replacing the SVG text attribute");
-    assert_eq!(result, "true|50|30|30 40");
+        .expect("synchronize retained rotation numbers and detach removed ones");
+    assert_eq!(result, "true|30|35 40|true|50|30|30 40");
 }
 
 #[test]
