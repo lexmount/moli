@@ -301,13 +301,6 @@ fn transform_translate_x_px(value: &str) -> Option<f64> {
     moli_css_parse::parse_px_length(raw, moli_css_parse::UnitlessLength::ZeroOnly)
 }
 
-pub(super) fn normalize_stylo_computed_style_value(property: &str, value: String) -> String {
-    if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
-        return "manipulation".to_owned();
-    }
-    value
-}
-
 pub(super) fn normalized_stylo_computed_pseudo_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -330,8 +323,8 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
         {
             return Some(width);
         }
-        let value = snapshot.resolved_property_value(&property)?;
-        (!value.is_empty()).then(|| normalize_stylo_computed_style_value(&property, value))
+        computed_properties::resolved_longhand(snapshot, &property)
+            .filter(|value| !value.is_empty())
     })
 }
 
@@ -374,86 +367,53 @@ pub(crate) fn with_inline_longhand<T>(
         })
 }
 
-pub(super) fn normalize_cssom_font_family_value(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    let input = trimmed;
-    let mut input = Parser::new(input);
-    let token = input
-        .next_including_whitespace_and_comments()
-        .cloned()
-        .ok()?;
-    if let Token::QuotedString(name) = token {
-        while let Ok(token) = input.next_including_whitespace_and_comments() {
-            if !matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-                return moli_css_parse::normalize_cssom_component_value_serialization(trimmed);
+/// Serialize each family independently. A quoted literal that would be
+/// parsed as a generic or a CSS-wide keyword must remain a literal.
+pub(super) fn serialize_font_families(style: &ComputedValues) -> String {
+    use style::values::computed::font::SingleFontFamily;
+    use style_traits::ToCss;
+    let mut result = String::new();
+    for family in style.get_font().font_family.families.iter() {
+        if !result.is_empty() {
+            result.push_str(", ");
+        }
+        match family {
+            SingleFontFamily::Generic(_) => family
+                .to_css(&mut style_traits::CssWriter::new(&mut result))
+                .unwrap(),
+            SingleFontFamily::FamilyName(family) => {
+                let name: &str = family.name.as_ref();
+                if font_family_can_be_identifiers(name) {
+                    result.push_str(name);
+                } else {
+                    serialize_string(name, &mut result).unwrap();
+                }
             }
         }
-        let name = name.to_string();
-        if font_family_name_can_serialize_unquoted(&name) {
-            return Some(name);
-        }
-        let mut quoted = String::new();
-        serialize_string(&name, &mut quoted).ok()?;
-        return Some(quoted);
     }
-    moli_css_parse::normalize_cssom_component_value_serialization(trimmed)
+    result
 }
 
-fn font_family_name_can_serialize_unquoted(name: &str) -> bool {
-    // An unquoted family must not start with a generic or reserved keyword.
+fn font_family_can_be_identifiers(name: &str) -> bool {
     let first = name.split_once(' ').map_or(name, |(first, _)| first);
-    if font_family_name_is_reserved(&first.to_ascii_lowercase())
-        || name.chars().any(|ch| ch.is_whitespace() && ch != ' ')
+    if style::properties::CSSWideKeyword::from_ident(first).is_ok()
+        || cssparser::match_ignore_ascii_case! { first,
+            "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" |
+            "system-ui" | "ui-serif" | "ui-sans-serif" | "ui-monospace" |
+            "ui-rounded" | "math" | "fangsong" | "default" => true,
+            _ => false,
+        }
     {
         return false;
     }
-    // A family name may serialize as CSS identifiers joined by single spaces.
-    // Empty segments and names that need identifier escapes retain their quotes.
-    name.split(' ').all(font_family_ident_is_valid)
-}
-
-fn font_family_name_is_reserved(lowered: &str) -> bool {
-    matches!(
-        lowered,
-        "serif"
-            | "sans-serif"
-            | "monospace"
-            | "cursive"
-            | "fantasy"
-            | "system-ui"
-            | "ui-serif"
-            | "ui-sans-serif"
-            | "ui-monospace"
-            | "ui-rounded"
-            | "math"
-            | "fangsong"
-            | "initial"
-            | "inherit"
-            | "unset"
-            | "revert"
-            | "revert-layer"
-            | "revert-rule"
-            | "default"
-    )
-}
-
-fn font_family_ident_is_valid(ident: &str) -> bool {
-    let mut chars = ident.chars();
-    let Some(mut first) = chars.next() else {
-        return false;
-    };
-    if first == '-' {
-        let Some(next) = chars.next() else {
-            return false;
-        };
-        first = next;
-    }
-    (first.is_ascii_alphabetic() || first == '_' || !first.is_ascii())
-        && chars.all(font_family_ident_char_is_valid)
-}
-
-fn font_family_ident_char_is_valid(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || !ch.is_ascii()
+    let mut escaped = String::new();
+    name.split(' ').all(|ident| {
+        escaped.clear();
+        !ident.is_empty()
+            && !ident.starts_with("--")
+            && serialize_identifier(ident, &mut escaped).is_ok()
+            && escaped == ident
+    })
 }
 
 pub(super) fn inline_style_entry(

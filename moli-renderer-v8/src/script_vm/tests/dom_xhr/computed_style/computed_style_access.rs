@@ -884,6 +884,24 @@ fn computed_style_custom_property_names_use_iframe_viewport() {
 }
 
 #[test]
+fn computed_font_family_preserves_list_boundaries_and_literal_generics() {
+    let mut vm = new_storage_html_test_vm("https://computed-family-list.test/");
+    let result = vm
+        .eval(
+            r##"(() => {
+        const element = document.body.appendChild(document.createElement('span'));
+        element.style.fontFamily = '"New Century Schoolbook", "serif", "x,y", "34J", monospace';
+        return getComputedStyle(element).fontFamily;
+    })()"##,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"New Century Schoolbook, "serif", "x,y", "34J", monospace"#
+    );
+}
+
+#[test]
 fn computed_font_family_preserves_reserved_leading_identifiers() {
     let mut vm = new_storage_html_test_vm("https://computed-family-keywords.test/");
     let result = vm.eval(r##"

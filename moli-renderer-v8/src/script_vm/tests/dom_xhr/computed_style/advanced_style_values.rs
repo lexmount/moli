@@ -185,6 +185,34 @@ fn computed_style_serializes_text_decoration_longhands() {
 }
 
 #[test]
+fn computed_decoration_paints_respect_priority_and_substitution() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<style>#target { text-decoration-fill: blue !important;
+            text-decoration-stroke: context-fill !important }</style>
+        <div id=target style="text-decoration-fill:red; text-decoration-stroke:context-stroke"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const read = () => [s.textDecorationFill, s.textDecorationStroke].join('|');
+        const before = read();
+        document.querySelector('style').remove();
+        const after = read();
+        el.style.cssText = '--paint: red; text-decoration-stroke:var(--paint)';
+        return [before, after, read()].join(';');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "rgb(0, 0, 255)|context-fill;red|context-stroke;match-text|rgb(255, 0, 0)"
+    );
+}
+
+#[test]
 fn computed_style_serializes_text_decoration_paint_and_webkit_text_stroke() {
     let mut vm = new_parsed_test_vm(
         "https://css-fill-stroke-computed.test/",
