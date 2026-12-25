@@ -17,11 +17,11 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaSession, enumerable)]
 struct MediaSessionPrototypeDeclaration {
-    #[webapi(method, length = 2, callback = set_action_handler)]
+    #[webapi(method, length = 2, resolved_callback = set_action_handler)]
     set_action_handler: (),
-    #[webapi(accessor_property, getter = playback_state, setter = set_playback_state)]
+    #[webapi(accessor_property, resolved_getter = playback_state, resolved_setter = set_playback_state)]
     playback_state: (),
-    #[webapi(method, length = 0, callback = set_position_state)]
+    #[webapi(method, length = 0, resolved_callback = set_position_state)]
     set_position_state: (),
 }
 
@@ -96,13 +96,14 @@ pub(super) fn install<'s>(
 
 fn set_action_handler<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SetActionHandlerArgs>(scope, &args) else {
         return;
     };
-    let state = session_state(scope, args.this());
+    let state = session_state(scope, instance.target());
     let handlers = get_private_value(scope, state, HANDLERS)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .expect("MediaSession has native action handlers");
@@ -120,10 +121,11 @@ fn set_action_handler<'s>(
 
 fn playback_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let state = session_state(scope, args.this());
+    let state = session_state(scope, instance.target());
     if let Some(value) = get_private_value(scope, state, PLAYBACK_STATE) {
         rv.set(value);
     }
@@ -131,6 +133,7 @@ fn playback_state<'s>(
 
 fn set_playback_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -140,7 +143,7 @@ fn set_playback_state<'s>(
     // Like other Web IDL enum attributes, invalid tokens leave the state intact.
     if let Some(state) = <PlaybackState as webidl::WebIdlEnum>::parse_token(&parsed.value) {
         let value = v8str(scope, webidl::WebIdlEnumSnapshot::snapshot_token(&state));
-        let state = session_state(scope, args.this());
+        let state = session_state(scope, instance.target());
         set_private_value(scope, state, PLAYBACK_STATE, value.into());
     }
 }
@@ -165,6 +168,7 @@ struct PositionArgs {
 
 fn set_position_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -172,7 +176,7 @@ fn set_position_state<'s>(
         return;
     };
     let state = parsed.state;
-    let target = session_state(scope, args.this());
+    let target = session_state(scope, instance.target());
     if state.duration.is_none() && state.playback_rate.is_none() && state.position.is_none() {
         set_private_value(scope, target, POSITION, v8::null(scope).into());
         return;
