@@ -2329,3 +2329,75 @@ fn filter_lists_recompute_units_colors_and_bounded_percentages() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn computed_map_uses_stylo_item_boundaries_and_decoded_identifiers() {
+    let mut vm = new_parsed_test_vm("https://typed-om-grammar.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+        (() => {
+          const el = document.body;
+          const map = el.computedStyleMap();
+          el.style.backgroundImage = 'none, linear-gradient(red, blue), none';
+          const images = map.getAll('background-image');
+          if (images.length !== 3 || images[0].value !== 'none' ||
+              images[1].constructor !== CSSStyleValue || images[2].value !== 'none') return 'gradient';
+          el.style.animationName = 'foo\\+bar, "none", none';
+          const names = map.getAll('animation-name');
+          if (names[0].value !== 'foo+bar' || String(names[0]) !== 'foo\\+bar' ||
+              names[1].constructor !== CSSStyleValue || String(names[1]) !== '"none"' ||
+              names[2].value !== 'none') return 'names ' + names;
+          el.style.borderTopLeftRadius = '17px';
+          if (map.get('border-top-left-radius').value !== 17) return 'radius';
+          el.style.borderTopLeftRadius = '17px 12px';
+          if (map.get('border-top-left-radius').constructor !== CSSStyleValue) return 'ellipse';
+          el.style.alignItems = 'center';
+          if (map.get('align-items').value !== 'center') return 'center';
+          el.style.alignItems = 'safe center';
+          if (map.get('align-items').constructor !== CSSStyleValue) return 'safe';
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_map_keeps_registered_components_at_native_precision() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-registered-lists.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const map = document.body.computedStyleMap();
+          for (const [name, syntax, initialValue] of [
+            ['--comma', '<number>#', '123.45678, 2.5'],
+            ['--space', '<number>+', '123.45678 2.5']
+          ]) {
+            CSS.registerProperty({name, syntax, initialValue, inherits: false});
+            const items = map.getAll(name);
+            if (items.length !== 2 || items[0].value !== Math.fround(123.45678) ||
+                items[1].value !== 2.5 || map.get(name).value !== items[0].value) return name + items;
+          }
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_map_resolves_scoped_functions_before_snapshotting_custom_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        "<!doctype html><style>@function --answer() { result: 42px; } #target { --resolved: --answer(); }</style><div id=target></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        const map = target.computedStyleMap();
+        [map.get('--resolved'), new Map(map).get('--resolved')[0]].join()
+    "#
+        )
+        .unwrap(),
+        "42px,42px"
+    );
+}

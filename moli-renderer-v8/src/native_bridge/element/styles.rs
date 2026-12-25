@@ -44,6 +44,12 @@ pub(crate) use methods::{
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MapValueSelection {
+    First,
+    All,
+}
+
 pub(super) const STYLE_DECLARATION_BASE_URL_SLOT: &str = "__moliStyleDeclarationBaseUrl";
 const STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT: &str = "__moliStyleDeclarationViewportWidth";
 const STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT: &str = "__moliStyleDeclarationViewportHeight";

@@ -639,7 +639,7 @@ fn computed_map_entries_and_get_agree_after_grid_resize() {
             r#"
         target.style.width = '400px';
         const tracks = new Map(map.entries()).get('grid-template-columns')[0];
-        String(tracks) === String(map.get('grid-template-columns'))
+        String(tracks) === '1fr 1fr' && String(tracks) === String(map.get('grid-template-columns'))
     "#
         )
         .unwrap(),

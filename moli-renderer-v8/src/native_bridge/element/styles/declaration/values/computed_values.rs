@@ -14,9 +14,10 @@ pub(super) fn resolve_moli_computed_style_value(
     if color_property_is_resolved_color(property) {
         return normalize_computed_color(value);
     }
-    if matches!(property, "box-shadow" | "text-shadow") {
-        let current_color = resolution.computed_property(runtime, handle, "color");
-        return normalize_computed_color_functions(value, Some(&current_color));
+    if let Some(shadow) = computed_shadow_text(property, value, || {
+        resolution.computed_property(runtime, handle, "color")
+    }) {
+        return shadow;
     }
     if matches!(property, "transform" | "-webkit-transform")
         && let Some(transform) = computed_transform_matrix_value(value)
@@ -1487,6 +1488,16 @@ pub(super) fn resolve_computed_color_property_value(
         return resolution.computed_property(runtime, handle, "color");
     }
     normalize_computed_color(value)
+}
+
+// Shadow colors are computed from the same sample for CSSOM and Typed OM.
+pub(super) fn computed_shadow_text(
+    property: &str,
+    text: &str,
+    current_color: impl FnOnce() -> String,
+) -> Option<String> {
+    matches!(property, "box-shadow" | "text-shadow")
+        .then(|| normalize_computed_color_functions(text, Some(&current_color())))
 }
 
 pub(super) fn normalize_computed_color_functions(

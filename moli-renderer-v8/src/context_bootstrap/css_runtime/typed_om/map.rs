@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_bridge::element::{
-    computed_style_map_entries_from_object, computed_style_map_has_from_object,
+    MapValueSelection, computed_style_map_entries_from_object, computed_style_map_has_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
 };
 use crate::web_api_interfaces;
@@ -136,7 +136,9 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(values) = computed_style_map_values_from_object(scope, style, &property) else {
+    let Some(values) =
+        computed_style_map_values_from_object(scope, style, &property, MapValueSelection::First)
+    else {
         return;
     };
     if let Some(value) = values.into_iter().next() {
@@ -159,7 +161,9 @@ fn style_property_map_get_all_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(values) = computed_style_map_values_from_object(scope, style, &property) else {
+    let Some(values) =
+        computed_style_map_values_from_object(scope, style, &property, MapValueSelection::All)
+    else {
         return;
     };
     rv.set(style_values_array(scope, values).into());

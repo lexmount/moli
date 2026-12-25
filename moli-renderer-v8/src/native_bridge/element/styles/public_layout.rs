@@ -13,7 +13,9 @@ use crate::{css_style::canonical_style_property_name, util::v8_string};
 
 pub(super) enum StyleReadTarget<'a> {
     Names,
+    Computed,
     Property(&'a str),
+    #[cfg(feature = "devtools")]
     AllValues,
 }
 
@@ -29,8 +31,9 @@ pub(super) fn prepare_public_style_read(
         && runtime.layout_policy().is_realtime()
         && let Some(document) = runtime.layout_document_for_source(handle)
         && style_read_needs_layout(runtime, handle, document, || match target {
-            StyleReadTarget::Names => false,
+            StyleReadTarget::Names | StyleReadTarget::Computed => false,
             StyleReadTarget::Property(property) => property_may_observe_used_geometry(property),
+            #[cfg(feature = "devtools")]
             StyleReadTarget::AllValues => true,
         })
     {
