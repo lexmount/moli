@@ -266,6 +266,38 @@ async fn generated_maplike_and_setlike_for_each_use_callback_relevant_realm() {
 }
 
 #[test]
+fn highlight_collection_mutations_validate_native_values_and_keep_previous_entries() {
+    let mut vm = new_parsed_test_vm(
+        "https://highlight-collection-value-brands.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const range = document.createRange();
+  const other = document.createRange();
+  class Derived extends Highlight { add() { throw Error('override'); } }
+  if (new Derived(range, other, range).size !== 2) return 'constructor';
+  const h = new Highlight();
+  if (h.add.length !== 1 || h.add(range, other) !== h || h.size !== 1 || h.has(other)) return 'add';
+  const registry = CSS.highlights;
+  registry.set('saved', h);
+  for (const bad of [() => new Highlight({}), () => h.add(), () => h.has({}), () => h.delete(null),
+                     () => registry.set('saved', Object.create(Highlight.prototype)),
+                     () => registry.get(), () => registry.has(), () => registry.delete(),
+                     () => registry.set(Symbol(), h)]) {
+    try { bad(); return 'accepted'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return registry.get('saved') === h && h.size === 1 ? 'ok' : 'mutated';
+})()
+"##,
+        )
+        .expect("validate Highlight ranges and registry values before mutation");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_highlight_iterators_preserve_range_and_registry_entries() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(
