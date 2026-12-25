@@ -291,6 +291,37 @@ fn specialized_element_methods_live_on_owner_prototypes() {
 }
 
 #[test]
+fn borrowed_get_attribute_names_creates_fresh_ordered_arrays_in_the_element_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-names-receiver-array.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[window,w], [w,window]]) {
+    const el = owner.document.createElement('div');
+    const names = caller.Element.prototype.getAttributeNames;
+    const first = names.call(el);
+    el.setAttribute('DATA-x', 'x');
+    el.setAttributeNS('urn:n', 'n:flag', 'y');
+    const second = names.call(el);
+    if (!(first instanceof owner.Array) || !(second instanceof owner.Array)) return 'realm';
+    if (first.length || first === second || second.join() !== 'data-x,n:flag') return 'snapshot';
+    second.pop();
+    if (names.call(el).length !== 2) return 'live';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("allocate getAttributeNames snapshots in the element realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_specialized_element_surfaces_are_inherited() {
     let mut vm = new_parsed_test_vm(
         "https://detached-specialized-owner-prototypes.test/base/page.html",
