@@ -283,6 +283,30 @@ pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Element, enumerable)]
 pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
+    #[webapi(
+        accessor_property = "onbeforecopy",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforecopy")
+    )]
+    onbeforecopy: (),
+    #[webapi(
+        accessor_property = "onbeforecut",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforecut")
+    )]
+    onbeforecut: (),
+    #[webapi(
+        accessor_property = "onbeforepaste",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforepaste")
+    )]
+    onbeforepaste: (),
     #[webapi(method, length = 1, callback = node_get_attribute_node_callback)]
     get_attribute_node: (),
     #[webapi(
