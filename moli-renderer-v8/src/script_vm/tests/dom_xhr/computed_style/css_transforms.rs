@@ -43,7 +43,7 @@ fn css_transforms_reify_computed_components_in_the_map_realm() {
 }
 
 #[test]
-fn css_image_values_bind_only_url_images_and_resolve_computed_urls() {
+fn css_image_values_bind_generated_images_and_resolve_computed_urls() {
     let mut vm = new_parsed_test_vm(
         "https://css-image-projection.test/path/page.html",
         "<!doctype html><body>",
@@ -56,7 +56,7 @@ fn css_image_values_bind_only_url_images_and_resolve_computed_urls() {
         if (values.length !== 4 || !(values[0] instanceof CSSImageValue) ||
             !(values[0] instanceof CSSStyleValue) ||
             String(values[0]) !== 'url("https://css-image-projection.test/a.png")') return String(values);
-        if (values[1].constructor !== CSSStyleValue || values[2].value !== 'none') return 'mixed';
+        if (values[1].constructor !== CSSImageValue || values[2].value !== 'none') return 'mixed';
         if (!(values[3] instanceof CSSImageValue) || String(values[3]) !== 'url("data:,a,b")') return 'url';
         try { new CSSImageValue(); return 'constructed'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';

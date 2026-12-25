@@ -1,0 +1,85 @@
+use super::*;
+
+#[test]
+fn css_style_value_parse_validates_property_grammar_and_preserves_native_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-style-value.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_style_value_parse.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn css_style_value_parse_reifies_unparsed_shorthands_and_empty_fallbacks() {
+    let mut vm = new_storage_test_vm("https://css-style-value-variables.test/");
+    assert_eq!(
+        vm.eval(include_str!("css_style_value_variables.js"))
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn css_style_value_parse_preserves_mixed_items_and_relative_transform_units() {
+    let mut vm = new_storage_test_vm("https://typed-parse-items.test/");
+    let result = vm.eval(r#"(() => {
+        const layers = CSSStyleValue.parseAll('background-size', '23% auto, 2px 4px, contain, 3.14px');
+        if (layers.length !== 4 || layers[0].unit !== 'percent' || layers[0].value !== 23 ||
+            layers[1].constructor !== CSSStyleValue || String(layers[1]) !== '2px 4px' ||
+            layers[2].value !== 'contain' || layers[3].value !== 3.14) return 'layers ' + layers;
+        const images = CSSStyleValue.parseAll('background-image', 'url("a,b"),linear-gradient(red, blue), none');
+        if (images.length !== 3 || !(images[0] instanceof CSSImageValue) ||
+            String(images[0]) !== 'url("a,b")' || images[1].constructor !== CSSImageValue ||
+            images[2].value !== 'none') return 'images ' + images;
+        const t = CSSStyleValue.parse('transform', 'translateX(2em) scale(3)');
+        if (!(t instanceof CSSTransformValue) || t.length !== 2 || t[0].x.unit !== 'em' ||
+            t[1].x.value !== 3) return 'transform ' + t;
+        if (CSSStyleValue.parse('all', 'inherit').value !== 'inherit') return 'all';
+        if (!(CSSStyleValue.parse('width', 'calc(50% + 3px)') instanceof CSSMathSum)) return 'calc';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_numeric_parse_uses_stylo_dimension_algebra_and_the_callee_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-numeric-parse.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r#"(() => {
+        const parse = CSSNumericValue.parse;
+        if (parse.length !== 1 || parse.call(null, '0.12345678912345678px').value !== 0.12345678912345678)
+            return 'precision';
+        for (const unit of ['px','em','rad','s','Hz','kHz','fr','dpi','x']) {
+            const v = parse('2.71828' + unit);
+            if (!(v instanceof CSSUnitValue) || v.unit !== unit.toLowerCase() || v.value !== 2.71828) return unit;
+        }
+        for (const text of ['', '1s 2s', '10unknown', '1number', '1percent', 'calc(1px + 1deg)', 'min(1fr, 1Hz)', 'var(--v)']) {
+            try { parse(text); return 'accepted ' + text; }
+            catch(e) { if (e.name !== 'SyntaxError') throw e; }
+        }
+        const n = parse('calc(1 + 2)');
+        if (!(n instanceof CSSMathSum) || String(n) !== 'calc(3)') return 'numeric ' + n;
+        const mixed = parse('calc(25% + 2px)');
+        if (mixed.type().percentHint !== 'length' || mixed.values.length !== 2) return 'percentages';
+        if (parse('calc(1kHz + 2Hz)').to('hz').value !== 1002) return 'frequency arithmetic';
+        if (parse('calc(2fr * 3)').to('fr').value !== 6) return 'flex arithmetic';
+        if (parse('min(2fr, 1fr)').to('fr').value !== 1) return 'minimum';
+        if (parse('max(1kHz, 2Hz)').to('hz').value !== 1000) return 'maximum';
+        if (parse('clamp(1Hz, 2Hz, 3Hz)').to('hz').value !== 2) return 'clamp';
+        if (parse('calc(2px * 3s)').type().time !== 1) return 'products';
+        if (parse('calc(1s + 2ms)').type().time !== 1) return 'time';
+        if (parse('calc(1dpi + 2dppx)').type().resolution !== 1) return 'resolution';
+        if (!(parse('clamp(1px, 50%, 3px)') instanceof CSSMathClamp)) return 'clamp';
+        const child = frames[0];
+        if (!(child.CSSNumericValue.parse('20%') instanceof child.CSSUnitValue)) return 'realm';
+        try { child.CSSNumericValue.parse('invalid'); return 'invalid'; }
+        catch (e) { if (!(e instanceof child.DOMException)) throw e; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

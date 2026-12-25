@@ -13,6 +13,11 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
         let (parts, values, _) = frames.last_mut().expect("unparsed root frame");
         match parts.next() {
             Some(UnparsedSegment::String(text)) => {
+                let text = if text.contains("/*") {
+                    serialization::serialize_tokens(&text)
+                } else {
+                    text
+                };
                 values.push(v8_string(scope, &text).expect("unparsed text").into());
             }
             Some(UnparsedSegment::VariableReference(reference)) => {

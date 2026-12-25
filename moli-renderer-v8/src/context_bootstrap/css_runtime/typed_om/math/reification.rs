@@ -13,6 +13,23 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: &NumericValue,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    bind(scope, value, false)
+}
+
+/// CSSNumericValue.parse retains a root calc() even if it simplifies to one
+/// numeric leaf. Property values use the simplified leaf directly.
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_calculation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: &NumericValue,
+) -> Option<v8::Local<'s, v8::Object>> {
+    bind(scope, value, true)
+}
+
+fn bind<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: &NumericValue,
+    retain_root_sum: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
     let realm = scope.get_current_context();
     let mut work = vec![Work::Value(value)];
     let mut objects = Vec::new();
@@ -40,7 +57,8 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
                 budget.reserve(scope, children.len())?;
                 // The style engine wraps a scalar calculation in a unary sum.
                 // At computed-value time it is the scalar CSSUnitValue.
-                if kind == Kind::Sum && children.len() == 1 {
+                if kind == Kind::Sum && children.len() == 1 && !(retain_root_sum && work.is_empty())
+                {
                     work.push(Work::Value(&children[0]));
                     continue;
                 }
