@@ -1,5 +1,6 @@
-use super::graph::Unit;
+use super::graph::{bind_unit, read_unit};
 use super::*;
+use style::typed_om::sum_value::{maximum, minimum};
 
 fn arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -29,10 +30,10 @@ fn unary<'s>(
     if kind(scope, object) == Some(operation) {
         return operands(scope, object)?.first().copied();
     }
-    if let Some(mut value) = Unit::read(scope, object) {
+    if let Some(mut value) = read_unit(scope, object) {
         if operation == Kind::Negate {
             value.value = -value.value;
-            return Some(value.bind(scope, realm));
+            return Some(bind_unit(scope, realm, value));
         }
         if value.unit == "number" {
             if value.value == 0.0 {
@@ -40,29 +41,10 @@ fn unary<'s>(
                 return None;
             }
             value.value = 1.0 / value.value;
-            return Some(value.bind(scope, realm));
+            return Some(bind_unit(scope, realm, value));
         }
     }
     math_value(scope, operation, &[object], realm)
-}
-
-// Preserve NaN and signed zero instead of Rust's min/max NaN suppression.
-pub(super) fn minimum(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if a == b && a == 0.0 {
-        if a.is_sign_negative() || b.is_sign_negative() {
-            -0.0
-        } else {
-            0.0
-        }
-    } else {
-        a.min(b)
-    }
-}
-
-pub(super) fn maximum(a: f64, b: f64) -> f64 {
-    -minimum(-a, -b)
 }
 
 fn arithmetic<'s>(
@@ -88,7 +70,7 @@ fn arithmetic<'s>(
     all.extend(items);
     let units = all
         .iter()
-        .map(|&item| Unit::read(scope, item))
+        .map(|&item| read_unit(scope, item))
         .collect::<Option<Vec<_>>>();
     if let Some(units) = units {
         let first = &units[0];
@@ -113,7 +95,7 @@ fn arithmetic<'s>(
                     _ => unreachable!(),
                 };
             }
-            return Some(result.bind(scope, realm));
+            return Some(bind_unit(scope, realm, result));
         }
     }
     math_value(scope, operation, &all, realm)

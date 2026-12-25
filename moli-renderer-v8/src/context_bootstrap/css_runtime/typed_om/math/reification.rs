@@ -1,5 +1,5 @@
 use super::*;
-use style::typed_om::{MathValue, NumericValue};
+use style::typed_om::NumericValue;
 
 enum Work<'a> {
     Value(&'a NumericValue),
@@ -41,19 +41,7 @@ fn bind<'s>(
                 objects.push(values::unit_value(scope, f64::from(unit.value), name));
             }
             Work::Value(NumericValue::Math(value)) => {
-                let (kind, children): (_, &[NumericValue]) = match value {
-                    MathValue::Sum(sum) => (Kind::Sum, &sum.values),
-                    MathValue::Product(children) => (Kind::Product, &children.values),
-                    MathValue::Min(children) => (Kind::Min, &children.values),
-                    MathValue::Max(children) => (Kind::Max, &children.values),
-                    MathValue::Clamp(children) => (Kind::Clamp, &children.values[..]),
-                    MathValue::Negate(child) => {
-                        (Kind::Negate, std::slice::from_ref(child.value.as_ref()))
-                    }
-                    MathValue::Invert(child) => {
-                        (Kind::Invert, std::slice::from_ref(child.value.as_ref()))
-                    }
-                };
+                let (kind, children) = value.operands();
                 budget.reserve(scope, children.len())?;
                 // The style engine wraps a scalar calculation in a unary sum.
                 // At computed-value time it is the scalar CSSUnitValue.

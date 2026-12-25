@@ -29,6 +29,10 @@ fn css_numeric_operations_retain_special_values_and_type_constraints() {
         check(Number.isNaN(CSS.number(1).max(nan).value), 'max propagates NaN');
         check(Number.isNaN(new CSSMathClamp(0, nan, 10).to('number').value), 'clamp propagates NaN');
         check(new CSSMathClamp(20, 0, 10).to('number').value === 20, 'clamp lower bound wins');
+        const precise = new CSSMathSum(CSS.px(16777216), CSS.px(1));
+        check(precise.to('px').value === 16777217, 'double-precision style algebra');
+        const terms = precise.toSum('px', 'in').values;
+        check(terms[0].value === 16777217 && terms[1].value === 0, 'ordered duplicate dimensions');
         const length = CSS.px(1).add(CSS.percent(2));
         const angle = CSS.deg(1).add(CSS.percent(2));
         for (const method of ['mul', 'div']) {

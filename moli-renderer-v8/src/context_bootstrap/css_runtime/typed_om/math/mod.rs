@@ -27,38 +27,7 @@ const KIND_SLOT: &str = "__moliCssMathKind";
 const TYPE_SLOT: &str = "__moliCssNumericType";
 const ARRAY_SLOT: &str = "__moliCssNumericArray";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Sum,
-    Product,
-    Negate,
-    Invert,
-    Min,
-    Max,
-    Clamp,
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Sum => "sum",
-            Self::Product => "product",
-            Self::Negate => "negate",
-            Self::Invert => "invert",
-            Self::Min => "min",
-            Self::Max => "max",
-            Self::Clamp => "clamp",
-        }
-    }
-
-    fn arity(self) -> Option<usize> {
-        match self {
-            Self::Negate | Self::Invert => Some(1),
-            Self::Clamp => Some(3),
-            _ => None,
-        }
-    }
-}
+use style::typed_om::expression::{MathOperator as Kind, NumericNode as Node, NumericUnit as Unit};
 
 macro_rules! math_class {
     ($object:ident, $interface:ident, $callback:ident, $kind:ident) => {
