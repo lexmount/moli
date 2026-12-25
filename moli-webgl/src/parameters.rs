@@ -1,6 +1,6 @@
 //! The WebGL object parameter surface is smaller than the GLES one. Reject
-//! unsupported selectors before an IPC round trip, and apply the same table
-//! in the helper before passing result storage to GLES.
+//! unsupported selectors before submitting a query and check the same table
+//! on the WebGL thread before passing result storage to GLES.
 use super::{Call, Op, gl::*};
 
 fn texture_parameter(key: u32, webgl2: bool) -> bool {

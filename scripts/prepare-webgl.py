@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage the optional SwiftShader Vulkan driver for WebGL tests and software bundles.
 
-Native GPU builds link ANGLE statically and do not need this step. The helper
+Native GPU builds link ANGLE statically and do not need this step. ANGLE
 only selects this driver when MOLI_WEBGL_BACKEND=swiftshader is requested.
 """
 

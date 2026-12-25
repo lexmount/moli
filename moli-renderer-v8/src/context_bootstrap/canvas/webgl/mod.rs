@@ -1,5 +1,5 @@
 //! Optional WebGL bindings. Canvas mode selection and JS objects stay in the
-//! renderer. Only the graphics helper can touch EGL.
+//! renderer. A single WebGL thread owns all EGL contexts.
 mod args;
 mod loss;
 mod objects;
@@ -33,7 +33,6 @@ pub(crate) struct State {
     phase: Cell<loss::Phase>,
     resources: resources::Resources,
     draw_framebuffer: Cell<u32>,
-    discard_before_use: Cell<bool>,
     dirty: Cell<bool>,
 }
 
@@ -44,22 +43,13 @@ impl State {
         }
     }
 
-    fn before_use(&self) {
-        if self.discard_before_use.replace(false) {
-            self.client.borrow_mut().discard()
-        }
-    }
-
     pub(crate) fn display(&self) -> Option<Vec<u8>> {
-        let bytes = self.client.borrow_mut().snapshot()?;
+        let frame = self.client.borrow_mut().present()?;
         self.dirty.set(false);
-        self.discard_before_use
-            .set(!self.cfg.get().preserve_drawing_buffer);
-        Some(bytes)
+        Some(frame)
     }
 
     pub(super) fn pixels(&self) -> Option<Vec<u8>> {
-        self.before_use();
         self.client.borrow_mut().snapshot()
     }
 
@@ -99,7 +89,6 @@ impl State {
         cfg.width = width;
         cfg.height = height;
         self.cfg.set(cfg);
-        self.discard_before_use.set(false);
         self.client.borrow_mut().resize(width, height);
         self.dirty.set(false);
         self.changed(scope, canvas)
@@ -191,7 +180,6 @@ pub(crate) fn open<'s>(
         phase: Cell::new(loss::Phase::Active),
         resources: Default::default(),
         dirty: Cell::new(false),
-        discard_before_use: Cell::new(false),
         draw_framebuffer: Cell::new(0),
     });
     let registry = if let Some(r) = scope.get_slot::<Registry>() {
@@ -465,14 +453,6 @@ fn invoke_method<'s>(
             | DrawRangeElements
             | BlitFramebuffer
     );
-    if changes
-        || matches!(
-            op,
-            ReadPixels | CopyTexImage2D | CopyTexSubImage2D | CopyTexSubImage3D
-        )
-    {
-        state.before_use()
-    }
     let result = if op == GetQueryParameter {
         resources::query_parameter(scope, ctx, &state, args.get(0), call)
     } else {

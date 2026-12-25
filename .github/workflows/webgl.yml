@@ -44,7 +44,9 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_BUILD_JOBS: "2"
       MOLI_WEBGL_BACKEND: swiftshader
-      MOLI_WEBGL_EXECUTABLE: ${{ github.workspace }}/target/mol-verify/molio
+      # Cargo places test binaries in separate directories. Let their
+      # in-process Vulkan loader use the ICD from the unpacked bundle.
+      VK_DRIVER_FILES: ${{ github.workspace }}/target/mol-verify/swiftshader/vk_swiftshader_icd.json
     defaults:
       run:
         shell: bash
@@ -74,12 +76,12 @@ jobs:
             exit 1
           fi
 
-      - name: Check the default CLI keeps the facade even with a working helper
+      - name: Check the default CLI keeps the facade when built alongside Molio
         run: |
           target/debug/moli fetch --lazy --eval "$(cat scripts/fixtures/webgl-facade.js)" \
             'data:text/html,<body>' | grep -Fx true
 
-      - name: Test the macOS bundle and native CLI on SwiftShader and available Metal devices
+      - name: Test WebGL and the native CLI on SwiftShader and available Metal devices
         run: |
           cargo build --locked -p moli -p molio --features moli/webgl
           backends=(swiftshader)
@@ -121,7 +123,7 @@ jobs:
           cargo nextest run --locked -p moli-webgl -p moli-renderer-v8 -p moli \
             --features moli/webgl --lib --test angle --test fetch_cli \
             --run-ignored all --no-tests fail --test-threads 4 --no-fail-fast \
-            -E 'test(webgl) | test(canvas_factories) | test(readback_respects_pack_bounds)'
+            -E 'test(webgl) | test(canvas_factories) | package(moli-webgl)'
 
       - name: Run the Khronos WebGL regression groups
         if: github.event_name == 'workflow_dispatch'

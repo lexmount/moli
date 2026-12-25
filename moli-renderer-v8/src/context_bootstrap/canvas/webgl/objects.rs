@@ -339,6 +339,6 @@ pub(super) fn result<'s>(
             );
             obj.into()
         }
-        Value::Bytes(_) | Value::Created(_) => return None,
+        Value::Bytes(_) => return None,
     })
 }

@@ -1,30 +1,40 @@
 use moli_webgl::{Call, Client, Config, Op, Value};
 
+fn config(version: u8, width: u32, height: u32) -> Config {
+    Config {
+        version,
+        width,
+        height,
+        alpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        premultiplied_alpha: true,
+        preserve_drawing_buffer: true,
+        fail_if_major_performance_caveat: false,
+    }
+}
+
+fn clear(client: &mut Client, rgba: [f64; 4]) {
+    let mut color = Call::new(Op::ClearColor);
+    color.args[..4].copy_from_slice(&rgba);
+    client.call(color);
+    let mut clear = Call::new(Op::Clear);
+    clear.args[0] = f64::from(moli_angle::gl::COLOR_BUFFER_BIT);
+    client.call(clear);
+}
+
 #[test]
-#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
+#[ignore = "requires a working graphics driver"]
 fn readback_respects_pack_bounds_and_resize() {
-    assert!(moli_webgl::initialize_external_helper());
     for version in [1, 2] {
         let mut cfg = Config {
-            version,
-            width: 16,
-            height: 16,
-            alpha: true,
             antialias: true,
             depth: true,
-            stencil: false,
-            premultiplied_alpha: true,
-            preserve_drawing_buffer: true,
-            fail_if_major_performance_caveat: false,
+            ..config(version, 16, 16)
         };
         let mut client = Client::open(&mut cfg).expect("ANGLE unavailable");
-        let mut color = Call::new(Op::ClearColor);
-        color.args[0] = 1.;
-        color.args[3] = 1.;
-        client.call(color);
-        let mut clear = Call::new(Op::Clear);
-        clear.args[0] = 16384.;
-        client.call(clear);
+        clear(&mut client, [1., 0., 0., 1.]);
         assert!(
             client
                 .snapshot()
@@ -71,7 +81,16 @@ fn readback_respects_pack_bounds_and_resize() {
         read.args[2..6].copy_from_slice(&[1., 1., 6408., 5121.]);
         read.source = moli_webgl::Source::Data;
         read.bytes = vec![0; 4];
-        assert!(matches!(opaque.call(read), Value::Bytes(bytes) if bytes == [0,0,0,255]));
+        let destination = read.bytes.as_ptr();
+        let Value::Bytes(bytes) = opaque.call(read) else {
+            panic!("expected a pixel readback");
+        };
+        assert_eq!(bytes, [0, 0, 0, 255]);
+        assert_eq!(
+            bytes.as_ptr(),
+            destination,
+            "readback copied the destination"
+        );
         let mut query = Call::new(Op::GetParameter);
         query.args[0] = 3107.;
         assert!(matches!(opaque.call(query), Value::Bools(v) if v == [true;4]));
@@ -79,7 +98,7 @@ fn readback_respects_pack_bounds_and_resize() {
 }
 
 #[test]
-#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
+#[ignore = "requires a working graphics driver"]
 fn snapshot_preserves_webgl2_pack_state_and_pending_errors() {
     use moli_angle::gl;
     use moli_webgl::{Kind, Source};
@@ -92,19 +111,7 @@ fn snapshot_preserves_webgl2_pack_state_and_pending_errors() {
         call
     }
 
-    assert!(moli_webgl::initialize_external_helper());
-    let mut cfg = Config {
-        version: 2,
-        width: 3,
-        height: 3,
-        alpha: true,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        premultiplied_alpha: true,
-        preserve_drawing_buffer: true,
-        fail_if_major_performance_caveat: false,
-    };
+    let mut cfg = config(2, 3, 3);
     let mut client = Client::open(&mut cfg).expect("ANGLE unavailable");
     let mut color = Call::new(Op::ClearColor);
     color.args[..4].copy_from_slice(&[0., 0., 0.25, 0.5]);
@@ -139,7 +146,10 @@ fn snapshot_preserves_webgl2_pack_state_and_pending_errors() {
     ));
     client.call(call(Op::Enable, &[0xdead]));
 
-    let pixels = client.snapshot().unwrap();
+    let pixels = client.present().unwrap();
+    // Presentation must preserve both the requested drawing buffer and the
+    // application's pack state, including across repeated internal reads.
+    assert_eq!(client.snapshot().unwrap(), pixels);
     assert_eq!(pixels[..24], [0, 0, 128, 128].repeat(6));
     assert_eq!(pixels[24..], [255, 0, 0, 255].repeat(3));
     assert!(
@@ -160,4 +170,68 @@ fn snapshot_preserves_webgl2_pack_state_and_pending_errors() {
         client.call(Call::new(Op::GetError)),
         Value::Number(0.)
     ));
+}
+
+#[test]
+#[ignore = "requires a working graphics driver"]
+fn contexts_share_the_display_but_keep_independent_lifetimes() {
+    let mut cfg = config(2, 1, 1);
+    cfg.preserve_drawing_buffer = false;
+    let mut first = Client::open(&mut cfg).unwrap();
+    clear(&mut first, [1., 0., 0., 1.]);
+    assert_eq!(first.snapshot().unwrap(), [255, 0, 0, 255]);
+
+    cfg.version = 1;
+    let mut second = Client::open(&mut cfg).unwrap();
+    clear(&mut second, [0., 0., 1., 1.]);
+    // A query submits the blue clear without reading it back. Its idle
+    // context must not block another context's Metal pixel pack buffer.
+    assert!(matches!(
+        second.call(Call::new(Op::GetError)),
+        Value::Number(0.)
+    ));
+    clear(&mut first, [1., 1., 0., 1.]);
+    assert_eq!(first.present().unwrap(), [255, 255, 0, 255]);
+    assert_eq!(first.snapshot().unwrap(), [0; 4]);
+    assert_eq!(second.snapshot().unwrap(), [0, 0, 255, 255]);
+
+    second.lose();
+    assert!(second.lost());
+    assert!(second.snapshot().is_none());
+    // Force a new EGL surface and make the surviving context current.
+    first.resize(2, 1);
+    clear(&mut first, [0., 1., 0., 1.]);
+    assert_eq!(first.snapshot().unwrap(), [0, 255, 0, 255].repeat(2));
+
+    let mut replacement = Client::open(&mut cfg).unwrap();
+    drop(first);
+    replacement.resize(1, 2);
+    clear(&mut replacement, [1., 0., 1., 1.]);
+    assert_eq!(replacement.present().unwrap(), [255, 0, 255, 255].repeat(2));
+    assert_eq!(replacement.snapshot().unwrap(), [0; 8]);
+
+    replacement.resize(u32::MAX, 1);
+    assert!(replacement.lost());
+    assert!(Client::open(&mut cfg).is_some());
+}
+
+#[test]
+#[ignore = "requires a working graphics driver"]
+fn concurrent_webgl2_snapshots_preserve_each_canvas() {
+    let clients: [Client; 4] =
+        std::array::from_fn(|_| Client::open(&mut config(2, 16, 16)).unwrap());
+    let start = &std::sync::Barrier::new(clients.len());
+    std::thread::scope(|scope| {
+        for (i, mut client) in clients.into_iter().enumerate() {
+            scope.spawn(move || {
+                start.wait();
+                for frame in 0..32 {
+                    let color = [(i & 1) as f64, (i >> 1) as f64, (frame & 1) as f64, 1.];
+                    clear(&mut client, color);
+                    let expected = color.map(|v| (255. * v) as u8);
+                    assert_eq!(client.snapshot().unwrap(), expected.repeat(16 * 16));
+                }
+            });
+        }
+    });
 }

@@ -2,7 +2,7 @@
 """Compare native WebGL drivers on Linux using fresh Moli processes.
 
     cargo build --locked --release -p moli --features webgl
-    MOLI_WEBGL_BACKEND=vrooom MOLI_VROOOM_ICD=/path/to/vrooom_icd.json \
+    MOLI_WEBGL_BACKEND=vrooom VK_DRIVER_FILES=/path/to/vrooom_icd.json \
         target/release/moli serve --realtime
     uv run scripts/benchmark-webgl.py target/release/moli \
         --lavapipe /usr/share/vulkan/icd.d/lvp_icd.json --vrooom /path/to/vrooom_icd.json
@@ -126,7 +126,7 @@ def main():
         parser.error("rounds and frames must be positive")
     args.out.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    for key in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "MOLI_VROOOM_ICD"):
+    for key in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES"):
         env.pop(key, None)
     lvp = str(args.lavapipe.resolve(strict=True))
     vrooom = str(args.vrooom.resolve(strict=True))
@@ -134,7 +134,9 @@ def main():
         "lavapipe": dict(
             env, MOLI_WEBGL_BACKEND="vulkan", VK_DRIVER_FILES=lvp, VK_ICD_FILENAMES=lvp
         ),
-        "vrooom": dict(env, MOLI_WEBGL_BACKEND="vrooom", MOLI_VROOOM_ICD=vrooom),
+        "vrooom": dict(
+            env, MOLI_WEBGL_BACKEND="vrooom", VK_DRIVER_FILES=vrooom, VK_ICD_FILENAMES=vrooom
+        ),
     }
     renderers = {}
     for name, config in drivers.items():
@@ -146,7 +148,7 @@ def main():
     # A valid manifest for a different driver must also be rejected.
     _, wrong = run(
         args.moli,
-        dict(drivers["vrooom"], MOLI_VROOOM_ICD=lvp),
+        dict(drivers["vrooom"], VK_DRIVER_FILES=lvp, VK_ICD_FILENAMES=lvp),
         "--eval",
         '!!document.createElement("canvas").getContext("webgl2")',
         EMPTY,

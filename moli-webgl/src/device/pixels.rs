@@ -35,11 +35,11 @@ fn unpremultiply_snapshot(pixels: &mut [[u8; 4]]) {
 }
 
 impl Device {
-    pub fn snapshot(&mut self) -> Value {
+    pub fn snapshot(&mut self) -> Vec<u8> {
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let mut bytes = vec![0; 4 * w * h];
         if bytes.is_empty() {
-            return Value::Bytes(bytes);
+            return bytes;
         }
         if self.pack_snapshots {
             // Preserve script errors before checking our private buffer operations.
@@ -82,6 +82,7 @@ impl Device {
             }
             g.PixelStorei(gl::PACK_ALIGNMENT, 1);
             top_down = self.pack_snapshots && self.read_packed_snapshot(&mut bytes);
+            let g = &self.surface.gl;
             if !top_down {
                 moli_angle::glReadPixelsRobustANGLE(
                     0,
@@ -118,25 +119,28 @@ impl Device {
         } else if self.cfg.premultiplied_alpha {
             unpremultiply_snapshot(pixels);
         }
-        Value::Bytes(bytes)
+        bytes
     }
 
     // Reading directly into CPU memory makes Metal decompress the texture
     // on the CPU. A pixel pack buffer lets ANGLE use a GPU blit instead.
-    fn read_packed_snapshot(&self, pixels: &mut [u8]) -> bool {
+    fn read_packed_snapshot(&mut self, pixels: &mut [u8]) -> bool {
         let g = &self.surface.gl;
         let size = pixels.len() as isize;
         let stride = self.cfg.width as usize * 4;
-        let mut buffer = 0;
         // SAFETY: the current ES3 context has tight pack state. The snapshot
         // size is checked by Config::valid_size. ReadPixels uses offset zero
         // only after the private buffer has been successfully bound and sized.
         unsafe {
-            g.GenBuffers(1, &mut buffer);
-            g.BindBuffer(gl::PIXEL_PACK_BUFFER, buffer);
-            g.BufferData(gl::PIXEL_PACK_BUFFER, size, null(), gl::STREAM_READ);
+            if self.snapshot_buffer == 0 {
+                g.GenBuffers(1, &mut self.snapshot_buffer);
+                g.BindBuffer(gl::PIXEL_PACK_BUFFER, self.snapshot_buffer);
+                g.BufferData(gl::PIXEL_PACK_BUFFER, size, null(), gl::STREAM_READ);
+            } else {
+                g.BindBuffer(gl::PIXEL_PACK_BUFFER, self.snapshot_buffer);
+            }
             let mut copied = false;
-            if g.GetError() == gl::NO_ERROR && buffer != 0 {
+            if g.GetError() == gl::NO_ERROR && self.snapshot_buffer != 0 {
                 g.ReadPixels(
                     0,
                     0,
@@ -161,17 +165,34 @@ impl Device {
                     }
                 }
             }
-            // Deletion unbinds the private buffer before a possible direct
-            // read. Never pass a CPU address to GL as a buffer offset.
-            g.DeleteBuffers(1, &buffer);
-            g.GetError() == gl::NO_ERROR && copied
+            // Never pass a CPU address to GL as a buffer offset on fallback.
+            g.BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            if g.GetError() == gl::NO_ERROR && copied {
+                return true;
+            }
+            self.release_snapshot_buffer();
+            false
         }
     }
 
-    pub fn discard(&self) {
+    // Reuse the allocation until the drawing buffer changes size. Destroying
+    // this unshared context releases all remaining GL resources.
+    pub(super) fn release_snapshot_buffer(&mut self) {
+        if self.snapshot_buffer != 0 {
+            // SAFETY: this context owns the buffer and is current.
+            unsafe { self.surface.gl.DeleteBuffers(1, &self.snapshot_buffer) };
+            self.snapshot_buffer = 0;
+        }
+    }
+
+    // Only presentation discards the drawing buffer. Keep both operations
+    // together so the next script read sees the right contents.
+    pub fn present(&mut self) -> Vec<u8> {
+        let pixels = self.snapshot();
         if !self.cfg.preserve_drawing_buffer {
             self.clear_drawing_buffer();
         }
+        pixels
     }
 
     // Explicitly initialize all samples, including after transferToImageBitmap.
