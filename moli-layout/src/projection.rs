@@ -259,6 +259,9 @@ where
     {
         css_image_references.append(&mut child.css_image_references);
     }
+    if reason == LayoutFlushReason::Print {
+        css_image_references.retain(|image| image.purpose != crate::LayoutCssImagePurpose::Cursor);
+    }
     let mut diagnostics = paint_snapshot
         .as_ref()
         .map(|snapshot| snapshot.diagnostics.clone())
