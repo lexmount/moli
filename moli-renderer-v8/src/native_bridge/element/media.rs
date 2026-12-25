@@ -37,8 +37,9 @@ pub(in crate::native_bridge) use state::{
     media_duration_getter_function, media_ended_getter_function, media_error_getter_function,
     media_muted_getter_function, media_muted_setter_function, media_network_state_getter_function,
     media_paused_getter_function, media_playback_rate_getter_function,
-    media_playback_rate_setter_function, media_ready_state_getter_function,
-    media_seeking_getter_function, media_volume_getter_function, media_volume_setter_function,
+    media_playback_rate_setter_function, media_preserves_pitch_getter,
+    media_preserves_pitch_setter, media_ready_state_getter_function, media_seeking_getter_function,
+    media_volume_getter_function, media_volume_setter_function,
 };
 pub(crate) use text_tracks::{
     apply_default_text_track_mode_for_track, apply_text_track_load_task,
