@@ -548,5 +548,5 @@ pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
 };
 pub(super) use self::specified_values::computed_style_default_value;
 pub(crate) use self::specified_values::{
-    css_animation_effect_keyframes, raw_inline_style_property_value, style_property_value,
+    css_animation_effect_keyframes, style_property_value, with_inline_longhand,
 };

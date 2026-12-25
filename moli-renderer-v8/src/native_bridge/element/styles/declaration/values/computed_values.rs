@@ -15,11 +15,6 @@ pub(super) fn resolve_moli_computed_style_value(
     resolution: StyleResolutionContext<'_>,
 ) -> String {
     let value = serialized.as_str();
-    if matches!(property, "transform" | "-webkit-transform")
-        && let Some(transform) = computed_transform_matrix_value(value)
-    {
-        return transform;
-    }
     if property == "font-family" {
         return normalize_cssom_font_family_value(value).unwrap_or(serialized);
     }
@@ -33,6 +28,71 @@ pub(super) fn resolve_moli_computed_style_value(
         return resolve_computed_auto_min_size(runtime, handle, resolution);
     }
     serialized
+}
+
+pub(super) fn resolved_transform(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    style: &ComputedValues,
+    resolution: StyleResolutionContext<'_>,
+) -> Option<String> {
+    use crate::native_bridge::element::geometry;
+    geometry::resolved_transform_matrix(style, || {
+        if runtime.layout_policy().uses_real_layout() {
+            return geometry::transform_reference_box(runtime, handle, style);
+        }
+        // Mock rectangles are synthetic. Prefer actual author dimensions.
+        let dimension = |axis| cascaded_dimension(runtime, handle, style, resolution, axis);
+        let width = dimension(PhysicalAxis::Horizontal);
+        let height = dimension(PhysicalAxis::Vertical);
+        let fallback = (width.is_none() || height.is_none())
+            .then(|| geometry::transform_reference_box(runtime, handle, style))
+            .flatten();
+        Some(moli_layout::LayoutSize::new(
+            width
+                .map(|v| v as f32)
+                .or_else(|| fallback.map(|size| size.width))
+                .unwrap_or_default(),
+            height
+                .map(|v| v as f32)
+                .or_else(|| fallback.map(|size| size.height))
+                .unwrap_or_default(),
+        ))
+    })
+}
+
+impl ComputedStyleRead<'_> {
+    /// Read both frame axes from one sample in the parent viewport.
+    pub(in crate::native_bridge::element::styles) fn frame_dimensions(
+        &self,
+    ) -> (Option<f64>, Option<f64>) {
+        self.with_style_sample(None, |read, snapshot| {
+            let resolution =
+                StyleResolutionContext::observed(read.context, read, read.handle, snapshot);
+            let dimension = |axis| {
+                used_dimension(read.runtime, read.handle, resolution, axis)
+                    .or_else(|| {
+                        // An inline replaced frame can have a definite CSS size
+                        // before it has a layout box, including in detached trees.
+                        let style = snapshot?.computed_values_ref();
+                        let viewport = read.context.viewport();
+                        let (size, basis) = match axis {
+                            PhysicalAxis::Horizontal => (style.clone_width(), viewport.width),
+                            PhysicalAxis::Vertical => (style.clone_height(), viewport.height),
+                        };
+                        let Size::LengthPercentage(value) = size else {
+                            return None;
+                        };
+                        css_length(style, &value.0, || basis)
+                    })
+                    .filter(|value| *value > 0.0 && value.is_finite())
+            };
+            (
+                dimension(PhysicalAxis::Horizontal),
+                dimension(PhysicalAxis::Vertical),
+            )
+        })
+    }
 }
 
 /// Use layout's sampled box when available. In documents without a layout

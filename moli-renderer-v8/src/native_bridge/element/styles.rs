@@ -28,12 +28,11 @@ pub(crate) use accessors::{
 pub(in crate::native_bridge::element) use declaration::style_base_url;
 pub(crate) use declaration::{ComputedStyleRead, StyleObservation};
 use declaration::{
-    StyleComputationContext, style_property_count_with_context, style_property_value_with_context,
+    StyleComputationContext, style_property_count_with_context,
     style_runtime_and_handle_from_object,
 };
 pub(crate) use declaration::{
-    StyleMode, css_animation_effect_keyframes, raw_inline_style_property_value,
-    style_property_value,
+    StyleMode, css_animation_effect_keyframes, style_property_value, with_inline_longhand,
 };
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
@@ -851,39 +850,18 @@ fn iframe_handle_viewport_with_depth(
     }
     Some(
         host.inferred_frame_style_viewport(frame_handle, parent_document, parent_viewport, || {
-            let computed_width = style_property_value_with_context(
+            let (width, height) = ComputedStyleRead::new_with_context(
                 host,
                 frame_handle,
-                StyleMode::Computed,
-                "width",
                 StyleComputationContext::new(parent_viewport),
-            );
-            let width = css_px_value(&computed_width)
-                .or_else(|| {
-                    parent_viewport
-                        .width
-                        .zip(css_percent_value(&computed_width))
-                        .map(|(parent_width, percent)| parent_width * percent / 100.0)
-                })
-                .or_else(|| {
-                    host.dom_host()
-                        .get_attribute(frame_handle, "width")
-                        .and_then(|value| iframe_width_attribute_viewport_width(&value))
-                });
-            let computed_height = style_property_value_with_context(
-                host,
-                frame_handle,
-                StyleMode::Computed,
-                "height",
-                StyleComputationContext::new(parent_viewport),
-            );
-            let height = css_px_value(&computed_height)
-                .or_else(|| {
-                    parent_viewport
-                        .height
-                        .zip(css_percent_value(&computed_height))
-                        .map(|(parent_height, percent)| parent_height * percent / 100.0)
-                })
+            )
+            .frame_dimensions();
+            let width = width.or_else(|| {
+                host.dom_host()
+                    .get_attribute(frame_handle, "width")
+                    .and_then(|value| iframe_width_attribute_viewport_width(&value))
+            });
+            let height = height
                 .or_else(|| {
                     host.dom_host()
                         .get_attribute(frame_handle, "height")
@@ -989,22 +967,6 @@ fn iframe_dimension_attribute_viewport_size(value: &str) -> Option<f64> {
     html_non_negative_integer_prefix(value)
         .filter(|value| *value > 0)
         .map(f64::from)
-}
-
-fn css_px_value(value: &str) -> Option<f64> {
-    value
-        .trim()
-        .strip_suffix("px")
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0)
-}
-
-fn css_percent_value(value: &str) -> Option<f64> {
-    value
-        .trim()
-        .strip_suffix('%')
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite())
 }
 
 fn html_non_negative_integer_prefix(value: &str) -> Option<u32> {

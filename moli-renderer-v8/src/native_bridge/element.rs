@@ -173,7 +173,7 @@ pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
     ComputedStyleExportValues, StyleMode, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    raw_inline_style_property_value, style_property_value,
+    style_property_value, with_inline_longhand,
 };
 
 use super::document::{

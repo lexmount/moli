@@ -25,5 +25,5 @@ pub(super) use values::{
     style_property_value_for_pseudo_with_context, style_property_value_with_context,
 };
 pub(crate) use values::{
-    css_animation_effect_keyframes, raw_inline_style_property_value, style_property_value,
+    css_animation_effect_keyframes, style_property_value, with_inline_longhand,
 };

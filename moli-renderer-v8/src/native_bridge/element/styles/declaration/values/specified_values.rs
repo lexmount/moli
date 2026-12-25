@@ -356,12 +356,22 @@ pub(super) fn inline_style_property_value_for_inline_style(
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn raw_inline_style_property_value(
+/// Detached elements and mock flow use only inline hints. Inspect the
+/// already parsed declaration without triggering a style or layout update.
+pub(crate) fn with_inline_longhand<T>(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    inline_style_property_value_for_inline_style(runtime, handle, property)
+    id: style::properties::LonghandId,
+    read: impl FnOnce(&style::properties::PropertyDeclaration) -> Option<T>,
+) -> Option<T> {
+    use style::properties::PropertyDeclarationId;
+    runtime
+        .element_inline_style_declaration_state(handle)?
+        .block
+        .with_declarations(|block| {
+            let (value, _) = block.get(PropertyDeclarationId::Longhand(id))?;
+            read(value)
+        })
 }
 
 pub(super) fn normalize_cssom_font_family_value(value: &str) -> Option<String> {

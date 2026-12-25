@@ -56,11 +56,7 @@ pub(super) fn computed_style_property_value_after_style_update(
     if matches!(property, "transform" | "-webkit-transform")
         && let Some(style) = prepared_style
         && let Some(matrix) =
-            crate::native_bridge::element::geometry::resolve_interpolated_transform(
-                runtime,
-                handle,
-                &style.computed_values(),
-            )
+            resolved_transform(runtime, handle, style.computed_values_ref(), resolution)
     {
         return matrix;
     }
@@ -167,13 +163,6 @@ fn sampled_property_changed(
     };
     !ServoArc::ptr_eq(&sampled.computed_values(), &canonical.computed_values())
         && sampled.property_value(property) != canonical.property_value(property)
-}
-
-pub(super) fn computed_transform_matrix_value(value: &str) -> Option<String> {
-    if value.trim().eq_ignore_ascii_case("none") {
-        return None;
-    }
-    moli_geometry::parse_dom_matrix_value(value)?.css_text()
 }
 
 fn computed_style_property_value_from_moli(
