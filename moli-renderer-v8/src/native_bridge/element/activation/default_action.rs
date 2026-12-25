@@ -32,8 +32,8 @@ use super::super::super::PageScriptHost;
 use super::super::details_dialog::run_dialog_command_steps;
 use super::super::focus::{element_focus_target, focus_navigation_target};
 use super::super::forms::{
-    dispatch_form_reset_event, is_details_command, is_dialog_command, is_interactive_content,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    dispatch_form_reset_event, is_details_command, is_dialog_command, normalized_button_command,
+    popover_command_action, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -852,7 +852,7 @@ impl ClickActivation {
             } else {
                 // Interactive descendants block a label. Links are handled in path
                 // order above because listeners may remove their href.
-                label_blocked |= is_interactive_content(element);
+                label_blocked |= element.is_interactive_content();
                 continue;
             };
             if summary_activation_blocked(runtime, target, handle) {
@@ -912,7 +912,7 @@ fn summary_activation_blocked(
     std::iter::successors(Some(target), |node| dom.flat_tree_parent(*node))
         .take_while(|node| *node != candidate)
         .filter_map(|node| dom.node(node).and_then(Node::as_element))
-        .any(is_interactive_content)
+        .any(Element::is_interactive_content)
 }
 
 pub(crate) fn dispatched_click_activation_target(

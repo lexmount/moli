@@ -10,8 +10,9 @@ use super::{
     AccessibilityFrameState, AccessibilityGeneratedText, AccessibilityInput,
     AccessibilityStyleSource,
     ax_dom::{ax_child_ids, ax_child_ids_reversed},
+    ax_menu::MenuRoles,
     ax_properties::ax_name,
-    ax_roles::{AxRole, ax_role},
+    ax_roles::{AxRole, ax_role_with_menus},
 };
 
 /// Request-local memoization. Resolving a parent never expands its children,
@@ -23,6 +24,7 @@ pub(super) struct AxTreeProjection<'dom, 'styles> {
     root: NodeId,
     modal: Option<NodeId>,
     frame_inert: bool,
+    menus: MenuRoles,
     states: HashMap<NodeId, AxNodeState>,
     generated_text: HashMap<NodeId, AccessibilityGeneratedText>,
     entries: HashMap<NodeId, AxProjectionEntry>,
@@ -104,6 +106,7 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
             root,
             modal: document.active_modal_dialog_for_document(root),
             frame_inert: input.frame_state == AccessibilityFrameState::Inert,
+            menus: MenuRoles::default(),
             states: HashMap::new(),
             generated_text: HashMap::new(),
             entries: HashMap::new(),
@@ -212,7 +215,7 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
                 },
                 AxNodeInclusion::Include => {
                     let state = self.state(id)?;
-                    let role = ax_role(self.document, node);
+                    let role = ax_role_with_menus(self.document, node, &mut self.menus);
                     let ignored_reason = if node.is_document() {
                         None
                     } else {
@@ -287,10 +290,10 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
             .is_some_and(|node| node.ignored_reason != Some(AxIgnoredReason::NotRendered)))
     }
 
-    pub(super) fn role_for_name(&self, node: &Node) -> &'static str {
+    pub(super) fn role_for_name(&mut self, node: &Node) -> &'static str {
         match self.entries.get(&node.id()) {
             Some(AxProjectionEntry::Included(projected)) => projected.role,
-            _ => ax_role(self.document, node),
+            _ => ax_role_with_menus(self.document, node, &mut self.menus),
         }
         .for_name()
     }
