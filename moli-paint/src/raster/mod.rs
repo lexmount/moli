@@ -297,6 +297,7 @@ impl RasterCache {
         let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
         let mut resources = self.resources(layout.byte_len);
         let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
+            resources.viewport = true;
             render_snapshot_with_resources(snapshot, layout, filter_depth, pixels, &mut resources)?;
             pixels
         } else {
@@ -420,6 +421,15 @@ fn render_snapshot(
     render_snapshot_with_resources(snapshot, dimensions, filter_depth, pixels, &mut resources)
 }
 
+// Vello keeps its glyph outlines, hinting instances and scratch allocations
+// across resets. Keep just one matching viewport on the raster worker. Its
+// dispatcher requires exclusive access, even for a shared RasterCache.
+#[cfg(feature = "molio")]
+struct ViewportRenderer {
+    layout: RasterBufferLayout,
+    backend: std::sync::SyncView<Box<VelloCpuImageRenderer>>,
+}
+
 fn render_snapshot_with_resources(
     snapshot: &PaintSnapshot,
     dimensions: RasterBufferLayout,
@@ -429,6 +439,23 @@ fn render_snapshot_with_resources(
 ) -> Result<(), PaintError> {
     let remaining = resources.remaining_bytes;
     let mut result = Ok(());
+    #[cfg(feature = "molio")]
+    let previous = resources
+        .cache
+        .as_deref_mut()
+        .filter(|_| resources.viewport)
+        .and_then(|cache| cache.viewport.take())
+        .filter(|previous| previous.layout == dimensions);
+    #[cfg(feature = "molio")]
+    let mut renderer = previous
+        .map(|previous| previous.backend.into_inner())
+        .unwrap_or_else(|| {
+            Box::new(VelloCpuImageRenderer::new(
+                dimensions.width,
+                dimensions.height,
+            ))
+        });
+    #[cfg(not(feature = "molio"))]
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
@@ -455,6 +482,20 @@ fn render_snapshot_with_resources(
             smaller,
             resources,
         );
+    }
+    #[cfg(feature = "molio")]
+    if result.is_ok()
+        && resources.viewport
+        && let Some(cache) = resources.cache.as_deref_mut()
+    {
+        // Full-screen canvas images have new blob identities on every frame.
+        // Discard their conversions and all recorded drawing commands now.
+        renderer.reset();
+        renderer.clear_image_cache();
+        cache.viewport = Some(ViewportRenderer {
+            layout: dimensions,
+            backend: std::sync::SyncView::new(renderer),
+        });
     }
     result
 }
@@ -603,7 +644,9 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 }
 
 pub(crate) struct RasterPaintResources<'a> {
-    pub(crate) svg_images: Option<&'a mut RasterCache>,
+    pub(crate) cache: Option<&'a mut RasterCache>,
+    #[cfg(feature = "molio")]
+    viewport: bool,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
@@ -620,7 +663,9 @@ fn remaining_raster_bytes(remaining: usize, bytes: usize) -> Result<usize, Paint
 impl RasterPaintResources<'_> {
     fn new(surface_bytes: usize) -> Self {
         Self {
-            svg_images: None,
+            cache: None,
+            #[cfg(feature = "molio")]
+            viewport: false,
             fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }
@@ -665,7 +710,7 @@ pub(crate) fn paint_svg_image(
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
     let rasterized = resources
-        .svg_images
+        .cache
         .as_mut()
         .is_some_and(|cache| cache.paint(scene, snapshot, image, scale, input));
     if !rasterized && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {

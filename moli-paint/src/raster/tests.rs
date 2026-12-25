@@ -2287,12 +2287,116 @@ fn replacing_a_backdrop_input_repaints_the_filtered_bgra_viewport() {
     let mut actual = vec![0; layout.byte_len];
     let mut expected = actual.clone();
     let format = RasterPixelFormat::Bgra8;
-    raster_snapshot_into(&first, &mut actual, format).unwrap();
+    let mut cache = RasterCache::default();
+    cache
+        .raster_rows_into(&first, &mut actual, format, 0..layout.height)
+        .unwrap();
     raster_snapshot_into(&second, &mut expected, format).unwrap();
     let at = (10 * 50 + 25) * 4;
     assert_ne!(&actual[at..at + 4], &expected[at..at + 4]);
-    raster_snapshot_rows_into(&second, &mut actual, format, rows).unwrap();
+    cache
+        .raster_rows_into(&second, &mut actual, format, rows)
+        .unwrap();
     assert_eq!(actual, expected);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_renderer_reuses_only_preparation_state_across_full_paints() {
+    fn shareable<T: Send + Sync>() {}
+    shareable::<RasterCache>();
+
+    let mut cache = RasterCache::default();
+    let mut text = snapshot(80, 60, 2.0);
+    let run = ahem_run(&mut text, None, 0.0);
+    text.push_fragment(PaintFragment::TextShadow(moli_layout::PaintTextShadow {
+        run: run.clone(),
+        color: RED,
+        offset: PaintPoint::new(4.0, 2.0),
+        blur_radius: 8.0,
+    }));
+    text.push_fragment(PaintFragment::GlyphRun(run));
+    let mut clear = snapshot(80, 60, 2.0);
+    clear.canvas_color = PaintColor::TRANSPARENT;
+    let resized = snapshot(60, 80, 2.0);
+    let mut pixels = vec![0; 160 * 120 * 4];
+    let mut previous = None;
+    for scene in [&text, &clear, &text, &resized, &text] {
+        let expected = raster_snapshot(scene).unwrap();
+        let layout = cache
+            .raster_rows_into(
+                scene,
+                &mut pixels,
+                RasterPixelFormat::Rgba8,
+                0..expected.height,
+            )
+            .unwrap();
+        assert!(pixels == expected.rgba);
+        let viewport = cache.viewport.as_mut().unwrap();
+        assert_eq!(viewport.layout, layout);
+        let backend = std::ptr::from_ref(viewport.backend.as_mut().as_ref());
+        if let Some((last_layout, last_backend)) = previous
+            && last_layout == layout
+        {
+            assert_eq!(last_backend, backend);
+        }
+        previous = Some((layout, backend));
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_renderer_releases_converted_canvas_sources_after_each_frame() {
+    let mut cache = RasterCache::default();
+    let mut pixels = [0; 4 * 4 * 4];
+    for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+        let source = Arc::new(moli_image::RgbaImage::try_new(4, 4, color.repeat(16)).unwrap());
+        let mut frame = snapshot(4, 4, 1.0);
+        let image = frame.add_image(source.clone());
+        frame.push_fragment(PaintFragment::Image(PaintImage {
+            image,
+            destination: PaintRect::new(0., 0., 4., 4.),
+            sampling: PaintImageSampling::Nearest,
+            transform: PaintTransform2D::IDENTITY,
+        }));
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..4)
+            .unwrap();
+        assert_eq!(pixels.as_slice(), source.rgba);
+        drop(frame);
+        assert_eq!(Arc::strong_count(&source), 1);
+        assert_eq!(Arc::weak_count(&source), 0);
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_renderer_discards_failed_recordings() {
+    let mut cache = RasterCache::default();
+    let mut scene = snapshot(80, 60, 1.0);
+    let mut pixels = vec![0; 80 * 60 * 4];
+    let format = RasterPixelFormat::Rgba8;
+    let layout = cache
+        .raster_rows_into(&scene, &mut pixels, format, 0..60)
+        .unwrap();
+    assert!(cache.viewport.is_some());
+    scene.push_fragment(backdrop(
+        PaintRect::new(0., 0., 80., 60.),
+        vec![PaintFilter::Blur(2.)],
+    ));
+    let mut resources = cache.resources(layout.byte_len);
+    resources.viewport = true;
+    resources.remaining_bytes = 0;
+    let result = render_snapshot_with_resources(&scene, layout, 1, &mut pixels, &mut resources);
+    assert!(matches!(
+        result,
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
+    assert!(cache.viewport.is_none());
+    cache
+        .raster_rows_into(&scene, &mut pixels, format, 0..60)
+        .unwrap();
+    assert!(pixels == raster_snapshot(&scene).unwrap().rgba);
 }
 
 fn backdrop(rect: PaintRect, filters: Vec<PaintFilter>) -> PaintFragment {
