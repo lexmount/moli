@@ -135,3 +135,43 @@ fn css_style_value_parse_and_maps_distinguish_keywords_from_compound_values() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn typed_om_scalar_variants_and_computed_ranges_share_the_native_grammar() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-grammar.test/",
+        "<!doctype html><body><div></div><div id=target></div></body>",
+    );
+    let result = vm.eval(r#"(() => {
+        const specified = target.attributeStyleMap;
+        const computed = target.computedStyleMap();
+        const css = getComputedStyle(target);
+        specified.set('animation-timeline', '--track, scroll(), none');
+        for (const items of [
+            CSSStyleValue.parseAll('animation-timeline', '--track, scroll(), none'),
+            specified.getAll('animation-timeline'), computed.getAll('animation-timeline')
+        ]) {
+            if (items.length !== 3 || !(items[0] instanceof CSSKeywordValue) ||
+                items[0].value !== '--track' || items[1].constructor !== CSSStyleValue ||
+                items[2].value !== 'none') return 'timeline ' + items;
+        }
+        specified.set('position-anchor', new CSSKeywordValue('--anchor name'));
+        if (computed.get('position-anchor').value !== '--anchor name') return 'anchor';
+        for (const [text, value] of [['none', 100], ['25%', 25], ['calc(-25%)', 0],
+                                    ['calc(10% * sibling-index())', 20]]) {
+            specified.set('text-size-adjust', text);
+            const item = computed.get('text-size-adjust');
+            if (!(item instanceof CSSUnitValue) || item.unit !== 'percent' || item.value !== value ||
+                css.getPropertyValue('text-size-adjust') !== value + '%')
+                return text + ' computed ' + item + ' / ' + css.getPropertyValue('text-size-adjust');
+            if (text === 'none' && specified.get('text-size-adjust').value !== 'none')
+                return 'declared none';
+        }
+        specified.set('bookmark-level', 'calc(1.5)');
+        const level = computed.get('bookmark-level');
+        if (!(level instanceof CSSUnitValue) || level.value !== 2 || level.unit !== 'number' ||
+            String(specified.get('bookmark-level')) !== 'calc(1.5)') return 'level ' + level;
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

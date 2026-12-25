@@ -318,9 +318,6 @@ pub(super) fn normalize_stylo_computed_style_value(
     value: String,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
-    if property == "text-size-adjust" {
-        return computed_text_size_adjust_specified_value(runtime, handle, &value).unwrap_or(value);
-    }
     if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
         return "manipulation".to_owned();
     }

@@ -240,7 +240,6 @@ fn computed_style_property_value_from_moli(
         "link-parameters" => Some(computed_non_inherited_css_keyword_property_value(
             runtime, handle, property, "none",
         )),
-        "text-size-adjust" => Some(computed_text_size_adjust_value(runtime, handle)),
         "transition-property" | "transition-behavior" => {
             inline_style_entry_for_inline_style(runtime, handle, property).map(|entry| entry.value)
         }
@@ -265,40 +264,6 @@ fn computed_inherited_css_keyword_property_value(
         Some(_) => initial.to_owned(),
         None => value,
     }
-}
-
-fn computed_text_size_adjust_value(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    let Some(value) =
-        inline_style_property_value_for_inline_style(runtime, handle, "text-size-adjust")
-    else {
-        return inherited_computed_style_value(runtime, handle, "text-size-adjust", "auto");
-    };
-    match css_wide_keyword(&value).as_deref() {
-        Some("inherit") | Some("unset") => {
-            inherited_computed_style_value(runtime, handle, "text-size-adjust", "auto")
-        }
-        Some(_) => "auto".to_owned(),
-        None => computed_text_size_adjust_specified_value(runtime, handle, &value).unwrap_or(value),
-    }
-}
-
-pub(super) fn computed_text_size_adjust_specified_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-) -> Option<String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("auto") {
-        return Some("auto".to_owned());
-    }
-    if value.eq_ignore_ascii_case("none") {
-        return Some("100%".to_owned());
-    }
-    let percent = resolve_css_percentage_only_with_context(
-        value,
-        css_numeric_context(runtime, handle, None),
-    )?;
-    (percent >= 0.0).then(|| format_css_percent(percent))
 }
 
 fn computed_non_inherited_css_keyword_property_value(
