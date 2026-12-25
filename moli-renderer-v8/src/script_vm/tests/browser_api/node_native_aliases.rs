@@ -227,6 +227,46 @@ fn detached_node_alias_arguments_preserve_native_identity() {
 }
 
 #[test]
+fn ice_candidate_aliases_preserve_parsed_fields_and_signal_only_original_values() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new RTCIceCandidate({
+          candidate: 'candidate:abc 1 udp 123 192.0.2.1 5555 typ host',
+          sdpMid: 'video', usernameFragment: 'fragment'
+        })];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['candidate', 'sdpMid', 'sdpMLineIndex', 'foundation', 'component',
+                    'priority', 'address', 'protocol', 'port', 'type', 'tcpType',
+                    'relatedAddress', 'relatedPort', 'usernameFragment', 'relayProtocol', 'url']) {
+    assertAlias(read(RTCIceCandidate, key) === target[key], key);
+  }
+  assertAlias(read(RTCIceCandidate, 'foundation') === 'abc', 'parsed');
+  assertAlias(read(RTCIceCandidate, 'port') === 5555, 'port');
+  const json = RTCIceCandidate.prototype.toJSON.call(alias);
+  assertAlias(Object.keys(json).sort().join() === 'candidate,sdpMLineIndex,sdpMid,usernameFragment', 'fields');
+  assertAlias(json.sdpMLineIndex === null && json.sdpMid === 'video', 'signal');
+  assertAlias(json.usernameFragment === 'fragment' && json.candidate === target.candidate, 'raw');
+  reject(() => read(RTCIceCandidate, 'candidate', new Proxy(target, {})));
+  reject(() => RTCIceCandidate.prototype.toJSON.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_node_alias_setters_update_backing() {
     let mut vm = native_node_alias_test_vm(
         r#"

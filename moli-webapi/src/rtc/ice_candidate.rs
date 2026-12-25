@@ -58,39 +58,39 @@ struct IceCandidateObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::RTCIceCandidate, enumerable)]
 struct IceCandidatePrototypeDeclaration {
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 0))]
     candidate: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 1))]
     sdp_mid: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 2))]
     sdp_m_line_index: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 3))]
     foundation: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 4))]
     component: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 5))]
     priority: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 6))]
     address: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 7))]
     protocol: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 8))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 8))]
     port: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 9))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 9))]
     r#type: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 10))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 10))]
     tcp_type: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 11))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 11))]
     related_address: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 12))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 12))]
     related_port: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 13))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 13))]
     username_fragment: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 14))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 14))]
     relay_protocol: (),
-    #[webapi(accessor_property, getter = candidate_attribute_getter, data = callback_data_index_value(scope, 15))]
+    #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 15))]
     url: (),
-    #[webapi(method = "toJSON", length = 0, callback = candidate_to_json_callback)]
+    #[webapi(method = "toJSON", length = 0, resolved_callback = candidate_to_json_callback)]
     to_json: (),
 }
 
@@ -198,10 +198,11 @@ fn candidate_values<'s>(
 
 fn candidate_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(values) = candidate_values(scope, args.this()) else {
+    let Some(values) = candidate_values(scope, instance.target()) else {
         return;
     };
     let Some(index) = args.data().uint32_value(scope) else {
@@ -214,10 +215,11 @@ fn candidate_attribute_getter<'s>(
 
 fn candidate_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(values) = candidate_values(scope, args.this()) else {
+    let Some(values) = candidate_values(scope, instance.target()) else {
         return;
     };
     let Some(candidate) = values.get_index(scope, 0) else {
