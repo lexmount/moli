@@ -2450,3 +2450,28 @@ fn computed_map_keeps_shadow_layers_together_and_resolves_the_sampled_color() {
         "rgb(255, 0, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1|rgb(0, 255, 0) 1px 2px 0px|rgb(0, 255, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1px 2px"
     );
 }
+
+#[test]
+fn computed_style_uses_resolved_colors_and_shadow_layers_from_the_same_sample() {
+    let mut vm = new_parsed_test_vm("https://cssom-colors.test/", "<!doctype html><body>");
+    assert_eq!(vm.eval(r#"(() => {
+ const el=document.body;
+ el.style.cssText = 'color: #123; background-color: #1234; border: solid currentColor; outline-color: rebeccapurple; box-shadow: 1px 2px currentcolor, 2px 3px LinkText; text-shadow: 1px 1px MenuText; font-size: 13.5px; line-height:1.25';
+ const cs = getComputedStyle(el);
+ const out = ['color','backgroundColor','borderTopColor','outlineColor','boxShadow','textShadow','lineHeight'].map(k=>cs[k]);
+ el.style.color='rgb(90,60,30)';
+ out.push(cs.boxShadow);
+ el.style.textShadow='1px 1px NotMenuText';
+ out.push(cs.textShadow);
+ el.style.textShadow='1px 1px color-mix(in srgb, rgb(0,0,0), white)';
+ out.push(cs.textShadow);
+ return out.join("|");
+})()"#).unwrap(),
+        concat!(
+            "rgb(17, 34, 51)|rgba(17, 34, 51, 0.267)|rgb(17, 34, 51)|rgb(102, 51, 153)|",
+            "rgb(17, 34, 51) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|16.875px|",
+            "rgb(90, 60, 30) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|color(srgb 0.5 0.5 0.5) 1px 1px 0px"
+        ));
+}

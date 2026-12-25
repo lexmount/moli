@@ -311,20 +311,9 @@ fn stylo_computed_pseudo_style_value(
     (!value.is_empty()).then_some(value)
 }
 
-pub(super) fn normalize_stylo_computed_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: String,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
+pub(super) fn normalize_stylo_computed_style_value(property: &str, value: String) -> String {
     if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
         return "manipulation".to_owned();
-    }
-    if color_property_is_resolved_color(property) {
-        return resolve_computed_color_property_value(
-            runtime, handle, property, &value, resolution,
-        );
     }
     value
 }
@@ -338,13 +327,7 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
 ) -> Option<String> {
     let value =
         stylo_computed_pseudo_style_value(runtime, handle, pseudo_element, property, context)?;
-    Some(normalize_stylo_computed_style_value(
-        runtime,
-        handle,
-        property,
-        value,
-        StyleResolutionContext::independent(context),
-    ))
+    Some(normalize_stylo_computed_style_value(property, value))
 }
 
 pub(super) fn inline_style_entry_for_inline_style(

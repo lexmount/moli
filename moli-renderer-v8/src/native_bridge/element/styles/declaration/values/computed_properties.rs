@@ -42,7 +42,7 @@ pub(super) fn computed_style_property_value_after_style_update(
     property: &str,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
-    if !computed_style_applies_with_observation(runtime, handle, resolution.observation) {
+    if !computed_style_applies_with_observation(runtime, handle, Some(resolution.observation)) {
         return String::new();
     }
     let context = resolution.computation;
@@ -143,9 +143,9 @@ pub(super) fn computed_style_property_value_after_style_update(
     }
 
     let raw_value = if let Some(style) = prepared_style {
-        style.resolved_property_value(property).map(|value| {
-            normalize_stylo_computed_style_value(runtime, handle, property, value, resolution)
-        })
+        style
+            .resolved_property_value(property)
+            .map(|value| normalize_stylo_computed_style_value(property, value))
     } else {
         None
     }
@@ -159,14 +159,12 @@ pub(super) fn computed_style_property_value_after_style_update(
     .unwrap_or(value);
     let value = resolution
         .observation
-        .and_then(|read| {
-            read.resolve_custom_functions(
-                handle,
-                property,
-                &value,
-                moli_css_parse::join_css_token_streams,
-            )
-        })
+        .resolve_custom_functions(
+            handle,
+            property,
+            &value,
+            moli_css_parse::join_css_token_streams,
+        )
         .unwrap_or(value);
     resolve_moli_computed_style_value(runtime, handle, property, value, context, resolution)
 }
@@ -182,10 +180,7 @@ fn sampled_property_changed(
     let Some(sampled) = sampled else {
         return false;
     };
-    let Some(canonical) = resolution
-        .observation
-        .and_then(|observation| observation.canonical_style_for(handle))
-    else {
+    let Some(canonical) = resolution.observation.canonical_style_for(handle) else {
         return false;
     };
     !ServoArc::ptr_eq(&sampled.computed_values(), &canonical.computed_values())
@@ -354,8 +349,14 @@ fn computed_text_decoration_shorthand_value(
     let thickness = resolution.computed_property(runtime, handle, "text-decoration-thickness");
     let style = resolution.computed_property(runtime, handle, "text-decoration-style");
     let color = resolution.computed_property(runtime, handle, "text-decoration-color");
-    let color_is_currentcolor =
-        computed_text_decoration_color_is_currentcolor(runtime, handle, resolution);
+    let color_is_currentcolor = resolution
+        .with_style(handle, |snapshot| {
+            Some(matches!(
+                snapshot.computed_values_ref().clone_text_decoration_color(),
+                style::values::computed::Color::CurrentColor
+            ))
+        })
+        .unwrap_or(true);
     serialize_text_decoration_shorthand(&line, &thickness, &style, &color, color_is_currentcolor)
 }
 
@@ -386,42 +387,6 @@ fn serialize_text_decoration_shorthand(
         values.push(text_decoration_component_or_initial(color, "currentcolor"));
     }
     values.join(" ")
-}
-
-fn computed_text_decoration_color_is_currentcolor(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> bool {
-    if sampled_property_changed(
-        resolution,
-        handle,
-        "text-decoration-color",
-        resolution
-            .retained_style
-            .filter(|(target, _)| *target == handle)
-            .map(|(_, style)| style),
-    ) {
-        return text_decoration_value_is_currentcolor(&resolution.raw_property(
-            runtime,
-            handle,
-            "text-decoration-color",
-        ));
-    }
-    inline_style_entry_for_inline_style(runtime, handle, "text-decoration-color")
-        .map(|entry| text_decoration_value_is_currentcolor(&entry.value))
-        .or_else(|| {
-            resolution
-                .observation
-                .and_then(|observation| observation.canonical_style_for(handle))
-                .and_then(|style| style.property_value("text-decoration-color"))
-                .map(|value| text_decoration_value_is_currentcolor(&value))
-        })
-        .unwrap_or(true)
-}
-
-fn text_decoration_value_is_currentcolor(value: &str) -> bool {
-    text_decoration_component_or_initial(value, "currentcolor").eq_ignore_ascii_case("currentcolor")
 }
 
 fn text_decoration_component_or_initial<'a>(value: &'a str, initial: &'static str) -> &'a str {
@@ -471,7 +436,12 @@ fn computed_animation_range_endpoint_value(
     resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
     let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context(runtime, handle, resolution.observation);
+    let context = css_numeric_context_with_viewport_and_resolution(
+        runtime,
+        handle,
+        resolution.computation.viewport(),
+        resolution,
+    );
     let kind = match property {
         "animation-range-start" => AnimationRangeEndpointKind::Start,
         "animation-range-end" => AnimationRangeEndpointKind::End,
@@ -612,7 +582,12 @@ fn computed_css_numeric_property_value(
 ) -> Option<String> {
     let rule = css_numeric_computed_property_rule(property)?;
     let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context(runtime, handle, resolution.observation);
+    let context = css_numeric_context_with_viewport_and_resolution(
+        runtime,
+        handle,
+        resolution.computation.viewport(),
+        resolution,
+    );
     let values = top_level_comma_separated_component_values(&entry.value)
         .unwrap_or_else(|| vec![entry.value]);
     let resolved = values
@@ -677,26 +652,6 @@ pub(super) fn css_numeric_computed_property_rule(
     })
 }
 
-fn css_numeric_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    observation: Option<&ComputedStyleRead<'_>>,
-) -> moli_css_parse::CssNumericContext {
-    let read;
-    let observation = if let Some(observation) = observation {
-        observation
-    } else {
-        read = ComputedStyleRead::new(runtime, handle);
-        &read
-    };
-    css_numeric_context_with_viewport_and_resolution(
-        runtime,
-        handle,
-        observation.context.viewport(),
-        observation.resolution_context(),
-    )
-}
-
 pub(super) fn css_numeric_context_with_viewport_and_resolution(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -704,9 +659,8 @@ pub(super) fn css_numeric_context_with_viewport_and_resolution(
     resolution: StyleResolutionContext<'_>,
 ) -> moli_css_parse::CssNumericContext {
     let width = nearest_size_container_width(runtime, handle, resolution).unwrap_or(100.0);
-    let font_size = inline_font_size_px(runtime, handle)
-        .or_else(|| computed_font_size_px_with_resolution(runtime, handle, resolution))
-        .unwrap_or(16.0);
+    let (font_size, line_height) =
+        computed_font_metrics(handle, resolution).unwrap_or((16.0, 16.0));
     let root_font_size = runtime
         .dom_host()
         .owner_document_handle(handle)
@@ -715,14 +669,8 @@ pub(super) fn css_numeric_context_with_viewport_and_resolution(
                 .dom_host()
                 .document_element_handle_for_document(document)
         })
-        .and_then(|document_element| {
-            inline_font_size_px(runtime, document_element).or_else(|| {
-                computed_font_size_px_with_resolution(runtime, document_element, resolution)
-            })
-        })
-        .unwrap_or(16.0);
-    let line_height =
-        computed_line_height_px_with_resolution(runtime, handle, resolution).unwrap_or(font_size);
+        .and_then(|root| computed_font_metrics(root, resolution))
+        .map_or(16.0, |(size, _)| size);
     let viewport_width = viewport
         .width
         .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
@@ -1268,10 +1216,7 @@ fn shadow_tree_inherited_value_for_initial_stylo_value(
     };
     if resolution
         .observation
-        .map_or_else(
-            || runtime.dom_host().containing_shadow_root(handle),
-            |observation| observation.containing_shadow_root(handle),
-        )
+        .containing_shadow_root(handle)
         .is_none()
         || value != initial
         || inline_style_entry_for_inline_style(runtime, handle, property).is_some()

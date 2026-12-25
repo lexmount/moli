@@ -4,8 +4,7 @@ use crate::{
     {
         css_style::{
             CssStyleEntry as StyleEntry, box_shorthand_value_components,
-            canonical_style_property_name, system_color_rgb,
-            top_level_comma_separated_component_values,
+            canonical_style_property_name, top_level_comma_separated_component_values,
         },
         document_runtime::DomHandle,
         native_bridge::element::geometry::{
@@ -27,7 +26,7 @@ use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, stylesheets:
 use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
-use super::sizing::{used_horizontal_margins_from_layout_snapshot, used_size_from_layout_snapshot};
+use super::sizing::used_horizontal_margins_from_layout_snapshot;
 use super::{
     StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_entries,
     transition_shorthand_longhands,
@@ -70,19 +69,11 @@ fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
 #[derive(Clone, Copy)]
 struct StyleResolutionContext<'a> {
     computation: StyleComputationContext,
-    observation: Option<&'a ComputedStyleRead<'a>>,
+    observation: &'a ComputedStyleRead<'a>,
     retained_style: Option<(DomHandle, &'a StyloComputedStyleSnapshot)>,
 }
 
 impl<'a> StyleResolutionContext<'a> {
-    const fn independent(computation: StyleComputationContext) -> Self {
-        Self {
-            computation,
-            observation: None,
-            retained_style: None,
-        }
-    }
-
     const fn observed(
         computation: StyleComputationContext,
         observation: &'a ComputedStyleRead<'a>,
@@ -91,7 +82,7 @@ impl<'a> StyleResolutionContext<'a> {
     ) -> Self {
         Self {
             computation,
-            observation: Some(observation),
+            observation,
             retained_style: match style {
                 Some(style) => Some((handle, style)),
                 None => None,
@@ -105,21 +96,20 @@ impl<'a> StyleResolutionContext<'a> {
         handle: DomHandle,
         property: &str,
     ) -> String {
-        if let Some(observation) = self.observation {
-            let style = observation.value_style_for(handle);
-            if style.is_some() {
-                return computed_style_property_value_after_style_update(
-                    runtime,
+        let observation = self.observation;
+        let style = observation.value_style_for(handle);
+        if style.is_some() {
+            return computed_style_property_value_after_style_update(
+                runtime,
+                handle,
+                property,
+                StyleResolutionContext::observed(
+                    self.computation,
+                    observation,
                     handle,
-                    property,
-                    StyleResolutionContext::observed(
-                        self.computation,
-                        observation,
-                        handle,
-                        style.as_ref(),
-                    ),
-                );
-            }
+                    style.as_ref(),
+                ),
+            );
         }
         style_property_value_with_context(
             runtime,
@@ -130,19 +120,25 @@ impl<'a> StyleResolutionContext<'a> {
         )
     }
 
-    fn raw_property(self, runtime: &PageScriptHost, handle: DomHandle, property: &str) -> String {
+    fn with_style<T>(
+        self,
+        handle: DomHandle,
+        read: impl FnOnce(&StyloComputedStyleSnapshot) -> Option<T>,
+    ) -> Option<T> {
         if let Some((retained_handle, style)) = self.retained_style
             && retained_handle == handle
         {
-            return style.property_value(property).unwrap_or_default();
+            return read(style);
         }
-        if let Some(observation) = self.observation {
-            return observation
-                .canonical_style_for(handle)
-                .and_then(|style| style.property_value(property))
-                .unwrap_or_default();
-        }
-        raw_stylo_computed_style_value(runtime, handle, property)
+        self.observation
+            .canonical_style_for(handle)
+            .as_ref()
+            .and_then(read)
+    }
+
+    fn raw_property(self, handle: DomHandle, property: &str) -> String {
+        self.with_style(handle, |style| style.property_value(property))
+            .unwrap_or_default()
     }
 }
 
