@@ -7450,6 +7450,36 @@ fn required_select_recomputes_wrapped_placeholder_after_group_moves() {
 }
 
 #[test]
+fn datalist_options_first_access_from_another_realm_retains_the_owner_collection() {
+    let mut vm = new_parsed_test_vm(
+        "https://datalist-options-creation-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, other] of [[w, window], [window, w]]) {
+    const data = owner.document.createElement('datalist');
+    const get = Object.getOwnPropertyDescriptor(other.HTMLDataListElement.prototype, 'options').get;
+    const list = get.call(data);
+    if (Object.getPrototypeOf(list) !== owner.HTMLCollection.prototype || list !== data.options) return 'realm';
+    const option = owner.document.createElement('option');
+    data.appendChild(option);
+    if (list[0] !== option || list.length !== 1) return 'insert';
+    option.remove();
+    if (get.call(data) !== list || list.length) return 'remove';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("create datalist options in the receiver realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn select_value_chooses_the_first_duplicate_and_clears_unmatched_options() {
     let mut vm = new_parsed_test_vm(
         "https://select-value-chooses-the-first.test/base.html",
