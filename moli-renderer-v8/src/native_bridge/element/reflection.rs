@@ -215,6 +215,7 @@ pub(super) enum DomStringReflection {
     LinkCharset,
     LinkFetchPriority,
     LinkHreflang,
+    LinkImageSizes,
     LinkIntegrity,
     LinkMedia,
     LinkReferrerPolicy,
@@ -601,6 +602,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::LinkHreflang,
             DomStringReflectionDescriptor::new("HTMLLinkElement", "hreflang", "hreflang"),
+        ),
+        (
+            DomStringReflection::LinkImageSizes,
+            DomStringReflectionDescriptor::new("HTMLLinkElement", "imagesizes", "imageSizes"),
         ),
         (
             DomStringReflection::LinkIntegrity,

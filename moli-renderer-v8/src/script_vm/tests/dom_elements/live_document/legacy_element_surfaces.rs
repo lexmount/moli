@@ -479,6 +479,35 @@ fn details_open_reflection_respects_group_exclusivity_and_presence() {
 }
 
 #[test]
+fn preload_link_image_sizes_round_trips_independently_from_the_source_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-image-sizes-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.createElement('link');
+  if (link.imageSizes !== '') return 'absent';
+  link.rel='preload';
+  link.as='image';
+  link.imageSrcset='small.png 300w, large.png 900w';
+  link.imageSizes={toString(){return '(width <= 600px) 100vw, 40vw';}};
+  if (link.getAttribute('imagesizes') !== '(width <= 600px) 100vw, 40vw') return 'write';
+  link.setAttribute('imagesizes','  auto, 25vw ');
+  if (link.imageSizes !== '  auto, 25vw ') return 'read';
+  link.removeAttribute('imagesizes');
+  if (link.imageSizes !== '' || link.imageSrcset !== 'small.png 300w, large.png 900w') return 'separation';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose imageSizes on responsive preload links");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_image_srcset_reflects_candidates_as_a_usv_string() {
     let mut vm = new_storage_html_test_vm("https://link-image-srcset.test/");
     let result = vm.eval(r##"
