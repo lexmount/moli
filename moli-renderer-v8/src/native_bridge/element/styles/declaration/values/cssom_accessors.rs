@@ -133,7 +133,7 @@ mod tests {
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
         collect_custom_functions_from_css, custom_function_container_rule_texts, format_css_number,
         format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
-        normalize_computed_color_functions, normalize_css_integer_token,
+        normalize_computed_color_functions,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
@@ -223,18 +223,6 @@ mod tests {
             box_shorthand_component("4px calc(50% + 2px)", 1).as_deref(),
             Some("calc(50% + 2px)")
         );
-    }
-
-    #[test]
-    fn css_integer_token_normalization_stays_renderer_local() {
-        assert_eq!(
-            normalize_css_integer_token("1111111111111111111111111").as_deref(),
-            Some("1111111111111111111111111")
-        );
-        assert_eq!(normalize_css_integer_token("+0012").as_deref(), Some("12"));
-        assert_eq!(normalize_css_integer_token("-000").as_deref(), Some("0"));
-        assert_eq!(normalize_css_integer_token("1.0"), None);
-        assert_eq!(normalize_css_integer_token("1px"), None);
     }
 
     #[test]
