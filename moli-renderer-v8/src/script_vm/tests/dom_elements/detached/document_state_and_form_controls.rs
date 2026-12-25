@@ -1833,7 +1833,7 @@ fn detached_input_element_accessors_use_owner_prototype() {
   assert(input.formMethod === "post", "formMethod");
   assert(input.formNoValidate === true && input.hasAttribute("formnovalidate"), "formNoValidate");
   assert(input.formTarget === "frame", "formTarget");
-  assert(input.height === 12, "height");
+  assert(input.height === 0 && input.getAttribute("height") === "12", "height");
   assert(input.list === datalist, "list");
   assert(input.maxLength === 10, "maxLength");
   assert(input.max === "9", "max");
@@ -1851,7 +1851,7 @@ fn detached_input_element_accessors_use_owner_prototype() {
   assert(input.type === "number", "type number");
   assert(input.value === "6.5", "valueAsNumber writes value");
   assert(input.valueAsNumber === 6.5, "valueAsNumber");
-  assert(input.width === 20, "width");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width");
   assert(input.checked === true, "checked");
   assert(input.indeterminate === true, "indeterminate");
 
@@ -1877,7 +1877,7 @@ fn detached_input_element_accessors_use_owner_prototype() {
   assert(input.disabled === true, "disabled after delete");
   assert(input.list === datalist, "list after delete");
   assert(input.value === "2020-01-02", "value after delete");
-  assert(input.width === 20, "width after delete");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width after delete");
   assert(input.checked === true, "checked after delete");
   assert(input.indeterminate === true, "indeterminate after delete");
   return "ok";

@@ -297,10 +297,17 @@ fn input_unsigned_long_attribute_getter_from_object<'s>(
         rv.set_uint32(0);
         return;
     };
-    let value = parse_non_negative_dimension(unsafe { &*runtime_ptr }, handle, attribute)
-        .filter(|value| *value <= i32::MAX as u32)
-        .unwrap_or(0);
-    rv.set_uint32(value);
+    let runtime = unsafe { &*runtime_ptr };
+    let image = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .is_some_and(|element| element.input_type() == InputType::Image);
+    if !image {
+        rv.set_uint32(0);
+        return;
+    }
+    rv.set_uint32(parse_non_negative_dimension(runtime, handle, attribute).unwrap_or(0));
 }
 
 fn input_unsigned_long_attribute_setter_on_object<'s>(

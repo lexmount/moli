@@ -104,6 +104,7 @@ fn detached_input_reflected_accessors_reject_incompatible_receivers() {
   };
 
   const input = doc.createElement("input");
+  input.type = "image";
   const textarea = doc.createElement("textarea");
   const button = doc.createElement("button");
   const div = doc.createElement("div");
