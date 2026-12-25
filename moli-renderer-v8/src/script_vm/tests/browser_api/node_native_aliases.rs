@@ -185,6 +185,40 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
 }
 
 #[test]
+fn registered_memory_info_accessors_read_the_original_heap_sample() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [performance.memory];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const type = {prototype: Object.getPrototypeOf(target)};
+  for (const key of ['jsHeapSizeLimit','totalJSHeapSize','usedJSHeapSize']) {
+    assertAlias(typeof target[key] === 'number' && read(type, key) === target[key], key);
+  }
+  reject(() => read(type, 'usedJSHeapSize', new Proxy(target, {})));
+  reject(() => read(type, 'jsHeapSizeLimit', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_node_alias_arguments_preserve_native_identity() {
     let mut vm = native_node_alias_test_vm(
         r#"
