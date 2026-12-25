@@ -14,17 +14,15 @@ pub(super) fn resolve_moli_computed_style_value(
     context: StyleComputationContext,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let value = serialized.as_str();
-    if property == "font-family" {
-        return normalize_cssom_font_family_value(value).unwrap_or(serialized);
-    }
     if !context.boxless_document
         && matches!(property, "grid-template-columns" | "grid-template-rows")
         && let Some(tracks) = resolved_grid_template_tracks(runtime, handle, property)
     {
         return tracks;
     }
-    if matches!(property, "min-width" | "min-height") && (value.is_empty() || value == "auto") {
+    if matches!(property, "min-width" | "min-height")
+        && (serialized.is_empty() || serialized == "auto")
+    {
         return resolve_computed_auto_min_size(runtime, handle, resolution);
     }
     serialized

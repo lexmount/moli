@@ -101,13 +101,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "-webkit-text-stroke" {
         return computed_webkit_text_stroke_shorthand_value(runtime, handle, resolution);
     }
-    if matches!(property, "text-decoration-fill" | "text-decoration-stroke")
-        && !sampled_property_changed(resolution, handle, property, prepared_style)
-        && let Some(value) = computed_text_decoration_paint_value(runtime, handle, property)
-    {
-        return value;
-    }
-
     if !context.boxless_document
         && let Some(style) = prepared_style
         && let Some(value) = resolved_box_property(
@@ -120,14 +113,12 @@ pub(super) fn computed_style_property_value_after_style_update(
     {
         return value;
     }
-    let raw_value = if let Some(style) = prepared_style {
-        style
-            .resolved_property_value(property)
-            .map(|value| normalize_stylo_computed_style_value(property, value))
-    } else {
-        None
-    }
-    .or_else(|| computed_style_property_value_from_moli(runtime, handle, property));
+    let raw_value = prepared_style
+        .and_then(|snapshot| {
+            authored_decoration_color(runtime, handle, property, snapshot.computed_values_ref())
+                .or_else(|| resolved_longhand(snapshot, property))
+        })
+        .or_else(|| computed_style_property_value_from_moli(runtime, handle, property));
     let value = raw_value
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| computed_style_default_value(runtime, handle, property));
@@ -147,22 +138,73 @@ pub(super) fn computed_style_property_value_after_style_update(
     resolve_moli_computed_style_value(runtime, handle, property, value, context, resolution)
 }
 
-/// Some inline compatibility serializers preserve authored syntax. Apply
-/// those only while the observed property still has its canonical value.
-fn sampled_property_changed(
-    resolution: StyleResolutionContext<'_>,
+pub(super) fn resolved_longhand(
+    snapshot: &StyloComputedStyleSnapshot,
+    property: &str,
+) -> Option<String> {
+    use style::values::specified::box_::TouchAction;
+    let style = snapshot.computed_values_ref();
+    match property {
+        "font-family" => Some(serialize_font_families(style)),
+        "touch-action"
+            if style.clone_touch_action()
+                == (TouchAction::PAN_X | TouchAction::PAN_Y | TouchAction::PINCH_ZOOM) =>
+        {
+            Some("manipulation".into())
+        }
+        _ => snapshot.resolved_property_value(property),
+    }
+}
+
+/// Keep the existing CSSOM spelling of an authored absolute color only
+/// when the sampled paint is still that color. Variables, inheritance and
+/// overriding rules must be read from the computed value.
+fn authored_decoration_color(
+    runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    sampled: Option<&StyloComputedStyleSnapshot>,
-) -> bool {
-    let Some(sampled) = sampled else {
-        return false;
+    style: &ComputedValues,
+) -> Option<String> {
+    use style::properties::{LonghandId, PropertyDeclaration};
+    use style::values::{
+        computed,
+        generics::svg::{SVGPaintKind, TextDecorationPaint},
+        specified,
     };
-    let Some(canonical) = resolution.observation.canonical_style_for(handle) else {
-        return false;
+    let (id, paint) = match property {
+        "text-decoration-fill" => (
+            LonghandId::TextDecorationFill,
+            &style.get_text().text_decoration_fill,
+        ),
+        "text-decoration-stroke" => (
+            LonghandId::TextDecorationStroke,
+            &style.get_text().text_decoration_stroke,
+        ),
+        _ => return None,
     };
-    !ServoArc::ptr_eq(&sampled.computed_values(), &canonical.computed_values())
-        && sampled.property_value(property) != canonical.property_value(property)
+    let TextDecorationPaint::Paint(paint) = paint else {
+        return None;
+    };
+    let SVGPaintKind::Color(computed::Color::Absolute(color)) = &paint.kind else {
+        return None;
+    };
+    with_inline_longhand(runtime, handle, id, |declaration| {
+        let (PropertyDeclaration::TextDecorationFill(value)
+        | PropertyDeclaration::TextDecorationStroke(value)) = declaration
+        else {
+            return None;
+        };
+        let TextDecorationPaint::Paint(paint) = value.as_ref() else {
+            return None;
+        };
+        let SVGPaintKind::Color(specified::Color::Absolute(absolute)) = &paint.kind else {
+            return None;
+        };
+        if absolute.color != *color {
+            return None;
+        }
+        absolute.authored.as_deref().map(str::to_owned)
+    })
 }
 
 fn computed_style_property_value_from_moli(
@@ -335,24 +377,6 @@ fn computed_webkit_text_stroke_shorthand_value(
     let width = resolution.computed_property(runtime, handle, "-webkit-text-stroke-width");
     let color = resolution.computed_property(runtime, handle, "-webkit-text-stroke-color");
     format!("{width} {color}")
-}
-
-fn computed_text_decoration_paint_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    match css_wide_keyword(&entry.value).as_deref() {
-        Some("inherit") => Some(inherited_computed_style_value(
-            runtime,
-            handle,
-            property,
-            "match-text",
-        )),
-        Some(_) => Some("match-text".to_owned()),
-        None => Some(entry.value),
-    }
 }
 
 fn computed_text_decoration_shorthand_value(
