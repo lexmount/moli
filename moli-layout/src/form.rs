@@ -10,6 +10,7 @@ use crate::{
     LayoutElementCategory, LayoutElementSemantics, LayoutError, LayoutFormControlKind,
     LayoutInputControlKind, LayoutStyleResolver, LayoutTextSelection, LayoutWorld,
     ResolvedLayoutStyle, TextTransform, TextTransformState, replaced::ReplacedContext,
+    style::TextFieldPart,
 };
 
 pub(crate) fn prepare_form_controls<N, R>(
@@ -46,6 +47,17 @@ where
             world.password_offsets.insert(owner, password_offsets);
         }
         let owner_label = world.boxes[control].source_label.clone();
+        let is_text_field =
+            world.boxes[control]
+                .element_semantics
+                .as_ref()
+                .is_some_and(|semantics| {
+                    matches!(
+                        semantics.category,
+                        LayoutElementCategory::FormControl(LayoutFormControlKind::Input(input))
+                            if input.is_text_field()
+                    )
+                });
         let placeholder_style = if placeholder {
             styles.placeholder_style(owner)?.map(|style| {
                 let mut style = style.into_style();
@@ -72,12 +84,20 @@ where
             .map(|text| (text, placeholder))
             .chain(placeholder.then(|| (Arc::from(""), false)));
         for (row, (text, is_placeholder)) in contents.enumerate() {
-            let wrapper_style = if is_placeholder {
+            let mut wrapper_style = if is_placeholder {
                 placeholder_style.as_ref().unwrap_or(&editor_style)
             } else {
                 &editor_style
-            };
-            let text_style = ResolvedLayoutStyle::text_leaf_from(wrapper_style);
+            }
+            .clone();
+            if is_text_field {
+                wrapper_style.set_text_field_part(if is_placeholder {
+                    TextFieldPart::Placeholder
+                } else {
+                    TextFieldPart::Editor
+                });
+            }
+            let text_style = ResolvedLayoutStyle::text_leaf_from(&wrapper_style);
             let selection = if is_placeholder { None } else { selection };
             let mut wrapper = LayoutWorld::new_box(
                 None,
@@ -88,7 +108,7 @@ where
                 None,
                 Some(LayoutAnonymousReason::FormControlContent),
                 LayoutBoxKind::AnonymousBlock,
-                wrapper_style.clone(),
+                wrapper_style,
                 None,
             );
             wrapper.inline_formatting_context = true;

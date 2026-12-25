@@ -231,6 +231,20 @@ pub enum LayoutInputControlKind {
 }
 
 impl LayoutInputControlKind {
+    /// Whether the control edits one line of text.
+    pub(crate) const fn is_text_field(self) -> bool {
+        matches!(
+            self,
+            Self::Email
+                | Self::Number
+                | Self::Password
+                | Self::Search
+                | Self::Telephone
+                | Self::Text
+                | Self::Url
+        )
+    }
+
     pub fn from_type_attribute(value: Option<&str>) -> Self {
         use LayoutInputControlKind as Input;
         match value
