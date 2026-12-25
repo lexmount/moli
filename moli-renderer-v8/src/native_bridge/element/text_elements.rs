@@ -105,6 +105,13 @@ pub(super) struct HtmlAnchorElementPrototypeDeclaration {
     )]
     download: (),
     #[webapi(
+        accessor_property = "hrefTranslate",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AnchorHrefTranslate
+    )]
+    href_translate: (),
+    #[webapi(
         accessor_property,
         getter = html_ping_getter_function,
         setter = usv_string_reflection_setter_function,

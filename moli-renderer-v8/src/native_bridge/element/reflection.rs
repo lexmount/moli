@@ -169,6 +169,7 @@ pub(super) enum DomStringReflection {
     AnchorCharset,
     AnchorCoords,
     AnchorDownload,
+    AnchorHrefTranslate,
     AnchorHreflang,
     AnchorReferrerPolicy,
     AnchorRev,
@@ -357,6 +358,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::AnchorDownload,
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "download", "download"),
+        ),
+        (
+            DomStringReflection::AnchorHrefTranslate,
+            DomStringReflectionDescriptor::new(
+                "HTMLAnchorElement",
+                "hreftranslate",
+                "hrefTranslate",
+            ),
         ),
         (
             DomStringReflection::AnchorHreflang,
