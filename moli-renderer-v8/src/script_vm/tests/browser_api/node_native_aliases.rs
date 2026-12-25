@@ -839,6 +839,37 @@ fn session_description_aliases_share_native_fields_and_create_independent_snapsh
 }
 
 #[test]
+fn interaction_event_sources_retain_their_node_through_native_aliases() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const button = document.createElement('button');
+        globalThis.nodeAliasTargets = [new CommandEvent('command', {source: button}),
+          new ToggleEvent('toggle', {source: button}), new ToggleEvent('toggle'), button];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(CommandEvent, 'source') === target.source && target.source === nodeAliasTargets[3], 'command');
+  assertAlias(read(ToggleEvent, 'source', nodeAliases[1]) === target.source, 'toggle');
+  assertAlias(read(ToggleEvent, 'source', nodeAliases[2]) === null, 'missing');
+  reject(() => read(ToggleEvent, 'source', alias));
+  reject(() => read(CommandEvent, 'source', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_aliases_resolve_backing_without_running_author_traps() {
     let mut vm = new_parsed_test_vm(
         "https://node-native-aliases.test/",

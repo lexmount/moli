@@ -458,7 +458,7 @@ struct DocumentEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CommandEvent, enumerable)]
 struct CommandEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = interaction_event_source_getter)]
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
     source: (),
 
     #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "command"))]
@@ -472,7 +472,7 @@ struct ToggleEventTemplateAccessorsDeclaration {
     old_state: (),
     #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "newState"))]
     new_state: (),
-    #[webapi(accessor_property, getter = interaction_event_source_getter)]
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
     source: (),
 }
 
