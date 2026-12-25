@@ -28,6 +28,7 @@ pub(crate) struct Device {
     surface: Surface,
     cfg: Config,
     errors: Vec<u32>,
+    pack_snapshots: bool,
     syncs: HashMap<u32, gl::types::GLsync>,
     next_sync: u32,
     flip_y: bool,
@@ -46,7 +47,11 @@ impl Device {
             return None;
         }
         let surface = Surface::new(cfg)?;
+        // ANGLE's Metal backend uses a GPU transfer for ES3 pixel pack buffers.
+        let pack_snapshots =
+            cfg.version == 2 && surface.string(gl::RENDERER).contains("Metal Renderer");
         let device = Self {
+            pack_snapshots,
             surface,
             cfg: *cfg,
             errors: Vec::new(),

@@ -307,7 +307,7 @@ impl Device {
         }
     }
 
-    fn capture_errors(&mut self) -> bool {
+    pub(super) fn capture_errors(&mut self) -> bool {
         let mut failed = false;
         // SAFETY: the helper owns the current GL context.
         loop {
