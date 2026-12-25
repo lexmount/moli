@@ -1,86 +1,97 @@
 use super::*;
 
-pub(super) fn resolve_computed_custom_function_calls(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    inputs: &FullStyleWorldSnapshot,
-    context: StyleComputationContext,
-) -> String {
-    if !property.starts_with("--") || !value.contains("--") || !value.contains("()") {
-        return value.to_owned();
+impl ComputedStyleRead<'_> {
+    /// Evaluate the token stream already selected by the style sample. Only
+    /// actual function tokens need the more expensive stylesheet projection.
+    pub(super) fn resolve_custom_functions(
+        &self,
+        handle: DomHandle,
+        property: &str,
+        value: &str,
+        serialize: impl FnOnce(&[&str]) -> String,
+    ) -> Option<String> {
+        if !property.starts_with("--") || !value.contains('(') {
+            return None;
+        }
+        let mut calls = Vec::new();
+        collect_custom_calls(&mut Parser::new(value), &mut calls).ok()?;
+        if calls.is_empty() {
+            return None;
+        }
+        let inputs = self.observation_inputs.stylesheet_query_snapshot();
+        let scope = computed_custom_property_source_scope(
+            self.runtime,
+            handle,
+            property,
+            value,
+            &inputs,
+            self.context.viewport_width(),
+        )
+        .or_else(|| self.runtime.dom_host().containing_shadow_root(handle))?;
+        let functions = visible_custom_functions_for_scope(
+            self.runtime,
+            &inputs,
+            scope,
+            self.context.viewport(),
+        );
+        // A definition with container queries can require a style walk.
+        // Evaluate each distinct name once, including failed lookups.
+        let mut evaluated = HashMap::new();
+        for (_, name) in &calls {
+            evaluated.entry(name.as_ref()).or_insert_with(|| {
+                let function = functions.get(name.as_ref())?;
+                evaluate_custom_function(self.runtime, handle, function, self.context)
+            });
+        }
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        for (range, name) in &calls {
+            if let Some(replacement) = evaluated[name.as_ref()].as_deref() {
+                parts.push(&value[offset..range.start]);
+                parts.push(replacement);
+                offset = range.end;
+            }
+        }
+        if offset == 0 {
+            return None;
+        }
+        parts.push(&value[offset..]);
+        Some(serialize(&parts))
     }
-    let calls = dashed_no_arg_function_calls(value);
-    if calls.is_empty() {
-        return value.to_owned();
-    }
-    let scope = computed_custom_property_source_scope(
-        runtime,
-        handle,
-        property,
-        value,
-        inputs,
-        context.viewport_width(),
-    )
-    .or_else(|| runtime.dom_host().containing_shadow_root(handle));
-    let Some(scope) = scope else {
-        return value.to_owned();
-    };
-    let functions = visible_custom_functions_for_scope(runtime, inputs, scope, context.viewport());
-    if functions.is_empty() {
-        return value.to_owned();
-    }
-    let mut resolved = value.to_owned();
-    let mut changed = false;
-    for call in calls {
-        let Some(function) = functions.get(call.as_str()) else {
-            continue;
-        };
-        let Some(result) = evaluate_custom_function(runtime, handle, function, context) else {
-            continue;
-        };
-        resolved = resolved.replace(&format!("{call}()"), &result);
-        changed = true;
-    }
-    if changed { resolved } else { value.to_owned() }
 }
 
-pub(super) fn dashed_no_arg_function_calls(value: &str) -> Vec<String> {
-    let mut calls = Vec::new();
-    let bytes = value.as_bytes();
-    let mut index = 0;
-    while index + 4 <= bytes.len() {
-        if bytes[index] != b'-' || bytes.get(index + 1) != Some(&b'-') {
-            index += 1;
-            continue;
+// Keep source offsets so substitution never touches strings, comments, or
+// longer identifiers, including when they contain the same spelling.
+fn collect_custom_calls<'i>(
+    input: &mut Parser<'i>,
+    calls: &mut Vec<(std::ops::Range<usize>, cssparser::CowRcStr<'i>)>,
+) -> Result<(), cssparser::ParseError<()>> {
+    loop {
+        let start = input.position().byte_index();
+        let name = match input.next_including_whitespace_and_comments() {
+            Ok(Token::Function(name)) if name.starts_with("--") && name.len() > 2 => {
+                Some(name.clone())
+            }
+            Ok(
+                Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock,
+            ) => None,
+            Ok(_) => continue,
+            Err(_) => return Ok(()),
+        };
+        let empty = input.parse_nested_block(|nested| {
+            if nested.is_exhausted() {
+                return Ok(true);
+            }
+            collect_custom_calls(nested, calls)?;
+            Ok(false)
+        })?;
+        if empty && let Some(name) = name {
+            calls.push((start..input.position().byte_index(), name));
         }
-        let start = index;
-        index += 2;
-        while index < bytes.len() && css_identifier_byte(bytes[index]) {
-            index += 1;
-        }
-        if index == start + 2 || bytes.get(index) != Some(&b'(') {
-            continue;
-        }
-        let mut close = index + 1;
-        while close < bytes.len() && bytes[close].is_ascii_whitespace() {
-            close += 1;
-        }
-        if bytes.get(close) != Some(&b')') {
-            continue;
-        }
-        let name = &value[start..index];
-        if !calls.iter().any(|call| call == name) {
-            calls.push(name.to_owned());
-        }
-        index = close + 1;
     }
-    calls
-}
-
-fn css_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 
 fn computed_custom_property_source_scope(

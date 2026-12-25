@@ -2402,3 +2402,51 @@ fn computed_map_resolves_scoped_functions_before_snapshotting_custom_values() {
         "42px,42px"
     );
 }
+
+#[test]
+fn computed_map_and_cssom_expand_only_custom_function_tokens() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        r#"<!doctype html><style>
+            @function --answer() { result: 42px; }
+            @function --n() { result: 42; }
+            #target { --sample: "--answer()" calc(--answer() + 2px) --answer() foo--answer();
+                      --pair: --n()--n(); --unit: --n()px; }
+         </style><div id=target></div>"#,
+    );
+    assert_eq!(
+        vm.eval(r#"
+        const map = target.computedStyleMap();
+        const expected = '"--answer()" calc(42px + 2px) 42px foo--answer()';
+        const all = [map.get('--sample'), map.getAll('--sample')[0], new Map(map).get('--sample')[0]];
+        const style = getComputedStyle(target);
+        const css = style.getPropertyValue('--sample');
+        const pair = style.getPropertyValue('--pair').trim();
+        const unit = style.getPropertyValue('--unit').trim();
+        pair === '42/**/42' && unit === '42/**/px' &&
+        String(map.get('--pair')).trim() === '4242' && String(map.get('--unit')).trim() === '42px' &&
+        all.every(v => v instanceof CSSUnparsedValue && String(v).trim() === expected)
+            && css.trim() === expected ? 'ok' : JSON.stringify([...all.map(String), css, pair, unit])
+        "#).unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn computed_map_keeps_shadow_layers_together_and_resolves_the_sampled_color() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-shadows.test/",
+        r#"<!doctype html><div id=target style="color: red; box-shadow: 1px 2px, inset blue 3px 4px; text-shadow: 1px 2px"></div>"#,
+    );
+    assert_eq!(
+        vm.eval(r#"
+        const map = target.computedStyleMap();
+        const initial = map.get('box-shadow');
+        target.style.color = 'lime';
+        const entries = new Map(map);
+        [String(initial), map.getAll('box-shadow').length, String(map.get('text-shadow')),
+            String(entries.get('box-shadow')[0]), String(target.attributeStyleMap.get('text-shadow'))].join('|')
+        "#).unwrap(),
+        "rgb(255, 0, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1|rgb(0, 255, 0) 1px 2px 0px|rgb(0, 255, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1px 2px"
+    );
+}

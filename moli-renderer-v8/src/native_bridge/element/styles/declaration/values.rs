@@ -70,7 +70,6 @@ fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
 #[derive(Clone, Copy)]
 struct StyleResolutionContext<'a> {
     computation: StyleComputationContext,
-    inputs: Option<&'a FullStyleWorldSnapshot>,
     observation: Option<&'a ComputedStyleRead<'a>>,
     retained_style: Option<(DomHandle, &'a StyloComputedStyleSnapshot)>,
 }
@@ -79,7 +78,6 @@ impl<'a> StyleResolutionContext<'a> {
     const fn independent(computation: StyleComputationContext) -> Self {
         Self {
             computation,
-            inputs: None,
             observation: None,
             retained_style: None,
         }
@@ -87,14 +85,12 @@ impl<'a> StyleResolutionContext<'a> {
 
     const fn observed(
         computation: StyleComputationContext,
-        inputs: Option<&'a FullStyleWorldSnapshot>,
         observation: &'a ComputedStyleRead<'a>,
         handle: DomHandle,
         style: Option<&'a StyloComputedStyleSnapshot>,
     ) -> Self {
         Self {
             computation,
-            inputs,
             observation: Some(observation),
             retained_style: match style {
                 Some(style) => Some((handle, style)),
@@ -111,14 +107,13 @@ impl<'a> StyleResolutionContext<'a> {
     ) -> String {
         if let Some(observation) = self.observation {
             let style = observation.value_style_for(handle);
-            if style.is_some() || self.inputs.is_some() {
+            if style.is_some() {
                 return computed_style_property_value_after_style_update(
                     runtime,
                     handle,
                     property,
                     StyleResolutionContext::observed(
                         self.computation,
-                        self.inputs,
                         observation,
                         handle,
                         style.as_ref(),
@@ -140,15 +135,6 @@ impl<'a> StyleResolutionContext<'a> {
             && retained_handle == handle
         {
             return style.property_value(property).unwrap_or_default();
-        }
-        if let Some(inputs) = self.inputs {
-            return raw_stylo_computed_style_value_with_inputs(
-                runtime,
-                handle,
-                property,
-                inputs,
-                self.computation,
-            );
         }
         if let Some(observation) = self.observation {
             return observation
@@ -219,13 +205,7 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     fn resolution_context(&self) -> StyleResolutionContext<'_> {
-        StyleResolutionContext::observed(
-            self.context,
-            None,
-            self,
-            self.handle,
-            self.stylo_style.as_ref(),
-        )
+        StyleResolutionContext::observed(self.context, self, self.handle, self.stylo_style.as_ref())
     }
 
     pub(crate) fn rendered_style_facts(&self) -> Option<ComputedRenderedStyleFacts> {
@@ -480,20 +460,11 @@ impl<'a> ComputedStyleRead<'a> {
         property: &str,
         style: Option<&StyloComputedStyleSnapshot>,
     ) -> String {
-        let stylesheet_query_snapshot =
-            computed_property_requires_stylesheet_sources(property, self.stylo_style.as_ref())
-                .then(|| self.observation_inputs.stylesheet_query_snapshot());
         computed_style_property_value_after_style_update(
             self.runtime,
             self.handle,
             property,
-            StyleResolutionContext::observed(
-                self.context,
-                stylesheet_query_snapshot.as_deref(),
-                self,
-                self.handle,
-                style,
-            ),
+            StyleResolutionContext::observed(self.context, self, self.handle, style),
         )
     }
 

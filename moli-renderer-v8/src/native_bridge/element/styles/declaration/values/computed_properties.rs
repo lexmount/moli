@@ -46,7 +46,6 @@ pub(super) fn computed_style_property_value_after_style_update(
         return String::new();
     }
     let context = resolution.computation;
-    let inputs = resolution.inputs;
     let prepared_style = resolution
         .retained_style
         .filter(|(retained_handle, _)| *retained_handle == handle)
@@ -155,10 +154,6 @@ pub(super) fn computed_style_property_value_after_style_update(
         style.resolved_property_value(property).map(|value| {
             normalize_stylo_computed_style_value(runtime, handle, property, value, resolution)
         })
-    } else if let Some(inputs) = inputs {
-        normalized_stylo_computed_style_value_with_inputs(
-            runtime, handle, property, context, inputs,
-        )
     } else {
         None
     }
@@ -170,10 +165,14 @@ pub(super) fn computed_style_property_value_after_style_update(
         runtime, handle, property, &value, resolution,
     )
     .unwrap_or(value);
-    let value = inputs
-        .map(|inputs| {
-            resolve_computed_custom_function_calls(
-                runtime, handle, property, &value, inputs, context,
+    let value = resolution
+        .observation
+        .and_then(|read| {
+            read.resolve_custom_functions(
+                handle,
+                property,
+                &value,
+                moli_css_parse::join_css_token_streams,
             )
         })
         .unwrap_or(value);
@@ -199,16 +198,6 @@ fn sampled_property_changed(
     };
     !ServoArc::ptr_eq(&sampled.computed_values(), &canonical.computed_values())
         && sampled.property_value(property) != canonical.property_value(property)
-}
-
-pub(super) fn computed_property_requires_stylesheet_sources(
-    property: &str,
-    style: Option<&StyloComputedStyleSnapshot>,
-) -> bool {
-    property.starts_with("--")
-        && style
-            .and_then(|style| style.property_value(property))
-            .is_some_and(|value| !dashed_no_arg_function_calls(&value).is_empty())
 }
 
 pub(super) fn computed_transform_matrix_value(value: &str) -> Option<String> {
