@@ -841,6 +841,36 @@ fn link_and_meta_legacy_metadata_reflect_on_native_owner_prototypes() {
 }
 
 #[test]
+fn iframe_allow_payment_request_is_a_separate_boolean_reflection() {
+    let mut vm = new_parsed_test_vm(
+        "https://iframe-allow-payment-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.createElement('iframe');
+  frame.allow = 'fullscreen';
+  frame.setAttributeNS('urn:flags', 'x:allowpaymentrequest', 'yes');
+  if (frame.allowPaymentRequest !== false) return 'namespace';
+  frame.setAttribute('allowpaymentrequest', 'false');
+  if (!frame.allowPaymentRequest || !frame.cloneNode().allowPaymentRequest) return 'presence';
+  frame.allowPaymentRequest = null;
+  if (frame.hasAttribute('allowpaymentrequest') || !frame.hasAttributeNS('urn:flags', 'allowpaymentrequest')) return 'remove';
+  frame.allowPaymentRequest = true;
+  if (frame.getAttribute('allowpaymentrequest') !== '' || frame.allow !== 'fullscreen') return 'flags';
+  const {set} = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'allowPaymentRequest');
+  try { set.call(document.createElement('frame'), true); return 'frame brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("reflect the legacy iframe allowPaymentRequest flag");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn meter_progress_content_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-meter-progress-content-reflection.test/");
     let result = vm
