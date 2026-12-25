@@ -562,7 +562,7 @@ impl PageScriptHost {
                 };
                 let (work, child_tree) =
                     placement().ok_or(LayoutError::PaintProjectionNotRequested)?;
-                self.paint_retained_document(
+                let mut snapshot = self.paint_retained_document(
                     layouts,
                     work,
                     child_tree,
@@ -570,8 +570,11 @@ impl PageScriptHost {
                     cull_rect,
                     images,
                     paint_geometry,
-                )
-                .map(Some)
+                )?;
+                if self.child_current_document_is_initial_empty(frame.source) {
+                    snapshot.canvas_is_dark = None;
+                }
+                Ok(Some(snapshot))
             },
         )
     }

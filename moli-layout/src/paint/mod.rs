@@ -24,6 +24,7 @@ use geometry::{BoxAreas, BoxModelBox, canonical_shape, inset_radii};
 use image::project_replaced_image;
 use inline_boxes::{InlineBorderImages, inline_border_images, project_inline_box_fragments};
 use scrollbar::project_scrollbars;
+use style::computed_value_flags::ComputedValueFlags;
 use style::values::generics::image::GenericImage;
 use table::project_collapsed_table_borders;
 use text::{
@@ -189,8 +190,13 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let root = projection.world.root;
+    let canvas_is_dark = uses_dark_scheme(&projection.world.boxes[root].style);
     let (canvas_color, propagated_background) = if capture.include_backgrounds {
-        canvas_background(projection.world, root, capture.base_background_color)
+        let mut base_color = capture.base_background_color;
+        if canvas_is_dark && base_color != PaintColor::TRANSPARENT {
+            base_color = DARK_CANVAS;
+        }
+        canvas_background(projection.world, root, base_color)
     } else {
         (capture.base_background_color, None)
     };
@@ -198,6 +204,7 @@ where
     let mut cull_plan = PaintCullPlan::build(projection, &inline_images);
     cull_plan.expand_capture(&mut capture)?;
     let mut snapshot = PaintSnapshot::new(projection.viewport, canvas_color);
+    snapshot.canvas_is_dark = capture.include_backgrounds.then_some(canvas_is_dark);
     snapshot.retain_text_semantics = links.is_some();
     snapshot.surface = capture.surface;
     snapshot.raster_crop = capture.raster_crop;
@@ -710,6 +717,17 @@ fn pop_clips(count: usize, snapshot: &mut PaintSnapshot) {
     }
 }
 
+/// `StyleEngine::UpdateColorSchemeBackground` in Blink.
+const DARK_CANVAS: PaintColor = PaintColor::new(18.0 / 255.0, 18.0 / 255.0, 18.0 / 255.0, 1.0);
+
+fn uses_dark_scheme(style: &crate::ResolvedLayoutStyle) -> bool {
+    style.stylo_computed_values().is_some_and(|computed| {
+        computed
+            .flags
+            .contains(ComputedValueFlags::USES_DARK_COLOR_SCHEME)
+    })
+}
+
 fn canvas_background<N>(
     world: &LayoutWorld<N>,
     root: LayoutBoxId,
@@ -1090,7 +1108,18 @@ where
         };
         let origin = crate::LayoutTransform2D::translation(content.x, content.y);
         let local_to_viewport = viewport_space.property_transform().concatenate(origin);
-        if let Some(child) = paint_frame(id, cull.local_rect(local_to_viewport))? {
+        if let Some(mut child) = paint_frame(id, cull.local_rect(local_to_viewport))? {
+            // A frame hides its owner element if their color schemes differ.
+            if let Some(is_dark) = child.canvas_is_dark
+                && is_dark != uses_dark_scheme(&layout_box.style)
+            {
+                let base_color = if is_dark {
+                    DARK_CANVAS
+                } else {
+                    PaintColor::WHITE
+                };
+                child.canvas_color = composite_canvas_background(child.canvas_color, base_color);
+            }
             snapshot.append_embedded_snapshot(
                 child,
                 crate::PaintRect::new(0.0, 0.0, content.width, content.height),

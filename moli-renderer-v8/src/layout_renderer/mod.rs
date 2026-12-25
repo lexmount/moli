@@ -701,7 +701,7 @@ fn build_page_document_layout<'host>(
                     .or_default()
                     .layout_services(),
             );
-            let (tree, snapshot, work) = build_page_document_layout(
+            let (tree, mut snapshot, work) = build_page_document_layout(
                 runtime,
                 root,
                 &mut services.borrow_mut(),
@@ -721,6 +721,11 @@ fn build_page_document_layout<'host>(
                 None,
             )?
             .into_embedded_snapshot();
+            if runtime.child_current_document_is_initial_empty(frame)
+                && let Some(paint) = &mut snapshot.paint
+            {
+                paint.canvas_is_dark = None;
+            }
             feedback.embedded.insert(
                 document,
                 DocumentLayoutPublication::new(Some(frame), owner, tree, work, None),
