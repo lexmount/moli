@@ -1508,3 +1508,30 @@ fn scroll_setters_propagate_abrupt_numeric_conversion() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+fn text_area_vm(markup: &str) -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://text-area.test/",
+        &format!("<!doctype html><style>textarea{{font:16px/20px sans-serif}}</style>{markup}"),
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm
+}
+
+// One line would reach down to 72px if it started in the middle.
+#[test]
+fn the_contents_of_a_text_area_start_at_its_top() {
+    let mut vm = text_area_vm(
+        "<textarea id=field style='box-sizing:border-box;height:60px;border:0;\
+         padding:0 0 32px'>x</textarea>",
+    );
+
+    for (value, scroll_height) in [("x", "60"), ("x\\nx", "72"), ("x", "60")] {
+        vm.eval(&format!("field.value='{value}'")).unwrap();
+        assert_eq!(
+            vm.eval("String(field.scrollHeight)").unwrap(),
+            scroll_height,
+            "{value}"
+        );
+    }
+}

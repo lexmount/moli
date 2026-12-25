@@ -461,6 +461,13 @@ impl LayoutElementSemantics {
         )
     }
 
+    pub(crate) const fn is_text_area(&self) -> bool {
+        matches!(
+            self.category,
+            LayoutElementCategory::FormControl(LayoutFormControlKind::TextArea)
+        )
+    }
+
     pub(crate) fn is_select_listbox(&self) -> bool {
         matches!(
             self.category,
