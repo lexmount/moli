@@ -51,7 +51,7 @@ impl<'s> MapSource<'s> {
                 if let Some(values) = block.with_declarations(|decls| {
                     decls
                         .cssom_declaration(&id)
-                        .map(|decl| snapshot(decl, selection))
+                        .map(|decl| snapshot(decls, decl, selection))
                 }) {
                     return values;
                 }
@@ -102,7 +102,7 @@ impl<'s> MapSource<'s> {
                         .map(|decl| {
                             (
                                 decl.name().into_owned(),
-                                snapshot(decl, MapValueSelection::All),
+                                snapshot(decls, decl, MapValueSelection::All),
                             )
                         })
                         .collect()
@@ -117,19 +117,34 @@ fn shorthand(block: &CssDeclarationBlock, id: &PropertyId) -> Option<String> {
     block.with_declarations(|decls| decls.cssom_shorthand_value(id))
 }
 
-fn snapshot(decl: CssomDeclaration<'_>, selection: MapValueSelection) -> Vec<StyleMapValue> {
+fn snapshot(
+    decls: &style::properties::PropertyDeclarationBlock,
+    decl: CssomDeclaration<'_>,
+    selection: MapValueSelection,
+) -> Vec<StyleMapValue> {
+    let units = match decl {
+        CssomDeclaration::Property(declaration) => declaration
+            .id()
+            .as_longhand()
+            .map(|id| decls.specified_units(id))
+            .unwrap_or_default(),
+        _ => &[],
+    };
+    let mut units = units.iter().peekable();
     let mut items = Vec::new();
     let _ = decl.visit_specified_items(&mut |item| {
-        items.push(
-            item.reify()
-                .map(|value| match value {
-                    style::typed_om::TypedValue::Numeric(
-                        n @ style::typed_om::NumericValue::Math(_),
-                    ) => StyleMapValue::SpecifiedCalculation(n),
-                    other => StyleMapValue::Typed(other),
-                })
-                .unwrap_or_else(|| StyleMapValue::Opaque(item.css_text())),
-        );
+        let value = if let Some(unit) = units.next_if(|unit| unit.index == items.len()) {
+            StyleMapValue::SpecifiedUnit(unit.clone())
+        } else {
+            match item.reify() {
+                Some(style::typed_om::TypedValue::Numeric(
+                    n @ style::typed_om::NumericValue::Math(_),
+                )) => StyleMapValue::SpecifiedCalculation(n),
+                Some(other) => StyleMapValue::Typed(other),
+                None => StyleMapValue::Opaque(item.css_text()),
+            }
+        };
+        items.push(value);
         match selection {
             MapValueSelection::First => ControlFlow::Break(()),
             MapValueSelection::All => ControlFlow::Continue(()),
@@ -150,16 +165,18 @@ impl<'s> Owner<'s> {
         }
     }
 
-    pub(super) fn change(self, scope: &mut v8::PinScope<'s, '_>, change: Option<(&str, &str)>) {
+    pub(super) fn change(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        change: Option<crate::css_style::CssPropertyInput<'_>>,
+    ) {
         match self {
             Self::Inline(element) => element::edit_inline_style_declaration(scope, element, change),
             Self::Rule(rule) => match change {
-                Some((name, "")) => {
-                    rules::remove_rule_style_property(scope, rule, name);
+                Some(input) if input.value.is_empty() => {
+                    rules::remove_rule_style_property(scope, rule, input.name);
                 }
-                Some((name, value)) => {
-                    rules::set_rule_style_property(scope, rule, name, value, false)
-                }
+                Some(input) => rules::set_rule_style_property(scope, rule, input),
                 None => rules::replace_rule_style_css_text(scope, rule, ""),
             },
         }

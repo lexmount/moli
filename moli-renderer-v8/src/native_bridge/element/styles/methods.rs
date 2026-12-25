@@ -68,7 +68,8 @@ pub(super) fn set_live_inline_style_property(
         return;
     }
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        if !set_inline_style_property(scope, runtime_ptr, handle, name, value, priority) {
+        let input = crate::css_style::CssPropertyInput::cssom(name, value, priority);
+        if !set_inline_style_property(scope, runtime_ptr, handle, input) {
             crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
                 scope,
                 runtime_ptr,

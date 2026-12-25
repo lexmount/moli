@@ -1,4 +1,6 @@
 use super::*;
+use crate::css_style::CssPropertyInput;
+use style::properties::SpecifiedUnit;
 use style::typed_om::{NumericValue, TypedValue};
 
 use std::ops::ControlFlow;
@@ -140,7 +142,7 @@ fn delete_callback<'s>(
     if let Some((MapSource::Declared(owner), property)) =
         map_style_and_property(scope, args.this(), &args)
     {
-        owner.change(scope, Some((&property, "")));
+        owner.change(scope, Some(CssPropertyInput::cssom(&property, "", false)));
     }
 }
 
@@ -188,74 +190,142 @@ fn mutate<'s>(
 
     // All conversions may run author code. Take the current declaration after
     // those conversions and validate the entire update before committing once.
-    let mut parts = Vec::new();
-    if append {
-        let Some(previous) = owner.read(scope, |block| {
-            if !block.with_declarations(|decls| decls.cssom_declaration(&id).is_some()) {
-                return Some(String::new());
-            }
-            if block.property_has_unparsed_value(&name) {
-                return None;
-            }
-            Some(block.property_value(&name).unwrap_or_default())
-        }) else {
-            return;
-        };
-        let Some(previous) = previous else {
-            throw_type_error(scope, "Cannot append to an unresolved declaration");
-            return;
-        };
-        if !previous.is_empty() {
-            parts.push(previous);
-        }
+    let mut update = Declaration::default();
+    if append && owner.read(scope, |block| update.append_previous(block, &id)) != Some(true) {
+        throw_type_error(scope, "Cannot append to an unresolved declaration");
+        return;
     }
     let base = parse::base_url(scope);
     for value in input.values {
-        let Some(text) = coerce(scope, &name, value, base.as_ref(), list) else {
+        // Native serialization can already have thrown (for example a
+        // non-finite matrix). Preserve that exception and the current block.
+        let Some(input) = serialize_input(scope, value, &mut update) else {
+            return;
+        };
+        let Some(text) = coerce(scope, &name, input, base.as_ref(), list, &mut update) else {
             throw_type_error(scope, "Invalid CSS value for property");
             return;
         };
-        parts.push(text);
+        update.parts.push(text);
     }
-    let joined = parts.join(", ");
-    if parts.len() > 1 && parse::parse_property(&name, &joined, base.as_ref()).is_none() {
+    let joined = update.parts.join(", ");
+    if update.parts.len() > 1 && parse::parse_property(&name, &joined, base.as_ref()).is_none() {
         throw_type_error(scope, "Invalid CSS value list");
         return;
     }
-    owner.change(scope, Some((&name, &joined)));
+    owner.change(
+        scope,
+        Some(CssPropertyInput {
+            name: &name,
+            value: &joined,
+            priority: false,
+            units: &update.units,
+        }),
+    );
+}
+
+#[derive(Default)]
+struct Declaration {
+    parts: Vec<String>,
+    units: Vec<SpecifiedUnit>,
+    item_count: usize,
+}
+
+impl Declaration {
+    // Append from the specified list, preserving the original numeric inputs.
+    // One argument may itself expand to multiple comma-separated items.
+    fn append_previous(
+        &mut self,
+        block: &moli_css_parse::CssDeclarationBlock,
+        id: &PropertyId,
+    ) -> bool {
+        use style::moli_declaration_block::CssomDeclaration;
+        use style::properties::PropertyDeclaration;
+        block.with_declarations(|block| {
+            let Some(CssomDeclaration::Property(decl)) = block.cssom_declaration(id) else {
+                return true;
+            };
+            if matches!(decl, PropertyDeclaration::WithVariables(_))
+                || decl.get_css_wide_keyword().is_some()
+            {
+                return false;
+            }
+            let Some(longhand) = id.longhand_id() else {
+                return false;
+            };
+            self.units
+                .extend_from_slice(block.specified_units(longhand));
+            let mut units = self.units.iter().peekable();
+            let _ = decl.visit_specified_items(&mut |item| {
+                self.parts
+                    .push(match units.next_if(|unit| unit.index == self.item_count) {
+                        Some(unit) if unit.is_calculation() => {
+                            format!("calc({})", unit_text(unit.value, &unit.unit))
+                        }
+                        Some(unit) => unit_text(unit.value, &unit.unit),
+                        None => item.css_text(),
+                    });
+                self.item_count += 1;
+                ControlFlow::Continue(())
+            });
+            true
+        })
+    }
+}
+
+fn unit_text(value: f64, unit: &str) -> String {
+    let suffix = match unit {
+        "number" => "",
+        "percent" => "%",
+        u => u,
+    };
+    format!("{value}{suffix}")
+}
+
+struct Input<'s> {
+    text: String,
+    object: Option<v8::Local<'s, v8::Object>>,
+}
+
+fn serialize_input<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: StyleValueOrString<'s>,
+    update: &mut Declaration,
+) -> Option<Input<'s>> {
+    let object = match value {
+        StyleValueOrString::String(text) => return Some(Input { text, object: None }),
+        StyleValueOrString::Value(object) => object,
+    };
+    let text = if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
+        let unit = values::css_unit_value_unit(scope, object)?;
+        let value = values::css_unit_value_number(scope, object)?;
+        if value.is_finite() {
+            let text = unit_text(value, &unit);
+            update
+                .units
+                .push(SpecifiedUnit::new(update.item_count, value, unit));
+            text
+        } else {
+            format!("calc({})", values::serialize(scope, object)?)
+        }
+    } else {
+        values::serialize(scope, object)?
+    };
+    Some(Input {
+        text,
+        object: Some(object),
+    })
 }
 
 fn coerce<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     property: &str,
-    value: StyleValueOrString<'s>,
+    input: Input<'s>,
     base: Option<&url::Url>,
     list: bool,
+    update: &mut Declaration,
 ) -> Option<String> {
-    let (mut text, object) = match value {
-        StyleValueOrString::String(text) => (text, None),
-        StyleValueOrString::Value(object) => {
-            let text = if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
-                // CSSOM serializes six significant digits. Supply the original
-                // magnitude to the declaration parser to avoid a second rounding.
-                let unit = values::css_unit_value_unit(scope, object)?;
-                let value = values::css_unit_value_number(scope, object)?;
-                let suffix = match unit.as_str() {
-                    "number" => "",
-                    "percent" => "%",
-                    u => u,
-                };
-                if value.is_finite() {
-                    format!("{value}{suffix}")
-                } else {
-                    format!("calc({})", values::serialize(scope, object)?)
-                }
-            } else {
-                values::serialize(scope, object)?
-            };
-            (text, Some(object))
-        }
-    };
+    let Input { mut text, object } = input;
     let mut parsed = parse::parse_property(property, &text, base);
     // Range restrictions on a typed number apply at computed-value time.
     if parsed.is_none()
@@ -273,8 +343,16 @@ fn coerce<'s>(
     let Some(object) = object else {
         // A list argument may end with a comment or an implicit closing
         // parenthesis. Resolve EOF recovery before joining separate arguments.
-        return if list { parsed.value() } else { Some(text) };
+        if list {
+            let _ = parsed.visit_specified_items(&mut |_| {
+                update.item_count += 1;
+                ControlFlow::Continue(())
+            });
+            return parsed.value();
+        }
+        return Some(text);
     };
+    update.item_count += 1;
     if let Some(associated) = values::associated_property(scope, object) {
         return (associated == property).then_some(text);
     }

@@ -12,6 +12,40 @@ pub(crate) use moli_dom::native::inline_style::{
     serialize_css_style_entries, system_color_rgb, top_level_comma_separated_component_values,
 };
 
+/// A single CSSOM mutation. Resolve URLs and quirks in the destination's
+/// parser context and commit any Typed OM inputs with that same declaration.
+pub(crate) struct CssPropertyInput<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) value: &'a str,
+    pub(crate) priority: bool,
+    pub(crate) units: &'a [style::properties::SpecifiedUnit],
+}
+
+impl<'a> CssPropertyInput<'a> {
+    pub(crate) fn cssom(name: &'a str, value: &'a str, priority: bool) -> Self {
+        Self {
+            name,
+            value,
+            priority,
+            units: &[],
+        }
+    }
+
+    pub(crate) fn parse(
+        &self,
+        context: &style::parser::ParserContext<'_>,
+    ) -> Option<moli_css_parse::ParsedCssomProperty> {
+        let mut parsed = moli_css_parse::ParsedCssomProperty::parse(
+            self.name,
+            self.value,
+            self.priority,
+            context,
+        )?;
+        parsed.retain_specified_units(self.units);
+        Some(parsed)
+    }
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CSSStyleDeclaration.item")]
 pub(crate) struct CssStyleDeclarationItemArgs {
