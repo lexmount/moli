@@ -3349,6 +3349,52 @@ async fn standalone_selector_observes_replacement_document_before_load() -> Resu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn standalone_location_navigation_keeps_entries_added_before_its_request() -> Result<()> {
+    let (base_url, server) = spawn_non_document_navigation_server().await?;
+    let browser = Browser::new(AppConfig::default())?;
+
+    for (change, added_path) in [
+        ("history.pushState(null, '', 'x')", "/x"),
+        ("location.hash = 'x'", "/source#x"),
+    ] {
+        let mut page = browser
+            .fetch_with_wait_until(
+                &format!("{base_url}/source"),
+                RenderedDomWaitUntil::Load,
+                Duration::from_secs(5),
+            )
+            .await?;
+        page.evaluate_runtime_expression_async(&format!(
+            "location.href = '/late'; {change}; 'requested'"
+        ))
+        .await?;
+        browser
+            .wait_for_script_truthy(
+                &mut page,
+                "location.pathname === '/late'",
+                Duration::from_secs(5),
+            )
+            .await?;
+
+        let entries = page
+            .evaluate_runtime_expression_async(
+                "JSON.stringify(navigation.entries().map(entry => entry.url.slice(location.origin.length)))",
+            )
+            .await?;
+        assert_eq!(
+            entries["value"],
+            serde_json::json!(serde_json::to_string(&["/source", added_path, "/late"])?),
+            "{change}"
+        );
+
+        page.close_async().await?;
+    }
+
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn standalone_no_document_response_keeps_current_document() -> Result<()> {
     let (base_url, server) = spawn_non_document_navigation_server().await?;
     let browser = Browser::new(AppConfig::default())?;

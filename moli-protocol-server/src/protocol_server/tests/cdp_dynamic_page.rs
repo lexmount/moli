@@ -3198,6 +3198,74 @@ async fn page_location_navigation_preserves_replace_and_reload_history() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_location_navigation_keeps_the_current_address_until_commit() {
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|uri: axum::http::Uri| async move {
+            axum::response::Html(format!("<h1>{}</h1>", uri.path()))
+        })),
+        "page-location-until-commit",
+    );
+    let base = format!("http://{fixture_addr}");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(
+        discover_browser_websocket_url(addr)
+            .await
+            .expect("discover browser endpoint"),
+    )
+    .await
+    .unwrap();
+
+    for (index, (change, changed_path)) in [
+        ("location.hash = 'x'", "/start#x"),
+        ("history.pushState(null, '', 'x')", "/x"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = create_dynamic_target(&mut browser, 1 + index as u64).await;
+        let mut page = connect_dynamic_page(addr, &target).await;
+        send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+        navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("{base}/start")).await;
+        let initial_length = evaluate_window_name_probe(&mut page, 3, "history.length")
+            .await
+            .as_u64()
+            .unwrap();
+
+        let mut script = connect_dynamic_page(addr, &target).await;
+        let before_commit = evaluate_window_name_probe(
+            &mut script,
+            4,
+            &format!(
+                "location.href = '/late'; const assigned = location.href; {change}; \
+                 [assigned, location.href, history.length]"
+            ),
+        )
+        .await;
+        assert_eq!(
+            before_commit,
+            json!([
+                format!("{base}/start"),
+                format!("{base}{changed_path}"),
+                initial_length + 1
+            ]),
+            "{change}"
+        );
+
+        recv_until_match(&mut page, |message| {
+            message["method"] == "Page.loadEventFired"
+        })
+        .await;
+        assert_eq!(
+            evaluate_window_name_probe(&mut script, 5, "[location.href, history.length]").await,
+            json!([format!("{base}/late"), initial_length + 2]),
+            "{change}"
+        );
+    }
+
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn popup_reference_location_navigates_its_real_page_and_preserves_history_operations() {
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|uri: axum::http::Uri| async move {
