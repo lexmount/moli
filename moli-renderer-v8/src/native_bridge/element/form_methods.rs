@@ -264,9 +264,5 @@ pub(super) fn install_html_form_element_prototype_bindings<'s>(
 ) {
     HtmlFormElementTemplateMethodsDeclaration::initialize_prototype_template(scope, prototype);
     HtmlFormElementPrototypeAccessorsDeclaration::initialize_prototype_template(scope, prototype);
-    install_html_rel_template_bindings(
-        scope,
-        prototype,
-        ElementReflectionInterface::HtmlFormElement,
-    );
+    HtmlFormRelDeclaration::initialize_prototype_template(scope, prototype);
 }

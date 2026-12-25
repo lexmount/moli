@@ -44,43 +44,12 @@ pub(in crate::native_bridge) fn html_rel_list_getter_function<'s>(
     token_list_getter(scope, args, rv, DomTokenListKind::Rel);
 }
 
-fn set_token_list_for_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-    owner: &'static str,
-    property: &'static str,
-    attribute: &'static str,
-) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        return;
-    };
-    let Some(value) = property_dom_string_value(scope, value, owner, property) else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
-}
-
 pub(in crate::native_bridge) fn html_rel_list_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(interface) =
-        super::super::reflection::ElementReflectionInterface::from_callback_data(scope, args.data())
-    {
-        set_token_list_for_receiver(
-            scope,
-            args.this(),
-            args.get(0),
-            interface.name(),
-            "relList",
-            "rel",
-        );
-    }
-    rv.set_undefined();
+    super::super::forward_token_list_value(scope, args.this(), "relList", args.get(0));
 }
 
 pub(in crate::native_bridge) fn output_html_for_getter_function<'s>(
@@ -94,17 +63,9 @@ pub(in crate::native_bridge) fn output_html_for_getter_function<'s>(
 pub(in crate::native_bridge) fn output_html_for_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_token_list_for_receiver(
-        scope,
-        args.this(),
-        args.get(0),
-        "HTMLOutputElement",
-        "htmlFor",
-        "for",
-    );
-    rv.set_undefined();
+    super::super::forward_token_list_value(scope, args.this(), "htmlFor", args.get(0));
 }
 
 pub(in crate::native_bridge) fn link_sizes_getter_function<'s>(
@@ -118,15 +79,7 @@ pub(in crate::native_bridge) fn link_sizes_getter_function<'s>(
 pub(in crate::native_bridge) fn link_sizes_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_token_list_for_receiver(
-        scope,
-        args.this(),
-        args.get(0),
-        "HTMLLinkElement",
-        "sizes",
-        "sizes",
-    );
-    rv.set_undefined();
+    super::super::forward_token_list_value(scope, args.this(), "sizes", args.get(0));
 }
