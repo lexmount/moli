@@ -38,6 +38,17 @@ pub(crate) fn evaluate_media_query_list_with_context(
     moli_css_parse::evaluate_media_query_list(media_text, &device, base_url, quirks_mode)
 }
 
+pub(crate) fn evaluate_source_size_list(
+    sizes: &str,
+    environment: StyloStyleEnvironment,
+    viewport: StyleViewport,
+    quirks_mode: QuirksMode,
+) -> f64 {
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    moli_css_parse::evaluate_source_size_list(sizes, &device, quirks_mode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

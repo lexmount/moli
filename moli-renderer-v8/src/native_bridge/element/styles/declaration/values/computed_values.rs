@@ -62,6 +62,50 @@ pub(super) fn resolved_transform(
 }
 
 impl ComputedStyleRead<'_> {
+    /// Source selection can run during layout. Use the computed physical
+    /// dimensions and their containing block without requesting a layout flush.
+    pub(in crate::native_bridge::element) fn image_auto_source_size(&self) -> Option<f64> {
+        use style::values::{computed::length::MaxSize, generics::position::PreferredRatio};
+        let style = self.computed_values()?;
+        let resolution = self.resolution_context();
+        let length = |value: &LengthPercentage, axis| {
+            css_length(&style, value, || {
+                containing_block_dimension(
+                    self.runtime,
+                    self.handle,
+                    self.context,
+                    resolution,
+                    axis,
+                    0,
+                )
+            })
+        };
+        let size = |value: Size, axis| match value {
+            Size::LengthPercentage(v) => length(&v.0, axis),
+            _ => None,
+        };
+        let width = size(style.clone_width(), PhysicalAxis::Horizontal).or_else(|| {
+            let PreferredRatio::Ratio(ratio) = style.get_position().aspect_ratio.ratio else {
+                return None;
+            };
+            let ratio = f64::from(ratio.0.0) / f64::from(ratio.1.0);
+            let height = size(style.clone_height(), PhysicalAxis::Vertical)
+                .or_else(|| size(style.clone_min_height(), PhysicalAxis::Vertical))?;
+            (ratio.is_finite() && ratio > 0.0).then_some(height * ratio)
+        });
+        // The default intrinsic width for auto-sized lazy images is 300px.
+        let mut width = width.unwrap_or(300.0);
+        if let MaxSize::LengthPercentage(max) = style.clone_max_width()
+            && let Some(max) = length(&max.0, PhysicalAxis::Horizontal)
+        {
+            width = width.min(max);
+        }
+        if let Some(min) = size(style.clone_min_width(), PhysicalAxis::Horizontal) {
+            width = width.max(min);
+        }
+        Some(width)
+    }
+
     /// Read both frame axes from one sample in the parent viewport.
     pub(in crate::native_bridge::element::styles) fn frame_dimensions(
         &self,

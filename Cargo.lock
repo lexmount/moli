@@ -5109,6 +5109,7 @@ name = "moli-canvas"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cssparser",
  "font8x8",
  "moli-base64",
  "moli-image",
