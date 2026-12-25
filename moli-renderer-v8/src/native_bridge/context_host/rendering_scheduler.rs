@@ -465,25 +465,30 @@ impl PageScriptHost {
         if sample_all_intersections && pending.is_some_and(|frame| frame.sample_all_intersections) {
             return;
         }
-        let deadline = if sample_all_intersections {
-            let tick = if !realtime
-                && frame.last_deadline.is_none()
-                && (environment_pending || events_pending)
-            {
-                frame.sampled_now()
-            } else {
-                frame.next_frame_deadline()
-            };
-            Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
-        } else if realtime {
-            crate::observer_runtime::next_realtime_intersection_deadline(self)
+        let deadline = if realtime && sample_all_intersections {
+            // One rendering opportunity also runs every pending rAF. A short
+            // CSS iteration must not create an extra frame between ticks,
+            // even if its wake was armed before the first rAF registration.
+            // The animation phase samples all due events at the frame time.
+            Some(frame.next_frame_deadline())
         } else {
-            None
+            let wake = if realtime {
+                crate::observer_runtime::next_realtime_intersection_deadline(self)
+            } else if sample_all_intersections {
+                let tick =
+                    if frame.last_deadline.is_none() && (environment_pending || events_pending) {
+                        frame.sampled_now()
+                    } else {
+                        frame.next_frame_deadline()
+                    };
+                Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
+            } else {
+                None
+            };
+            wake.into_iter()
+                .chain(self.rendering_event_deadline())
+                .min()
         };
-        let deadline = deadline
-            .into_iter()
-            .chain(self.rendering_event_deadline())
-            .min();
         let Some(deadline) = deadline else {
             frame.phase = FramePhase::Idle;
             frame.clear_cadence();
