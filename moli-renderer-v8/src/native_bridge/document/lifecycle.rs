@@ -432,6 +432,7 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     InsertHtml,
+    InsertLineBreak,
     InsertText,
     SelectAll,
 }
@@ -504,6 +505,11 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             };
             let inserted = exec_command_insert_text(scope, runtime_ptr, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
+            return;
+        }
+        EditingCommand::InsertLineBreak => {
+            let inserted = crate::context_bootstrap::insert_soft_break(scope, document_handle);
+            rv.set_bool(inserted);
             return;
         }
         EditingCommand::InsertHtml => {
@@ -596,6 +602,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
                         contenteditable_editing_host(runtime, active).is_some()
                     }
                 })
+        }
+        Ok(EditingCommand::InsertLineBreak) => {
+            crate::context_bootstrap::can_insert_soft_break(scope, document_handle)
         }
         Ok(EditingCommand::InsertHtml) => exec_command_insert_html_target(runtime).is_some(),
         Ok(EditingCommand::SelectAll) => {
