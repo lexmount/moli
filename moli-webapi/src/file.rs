@@ -44,6 +44,8 @@ struct FilePrototypeAccessorsDeclaration {
         enumerable
     )]
     last_modified: (),
+    #[webapi(accessor_property = "lastModifiedDate", resolved_getter = file_last_modified_date_getter, enumerable)]
+    last_modified_date: (),
     #[webapi(accessor_property, resolved_getter = file_relative_path_attribute_getter_callback, enumerable)]
     webkit_relative_path: (),
 }
@@ -121,6 +123,22 @@ fn file_last_modified_attribute_getter_callback<'s>(
 ) {
     let last_modified = last_modified(scope, instance.target()).unwrap_or_else(unix_epoch_millis);
     rv.set(v8::Number::new(scope, last_modified).into());
+}
+
+fn file_last_modified_date_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let millis = last_modified(scope, instance.target()).unwrap_or_else(unix_epoch_millis);
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some(date) = v8::Date::new(scope, millis) {
+        rv.set(date.into());
+    }
 }
 
 pub fn file_last_modified_from_object<'s>(
