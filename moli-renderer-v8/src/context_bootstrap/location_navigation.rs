@@ -217,7 +217,6 @@ pub(crate) fn queue_related_popup_navigation<'s>(
     navigate_top_level_cross_document_location(
         scope,
         window,
-        None,
         current_url.as_str(),
         target,
         kind,
@@ -771,7 +770,6 @@ fn navigate_location_object_with_options<'s>(
     navigate_top_level_cross_document_location(
         scope,
         owner,
-        Some(location),
         &current_href,
         resolved,
         kind,
@@ -793,7 +791,6 @@ struct LocationNavigateEvent<'s> {
 fn navigate_top_level_cross_document_location<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    location: Option<v8::Local<'s, v8::Object>>,
     current_href: &str,
     resolved: url::Url,
     kind: LocationNavigationKind,
@@ -853,31 +850,25 @@ fn navigate_top_level_cross_document_location<'s>(
         }
     }
 
-    if let Some(location) = location
-        && resolved.scheme() != "javascript"
-    {
-        sync_location_object(scope, location, resolved.as_str());
-    }
-
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let entry_seed = match kind {
-        LocationNavigationKind::Assign => history_entry_seed_for_cross_document_location(
-            scope,
-            owner,
-            &resolved,
-            NavigationHistoryMutation::Push,
-        ),
-        LocationNavigationKind::Replace => history_entry_seed_for_cross_document_location(
-            scope,
-            owner,
-            &resolved,
-            NavigationHistoryMutation::Replace,
-        ),
-        LocationNavigationKind::Reload => history_entry_seed_for_reload(scope, owner),
+    let history_mutation = match kind {
+        LocationNavigationKind::Assign => Some(NavigationHistoryMutation::Push),
+        LocationNavigationKind::Replace => Some(NavigationHistoryMutation::Replace),
+        LocationNavigationKind::Reload => None,
     };
-    unsafe { &mut *host_ptr }.record_pending_location_navigation_with_kind(
+    let entry_seed = match history_mutation {
+        Some(mutation) => {
+            history_entry_seed_for_cross_document_location(scope, owner, &resolved, mutation)
+        }
+        None => history_entry_seed_for_reload(scope, owner),
+    };
+
+    // Location keeps the address of the current Document until the new one
+    // commits. Script can still change that address in the meantime.
+    let host = unsafe { &mut *host_ptr };
+    host.record_pending_location_navigation_with_kind(
         resolved,
         entry_seed,
         if matches!(kind, LocationNavigationKind::Reload) {
@@ -887,6 +878,9 @@ fn navigate_top_level_cross_document_location<'s>(
         },
         navigation_source,
     );
+    if let Some(mutation) = history_mutation {
+        host.set_pending_location_navigation_history(mutation);
+    }
 }
 
 /// Cross-origin Location functions are borrowable onto any concrete Location.

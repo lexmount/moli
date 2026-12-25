@@ -51,7 +51,6 @@ pub(in crate::runtime) async fn advance_pending_phase_one_navigation_on_entry_vi
                     Ok(outcome) => outcome,
                     Err(error) => {
                         metadata.reject(
-                            None,
                             &browser_context_runtime,
                             format!("Cannot navigate to URL: {error}"),
                         );
@@ -62,7 +61,6 @@ pub(in crate::runtime) async fn advance_pending_phase_one_navigation_on_entry_vi
                     PendingPhaseOneResumeOutcome::Progress(outcome) => outcome,
                     PendingPhaseOneResumeOutcome::MainResourceLoadFailed { page_vm, error } => {
                         metadata.reject(
-                            None,
                             &browser_context_runtime,
                             format!("Cannot navigate to URL: {error}"),
                         );

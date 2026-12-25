@@ -35,7 +35,9 @@ pub(crate) struct PendingLocationNavigation {
     pub(crate) initial_document_environment:
         Option<crate::runtime::RendererCapturedDocumentEnvironment>,
     pub(crate) entry_seed: Option<NavigationHistoryEntrySeed>,
-    /// Resolved history handling for requests without a prebuilt entry seed.
+    /// How the destination enters the history. The entry seed is then built
+    /// again at the start of the request, because script can add entries to the
+    /// current Document after it has asked for this navigation.
     pub(crate) history_mutation: Option<NavigationHistoryMutation>,
     pub(crate) service_worker_client_navigate:
         Option<crate::types::ServiceWorkerClientNavigateContinuation>,
