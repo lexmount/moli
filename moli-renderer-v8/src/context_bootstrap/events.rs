@@ -38,7 +38,8 @@ struct SecurePointerEventPrototypeRuntimeDeclaration {
     #[webapi(
         method = "getCoalescedEvents",
         length = 0,
-        callback = subclasses::pointer_event_get_coalesced_events_callback
+        receiver = [crate::web_api_interfaces::PointerEvent],
+        resolved_callback = subclasses::pointer_event_get_coalesced_events_callback
     )]
     get_coalesced_events: (),
 }

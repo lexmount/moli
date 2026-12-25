@@ -410,7 +410,7 @@ struct PointerEventTemplateMethodsDeclaration {
     #[webapi(
         method = "getPredictedEvents",
         length = 0,
-        callback = pointer_event_get_predicted_events_callback
+        resolved_callback = pointer_event_get_predicted_events_callback
     )]
     get_predicted_events: (),
 }
