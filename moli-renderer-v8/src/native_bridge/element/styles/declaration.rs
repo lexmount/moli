@@ -14,10 +14,7 @@ use parse::style_entries;
 pub(super) use parse::{
     replace_inline_style_block, set_inline_style_css_text, set_inline_style_property,
 };
-pub(super) use properties::{
-    all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_property_exists,
-    transition_shorthand_longhands,
-};
+pub(super) use properties::{all_shorthand_applies_to, css_wide_keyword, style_property_exists};
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 #[cfg(any(feature = "devtools", test))]
 pub(super) use values::SnapshotProperties;

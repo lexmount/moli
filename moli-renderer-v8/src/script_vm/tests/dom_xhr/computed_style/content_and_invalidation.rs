@@ -1089,7 +1089,8 @@ fn computed_shorthands_reuse_the_style_observation_for_their_longhands() {
         ("text-decoration", "underline"),
         ("text-emphasis", "dot rgb(255, 0, 0)"),
         ("-webkit-text-stroke", "1px rgb(0, 0, 255)"),
-        ("animation", "1s linear pulse"),
+        // A non-initial reset-only range prevents shorthand serialization.
+        ("animation", ""),
         ("animation-range", "entry 2px exit 4px"),
         ("transition", "opacity 2s linear"),
     ] {
@@ -1107,6 +1108,13 @@ fn computed_shorthands_reuse_the_style_observation_for_their_longhands() {
             .style_observation_environment_resolutions_for_test();
         assert_eq!(after - before, 1, "{property}");
     }
+    assert_eq!(
+        vm.eval(
+            "document.getElementById('target').style.animationRange = 'normal'; computed.animation"
+        )
+        .unwrap(),
+        "1s linear pulse",
+    );
 }
 
 #[test]

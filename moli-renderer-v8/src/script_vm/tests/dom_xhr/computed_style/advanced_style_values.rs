@@ -508,6 +508,7 @@ fn computed_positions_keep_layers_and_resolve_zoom_once() {
     let mut vm = new_parsed_test_vm(
         "https://css-position.test/",
         r#"<div id=target style="zoom: 2; font-size: 10px;
+            background-image: none, none; mask-image: none, none;
             background-position: 1em 25%, 35% 5px; mask-position: 2em 10%, 70% 4px;
             animation-range: entry 2em exit 3em"></div>"#,
     );
@@ -526,6 +527,42 @@ fn computed_positions_keep_layers_and_resolve_zoom_once() {
     assert_eq!(
         result,
         "10px 25%, 35% 5px|20px 10%, 70% 4px|entry 20px exit 30px;15px 25%, 35% 5px|30px 10%, 70% 4px|entry 30px exit 45px"
+    );
+}
+
+#[test]
+fn computed_shorthands_coordinate_lists_without_changing_longhands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-lists.test/",
+        r#"<div id=target style="animation-name: a, b, c; animation-duration: 1s, 2s;
+           transition-property: opacity, width, height; transition-duration: 1s, 2s;
+           background-position-x: 5%, 10%; mask-position: 5px 6px; mask-size: cover"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const values = [s.animation, s.animationDuration, s.transition, s.transitionDuration,
+            s.backgroundPosition, s.backgroundPositionX];
+        el.style.animationName = 'a';
+        el.style.maskImage = 'none, none';
+        el.style.backgroundImage = 'linear-gradient(white, red), none';
+        values.push(s.animation, s.maskPosition, s.mask, s.backgroundPosition, s.background);
+        el.style.animationTimeline = 'scroll()';
+        values.push(s.animation);
+        return values.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "1s a, 2s b, 1s c|1s, 2s|opacity 1s, width 2s, height 1s|1s, 2s|",
+            "5% 0%|5%, 10%|1s a|5px 6px, 5px 6px|5px 6px / cover, 5px 6px / cover|5% 0%, 10% 0%|",
+            "linear-gradient(rgb(255, 255, 255), rgb(255, 0, 0)) repeat scroll 5% 0% / auto padding-box border-box, ",
+            "rgba(0, 0, 0, 0) none repeat scroll 10% 0% / auto padding-box border-box|"
+        )
     );
 }
 

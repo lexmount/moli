@@ -64,10 +64,10 @@ pub(super) fn computed_style_property_value_after_style_update(
     {
         return matrix;
     }
-    if property == "animation" {
-        return computed_animation_shorthand_value(runtime, handle, resolution);
-    }
     let shorthand = match property {
+        "animation" => Some(ShorthandId::Animation),
+        "transition" => Some(ShorthandId::Transition),
+        "font-variant" => Some(ShorthandId::FontVariant),
         "animation-range" => Some(ShorthandId::AnimationRange),
         "background-position" => Some(ShorthandId::BackgroundPosition),
         "mask-position" => Some(ShorthandId::MaskPosition),
@@ -80,9 +80,6 @@ pub(super) fn computed_style_property_value_after_style_update(
             resolved_shorthand(style.computed_values_ref(), shorthand)
         });
     }
-    if property == "transition" {
-        return computed_transition_shorthand_value(runtime, handle, resolution);
-    }
     if property == "flex-flow" {
         let direction = resolution.computed_property(runtime, handle, "flex-direction");
         let wrap = resolution.computed_property(runtime, handle, "flex-wrap");
@@ -94,11 +91,10 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "text-emphasis" {
         return computed_text_emphasis_shorthand_value(runtime, handle, resolution);
     }
-    if property == "font-variant" {
-        return computed_font_variant_shorthand_value(runtime, handle, resolution);
-    }
     if property == "background" {
-        return background::computed_shorthand(runtime, handle, resolution);
+        return prepared_style.map_or_else(String::new, |style| {
+            background::computed_shorthand(style.computed_values_ref())
+        });
     }
     if property == "border" {
         return computed_border_shorthand_value(runtime, handle, resolution);
@@ -266,18 +262,6 @@ fn computed_text_emphasis_shorthand_value(
     format!("{style} {color}")
 }
 
-fn computed_font_variant_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let values = font_variant_longhands()
-        .iter()
-        .map(|property| resolution.computed_property(runtime, handle, property))
-        .collect::<Vec<_>>();
-    super::super::properties::serialize_font_variant_longhands(&values).unwrap_or_default()
-}
-
 /// Give the existing shorthand serializer the resolved declarations from
 /// one style sample. No longhand is flattened into text and parsed again.
 fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String {
@@ -287,10 +271,11 @@ fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String 
         for_property: PropertyId::NonCustom(shorthand.into()),
         current_longhand: None,
     };
-    let declarations = shorthand
+    let mut declarations = shorthand
         .longhands()
         .map(|id| style.computed_or_resolved_declaration(id, Some(&mut context)))
         .collect::<Vec<_>>();
+    coordinate_lists(style, shorthand, &mut declarations);
     let mut result = String::new();
     if shorthand
         .longhands_to_css(&declarations.iter().collect::<Vec<_>>(), &mut result)
@@ -299,6 +284,58 @@ fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String 
         return String::new();
     }
     result
+}
+
+/// CSSOM matches each list to its coordinating property. The declaration
+/// serializer expects equal lengths, but the original longhands must keep
+/// their independent lengths. Reset-only properties retain their own values.
+fn coordinate_lists(
+    style: &ComputedValues,
+    shorthand: ShorthandId,
+    declarations: &mut [style::properties::PropertyDeclaration],
+) {
+    use style::properties::PropertyDeclaration::*;
+
+    fn cycle<T: Clone>(items: &mut style::OwnedSlice<T>, count: usize) {
+        if items.len() != count {
+            *items = items.iter().cycle().take(count).cloned().collect();
+        }
+    }
+
+    let count = match shorthand {
+        ShorthandId::Animation => style.get_ui().animation_name_count(),
+        ShorthandId::Transition => style.get_ui().transition_property_count(),
+        ShorthandId::BackgroundPosition => style.get_background().background_image.0.len(),
+        ShorthandId::Mask | ShorthandId::MaskPosition => style.get_svg().mask_image.0.len(),
+        _ => return,
+    };
+
+    for declaration in declarations {
+        match declaration {
+            AnimationDuration(v) => cycle(&mut v.0, count),
+            AnimationDelay(v) => cycle(&mut v.0, count),
+            AnimationTimingFunction(v) => cycle(&mut v.0, count),
+            AnimationIterationCount(v) => cycle(&mut v.0, count),
+            AnimationDirection(v) => cycle(&mut v.0, count),
+            AnimationPlayState(v) => cycle(&mut v.0, count),
+            AnimationFillMode(v) => cycle(&mut v.0, count),
+            TransitionDuration(v) => cycle(&mut v.0, count),
+            TransitionDelay(v) => cycle(&mut v.0, count),
+            TransitionTimingFunction(v) => cycle(&mut v.0, count),
+            TransitionBehavior(v) => cycle(&mut v.0, count),
+            BackgroundPositionX(v) => cycle(&mut v.0, count),
+            BackgroundPositionY(v) => cycle(&mut v.0, count),
+            MaskPositionX(v) => cycle(&mut v.0, count),
+            MaskPositionY(v) => cycle(&mut v.0, count),
+            MaskRepeat(v) => cycle(&mut v.0, count),
+            MaskSize(v) => cycle(&mut v.0, count),
+            MaskOrigin(v) => cycle(&mut v.0, count),
+            MaskClip(v) => cycle(&mut v.0, count),
+            MaskComposite(v) => cycle(&mut v.0, count),
+            MaskMode(v) => cycle(&mut v.0, count),
+            _ => {}
+        }
+    }
 }
 
 fn computed_webkit_text_stroke_shorthand_value(
@@ -385,340 +422,6 @@ fn text_decoration_component_or_initial<'a>(value: &'a str, initial: &'static st
     } else {
         value
     }
-}
-
-fn computed_animation_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let components = |property, initial: &str| {
-        let value = resolution.computed_property(runtime, handle, property);
-        let value = if value.is_empty() || css_wide_keyword(&value).is_some() {
-            initial.to_owned()
-        } else {
-            value
-        };
-        top_level_comma_separated_component_values(&value).unwrap_or_else(|| vec![value])
-    };
-    serialize_animation_shorthand_from_longhands([
-        components("animation-duration", "0s"),
-        components("animation-timing-function", "ease"),
-        components("animation-delay", "0s"),
-        components("animation-iteration-count", "1"),
-        components("animation-direction", "normal"),
-        components("animation-fill-mode", "none"),
-        components("animation-play-state", "running"),
-        components("animation-name", "none"),
-    ])
-}
-
-pub(crate) fn serialize_animation_shorthand_from_longhands(longhands: [Vec<String>; 8]) -> String {
-    if let Some(keyword) = shared_css_wide_keyword_for_longhands(&longhands) {
-        return keyword;
-    }
-    let animation_count = longhands
-        .iter()
-        .map(Vec::len)
-        .max()
-        .filter(|count| *count > 0)
-        .unwrap_or(1);
-    (0..animation_count)
-        .map(|index| {
-            serialize_single_computed_animation(
-                animation_value_at(&longhands[0], index, "0s"),
-                animation_value_at(&longhands[1], index, "ease"),
-                animation_value_at(&longhands[2], index, "0s"),
-                animation_value_at(&longhands[3], index, "1"),
-                animation_value_at(&longhands[4], index, "normal"),
-                animation_value_at(&longhands[5], index, "none"),
-                animation_value_at(&longhands[6], index, "running"),
-                animation_value_at(&longhands[7], index, "none"),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn animation_value_at<'a>(values: &'a [String], index: usize, initial: &'a str) -> &'a str {
-    values
-        .get(index)
-        .or_else(|| values.last())
-        .map(String::as_str)
-        .unwrap_or(initial)
-}
-
-fn serialize_single_computed_animation(
-    duration: &str,
-    timing_function: &str,
-    delay: &str,
-    iteration_count: &str,
-    direction: &str,
-    fill_mode: &str,
-    play_state: &str,
-    name: &str,
-) -> String {
-    let duration = if duration == "auto" { "0s" } else { duration };
-    let has_duration = duration != "0s";
-    let has_timing_function = timing_function != "ease";
-    let has_delay = delay != "0s";
-    let has_iteration_count = iteration_count != "1";
-    let has_direction = direction != "normal";
-    let has_fill_mode = fill_mode != "none";
-    let has_play_state = play_state != "running";
-    let has_name = name != "none";
-    let mut components = Vec::new();
-
-    if has_duration || has_delay {
-        components.push(duration);
-    }
-    if has_timing_function || animation_timing_keyword_name_requires_disambiguation(name) {
-        components.push(timing_function);
-    }
-    if has_delay {
-        components.push(delay);
-    }
-    if has_iteration_count {
-        components.push(iteration_count);
-    }
-    if has_direction || animation_direction_keyword_name_requires_disambiguation(name) {
-        components.push(direction);
-    }
-    if has_fill_mode || animation_fill_mode_keyword_name_requires_disambiguation(name) {
-        components.push(fill_mode);
-    }
-    if has_play_state || animation_play_state_keyword_name_requires_disambiguation(name) {
-        components.push(play_state);
-    }
-    if has_name || components.is_empty() {
-        components.push(name);
-    }
-
-    components.join(" ")
-}
-
-fn animation_timing_keyword_name_requires_disambiguation(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end"
-    )
-}
-
-fn animation_direction_keyword_name_requires_disambiguation(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "normal" | "reverse" | "alternate" | "alternate-reverse"
-    )
-}
-
-fn animation_fill_mode_keyword_name_requires_disambiguation(name: &str) -> bool {
-    if name.eq_ignore_ascii_case("none") {
-        return false;
-    }
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "none" | "forwards" | "backwards" | "both"
-    )
-}
-
-fn animation_play_state_keyword_name_requires_disambiguation(name: &str) -> bool {
-    matches!(name.to_ascii_lowercase().as_str(), "running" | "paused")
-}
-
-fn computed_transition_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    transition_shorthand_from_longhands(runtime, handle, Some(resolution))
-}
-
-fn transition_shorthand_from_longhands(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: Option<StyleResolutionContext<'_>>,
-) -> String {
-    let mut longhands: [Vec<String>; 5] = Default::default();
-    if let Some(resolution) = resolution {
-        for (index, longhand) in transition_shorthand_longhands().iter().enumerate() {
-            let value = resolution.computed_property(runtime, handle, longhand);
-            let value = if value.is_empty() {
-                computed_style_default_value(runtime, handle, longhand)
-            } else {
-                value
-            };
-            longhands[index] =
-                top_level_comma_separated_component_values(&value).unwrap_or_else(|| vec![value]);
-        }
-    } else {
-        let Some((entries, shared_css_wide_keyword)) =
-            inline_shorthand_entries(runtime, handle, transition_shorthand_longhands(), &[])
-        else {
-            return String::new();
-        };
-        if let Some(keyword) = shared_css_wide_keyword {
-            return keyword;
-        }
-        for (index, entry) in entries.iter().enumerate() {
-            longhands[index] = top_level_comma_separated_component_values(&entry.value)
-                .unwrap_or_else(|| vec![entry.value.clone()]);
-        }
-    }
-    serialize_transition_shorthand_from_longhands(longhands)
-}
-
-fn inline_shorthand_entries(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    longhands: &[&str],
-    reset_only_longhands: &[&str],
-) -> Option<(Vec<StyleEntry>, Option<String>)> {
-    let mut entries = Vec::with_capacity(longhands.len() + reset_only_longhands.len());
-    let mut priority = None;
-    for longhand in longhands.iter().chain(reset_only_longhands.iter()) {
-        let value = inline_longhand_property_value_for_shorthand(runtime, handle, longhand)?;
-        let entry_priority =
-            inline_longhand_property_priority_for_shorthand(runtime, handle, longhand)?;
-        if priority.is_some_and(|current| current != entry_priority) {
-            return None;
-        }
-        priority = Some(entry_priority);
-        entries.push(StyleEntry {
-            name: (*longhand).to_owned(),
-            value,
-            priority: entry_priority,
-        });
-    }
-
-    let css_wide_keywords = entries
-        .iter()
-        .map(|entry| css_wide_keyword(&entry.value))
-        .collect::<Option<Vec<_>>>();
-    if entries
-        .iter()
-        .any(|entry| css_wide_keyword(&entry.value).is_some())
-    {
-        let keywords = css_wide_keywords?;
-        let first = keywords.first()?.clone();
-        if keywords.iter().all(|keyword| keyword == &first) {
-            return Some((entries, Some(first)));
-        }
-        return None;
-    }
-
-    Some((entries, None))
-}
-
-fn inline_longhand_property_value_for_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .and_then(|state| state.block.property_value(property))
-        .filter(|value| !value.is_empty())
-}
-
-fn inline_longhand_property_priority_for_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<bool> {
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .filter(|state| state.block.property_is_declared(property))
-        .map(|state| state.block.property_priority(property))
-}
-
-pub(crate) fn serialize_transition_shorthand_from_longhands(longhands: [Vec<String>; 5]) -> String {
-    if let Some(keyword) = shared_css_wide_keyword_for_longhands(&longhands) {
-        return keyword;
-    }
-    let transition_count = longhands
-        .iter()
-        .map(Vec::len)
-        .max()
-        .filter(|count| *count > 0)
-        .unwrap_or(1);
-    (0..transition_count)
-        .map(|index| {
-            serialize_single_transition(
-                transition_value_at(&longhands[0], index, "all"),
-                transition_value_at(&longhands[1], index, "0s"),
-                transition_value_at(&longhands[2], index, "ease"),
-                transition_value_at(&longhands[3], index, "0s"),
-                transition_value_at(&longhands[4], index, "normal"),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn shared_css_wide_keyword_for_longhands<const N: usize>(
-    longhands: &[Vec<String>; N],
-) -> Option<String> {
-    let keyword = longhands
-        .first()?
-        .first()
-        .and_then(|value| css_wide_keyword(value))?;
-    longhands
-        .iter()
-        .all(|values| matches!(values.as_slice(), [value] if value == &keyword))
-        .then_some(keyword)
-}
-
-fn transition_value_at<'a>(values: &'a [String], index: usize, initial: &'a str) -> &'a str {
-    values
-        .get(index)
-        .or_else(|| values.last())
-        .map(String::as_str)
-        .unwrap_or(initial)
-}
-
-fn serialize_single_transition(
-    property: &str,
-    duration: &str,
-    timing_function: &str,
-    delay: &str,
-    behavior: &str,
-) -> String {
-    if css_wide_keyword(property).is_some()
-        && property == duration
-        && property == timing_function
-        && property == delay
-        && property == behavior
-    {
-        return property.to_owned();
-    }
-    if property == "none"
-        && duration == "0s"
-        && timing_function == "ease"
-        && delay == "0s"
-        && behavior == "normal"
-    {
-        return "none".to_owned();
-    }
-    let mut components = Vec::new();
-    if property != "all" {
-        components.push(property);
-    }
-    if duration != "0s" || delay != "0s" {
-        components.push(duration);
-    }
-    if timing_function != "ease" {
-        components.push(timing_function);
-    }
-    if delay != "0s" {
-        components.push(delay);
-    }
-    if behavior != "normal" {
-        components.push(behavior);
-    }
-    if components.is_empty() {
-        components.push("all");
-    }
-    components.join(" ")
 }
 
 fn shadow_tree_inherited_value_for_initial_stylo_value(
