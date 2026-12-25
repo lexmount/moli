@@ -9,6 +9,7 @@ mod subgrid;
 mod svg_contents;
 #[cfg(feature = "devtools")]
 mod svg_queries;
+mod text_fields;
 mod viewport_reuse;
 
 fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {

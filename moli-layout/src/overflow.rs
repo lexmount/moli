@@ -5,10 +5,10 @@ use std::{
 };
 
 use crate::{
-    LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
+    LayoutBox, LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
     LayoutViewport, LayoutWorld,
     inline::InlineLineFragment,
-    style::{LayoutOverflowMode, ResolvedLayoutTransform},
+    style::{LayoutOverflowMode, ResolvedLayoutTransform, TextFieldPart},
 };
 use taffy::CoreStyle;
 
@@ -409,6 +409,11 @@ impl LayoutResults {
                 visual_overflow.height = geometry.border_box.height;
             }
         }
+        if let Some(part) = child_box.style.text_field_part() {
+            let field = &world.boxes[parent];
+            visual_overflow =
+                text_field_overflow(part, visual_overflow, geometry.border_box, field);
+        }
         let location = child_box.final_layout.location;
         let layout_translation = LayoutTransform2D::translation(location.x, location.y);
         let local_to_parent = layout_translation.concatenate(geometry.resolved_transform.transform);
@@ -473,6 +478,47 @@ impl LayoutResults {
         }
         contribution
     }
+}
+
+/// What the text of a text field adds to the scroll size of the field.
+fn text_field_overflow<N>(
+    part: TextFieldPart,
+    overflow: LayoutRect,
+    border_box: LayoutRect,
+    field: &LayoutBox<N>,
+) -> LayoutRect {
+    // A placeholder hides its own overflow.
+    if part == TextFieldPart::Placeholder {
+        return border_box;
+    }
+
+    // Blink adds the padding of the field to the scroll width of its editor,
+    // see `HTMLInputElement::scrollWidth`.
+    let padding = field.final_layout.padding;
+    let (is_overflowing, inline_padding) = if field.style.uses_horizontal_writing_mode() {
+        (
+            overflow.width > border_box.width,
+            taffy::Rect {
+                top: 0.0,
+                bottom: 0.0,
+                ..padding
+            },
+        )
+    } else {
+        (
+            overflow.height > border_box.height,
+            taffy::Rect {
+                left: 0.0,
+                right: 0.0,
+                ..padding
+            },
+        )
+    };
+    if !is_overflowing {
+        return overflow;
+    }
+
+    extend_end_padding(overflow, inline_padding, field.style.reversed_scroll_axes())
 }
 
 fn has_area(rect: LayoutRect) -> bool {

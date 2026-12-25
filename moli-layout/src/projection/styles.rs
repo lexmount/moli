@@ -493,7 +493,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     )
                 ) {
                     let owner = old.source.or(old.owner).context("anonymous_owner")?;
-                    let style = resolver
+                    let mut style = resolver
                         .as_deref_mut()
                         .context("anonymous_resolver")?
                         .anonymous_style(
@@ -501,6 +501,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                             crate::LayoutDisplay::Block,
                         )
                         .context("anonymous_style")?;
+                    if let Some(part) = item.style.text_field_part() {
+                        style.set_text_field_part(part);
+                    }
                     check_damage(child, &style, None)?;
                     anonymous.push((child, style));
                 }
