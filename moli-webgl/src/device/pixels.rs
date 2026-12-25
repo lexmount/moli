@@ -10,13 +10,17 @@ fn flip_rows(bytes: &mut [u8], stride: usize, height: usize) {
 }
 
 impl Device {
-    pub fn snapshot(&self) -> Value {
-        let g = &self.surface.gl;
+    pub fn snapshot(&mut self) -> Value {
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let mut bytes = vec![0; 4 * w * h];
         if bytes.is_empty() {
             return Value::Bytes(bytes);
         }
+        if self.pack_snapshots {
+            // Preserve script errors before checking our private buffer operations.
+            self.capture_errors();
+        }
+        let g = &self.surface.gl;
         let es3 = self.cfg.version == 2;
         let target = if es3 {
             gl::READ_FRAMEBUFFER
@@ -29,8 +33,8 @@ impl Device {
             gl::FRAMEBUFFER_BINDING
         });
         let alignment = self.integer(gl::PACK_ALIGNMENT);
-        // Detach user pack buffers and row offsets for the internal read. Do
-        // not call GetError here: pending errors belong to the script.
+        // Detach user pack buffers and row offsets for the internal read.
+        let top_down;
         unsafe {
             g.BindFramebuffer(target, 0);
             let pack = [
@@ -52,19 +56,22 @@ impl Device {
                 }
             }
             g.PixelStorei(gl::PACK_ALIGNMENT, 1);
-            moli_angle::glReadPixelsRobustANGLE(
-                0,
-                0,
-                w as i32,
-                h as i32,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                bytes.len() as i32,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                bytes.as_mut_ptr().cast(),
-            );
+            top_down = self.pack_snapshots && self.read_packed_snapshot(&mut bytes);
+            if !top_down {
+                moli_angle::glReadPixelsRobustANGLE(
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    bytes.len() as i32,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    bytes.as_mut_ptr().cast(),
+                );
+            }
             g.PixelStorei(gl::PACK_ALIGNMENT, alignment);
             if es3 {
                 for (p, v) in pack.into_iter().zip(params) {
@@ -75,7 +82,9 @@ impl Device {
             }
             g.BindFramebuffer(target, binding as u32);
         }
-        flip_rows(&mut bytes, 4 * w, h);
+        if !top_down {
+            flip_rows(&mut bytes, 4 * w, h);
+        }
         for px in bytes.as_chunks_mut::<4>().0 {
             if !self.cfg.alpha {
                 px[3] = 255;
@@ -90,6 +99,53 @@ impl Device {
             }
         }
         Value::Bytes(bytes)
+    }
+
+    // Reading directly into CPU memory makes Metal decompress the texture
+    // on the CPU. A pixel pack buffer lets ANGLE use a GPU blit instead.
+    fn read_packed_snapshot(&self, pixels: &mut [u8]) -> bool {
+        let g = &self.surface.gl;
+        let size = pixels.len() as isize;
+        let stride = self.cfg.width as usize * 4;
+        let mut buffer = 0;
+        // SAFETY: the current ES3 context has tight pack state. The snapshot
+        // size is checked by Config::valid_size. ReadPixels uses offset zero
+        // only after the private buffer has been successfully bound and sized.
+        unsafe {
+            g.GenBuffers(1, &mut buffer);
+            g.BindBuffer(gl::PIXEL_PACK_BUFFER, buffer);
+            g.BufferData(gl::PIXEL_PACK_BUFFER, size, null(), gl::STREAM_READ);
+            let mut copied = false;
+            if g.GetError() == gl::NO_ERROR && buffer != 0 {
+                g.ReadPixels(
+                    0,
+                    0,
+                    self.cfg.width as i32,
+                    self.cfg.height as i32,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    null_mut(),
+                );
+                if g.GetError() == gl::NO_ERROR {
+                    let data = g.MapBufferRange(gl::PIXEL_PACK_BUFFER, 0, size, gl::MAP_READ_BIT);
+                    if !data.is_null() {
+                        // Copy in display order while the mapping is valid.
+                        let rows = std::slice::from_raw_parts(data.cast::<u8>(), pixels.len());
+                        for (dst, src) in pixels
+                            .chunks_exact_mut(stride)
+                            .zip(rows.rchunks_exact(stride))
+                        {
+                            dst.copy_from_slice(src);
+                        }
+                        copied = g.UnmapBuffer(gl::PIXEL_PACK_BUFFER) != 0;
+                    }
+                }
+            }
+            // Deletion unbinds the private buffer before a possible direct
+            // read. Never pass a CPU address to GL as a buffer offset.
+            g.DeleteBuffers(1, &buffer);
+            g.GetError() == gl::NO_ERROR && copied
+        }
     }
 
     pub fn discard(&self) {

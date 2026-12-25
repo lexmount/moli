@@ -77,3 +77,87 @@ fn readback_respects_pack_bounds_and_resize() {
         assert!(matches!(opaque.call(query), Value::Bools(v) if v == [true;4]));
     }
 }
+
+#[test]
+#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
+fn snapshot_preserves_webgl2_pack_state_and_pending_errors() {
+    use moli_angle::gl;
+    use moli_webgl::{Kind, Source};
+
+    fn call(op: Op, args: &[u32]) -> Call {
+        let mut call = Call::new(op);
+        for (dst, src) in call.args.iter_mut().zip(args) {
+            *dst = f64::from(*src);
+        }
+        call
+    }
+
+    assert!(moli_webgl::initialize_external_helper());
+    let mut cfg = Config {
+        version: 2,
+        width: 3,
+        height: 3,
+        alpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        premultiplied_alpha: true,
+        preserve_drawing_buffer: true,
+        fail_if_major_performance_caveat: false,
+    };
+    let mut client = Client::open(&mut cfg).expect("ANGLE unavailable");
+    let mut color = Call::new(Op::ClearColor);
+    color.args[..4].copy_from_slice(&[0., 0., 0.25, 0.5]);
+    client.call(color);
+    client.call(call(Op::Clear, &[gl::COLOR_BUFFER_BIT]));
+    client.call(call(Op::Enable, &[gl::SCISSOR_TEST]));
+    client.call(call(Op::Scissor, &[0, 0, 3, 1]));
+    client.call(call(Op::ClearColor, &[1, 0, 0, 1]));
+    client.call(call(Op::Clear, &[gl::COLOR_BUFFER_BIT]));
+
+    let Value::Object(Kind::Buffer, buffer) = client.call(Call::new(Op::CreateBuffer)) else {
+        panic!("expected a pack buffer");
+    };
+    client.call(call(Op::BindBuffer, &[gl::PIXEL_PACK_BUFFER, buffer]));
+    let mut data = call(Op::BufferData, &[gl::PIXEL_PACK_BUFFER, 0, gl::STREAM_READ]);
+    data.source = Source::Data;
+    data.bytes = vec![42; 128];
+    client.call(data);
+    let pack = [
+        (gl::PACK_ALIGNMENT, 8),
+        (gl::PACK_ROW_LENGTH, 5),
+        (gl::PACK_SKIP_ROWS, 1),
+        (gl::PACK_SKIP_PIXELS, 1),
+    ];
+    for (key, value) in pack {
+        client.call(call(Op::PixelStorei, &[key, value]));
+    }
+    client.call(call(Op::ReadBuffer, &[gl::NONE]));
+    assert!(matches!(
+        client.call(Call::new(Op::GetError)),
+        Value::Number(0.)
+    ));
+    client.call(call(Op::Enable, &[0xdead]));
+
+    let pixels = client.snapshot().unwrap();
+    assert_eq!(pixels[..24], [0, 0, 128, 128].repeat(6));
+    assert_eq!(pixels[24..], [255, 0, 0, 255].repeat(3));
+    assert!(
+        matches!(client.call(Call::new(Op::GetError)), Value::Number(e) if e == f64::from(gl::INVALID_ENUM))
+    );
+    for (key, expected) in pack.into_iter().chain([(gl::READ_BUFFER, gl::NONE)]) {
+        assert!(
+            matches!(client.call(call(Op::GetParameter, &[key])), Value::Number(v) if v == f64::from(expected))
+        );
+    }
+    assert!(
+        matches!(client.call(call(Op::GetParameter, &[gl::PIXEL_PACK_BUFFER_BINDING])), Value::Object(Kind::Buffer, id) if id == buffer)
+    );
+    let mut read = call(Op::GetBufferSubData, &[gl::PIXEL_PACK_BUFFER, 0]);
+    read.bytes = vec![0; 128];
+    assert!(matches!(client.call(read), Value::Bytes(bytes) if bytes == [42; 128]));
+    assert!(matches!(
+        client.call(Call::new(Op::GetError)),
+        Value::Number(0.)
+    ));
+}
