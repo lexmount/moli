@@ -6,7 +6,7 @@ use crate::native_bridge::document::{
     detached_native_object_for_handle, detached_parent_node_object,
 };
 use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
-use crate::native_bridge::{encode_tag_name_ns_query, set_wrapped_handle_or_null_for_receiver};
+use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::util::{v8_string_from_dom_string_value, v8_string_from_utf16_units};
 use moli_dom::forms::{
     MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
@@ -118,32 +118,9 @@ fn progress_getter_receiver<'s>(
 pub(in crate::native_bridge) fn datalist_options_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        rv.set_null();
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
-        scope,
-        runtime_ptr,
-        handle,
-        CollectionKind::HtmlCollection,
-        LiveCollectionQueryKind::TagNameNs,
-        Some(encode_tag_name_ns_query(
-            Some("http://www.w3.org/1999/xhtml"),
-            "option",
-        )),
-        false,
-    );
-    rv.set(collection.into());
+    super::super::query::set_html_descendant_collection(scope, args.this(), "option", rv);
 }
 
 pub(in crate::native_bridge) fn legend_form_getter_function<'s>(
