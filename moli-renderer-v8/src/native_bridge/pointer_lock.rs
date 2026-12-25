@@ -7,7 +7,7 @@ use super::{
     node::{
         node_is_document, node_runtime_and_handle_from_args_or_detached,
         node_runtime_and_handle_from_object_or_detached, require_element_method_receiver,
-        throw_incompatible_getter_receiver, throw_incompatible_method_receiver,
+        throw_incompatible_method_receiver,
     },
 };
 use crate::{
@@ -102,21 +102,13 @@ pub(crate) fn element_request_pointer_lock_callback<'s>(
     );
 }
 
-pub(crate) fn document_pointer_lock_element_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+// Document and ShadowRoot validate their own receivers in the binding.
+// The host currently rejects all lock requests, leaving no element to retarget.
+pub(crate) fn pointer_lock_element_getter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, document)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        throw_incompatible_getter_receiver(scope, "Document", "pointerLockElement");
-        return;
-    };
-    if !node_is_document(unsafe { &*runtime_ptr }, document) {
-        throw_incompatible_getter_receiver(scope, "Document", "pointerLockElement");
-        return;
-    }
     rv.set_null();
 }
 

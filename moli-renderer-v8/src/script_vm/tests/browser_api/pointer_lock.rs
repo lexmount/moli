@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn pointer_lock_getters_belong_to_each_document_or_shadow_root_interface() {
+    let mut vm = new_parsed_test_vm(
+        "https://pointer-lock-shadow-root-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const get = proto=>Object.getOwnPropertyDescriptor(proto,'pointerLockElement');
+  const shadow=get(ShadowRoot.prototype);
+  if (!shadow || !shadow.enumerable || shadow.set || document.pointerLockElement!==null) return 'descriptor';
+  for (const mode of ['open','closed']) {
+    const root=document.createElement('div').attachShadow({mode});
+    if (root.pointerLockElement!==null) return mode;
+    for (const [d,owner] of [[get(Document.prototype),root],[shadow,document]]) {
+      try {d.get.call(owner);return 'brand';}
+      catch(e){if (!(e instanceof TypeError)) throw e;}
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose pointerLockElement on ShadowRoot");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn pointer_lock_without_activation_queues_errors_and_rejects_each_promise() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

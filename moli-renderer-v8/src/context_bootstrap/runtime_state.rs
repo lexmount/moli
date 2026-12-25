@@ -115,7 +115,7 @@ pub(super) struct DocumentRuntimeDeclaration {
     exit_fullscreen: (),
     #[webapi(
         accessor_property = "pointerLockElement",
-        getter = native_bridge::pointer_lock::document_pointer_lock_element_getter
+        getter = native_bridge::pointer_lock::pointer_lock_element_getter
     )]
     pointer_lock_element: (),
     #[webapi(
