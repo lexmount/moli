@@ -505,6 +505,35 @@ fn explicit_collection_for_each_uses_typed_call_semantics() {
     );
 }
 
+#[test]
+fn highlight_collection_descriptors_preserve_default_iterator_identity_and_tags() {
+    let mut vm = new_parsed_test_vm(
+        "https://highlight-prototype-descriptors.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const h = new Highlight();
+  const registry = CSS.highlights;
+  for (const [x, type, primary, keys] of [[h, Highlight, 'values', ['type','add','size','has']],
+        [registry, HighlightRegistry, 'entries', ['get','set','size','highlightsFromPoint']]]) {
+    const proto = type.prototype;
+    const names = Object.keys(proto);
+    if (!keys.every(name => names.includes(name)) || names.includes('constructor')) return 'keys';
+    if (x[Symbol.iterator] !== x[primary]) return 'iterator';
+    if (Object.prototype.propertyIsEnumerable.call(proto, Symbol.iterator)) return 'symbol';
+    if (Object.prototype.toString.call(x) !== '[object ' + type.name + ']') return 'tag';
+  }
+  return Reflect.set(HighlightRegistry, 'prototype', {}) ? 'prototype' : 'ok';
+})()
+"##,
+        )
+        .expect("align Highlight and registry collection prototype descriptors");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn explicit_collection_for_each_uses_callback_relevant_realm() {
     let mut vm = new_storage_test_vm("https://explicit-collection-callback-realm.test/");

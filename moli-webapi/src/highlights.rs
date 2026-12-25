@@ -208,16 +208,22 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
         callCallback(callback, thisArg, [range, range, this]);
       }
     }
-    [Symbol.iterator]() {
-      return this.values();
-    }
   }
+  for (const key of ['type', 'size', 'add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']) {
+    Object.defineProperty(Highlight.prototype, key, { enumerable: true });
+  }
+  Object.defineProperties(Highlight.prototype, {
+    [Symbol.iterator]: { value: Highlight.prototype.values, writable: true, configurable: true },
+    [Symbol.toStringTag]: { value: 'Highlight', configurable: true }
+  });
 
   function HighlightRegistry() {
     throw new TypeError('Illegal constructor');
   }
 
+  Object.defineProperty(HighlightRegistry, 'prototype', { writable: false });
   Object.defineProperties(HighlightRegistry.prototype, {
+    [Symbol.toStringTag]: { value: 'HighlightRegistry', configurable: true },
     size: {
       configurable: true,
       enumerable: true,
@@ -227,6 +233,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     set: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name, highlight) {
         const key = String(name);
@@ -246,6 +253,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     get: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name) {
         const record = registryRecord(name);
@@ -254,6 +262,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     has: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name) {
         return !!registryRecord(name);
@@ -261,6 +270,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     delete: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name) {
         const record = registryRecord(name);
@@ -271,6 +281,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     clear: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         for (const record of registryEntries) {
@@ -280,6 +291,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     entries: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         return liveIterator(1, registryEntries, record => [record.name, record.highlight]);
@@ -287,6 +299,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     keys: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         return liveIterator(1, registryEntries, record => record.name);
@@ -294,6 +307,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     values: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         return liveIterator(1, registryEntries, record => record.highlight);
@@ -301,6 +315,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     forEach: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(callback, thisArg = undefined) {
         if (!callbackIsCallable(callback)) {
@@ -312,7 +327,9 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
       }
     }
   });
-  HighlightRegistry.prototype[Symbol.iterator] = HighlightRegistry.prototype.entries;
+  Object.defineProperty(HighlightRegistry.prototype, Symbol.iterator, {
+    value: HighlightRegistry.prototype.entries, writable: true, configurable: true
+  });
 
   function isShadowRoot(value) {
     return !!value && value.nodeType === 11 && typeof value.host === 'object';
@@ -422,6 +439,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
   Object.defineProperty(HighlightRegistry.prototype, 'highlightsFromPoint', {
     configurable: true,
     writable: true,
+    enumerable: true,
     value(x, y, options = {}) {
       if (arguments.length < 2) {
         throw new TypeError('highlightsFromPoint requires x and y coordinates');
