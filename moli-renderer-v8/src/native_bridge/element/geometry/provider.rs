@@ -103,14 +103,13 @@ pub(crate) fn observable_document_metrics(
 pub(crate) fn read_client_rects(
     runtime: &PageScriptHost,
     source: DomHandle,
-) -> Result<Vec<ClientRect>, LayoutError> {
-    match query_source(runtime, source, LayoutQuery::ClientRects { source })? {
-        Some(LayoutQueryAnswer::ClientRects(rects)) => {
-            Ok(rects.into_iter().map(ClientRect::from).collect())
-        }
-        None => Ok(Vec::new()),
-        _ => Err(provider_contract_error("client rects")),
-    }
+) -> Result<impl Iterator<Item = ClientRect> + use<>, LayoutError> {
+    let quads = match query_source(runtime, source, LayoutQuery::ClientRects { source })? {
+        Some(LayoutQueryAnswer::ClientRects(rects)) => rects,
+        None => Vec::new(),
+        _ => return Err(provider_contract_error("client rects")),
+    };
+    Ok(quads.into_iter().map(ClientRect::from))
 }
 
 pub(crate) fn observable_sources_with_fragments(
@@ -159,14 +158,9 @@ pub(crate) fn read_bounding_client_rect(
     runtime: &PageScriptHost,
     source: DomHandle,
 ) -> Result<ClientRect, LayoutError> {
-    let mut rects = read_client_rects(runtime, source)?.into_iter();
-    let Some(mut bounds) = rects.next() else {
-        return Ok(zero_client_rect());
-    };
-    for rect in rects {
-        bounds = union_client_rect(bounds, rect);
-    }
-    Ok(bounds)
+    Ok(read_client_rects(runtime, source)?
+        .reduce(union_client_rect)
+        .unwrap_or_else(zero_client_rect))
 }
 
 pub(crate) fn observable_bounding_client_rects(

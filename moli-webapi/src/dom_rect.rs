@@ -5,7 +5,9 @@ use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
     throw_type_error,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiObjectDeclaration,
+};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -257,13 +259,11 @@ fn dom_rect_readonly_constructor_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DomRectReadOnlyConstructorArgs>(scope, &args) else {
         return;
     };
-    initialize_dom_rect_readonly_object(
+    initialize_rectangle(
         scope,
-        args.this(),
-        parsed.x,
-        parsed.y,
-        parsed.width,
-        parsed.height,
+        DomRectReadOnlyObjectDeclaration::new(),
+        Some(args.this()),
+        [parsed.x, parsed.y, parsed.width, parsed.height],
     );
     rv.set(args.this().into());
 }
@@ -283,13 +283,11 @@ fn dom_rect_constructor_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DomRectConstructorArgs>(scope, &args) else {
         return;
     };
-    initialize_dom_rect_object(
+    initialize_rectangle(
         scope,
-        args.this(),
-        parsed.x,
-        parsed.y,
-        parsed.width,
-        parsed.height,
+        DomRectObjectDeclaration::new(),
+        Some(args.this()),
+        [parsed.x, parsed.y, parsed.width, parsed.height],
     );
     rv.set(args.this().into());
 }
@@ -302,9 +300,12 @@ pub fn build_dom_rect_object<'s>(
     width: f64,
     height: f64,
 ) -> v8::Local<'s, v8::Object> {
-    let object = v8::Object::new(scope);
-    initialize_dom_rect_object(scope, object, x, y, width, height);
-    object
+    initialize_rectangle(
+        scope,
+        DomRectObjectDeclaration::new(),
+        None,
+        [x, y, width, height],
+    )
 }
 
 /// Create a read-only rectangle using the current realm's intrinsic prototype.
@@ -315,51 +316,41 @@ pub fn build_dom_rect_readonly_object<'s>(
     width: f64,
     height: f64,
 ) -> v8::Local<'s, v8::Object> {
-    let object = v8::Object::new(scope);
-    initialize_dom_rect_readonly_object(scope, object, x, y, width, height);
+    initialize_rectangle(
+        scope,
+        DomRectReadOnlyObjectDeclaration::new(),
+        None,
+        [x, y, width, height],
+    )
+}
+
+fn initialize_rectangle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    declaration: impl WebApiObjectDeclaration<'s>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
+    values: [f64; 4],
+) -> v8::Local<'s, v8::Object> {
+    let object = declaration
+        .bind_or_initialize(scope, receiver)
+        .expect("rectangle declaration should initialize object");
+    if object.internal_field_count() == values.len() {
+        for (index, value) in values.into_iter().enumerate() {
+            object.set_internal_field(index, v8::Number::new(scope, value).into());
+        }
+    } else {
+        // Standalone embedders without a realm resolver allocate ordinary
+        // objects. Keep the dictionary snapshot as their backing store.
+        let [x, y, width, height] = values;
+        DomRectInit {
+            x,
+            y,
+            width,
+            height,
+        }
+        .initialize_snapshot(scope, object)
+        .expect("rectangle state");
+    }
     object
-}
-
-fn initialize_dom_rect_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) {
-    DomRectInit {
-        x,
-        y,
-        width,
-        height,
-    }
-    .initialize_snapshot(scope, object)
-    .expect("DOMRect state");
-    DomRectObjectDeclaration::new()
-        .bind_into(scope, object)
-        .expect("DOMRect declaration should initialize object");
-}
-
-fn initialize_dom_rect_readonly_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) {
-    DomRectInit {
-        x,
-        y,
-        width,
-        height,
-    }
-    .initialize_snapshot(scope, object)
-    .expect("DOMRect state");
-    DomRectReadOnlyObjectDeclaration::new()
-        .bind_into(scope, object)
-        .expect("DOMRectReadOnly declaration should initialize object");
 }
 
 /// Install the members belonging to either rectangle interface on its template.
@@ -369,6 +360,13 @@ pub fn install_dom_rect_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    if matches!(interface_name, "DOMRect" | "DOMRectReadOnly") {
+        assert!(
+            template
+                .instance_template(scope)
+                .set_internal_field_count(RECT_FIELDS.len())
+        );
+    }
     let prototype = template.prototype_template(scope);
     match interface_name {
         "DOMRectReadOnly" => {
@@ -437,14 +435,17 @@ fn dom_rect_writable_getter_callback<'s>(
     let Some(slot) = callback_data_item(
         scope,
         &args,
-        DOM_RECT_WRITABLE_ATTRIBUTE_SLOTS,
+        RECT_FIELDS,
         "DOMRect writable attribute slots",
     ) else {
         rv.set_undefined();
         return;
     };
     let receiver = instance.target();
-    rv.set(get_private_value(scope, receiver, slot).unwrap_or_else(|| v8::undefined(scope).into()));
+    rv.set(
+        slot.get(scope, receiver)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
+    );
 }
 
 fn dom_rect_readonly_getter_callback<'s>(
@@ -476,7 +477,7 @@ fn dom_rect_setter_callback<'s>(
     let Some(slot) = callback_data_item(
         scope,
         &args,
-        DOM_RECT_WRITABLE_ATTRIBUTE_SLOTS,
+        RECT_FIELDS,
         "DOMRect writable attribute slots",
     ) else {
         rv.set_undefined();
@@ -486,7 +487,7 @@ fn dom_rect_setter_callback<'s>(
     let value = match webidl::convert::<webidl::UnrestrictedDouble>(
         scope,
         args.get(0),
-        webidl::Context::member("DOMRect", slot),
+        webidl::Context::member("DOMRect", slot.key()),
     ) {
         Ok(value) => value.0,
         Err(error) => {
@@ -494,7 +495,10 @@ fn dom_rect_setter_callback<'s>(
             return;
         }
     };
-    set_private_value(scope, receiver, slot, v8::Number::new(scope, value).into());
+    let value = v8::Number::new(scope, value);
+    if !receiver.set_internal_field(slot as usize, value.into()) {
+        set_private_value(scope, receiver, slot.key(), value.into());
+    }
     rv.set_undefined();
 }
 
@@ -506,10 +510,10 @@ fn dom_rect_to_json_callback<'s>(
 ) {
     let this = instance.target();
     let declaration = DomRectJsonDeclaration {
-        x: dom_rect_slot(this, scope, DOM_RECT_X_SLOT),
-        y: dom_rect_slot(this, scope, DOM_RECT_Y_SLOT),
-        width: dom_rect_slot(this, scope, DOM_RECT_WIDTH_SLOT),
-        height: dom_rect_slot(this, scope, DOM_RECT_HEIGHT_SLOT),
+        x: RectField::X.value(scope, this),
+        y: RectField::Y.value(scope, this),
+        width: RectField::Width.value(scope, this),
+        height: RectField::Height.value(scope, this),
         top: dom_rect_readonly_attribute_value(scope, this, DomRectReadonlyAttribute::Top),
         right: dom_rect_readonly_attribute_value(scope, this, DomRectReadonlyAttribute::Right),
         bottom: dom_rect_readonly_attribute_value(scope, this, DomRectReadonlyAttribute::Bottom),
@@ -528,23 +532,23 @@ fn dom_rect_readonly_attribute_value<'s>(
 ) -> f64 {
     match attribute {
         DomRectReadonlyAttribute::Top => {
-            let y = dom_rect_slot(object, scope, DOM_RECT_Y_SLOT);
-            let height = dom_rect_slot(object, scope, DOM_RECT_HEIGHT_SLOT);
+            let y = RectField::Y.value(scope, object);
+            let height = RectField::Height.value(scope, object);
             dom_rect_min(y, y + height)
         }
         DomRectReadonlyAttribute::Right => {
-            let x = dom_rect_slot(object, scope, DOM_RECT_X_SLOT);
-            let width = dom_rect_slot(object, scope, DOM_RECT_WIDTH_SLOT);
+            let x = RectField::X.value(scope, object);
+            let width = RectField::Width.value(scope, object);
             dom_rect_max(x, x + width)
         }
         DomRectReadonlyAttribute::Bottom => {
-            let y = dom_rect_slot(object, scope, DOM_RECT_Y_SLOT);
-            let height = dom_rect_slot(object, scope, DOM_RECT_HEIGHT_SLOT);
+            let y = RectField::Y.value(scope, object);
+            let height = RectField::Height.value(scope, object);
             dom_rect_max(y, y + height)
         }
         DomRectReadonlyAttribute::Left => {
-            let x = dom_rect_slot(object, scope, DOM_RECT_X_SLOT);
-            let width = dom_rect_slot(object, scope, DOM_RECT_WIDTH_SLOT);
+            let x = RectField::X.value(scope, object);
+            let width = RectField::Width.value(scope, object);
             dom_rect_min(x, x + width)
         }
     }
@@ -566,14 +570,47 @@ fn dom_rect_max(lhs: f64, rhs: f64) -> f64 {
     }
 }
 
-fn dom_rect_slot<'s>(
-    object: v8::Local<'s, v8::Object>,
-    scope: &mut v8::PinScope<'s, '_>,
-    key: &str,
-) -> f64 {
-    get_private_value(scope, object, key)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0)
+#[derive(Clone, Copy)]
+enum RectField {
+    X,
+    Y,
+    Width,
+    Height,
+}
+
+const RECT_FIELDS: &[RectField] = &[
+    RectField::X,
+    RectField::Y,
+    RectField::Width,
+    RectField::Height,
+];
+
+impl RectField {
+    fn key(self) -> &'static str {
+        match self {
+            Self::X => DOM_RECT_X_SLOT,
+            Self::Y => DOM_RECT_Y_SLOT,
+            Self::Width => DOM_RECT_WIDTH_SLOT,
+            Self::Height => DOM_RECT_HEIGHT_SLOT,
+        }
+    }
+
+    fn get<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        if let Some(value) = object.get_internal_field(scope, self as usize) {
+            return v8::Local::<v8::Value>::try_from(value).ok();
+        }
+        get_private_value(scope, object, self.key())
+    }
+
+    fn value<'s>(self, scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> f64 {
+        self.get(scope, object)
+            .and_then(|value| value.number_value(scope))
+            .unwrap_or(0.0)
+    }
 }
 
 /// Extract native rectangle state and mutability for structured serialization.
@@ -597,10 +634,10 @@ pub(crate) fn dom_rect_clone_data_from_instance<'s>(
     Some((
         mutable,
         [
-            dom_rect_slot(object, scope, DOM_RECT_X_SLOT),
-            dom_rect_slot(object, scope, DOM_RECT_Y_SLOT),
-            dom_rect_slot(object, scope, DOM_RECT_WIDTH_SLOT),
-            dom_rect_slot(object, scope, DOM_RECT_HEIGHT_SLOT),
+            RectField::X.value(scope, object),
+            RectField::Y.value(scope, object),
+            RectField::Width.value(scope, object),
+            RectField::Height.value(scope, object),
         ],
     ))
 }
@@ -617,13 +654,6 @@ pub fn build_dom_rect_clone_object<'s>(
         build_dom_rect_readonly_object(scope, x, y, width, height)
     }
 }
-
-const DOM_RECT_WRITABLE_ATTRIBUTE_SLOTS: &[&str] = &[
-    DOM_RECT_X_SLOT,
-    DOM_RECT_Y_SLOT,
-    DOM_RECT_WIDTH_SLOT,
-    DOM_RECT_HEIGHT_SLOT,
-];
 
 const DOM_RECT_READONLY_ATTRIBUTES: &[DomRectReadonlyAttribute] = &[
     DomRectReadonlyAttribute::Top,
