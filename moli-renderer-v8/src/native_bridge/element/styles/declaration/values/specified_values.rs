@@ -301,18 +301,6 @@ fn transform_translate_x_px(value: &str) -> Option<f64> {
     moli_css_parse::parse_px_length(raw, moli_css_parse::UnitlessLength::ZeroOnly)
 }
 
-fn stylo_computed_pseudo_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    pseudo_element: &str,
-    property: &str,
-    context: StyleComputationContext,
-) -> Option<String> {
-    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    let value = read.raw_pseudo_property(pseudo_element, property);
-    (!value.is_empty()).then_some(value)
-}
-
 pub(super) fn normalize_stylo_computed_style_value(property: &str, value: String) -> String {
     if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
         return "manipulation".to_owned();
@@ -327,9 +315,24 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
     property: &str,
     context: StyleComputationContext,
 ) -> Option<String> {
-    let value =
-        stylo_computed_pseudo_style_value(runtime, handle, pseudo_element, property, context)?;
-    Some(normalize_stylo_computed_style_value(property, value))
+    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
+    let property = canonical_computed_cssom_query_property_name(property)?;
+    read.with_style_sample(Some(pseudo_element), |read, snapshot| {
+        let snapshot = snapshot?;
+        if property == "width"
+            && !context.boxless_document
+            && let Some(width) = resolved_pseudo_width(
+                runtime,
+                handle,
+                snapshot.computed_values_ref(),
+                read.resolution_context(),
+            )
+        {
+            return Some(width);
+        }
+        let value = snapshot.resolved_property_value(&property)?;
+        (!value.is_empty()).then(|| normalize_stylo_computed_style_value(&property, value))
+    })
 }
 
 pub(super) fn inline_style_entry_for_inline_style(

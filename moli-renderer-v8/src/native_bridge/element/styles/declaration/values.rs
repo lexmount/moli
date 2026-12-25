@@ -509,28 +509,6 @@ impl<'a> ComputedStyleRead<'a> {
         ))
     }
 
-    pub(in crate::native_bridge::element) fn raw_pseudo_property(
-        &self,
-        pseudo_element: &str,
-        property: &str,
-    ) -> String {
-        let Some(property) = canonical_computed_cssom_query_property_name(property) else {
-            return String::new();
-        };
-        self.with_style_sample(Some(pseudo_element), |_, style| {
-            style
-                .and_then(|style| style.resolved_property_value(&property))
-                .unwrap_or_default()
-        })
-    }
-
-    fn raw_primary_property(&self, property: &str) -> Option<String> {
-        let property = canonical_computed_cssom_query_property_name(property)?;
-        self.stylo_style
-            .as_ref()
-            .and_then(|style| style.property_value(&property))
-    }
-
     pub(in crate::native_bridge::element::styles) fn custom_property_names(&self) -> Vec<String> {
         self.with_style_sample(None, |_, style| {
             style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names)
