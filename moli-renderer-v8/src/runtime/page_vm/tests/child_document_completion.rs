@@ -327,6 +327,15 @@ async fn child_document_response_frame_ancestors_gates_commit() {
             .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
             .expect("blocked child terminal should settle");
         assert_eq!(
+            page_vm
+                .take_completed_child_document_networks()
+                .iter()
+                .filter(|network| network.snapshot.request_url == blocked_url)
+                .count(),
+            1,
+            "a blocked response must still reach Network exactly once"
+        );
+        assert_eq!(
             page_vm.vm_mut().eval(
                 r#"(() => {
                     const frame = document.getElementById("frame-ancestors-blocked");
@@ -406,6 +415,72 @@ async fn failed_child_document_fetch_is_applied_only_to_its_exact_current_reques
     })
     .await
     .expect("failed typed child-document test should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn aborted_child_navigation_keeps_the_document_of_the_frame() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&dns_failure_fetch_config())
+            .expect("loader");
+        let (mut page_vm, _queue, _wake_rx) = owner_attached_page_vm(
+            &loader,
+            Url::parse("http://127.0.0.1/page.html").expect("page URL"),
+        );
+        let (handle, target) = start_external_child_document_load(
+            &mut page_vm,
+            "aborted-child-frame",
+            "http://127.0.0.1:1/aborted.html",
+        )
+        .await;
+        page_vm.vm_mut().eval(
+            r#"
+            globalThis.abortedFrame = document.getElementById("aborted-child-frame");
+            globalThis.keptDocument = abortedFrame.contentDocument;
+            globalThis.hasLoaded = false;
+            abortedFrame.onload = () => { hasLoaded = true; };
+            "#,
+        )?;
+        let _ = page_vm.take_completed_child_frame_navigation_loads();
+
+        let mut queue = RendererPageNetworkingSource::new_for_test();
+        queue.enqueue_local_for_test(RendererPageResourceCompletion::child_document_load(
+            page_vm.document_lifecycle.identity().document,
+            ChildDocumentLoadCompletion::new(
+                target,
+                ChildDocumentLoadNetworkAttribution::new(
+                    "aborted-child-frame".to_owned(),
+                    None,
+                    "TEST-ABORTED-LOADER".to_owned(),
+                ),
+                Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()),
+            ),
+        ));
+        page_vm
+            .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
+            .expect("the aborted terminal should apply");
+
+        assert_eq!(
+            page_vm
+                .vm()
+                .current_child_document_navigation_fetch_target(handle),
+            None
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "String(keptDocument !== null \
+                 && abortedFrame.contentDocument === keptDocument && !hasLoaded)"
+            )?,
+            "true"
+        );
+        assert!(
+            page_vm
+                .take_completed_child_frame_navigation_loads()
+                .is_empty()
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("aborted child navigation test should run");
 }
 
 #[tokio::test(flavor = "current_thread")]

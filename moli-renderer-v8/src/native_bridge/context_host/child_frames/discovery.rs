@@ -55,6 +55,14 @@ impl PageScriptHost {
             && !crate::native_bridge::element::can_load_embedded_document(self, handle)
     }
 
+    pub(in crate::native_bridge::context_host) fn frame_owner_always_hosts_document(
+        &self,
+        handle: DomHandle,
+    ) -> bool {
+        self.child_frame_owner_element_kind(handle)
+            .is_some_and(ChildFrameOwnerElementKind::always_hosts_document)
+    }
+
     fn child_frame_owner_element_kind(
         &self,
         handle: DomHandle,
