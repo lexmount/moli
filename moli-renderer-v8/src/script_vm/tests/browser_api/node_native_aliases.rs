@@ -536,6 +536,47 @@ fn detached_node_alias_clone_and_root_preserve_detached_semantics() {
 }
 
 #[test]
+fn clipboard_event_aliases_preserve_transfer_and_change_payload_identity() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const store = new DataTransfer();
+        store.setData('text/plain', 'note');
+        globalThis.nodeAliasTargets = [
+          new ClipboardEvent('copy', {clipboardData: store}),
+          new ClipboardChangeEvent('clipboardchange', {types: ['text/plain'], changeId: 42n})
+        ];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const data = read(ClipboardEvent, 'clipboardData');
+  assertAlias(data === target.clipboardData && data.getData('text/plain') === 'note', 'transfer');
+  const change = nodeAliases[1];
+  const types = read(ClipboardChangeEvent, 'types', change);
+  assertAlias(types === nodeAliasTargets[1].types && Object.isFrozen(types), 'types');
+  assertAlias(read(ClipboardChangeEvent, 'changeId', change) === 42n, 'change');
+  reject(() => read(ClipboardChangeEvent, 'types', alias));
+  reject(() => read(ClipboardEvent, 'clipboardData', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn motion_vector_aliases_keep_their_components_and_distinct_interface_brands() {
     let mut vm = native_node_alias_test_vm(
         r#"
