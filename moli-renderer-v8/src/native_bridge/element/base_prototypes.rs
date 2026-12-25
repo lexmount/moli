@@ -1392,11 +1392,10 @@ pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableElement)]
+#[webapi(interface = web_api_interfaces::HTMLTableElement, enumerable)]
 pub(super) struct HtmlTableElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        enumerable,
         getter = html_width_getter_function,
         setter = dom_string_reflection_setter_function,
         setter_data = DomStringReflection::TableWidth
@@ -1404,7 +1403,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     width: (),
     #[webapi(
         accessor_property = "bgColor",
-        enumerable,
         getter = html_bg_color_getter_function,
         setter = null_to_empty_dom_string_reflection_setter_function,
         setter_data = NullToEmptyDomStringReflection::TableBgColor
@@ -1412,7 +1410,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     bg_color: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = html_border_getter_function,
         setter = dom_string_reflection_setter_function,
         setter_data = DomStringReflection::TableBorder
@@ -1420,7 +1417,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     border: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::TableFrame
@@ -1428,7 +1424,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     frame: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::TableRules
@@ -1436,7 +1431,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     rules: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::TableSummary
@@ -1444,7 +1438,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     summary: (),
     #[webapi(
         accessor_property = "cellPadding",
-        enumerable,
         getter = null_to_empty_dom_string_reflection_getter_function,
         setter = null_to_empty_dom_string_reflection_setter_function,
         data = NullToEmptyDomStringReflection::TableCellPadding
@@ -1452,7 +1445,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     cell_padding: (),
     #[webapi(
         accessor_property = "cellSpacing",
-        enumerable,
         getter = null_to_empty_dom_string_reflection_getter_function,
         setter = null_to_empty_dom_string_reflection_setter_function,
         data = NullToEmptyDomStringReflection::TableCellSpacing
@@ -1460,28 +1452,25 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     cell_spacing: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = table_caption_getter_function,
         setter = table_caption_setter_function
     )]
     caption: (),
     #[webapi(
         accessor_property = "tHead",
-        enumerable,
         getter = table_t_head_getter_function,
         setter = table_t_head_setter_function
     )]
     t_head: (),
     #[webapi(
         accessor_property = "tFoot",
-        enumerable,
         getter = table_t_foot_getter_function,
         setter = table_t_foot_setter_function
     )]
     t_foot: (),
-    #[webapi(accessor_property, enumerable, getter = table_rows_getter_function)]
+    #[webapi(accessor_property, getter = table_rows_getter_function)]
     rows: (),
-    #[webapi(accessor_property = "tBodies", enumerable, getter = table_t_bodies_getter_function)]
+    #[webapi(accessor_property = "tBodies", getter = table_t_bodies_getter_function)]
     t_bodies: (),
     #[webapi(method = "createCaption", callback = table_create_caption_callback)]
     create_caption: (),
