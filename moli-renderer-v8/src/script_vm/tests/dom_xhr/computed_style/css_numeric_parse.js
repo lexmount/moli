@@ -38,6 +38,19 @@
     eq(parse('min(1in,2px)').value,2,'resolved minimum');
     eq(parse('clamp(20px,0px,10px)').value,20,'lower clamp wins');
     check(parse('calc(min(1px,2em))') instanceof CSSMathMin,'no redundant nested wrapper');
+    const element = document.createElement('div');
+    for (const text of [
+        'calc(1px - min(0px, 2 * max(1em, 1px)))',
+        'calc(3px - max(1px, 4 * min(2em, 5px)))',
+    ]) {
+        const expected = parse(text);
+        const parsed = CSSStyleValue.parse('width', text);
+        element.style.width = text;
+        const stored = element.attributeStyleMap.get('width');
+        for (const value of [parsed, stored]) {
+            check(value instanceof CSSMathSum && value.equals(expected), 'comparison subtraction: ' + text);
+        }
+    }
     eq(parse('16777217px').value,16777217,'literal f64');
     eq(parse('calc(16777217px + 2px)').to('px').value,16777219,'expression f64');
     eq(parse('0.12345678901234567%').value,0.12345678901234567,'percentage f64');
