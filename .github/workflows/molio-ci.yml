@@ -40,6 +40,8 @@ jobs:
   linux:
     name: molio Linux
     runs-on: ubuntu-latest
+    # Keep bindgen on the same Debian headers and libclang as the Linux builds.
+    container: mirror.gcr.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -59,8 +61,8 @@ jobs:
       - name: Install desktop build dependencies
         run: |
           set -eu
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
+          apt-get update
+          apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
             libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
 
