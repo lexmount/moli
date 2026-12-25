@@ -24,7 +24,7 @@ fn element_scroll_into_view_surface_is_available() {
 
     assert_eq!(
         result,
-        r#"{"instanceType":"function","protoType":"function","inElement":true,"ownProperty":false,"callResult":"undefined","protoEnumerable":false}"#
+        r#"{"instanceType":"function","protoType":"function","inElement":true,"ownProperty":false,"callResult":"undefined","protoEnumerable":true}"#
     );
 }
 #[cfg(feature = "devtools")]
@@ -1443,7 +1443,7 @@ fn element_scroll_methods_leave_a_detached_element_at_zero() {
 
     assert_eq!(
         result,
-        r#"{"protoScroll":"function","protoScrollTo":"function","protoScrollBy":"function","first":[0,0],"second":[0,0],"third":[0,0],"fourth":[0,0],"fifth":[0,0],"enumerable":false}"#
+        r#"{"protoScroll":"function","protoScrollTo":"function","protoScrollBy":"function","first":[0,0],"second":[0,0],"third":[0,0],"fourth":[0,0],"fifth":[0,0],"enumerable":true}"#
     );
 }
 

@@ -93,13 +93,13 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         getter = element_custom_element_registry_getter_function
     )]
     custom_element_registry: (),
-    #[webapi(method, callback = node_scroll_to_callback)]
+    #[webapi(method, enumerable, callback = node_scroll_to_callback)]
     scroll: (),
-    #[webapi(method = "scrollTo", callback = node_scroll_to_callback)]
+    #[webapi(method = "scrollTo", enumerable, callback = node_scroll_to_callback)]
     scroll_to: (),
-    #[webapi(method = "scrollBy", callback = node_scroll_by_callback)]
+    #[webapi(method = "scrollBy", enumerable, callback = node_scroll_by_callback)]
     scroll_by: (),
-    #[webapi(method = "scrollIntoView", callback = node_scroll_into_view_callback)]
+    #[webapi(method = "scrollIntoView", enumerable, callback = node_scroll_into_view_callback)]
     scroll_into_view: (),
     #[webapi(method, length = 1, enumerable, callback = node_matches_callback)]
     matches: (),
