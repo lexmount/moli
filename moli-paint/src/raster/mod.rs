@@ -422,12 +422,11 @@ fn render_snapshot(
 }
 
 // Vello keeps its glyph outlines, hinting instances and scratch allocations
-// across resets. Keep just one matching viewport on the raster worker. Its
-// dispatcher requires exclusive access, even for a shared RasterCache.
+// across resets. Keep just one matching viewport on the raster worker.
 #[cfg(feature = "molio")]
 struct ViewportRenderer {
     layout: RasterBufferLayout,
-    backend: std::sync::SyncView<Box<VelloCpuImageRenderer>>,
+    backend: Box<VelloCpuImageRenderer>,
 }
 
 fn render_snapshot_with_resources(
@@ -448,7 +447,7 @@ fn render_snapshot_with_resources(
         .filter(|previous| previous.layout == dimensions);
     #[cfg(feature = "molio")]
     let mut renderer = previous
-        .map(|previous| previous.backend.into_inner())
+        .map(|previous| previous.backend)
         .unwrap_or_else(|| {
             Box::new(VelloCpuImageRenderer::new(
                 dimensions.width,
@@ -494,7 +493,7 @@ fn render_snapshot_with_resources(
         renderer.clear_image_cache();
         cache.viewport = Some(ViewportRenderer {
             layout: dimensions,
-            backend: std::sync::SyncView::new(renderer),
+            backend: renderer,
         });
     }
     result
