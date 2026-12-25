@@ -115,6 +115,8 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
+    # Keep bindgen on the same Debian headers and libclang as the Linux builds.
+    container: mirror.gcr.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -122,8 +124,8 @@ jobs:
       - name: Install build and feature-check dependencies
         run: |
           set -eu
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake libclang-dev python3
+          apt-get update
+          apt-get install --yes --no-install-recommends cmake libclang-dev libfontconfig1-dev pkg-config python3
 
       - name: Install pinned Rust toolchain with Clippy
         run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --no-self-update
