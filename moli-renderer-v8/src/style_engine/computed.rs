@@ -938,6 +938,7 @@ fn child_restyle_scope(hint: RestyleHint) -> RestyleHint {
 }
 
 fn record_screen_restyle<E: TElement>(
+    host: &DomHost,
     world: &DocumentStyleWorld,
     element: E,
     previous: &ElementStyles,
@@ -953,7 +954,10 @@ fn record_screen_restyle<E: TElement>(
         old_primary.is_some(),
         restyles_children,
         || {
-            if !element.as_node().is_in_document() {
+            // Shadow descendants can have visible boxes even though they
+            // are outside the document tree. Only detached nodes can be
+            // omitted from the comparison with the published styles.
+            if !host.is_connected(handle) {
                 return Some(ServoRestyleDamage::empty());
             }
             // Descendants are visited by screen_targets_allow_layout_reuse.

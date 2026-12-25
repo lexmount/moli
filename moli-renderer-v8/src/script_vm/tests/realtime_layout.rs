@@ -2810,3 +2810,58 @@ fn realtime_retained_layout_retires_sources_after_repeated_tail_edits() {
         }
     }
 }
+
+#[test]
+fn shadow_style_only_changes_reuse_layout_until_a_box_changes() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"
+        const root = document.getElementById('counter').attachShadow({mode:'open'});
+        root.innerHTML = '<div style="width:40px;transform:translateX(0)"><span>2</span></div>';
+        const digit = root.firstElementChild;
+        const read = () => [digit.getBoundingClientRect().left, digit.offsetWidth].join(',');
+        read()
+    "#
+        )
+        .unwrap(),
+        "0,40"
+    );
+    let before = solves();
+    for x in [12, 23, 7] {
+        assert_eq!(
+            vm.eval(&format!("digit.style.transform='translateX({x}px)';read()"))
+                .unwrap(),
+            format!("{x},40")
+        );
+        assert_eq!(solves(), before);
+    }
+    assert_eq!(vm.eval("digit.style.width='70px';read()").unwrap(), "7,70");
+    assert!(solves() > before);
+}
+
+#[test]
+fn shadow_style_changes_still_reach_assigned_children() {
+    let mut vm =
+        realtime_vm("<!doctype html><div id=counter><div id=digit style='width:2em'></div></div>");
+    assert_eq!(
+        vm.eval(
+            r#"
+        const root = document.getElementById('counter').attachShadow({mode:'open'});
+        root.innerHTML = '<section style="font-size:10px"><slot></slot></section>';
+        const section = root.firstElementChild;
+        const digit = document.getElementById('digit');
+        const widths = [digit.offsetWidth];
+        section.style.fontSize = '20px';
+        widths.push(digit.offsetWidth);
+        section.firstChild.style.fontSize = '17px';
+        widths.push(digit.offsetWidth);
+        widths.join(',')
+    "#
+        )
+        .unwrap(),
+        "20,40,34"
+    );
+}
