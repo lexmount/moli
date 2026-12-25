@@ -1,6 +1,6 @@
 //! CSSOM box, range, element-metric, and source-provenance projections.
 
-use std::{collections::HashMap, fmt::Debug, hash::Hash, ops::Range};
+use std::{collections::HashMap, fmt::Debug, hash::Hash, ops::Range, sync::atomic::Ordering};
 
 use crate::LayoutPosition;
 
@@ -153,11 +153,23 @@ where
     }
 
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
-        self.boxes.iter().find(|layout_box| {
+        // CSSOM often queries siblings in order, with text and anonymous
+        // boxes in between. Limit the lookahead so a jump back to the root
+        // stays cheap. Each box is visited at most once on a miss.
+        const LOOKAHEAD: usize = 8;
+        let last = self.last_principal_index.load(Ordering::Relaxed);
+        let (prefix, suffix) = self.boxes.split_at(last.min(self.boxes.len()));
+        let (nearby, rest) = suffix.split_at(LOOKAHEAD.min(suffix.len()));
+        let hit = nearby.iter().chain(prefix).chain(rest).find(|layout_box| {
             #[cfg(test)]
             SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(count.get() + 1));
             layout_box.principal_source == Some(source)
-        })
+        });
+        // A principal is unique. Concurrent reads can change the search
+        // order, never the result, so no publication barrier is needed.
+        self.last_principal_index
+            .store(hit.map_or(0, |b| b.id.index()), Ordering::Relaxed);
+        hit
     }
 
     /// CSS pixel ranges for the actual scrollers in this screen projection.
@@ -1504,6 +1516,39 @@ mod tests {
     }
 
     #[test]
+    fn principal_lookups_validate_locality_across_gaps_jumps_and_misses() {
+        let mut tree = inline_fragment_tree();
+        for source in 2..=64 {
+            for node in [None, Some(source)] {
+                let mut item = tree.boxes[0].clone();
+                item.geometry.id = LayoutOutputBoxId::from_index(tree.boxes.len());
+                item.principal_source = node;
+                tree.boxes.push(item);
+            }
+        }
+
+        SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
+        for source in 1..=64 {
+            let item = tree.local_principal_box_for_source(source).unwrap();
+            assert_eq!(item.id.index(), 2 * usize::from(source - 1));
+        }
+        assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 3 * 64);
+
+        for source in [21, 1, 1, 63, 42, 0, 64, 65, 3] {
+            let expected = tree
+                .boxes
+                .iter()
+                .find(|b| b.principal_source == Some(source));
+            SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
+            assert_eq!(
+                tree.local_principal_box_for_source(source).map(|b| b.id),
+                expected.map(|b| b.id)
+            );
+            assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= tree.boxes.len());
+        }
+    }
+
+    #[test]
     fn batch_fragment_queries_scan_boxes_once_and_preserve_missing_sources() {
         use crate::{LayoutFlushReason, LayoutQuery, LayoutQueryBatch};
         let mut tree = inline_fragment_tree();
@@ -1538,17 +1583,13 @@ mod tests {
             .iter()
             .map(|query| tree.answer_query(query))
             .collect::<Vec<_>>();
-        // Each direct query stops at its principal. Only missing and
-        // proxy-only sources need to search the entire tree.
-        let visits_per_kind = (0..=128)
-            .map(|source| match source {
-                1..=64 => source,
-                _ => tree.boxes.len(),
-            })
-            .sum::<usize>();
+        // Four queries per source. Each successive principal costs one
+        // extra visit past the previous hit. Missing and proxy-only
+        // sources visit all boxes exactly once per query.
+        let missing = 129 - tree.boxes.len();
         assert_eq!(
             SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get),
-            4 * visits_per_kind
+            missing * 4 * tree.boxes.len() + 4 * tree.boxes.len() + (tree.boxes.len() - 1)
         );
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         // The metrics are pass diagnostics, copied unchanged by query batches.
