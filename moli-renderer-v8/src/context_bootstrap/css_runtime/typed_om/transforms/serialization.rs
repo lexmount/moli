@@ -9,7 +9,11 @@ fn component<'s>(
     let items = operands(scope, object)?;
     let text = |scope: &mut v8::PinScope<'s, '_>, index| {
         let value = item(scope, items, index)?;
-        values::serialize(scope, value)
+        if web_api_interfaces::CSSMathValue::is_instance(scope, value) {
+            math::serialize_transform_argument(scope, value)
+        } else {
+            values::serialize(scope, value)
+        }
     };
     let (name, indices): (&str, &[u32]) = match kind {
         Kind::Translate if is_2d => ("translate", &[0, 1]),

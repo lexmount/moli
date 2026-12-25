@@ -43,6 +43,11 @@
     map.set('transition-duration', CSS.s(negative));
     map.append('transition-duration', CSS.s(1));
     unit(map.getAll('transition-duration')[0].values[0], negative, 's', 'range-restricted list');
+    map.set('width', CSS.cm(negative));
+    unit(map.get('width').values[0], negative * (96 / 2.54), 'px', 'canonicalized negative length');
+    map.set('transition-duration', CSS.ms(negative));
+    map.append('transition-duration', CSS.s(1));
+    unit(map.get('transition-duration').values[0], negative * 0.001, 's', 'canonicalized negative time');
     const matrix = new CSSMatrixComponent(new DOMMatrix());
     matrix.matrix.m11 = NaN;
     const before = style.cssText;

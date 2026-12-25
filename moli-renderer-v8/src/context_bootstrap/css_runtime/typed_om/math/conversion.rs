@@ -32,7 +32,7 @@ fn throw(scope: &mut v8::PinScope<'_, '_>, error: Error) {
 // DOM quantities must stay f64. Stylo's NoCalcNumeric/SumValue use f32 and
 // currently omit frequency/resolution/flex; only the fixed CSS ratios live
 // here. Relative units remain independent of layout and of one another.
-pub(super) fn canonical(unit: &str) -> (&str, f64) {
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn canonical(unit: &str) -> (&str, f64) {
     match unit {
         "in" => ("px", 96.0),
         "cm" => ("px", 96.0 / 2.54),

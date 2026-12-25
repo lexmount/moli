@@ -274,11 +274,8 @@ impl Declaration {
 }
 
 fn unit_text(value: f64, unit: &str) -> String {
-    let suffix = match unit {
-        "number" => "",
-        "percent" => "%",
-        u => u,
-    };
+    // Each numeric input reaches the property parser at full precision.
+    let suffix = moli_webapi::css_values::unit_suffix(unit);
     format!("{value}{suffix}")
 }
 
@@ -331,6 +328,19 @@ fn coerce<'s>(
     if parsed.is_none()
         && object.is_some_and(|obj| web_api_interfaces::CSSUnitValue::is_instance(scope, obj))
     {
+        // Stylo canonicalizes absolute units within calc(). Keep the
+        // corresponding double in that unit for the declared value.
+        if let Some(unit) = update
+            .units
+            .last_mut()
+            .filter(|unit| unit.index == update.item_count)
+        {
+            let (name, factor) = math::canonical(&unit.unit);
+            if name != unit.unit {
+                unit.value *= factor;
+                unit.unit = name.to_owned();
+            }
+        }
         text = format!("calc({text})");
         parsed = parse::parse_property(property, &text, base);
     }

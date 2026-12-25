@@ -7,8 +7,9 @@ mod operations;
 mod reification;
 mod serialization;
 
+pub(super) use conversion::canonical;
 pub(super) use reification::{from_calculation, from_native};
-pub(super) use serialization::serialize;
+pub(super) use serialization::{serialize, serialize_transform_argument};
 use style::typed_om::numeric_type::{ALL_NUMERIC_BASE_TYPES, NUMERIC_BASE_TYPE_COUNT, NumericType};
 use style::values::generics::Optional;
 
