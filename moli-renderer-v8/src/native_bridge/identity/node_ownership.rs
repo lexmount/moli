@@ -311,7 +311,7 @@ impl BridgeIdentityStore {
         }
         // A retained descriptor not materialized in this world must also lose
         // its source-host query cache, whose version can collide with the target.
-        for descriptor in source.live_collections.descriptors.values() {
+        for descriptor in &source.live_collections.descriptors {
             if handles.contains_key(&descriptor.root) {
                 *descriptor.resolution_cache.0.borrow_mut() = None;
             }

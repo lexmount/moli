@@ -368,14 +368,18 @@ pub(super) fn live_collection_named_value<'s>(
         };
         if let Some((kind, query)) = subcollection {
             return Some(
-                build_live_collection_for_node(
+                builders::new_live_collection_wrapper(
                     scope,
                     runtime_ptr,
-                    descriptor.root,
-                    kind,
-                    query,
-                    Some(key.to_owned()),
-                    false,
+                    LiveCollectionDescriptor {
+                        root: descriptor.root,
+                        collection_kind: kind,
+                        query_kind: query,
+                        query: Some(key.to_owned()),
+                        include_root: false,
+                        tag_name_html_document: None,
+                        resolution_cache: Default::default(),
+                    },
                 )
                 .into(),
             );

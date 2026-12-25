@@ -137,7 +137,12 @@ struct NodeListPrototypeMembersDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLFormControlsCollection)]
 struct FormControlsCollectionPrototypeDeclaration {
-    #[webapi(method, length = 1, enumerable, resolved_callback = form_controls_named_item_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        enumerable,
+        resolved_callback = form_controls_named_item_callback
+    )]
     named_item: (),
 
     #[webapi(
@@ -395,38 +400,37 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
-    let cached = unsafe { &mut *runtime_ptr }
+    if let Some(wrapper) = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
-        .cached_live_collection_wrapper(scope, &descriptor);
-    let collection_id = match cached {
-        // A duplicate document.all name returns a fresh HTMLCollection on every
-        // lookup. Share its live query, but never reuse its JS wrapper.
-        Some(wrapper)
-            if descriptor.query_kind == LiveCollectionQueryKind::DocumentAllNamedItems =>
-        {
-            object_collection_id(scope, wrapper).expect("cached live collection has a query id")
-        }
-        Some(wrapper) => return wrapper,
-        None => unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
-            .register_live_collection(descriptor.clone()),
-    };
-    let wrapper = instantiate_live_collection_wrapper(
-        scope,
-        runtime_ptr,
-        collection_id,
-        descriptor.collection_kind,
-    );
+        .cached_live_collection_wrapper(scope, &descriptor)
+    {
+        return wrapper;
+    }
+    let wrapper = new_live_collection_wrapper(scope, runtime_ptr, descriptor.clone());
+    unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .cache_live_collection_wrapper(scope, descriptor, wrapper);
+    wrapper
+}
+
+// Duplicate-name lookups on form.elements and document.all create distinct
+// JavaScript objects, even when they share the same native live query.
+pub(super) fn new_live_collection_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    descriptor: LiveCollectionDescriptor,
+) -> v8::Local<'s, v8::Object> {
+    let root = descriptor.root;
+    let kind = descriptor.collection_kind;
+    let collection_id = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .register_live_collection(descriptor);
+    let wrapper = instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind);
     unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .identity
-        .node_ownership(scope, runtime_ptr, descriptor.root)
+        .node_ownership(scope, runtime_ptr, root)
         .bind(scope, wrapper);
-    if cached.is_none() {
-        unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
-            .cache_live_collection_wrapper(scope, descriptor, wrapper);
-    }
     wrapper
 }
 

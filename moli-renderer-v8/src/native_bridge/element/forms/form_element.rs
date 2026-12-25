@@ -312,7 +312,7 @@ impl FormControlScope {
         if !dom.is_html_element_named(form, "form") {
             return None;
         }
-        let root = if dom.is_connected(form) {
+        let root = if dom.is_connected_to_document(form) {
             dom.owner_document_handle(form)
                 .unwrap_or_else(|| dom.document_handle())
         } else {

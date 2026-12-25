@@ -202,3 +202,24 @@ fn closing_host_weakens_foreign_world_partitions_and_future_wrappers() {
     );
     drop(worlds);
 }
+
+#[test]
+fn live_collection_ids_are_shared_by_query_and_stable_across_new_wrappers() {
+    let mut store = LiveCollectionStore::default();
+    let group = |root, name: &str| LiveCollectionDescriptor {
+        root: DomHandle::new(root),
+        collection_kind: CollectionKind::RadioNodeList,
+        query_kind: LiveCollectionQueryKind::FormControlsByName,
+        query: Some(name.to_owned()),
+        ..children()
+    };
+    let first = store.register(group(1, "pair"));
+    assert_eq!(first, 1);
+    assert_ne!(store.register(group(2, "pair")), first);
+    assert_ne!(store.register(group(1, "other")), first);
+    assert_eq!(store.register(group(1, "pair")), first);
+    assert_eq!(store.descriptors.len(), 3);
+    assert_eq!(store.descriptor(first), Some(&group(1, "pair")));
+    assert!(store.descriptor(0).is_none());
+    assert!(store.descriptor(4).is_none());
+}

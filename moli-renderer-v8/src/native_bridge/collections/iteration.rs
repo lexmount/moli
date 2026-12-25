@@ -17,6 +17,13 @@ struct CollectionNamedItemArgs {
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLFormControlsCollection.namedItem")]
+struct FormControlsNamedItemArgs {
+    #[webidl(required)]
+    name: String,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLAllCollection.namedItem")]
 struct HtmlAllCollectionNamedItemArgs {
     #[webidl(required)]
@@ -70,16 +77,16 @@ fn collection_named_value<'s>(
         return None;
     }
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
+        // HTMLCollection.prototype.namedItem returns only the first hit, even
+        // when borrowed by a collection that shadows it with its own getter.
         if interface == CollectionKind::HtmlCollection {
-            let context = object.get_creation_context(scope)?;
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let runtime = unsafe { &mut *runtime_ptr };
+            let runtime = unsafe { &*runtime_ptr };
             let first = descriptor
                 .resolve(runtime)
                 .iter()
                 .copied()
                 .find(|handle| matches_named_item(runtime, *handle, key))?;
-            return wrapped_handle_value(scope, runtime_ptr, first);
+            return wrapped_handle_value_for_receiver(scope, runtime_ptr, object, first);
         }
         return live_collection_named_value(scope, object, runtime_ptr, &descriptor, key);
     }
@@ -139,7 +146,7 @@ fn collection_item_callback_for<'s>(
     rv.set(value);
 }
 
-pub(super) fn collection_named_item_callback<'s>(
+pub(in crate::native_bridge::collections) fn collection_named_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -157,13 +164,6 @@ pub(super) fn collection_named_item_callback<'s>(
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
-}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "HTMLFormControlsCollection.namedItem")]
-struct FormControlsNamedItemArgs {
-    #[webidl(required)]
-    name: String,
 }
 
 pub(super) fn form_controls_named_item_callback<'s>(
@@ -217,7 +217,12 @@ pub(super) fn html_all_collection_named_item_callback<'s>(
     let Some(parsed) = webidl::parse_args::<HtmlAllCollectionNamedItemArgs>(scope, &args) else {
         return;
     };
-    match collection_named_value(scope, args.this(), &parsed.name, CollectionKind::HtmlAllCollection) {
+    match collection_named_value(
+        scope,
+        args.this(),
+        &parsed.name,
+        CollectionKind::HtmlAllCollection,
+    ) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
