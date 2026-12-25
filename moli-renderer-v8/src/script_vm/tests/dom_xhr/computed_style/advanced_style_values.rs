@@ -475,6 +475,61 @@ fn computed_font_variant_serializes_from_computed_longhands() {
 }
 
 #[test]
+fn computed_ranges_zoom_and_decoration_follow_the_same_live_cascade() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-cascade.test/",
+        r#"<style>#target { animation-range-start: entry 25% !important;
+            animation-range-end: exit 75% !important; zoom: 2 !important;
+            text-decoration-line: overline !important; }</style>
+        <div id=target style="animation-range: cover 10% contain 80%; zoom: 1.5;
+            text-decoration-line: underline"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const target = document.querySelector('#target');
+        const s = getComputedStyle(target);
+        const read = () => [s.animationRangeStart, s.animationRangeEnd, s.animationRange,
+                            s.zoom, s.textDecorationLine].join('|');
+        const before = read();
+        document.querySelector('style').remove();
+        return before + ';' + read();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "entry 25%|exit 75%|entry 25% exit 75%|2|overline;cover 10%|contain 80%|cover 10% contain 80%|1.5|underline"
+    );
+}
+
+#[test]
+fn computed_positions_keep_layers_and_resolve_zoom_once() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-position.test/",
+        r#"<div id=target style="zoom: 2; font-size: 10px;
+            background-position: 1em 25%, 35% 5px; mask-position: 2em 10%, 70% 4px;
+            animation-range: entry 2em exit 3em"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const read = () => [s.backgroundPosition, s.maskPosition, s.animationRange].join('|');
+        const before = read();
+        el.style.fontSize = '15px';
+        return before + ';' + read();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "10px 25%, 35% 5px|20px 10%, 70% 4px|entry 20px exit 30px;15px 25%, 35% 5px|30px 10%, 70% 4px|entry 30px exit 45px"
+    );
+}
+
+#[test]
 fn computed_style_resolves_zoom() {
     let mut vm = new_parsed_test_vm(
         "https://css-zoom-computed.test/",

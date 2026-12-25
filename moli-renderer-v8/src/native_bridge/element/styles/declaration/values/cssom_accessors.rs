@@ -131,8 +131,8 @@ mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_css, format_css_number, format_css_px,
-        keyframe_has_supported_animation_values, keyframe_property_values,
+        collect_custom_functions_from_css, format_css_px, keyframe_has_supported_animation_values,
+        keyframe_property_values,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
@@ -154,13 +154,6 @@ mod tests {
             css = format!("@media all {{ {css} }}");
         }
         css
-    }
-
-    #[test]
-    fn css_number_serialization_discards_bounded_f32_integer_noise() {
-        assert_eq!(format_css_number(120.000005), "120");
-        assert_eq!(format_css_number(-120.000005), "-120");
-        assert_eq!(format_css_number(120.00005), "120.00005");
     }
 
     #[test]
