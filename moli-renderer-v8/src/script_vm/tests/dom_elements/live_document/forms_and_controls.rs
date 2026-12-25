@@ -667,6 +667,37 @@ fn numeric_validity_uses_one_live_value_and_preserves_decimal_alignment() {
 }
 
 #[test]
+fn input_dimensions_follow_image_state_without_erasing_the_stored_size() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-input-dimension-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('input');
+  el.width=18;
+  el.height=20;
+  for (const type of ['text','IMAGE','checkbox','hidden','image']) {
+    el.type=type;
+    const image=type.toLowerCase()==='image';
+    if (el.width!==(image?18:0) || el.height!==(image?20:0)) return type;
+    if (el.getAttribute('width')!=='18' || el.getAttribute('height')!=='20') return 'attributes';
+  }
+  el.setAttribute('width','2147483648');
+  if (el.width!==2147483648) return 'unsigned';
+  el.type='text';
+  if (el.width!==0) return 'reset';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("report input dimensions only in the image state");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_step_state_separates_the_live_editor_value_and_content_step_base() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
@@ -845,7 +876,7 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.formMethod === "post", "formMethod");
   assert(input.formNoValidate === true && input.hasAttribute("formnovalidate"), "formNoValidate");
   assert(input.formTarget === "frame", "formTarget");
-  assert(input.height === 12, "height");
+  assert(input.height === 0 && input.getAttribute("height") === "12", "height");
   assert(input.list === datalist, "list");
   assert(input.maxLength === 10, "maxLength");
   assert(input.max === "9", "max");
@@ -862,7 +893,7 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.type === "number", "type number");
   assert(input.value === "6.5", "valueAsNumber writes value");
   assert(input.valueAsNumber === 6.5, "valueAsNumber");
-  assert(input.width === 20, "width");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width");
   assert(input.checked === true, "checked");
   assert(input.indeterminate === true, "indeterminate");
 
@@ -888,7 +919,7 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.disabled === true, "disabled after delete");
   assert(input.list === datalist, "list after delete");
   assert(input.value === "2020-01-02", "value after delete");
-  assert(input.width === 20, "width after delete");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width after delete");
   assert(input.checked === true, "checked after delete");
   assert(input.indeterminate === true, "indeterminate after delete");
   return "ok";
@@ -1031,6 +1062,7 @@ fn input_reflected_accessors_reject_incompatible_receivers() {
   };
 
   const input = document.createElement("input");
+  input.type = "image";
   const textarea = document.createElement("textarea");
   const button = document.createElement("button");
   const div = document.createElement("div");
