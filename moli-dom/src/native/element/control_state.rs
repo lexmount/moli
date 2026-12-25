@@ -169,6 +169,7 @@ pub struct ElementControlState {
     media_seeking: Option<bool>,
     media_seek_token: u64,
     media_playback_rate: Option<f64>,
+    media_default_playback_rate: Option<f64>,
     media_current_src: Option<Box<str>>,
     media_current_time: Option<f64>,
     /// An assigned playback start position waiting for the resource metadata.
@@ -342,6 +343,7 @@ impl ElementControlState {
             state.media_muted = None;
             state.media_seeking = Some(false);
             state.media_playback_rate = Some(1.0);
+            state.media_default_playback_rate = Some(1.0);
             state.media_current_time = Some(0.0);
             state.media_ready_state = Some(0);
             state.media_network_state = Some(0);
@@ -488,6 +490,10 @@ impl ElementControlState {
 
     pub fn media_playback_rate(&self) -> Option<f64> {
         self.media_playback_rate
+    }
+
+    pub fn media_default_playback_rate(&self) -> Option<f64> {
+        self.media_default_playback_rate
     }
 
     pub fn media_current_time(&self) -> Option<f64> {
@@ -868,6 +874,14 @@ impl ElementControlState {
             return false;
         }
         self.media_playback_rate = Some(rate);
+        true
+    }
+
+    pub fn set_media_default_playback_rate(&mut self, rate: f64) -> bool {
+        if self.media_default_playback_rate == Some(rate) {
+            return false;
+        }
+        self.media_default_playback_rate = Some(rate);
         true
     }
 

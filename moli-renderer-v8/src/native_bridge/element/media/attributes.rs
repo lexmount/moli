@@ -358,17 +358,27 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
             target_pointer_width = "64"
         ))]
         runtime.reset_video_playback(scope, target);
-        reset_media_load_state(runtime, target);
+        reset_media_load_state(scope, runtime, target);
     }
     queue_media_load_if_needed(scope, runtime_ptr, target);
 }
 
 pub(super) fn reset_media_load_state(
+    scope: &mut v8::PinScope<'_, '_>,
     runtime: &mut PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) -> bool {
     let _ = runtime.cancel_pending_media_load_sequence(handle);
     runtime.dom_host_mut().set_media_current_src(handle, "");
+    if let Some(rate) = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .map(|element| element.media_default_playback_rate())
+        && runtime.set_media_playback_rate(handle, rate)
+    {
+        runtime.queue_media_rate_change(scope, handle);
+    }
     let error_changed = runtime.set_media_error_code(handle, None);
     let paused_changed = runtime.set_media_paused(handle, true);
     let time_changed = runtime.set_media_current_time(handle, 0.0);

@@ -1665,6 +1665,10 @@ impl DocumentRuntime {
         self.dom_host.set_media_playback_rate(handle, rate)
     }
 
+    pub(crate) fn set_media_default_playback_rate(&mut self, handle: DomHandle, rate: f64) -> bool {
+        self.dom_host.set_media_default_playback_rate(handle, rate)
+    }
+
     pub(crate) fn set_media_current_time(&mut self, handle: DomHandle, current_time: f64) -> bool {
         self.dom_host.set_media_current_time(handle, current_time)
     }

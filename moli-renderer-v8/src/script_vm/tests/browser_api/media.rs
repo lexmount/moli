@@ -1458,6 +1458,35 @@ fn cold_media_time_assignments_do_not_start_a_seek() {
     );
 }
 
+#[test]
+fn default_playback_rate_is_independent_until_media_load_and_uses_restricted_doubles() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-default-rate-and-events.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const tag of ['audio','video']) {
+    const el=document.createElement(tag);
+    if (el.defaultPlaybackRate!==1 || el.playbackRate!==1) return 'default';
+    el.playbackRate=2;
+    el.defaultPlaybackRate={valueOf(){return 1.25;}};
+    if (el.playbackRate!==2 || el.defaultPlaybackRate!==1.25) return 'independent';
+    try {el.defaultPlaybackRate=Infinity;return 'infinity';}
+    catch(e){if (!(e instanceof TypeError)) throw e;}
+    el.load();
+    if (el.playbackRate!==1.25 || el.cloneNode().defaultPlaybackRate!==1) return 'load';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("retain default playback rates and queue ratechange events");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn media_current_time_before_metadata_is_a_default_start_position() {
     use base64::Engine;
@@ -2923,6 +2952,45 @@ async fn media_text_track_list_addtrack_events_are_queued() {
         .expect("media text track addtrack events should fire");
 
     assert_eq!(after, "2|true:true:true|true:true:true");
+}
+
+#[tokio::test]
+async fn media_ratechange_queues_one_task_per_effective_rate_change() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://media-rate.test/", &loader);
+    let initial = vm
+        .eval(
+            r#"
+        const audio = document.createElement('audio');
+        const video = document.createElement('video');
+        const changes = [];
+        for (const media of [audio, video]) {
+            media.addEventListener('ratechange', () => changes.push(media.localName));
+            media.defaultPlaybackRate = 1;
+            media.defaultPlaybackRate = 1.5;
+            media.defaultPlaybackRate = 1.5;
+            media.playbackRate = 1;
+            media.playbackRate = 2;
+            media.playbackRate = 2;
+        }
+        changes.length
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "0");
+    for _ in 0..4 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "ratechange").await;
+    }
+    assert_eq!(
+        vm.eval("changes.join('|')").unwrap(),
+        "audio|audio|video|video"
+    );
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
