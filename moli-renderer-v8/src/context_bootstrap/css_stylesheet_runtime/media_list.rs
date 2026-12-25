@@ -223,18 +223,34 @@ pub(crate) fn css_media_rule_media_getter_callback<'s>(
     rv.set(list.into());
 }
 
-pub(crate) fn css_media_rule_media_setter_callback<'s>(
+pub(super) fn forward_media_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
+    args: &v8::FunctionCallbackArguments<'s>,
 ) {
-    let Some(media_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSMediaRule", "media")
+    let Some(media) = args
+        .this()
+        .get(scope, crate::util::v8str(scope, "media").into())
     else {
         return;
     };
-    sync_media_rule_media_text(scope, instance.target(), &media_text);
+    let Ok(media) = v8::Local::<v8::Object>::try_from(media) else {
+        crate::util::throw_type_error(scope, "The media getter did not return an object.");
+        return;
+    };
+    let _ = media.set(
+        scope,
+        crate::util::v8str(scope, "mediaText").into(),
+        args.get(0),
+    );
+}
+
+pub(crate) fn css_media_rule_media_setter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    super::media_list::forward_media_text(scope, &args);
 }
 
 pub(crate) fn css_media_rule_matches_getter_callback<'s>(

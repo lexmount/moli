@@ -3363,3 +3363,40 @@ fn webkit_text_stroke_shorthand_uses_pdb_backing_across_cssom_surfaces() {
 
     assert_eq!(result, "PASS");
 }
+
+#[test]
+fn media_put_forwards_observes_overrides_before_converting_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-media-forwarded-text.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@media screen { div { color: red } }');
+  for (const owner of [sheet, sheet.cssRules[0]]) {
+    const native = owner.media;
+    let proto = Object.getPrototypeOf(owner);
+    while (!Object.hasOwn(proto, 'media')) proto = Object.getPrototypeOf(proto);
+    const {set} = Object.getOwnPropertyDescriptor(proto, 'media');
+    const value = {toString() { throw Error('early conversion'); }};
+    const marker = {};
+    let received;
+    Object.defineProperty(owner, 'media', {
+      configurable: true, get() { return {set mediaText(v) { received = v; throw marker; }}; },
+    });
+    try { set.call(owner, value); return 'lost exception'; }
+    catch (e) { if (e !== marker || received !== value) return 'forwarding'; }
+    delete owner.media;
+    set.call(owner, 'print');
+    if (owner.media !== native || native.mediaText !== 'print') return 'native';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("forward media assignments to the observable MediaList");
+    assert_eq!(result, "ok");
+}
