@@ -225,6 +225,44 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
 }
 
 #[test]
+fn pointer_event_sequence_accessors_copy_registered_target_samples() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const point = new PointerEvent('pointermove', {pointerId: 8, clientX: 11});
+        const event = new PointerEvent('pointermove', {coalescedEvents: [point], predictedEvents: [point]});
+        globalThis.nodeAliasTargets = [event, point];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['getPredictedEvents', 'getCoalescedEvents']) {
+    const get = PointerEvent.prototype[key];
+    const first = get.call(alias);
+    assertAlias(first.length === 1 && first[0] === nodeAliasTargets[1], key);
+    first.pop();
+    const second = get.call(alias);
+    assertAlias(second.length === 1 && second[0] === target[key]()[0], 'snapshot ' + key);
+    reject(() => get.call(new MouseEvent('move')));
+    reject(() => get.call(revokedNodeAlias));
+  }
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_memory_info_accessors_read_the_original_heap_sample() {
     let mut vm = native_node_alias_test_vm(
         r#"
