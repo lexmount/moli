@@ -970,7 +970,7 @@ fn record_screen_restyle<E: TElement>(
     element: E,
     previous: &ElementStyles,
     data: &ElementData,
-    child_hint: RestyleHint,
+    unchecked_recascade: bool,
     restyles_children: impl FnOnce() -> bool,
 ) -> ServoRestyleDamage {
     let handle = DomHandle::new(element.as_node().debug_id());
@@ -1001,7 +1001,7 @@ fn record_screen_restyle<E: TElement>(
                 // First styles request recascade too. The reconstruction
                 // damage below already covers that entire new subtree.
                 || (old_primary.is_some()
-                    && child_hint.will_recascade_subtree()
+                    && unchecked_recascade
                     && !changed_flags.contains(decoration)
                     && element
                         .traversal_children()

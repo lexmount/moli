@@ -2843,6 +2843,70 @@ fn shadow_style_only_changes_reuse_layout_until_a_box_changes() {
 }
 
 #[test]
+fn inherited_custom_property_checks_the_consuming_boxes_before_reuse() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(r#"
+            const root = document.getElementById('counter').attachShadow({mode:'open'});
+            root.innerHTML = '<div style="--x:0px;--w:40px"><div><div style="transform:translateX(var(--x));width:var(--w)"></div></div></div>';
+            const row = root.firstElementChild;
+            const digit = row.firstChild.firstChild;
+            const position = () => [digit.getBoundingClientRect().left, digit.offsetWidth].join(',');
+            position()
+        "#).unwrap(),
+        "0,40"
+    );
+    let before = solves();
+    assert_eq!(
+        vm.eval("row.style.setProperty('--x','12px'); position()")
+            .unwrap(),
+        "12,40"
+    );
+    assert_eq!(solves(), before);
+    assert_eq!(
+        vm.eval("row.style.setProperty('--w','60px'); position()")
+            .unwrap(),
+        "12,60"
+    );
+    assert!(solves() > before);
+}
+
+#[test]
+fn inherited_custom_property_updates_pseudos_and_slotted_children_after_fallback() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #outer { --w:24px }
+            #item { width:var(--w) }
+            #badge { display:inline-block }
+            #badge::after { display:inline-block; width:var(--w); content:"" }
+        </style><div id=outer><div id=badge></div><div id=capsule><div id=item></div></div></div>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const root=capsule.attachShadow({mode:'open'});
+            root.innerHTML='<section><slot></slot></section>';
+            const read=()=>[badge.offsetWidth,item.offsetWidth].join(',');
+            read()
+        "#
+        )
+        .unwrap(),
+        "24,24"
+    );
+    assert_eq!(
+        vm.eval("outer.style.setProperty('--w','42px'); read()")
+            .unwrap(),
+        "42,42"
+    );
+    assert_eq!(
+        vm.eval("outer.style.setProperty('--w','16px'); getComputedStyle(outer).getPropertyValue('--w'); read()").unwrap(),
+        "16,16"
+    );
+}
+
+#[test]
 fn shadow_style_changes_still_reach_assigned_children() {
     let mut vm =
         realtime_vm("<!doctype html><div id=counter><div id=digit style='width:2em'></div></div>");
