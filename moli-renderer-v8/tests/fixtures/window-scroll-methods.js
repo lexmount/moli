@@ -31,7 +31,7 @@ globalThis.windowScrollCase = (() => {
             const promiseConstructor = receiver.Promise || window.Promise;
             equal(!!promise && Object.getPrototypeOf(promise) === promiseConstructor.prototype, true, label + ' Promise realm');
             const result = await promise;
-            equal(result, undefined, label + ' fulfilled scroll result');
+            equal(result, {interrupted: false}, label + ' fulfilled scroll result');
             for (const [name, w] of Object.entries(windows)) {
               equal(position(w), name === receiverName
                 ? (method === 'scrollBy' ? [34, 50] : [23, 31]) : [11, 19], label + ' targets ' + name);
@@ -125,7 +125,7 @@ globalThis.windowScrollCase = (() => {
             const promise = fn.call(receiver, 23, 31);
             equal(!!promise && Object.getPrototypeOf(promise) === callee.Promise.prototype, true, label + ' Promise realm');
             const result = await promise;
-            equal(result, undefined, label + ' fulfilled scroll result');
+            equal(result, {interrupted: false}, label + ' fulfilled scroll result');
             equal(position(callee), expected(23, 31), label + ' nullish receiver uses function global');
           }
         }
@@ -149,6 +149,22 @@ globalThis.windowScrollCase = (() => {
           equal(await caught(() => window[method].apply(removed, args)), null, method + ' removed receiver remains valid');
           equal(conversions, 2, method + ' completes conversion after removal');
           equal(position(window), callerAfterRemoval, method + ' removed receiver does not scroll caller');
+        }
+      }
+      for (const method of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+        for (const [callee, owner] of [[window, child], [child, window]]) {
+          const fn = callee.Element.prototype[method];
+          const receiver = owner.document.createElement('div');
+          const promise = fn.call(receiver, {behavior: 'instant'});
+          equal(Object.getPrototypeOf(promise) === owner.Promise.prototype, true, method + ' element Promise realm');
+          const result = await promise;
+          equal(Object.getPrototypeOf(result) === owner.Object.prototype, true, method + ' element result realm');
+          equal(result, {interrupted: false}, method + ' borrowed element result');
+          let reads = 0;
+          const failure = fn.call({}, {get behavior() { ++reads; return 'auto'; }});
+          equal(Object.getPrototypeOf(failure) === callee.Promise.prototype, true, method + ' rejection realm');
+          equal((await caught(() => failure)) instanceof callee.TypeError && reads === 0, true,
+            method + ' rejects invalid receiver before conversion');
         }
       }
       return {checks, failures};

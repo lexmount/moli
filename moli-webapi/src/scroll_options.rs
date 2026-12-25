@@ -1,4 +1,23 @@
+use moli_webapi_declare::WebApiObject;
 use moli_webidl as webidl;
+
+#[derive(WebApiObject)]
+#[webapi(plain, data_properties, enumerable)]
+struct ScrollResult {
+    interrupted: bool,
+}
+
+/// The native scroll operation has completed, including when there was
+/// nothing to scroll. Each call returns its own Promise and result dictionary.
+pub fn set_completed_scroll_promise(
+    scope: &mut v8::PinScope<'_, '_>,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
+) {
+    let result = ScrollResult { interrupted: false }
+        .bind(scope)
+        .expect("ScrollResult dictionary should bind");
+    moli_v8_util::set_resolved_promise(scope, rv, result.into());
+}
 
 #[derive(webidl::WebIdlEnum)]
 #[webidl(name = "ScrollBehavior", rename_all = "kebab-case")]
@@ -68,20 +87,12 @@ pub fn coordinates<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<ScrollCoordinates> {
-    // The legacy scroll bindings silently cancel failed argument conversion.
-    // Keep the catch here so native layout failures remain visible to callers.
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    let parsed = try_coordinates(&mut scope, args);
-    if scope.has_caught() {
-        scope.reset();
-        return None;
-    }
-    parsed.ok()
+    try_coordinates(scope, args)
+        .map_err(|error| webidl::throw_error(scope, &error))
+        .ok()
 }
 
 /// Convert shared ScrollToOptions without consuming a pending exception.
-/// Window promise bindings propagate conversion failures in the callee realm.
 pub fn try_coordinates<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -151,14 +162,6 @@ pub fn into_view_alignments<'s>(
             },
         ));
     }
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let mut scope = try_catch.init();
-    let parsed = webidl::try_parse_args::<ScrollIntoViewArgs>(&mut scope, args);
-    if scope.has_caught() {
-        scope.reset();
-        return None;
-    }
-    parsed
-        .ok()
+    webidl::parse_args::<ScrollIntoViewArgs>(scope, args)
         .map(|args| (args.options.inline, args.options.block))
 }

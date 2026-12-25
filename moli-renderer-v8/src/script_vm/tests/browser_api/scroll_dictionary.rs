@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn scroll_dictionaries_preserve_conversion_order_and_silent_cancellation() {
+fn scroll_promises_preserve_conversion_order_and_reject_with_the_original_error() {
     for policy in [
         moli_page_types::LayoutPolicy::Mock,
         moli_page_types::LayoutPolicy::Lazy,

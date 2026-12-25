@@ -30,6 +30,6 @@ windowScrollCase.run().then(
     .unwrap();
     let result: serde_json::Value =
         serde_json::from_str(&vm.eval("JSON.stringify(__scrollResult)").unwrap()).unwrap();
-    assert_eq!(result["checks"], 489, "{result}");
+    assert_eq!(result["checks"], 529, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }

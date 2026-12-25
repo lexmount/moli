@@ -1167,15 +1167,13 @@ fn window_scroll_callback<'s>(
     );
     // Conversion runs in the function's realm, before entering the receiver's
     // Window. A getter can scroll, remove or navigate that Window.
-    let Some(options) = crate::scroll_options::try_coordinates(scope, &args)
-        .map_err(|error| webidl::throw_error(scope, &error))
-        .ok()
-    else {
+    let Some(options) = crate::scroll_options::coordinates(scope, &args) else {
         return;
     };
-    let promise = if let Some(binding) = receiver.resolve_live_binding(unsafe { &*host_ptr }) {
-        binding
-            .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+    let handled = receiver
+        .resolve_live_binding(unsafe { &*host_ptr })
+        .and_then(|binding| {
+            binding.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
                 let runtime = unsafe { &*host_ptr };
                 let (document, root) = window_scroll_target(scope, runtime);
                 let mut resolve = || {
@@ -1186,7 +1184,7 @@ fn window_scroll_callback<'s>(
                 // can't schedule another scroll event at the same offset.
                 let (x, y) = if runtime.layout_policy().uses_real_layout() {
                     let Some(root) = root else {
-                        return resolved_scroll_promise(scope);
+                        return crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
                     };
                     match clamp_scroll_position(runtime, root, &mut resolve) {
                         Ok(Some(position)) => position,
@@ -1201,11 +1199,15 @@ fn window_scroll_callback<'s>(
                             let (x, y) = resolve();
                             (x.max(0.0), y.max(0.0))
                         }
-                        Ok(None) => return resolved_scroll_promise(scope),
+                        Ok(None) => {
+                            return crate::scroll_options::set_completed_scroll_promise(
+                                scope, &mut rv,
+                            );
+                        }
                         Err(error) => {
                             let operation = if relative { "scrollBy" } else { "scrollTo" };
                             throw_scroll_layout_error(scope, operation, error);
-                            return None;
+                            return;
                         }
                     }
                 } else {
@@ -1214,26 +1216,13 @@ fn window_scroll_callback<'s>(
                     (x.max(0.0), y.max(0.0))
                 };
                 apply_window_scroll(scope, host_ptr, document, root, x, y);
-                resolved_scroll_promise(scope)
+                crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
             })
-            .flatten()
-    } else {
+        });
+    if handled.is_none() {
         // There is no active viewport after removal or Window replacement.
-        resolved_scroll_promise(scope)
-    };
-    if let Some(promise) = promise {
-        rv.set(v8::Local::new(scope, promise).into());
+        crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
     }
-}
-
-fn resolved_scroll_promise(scope: &mut v8::PinScope<'_, '_>) -> Option<v8::Global<v8::Promise>> {
-    // Scrolling currently completes synchronously. Successful operations use
-    // the receiver's realm; the binding rejects conversion errors in the
-    // function's realm before entering the receiver.
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let undefined = v8::undefined(scope);
-    resolver.resolve(scope, undefined.into())?;
-    Some(v8::Global::new(scope, resolver.get_promise(scope)))
 }
 
 fn window_scroll_target(

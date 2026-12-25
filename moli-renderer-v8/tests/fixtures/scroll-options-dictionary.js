@@ -8,21 +8,30 @@
     cases.push([object,method,['behavior','left','top']]);
   cases.push([box,'scrollIntoView',['behavior','block','container','inline']]);
   for(const [object,method,members] of cases) {
+    const first=object[method](),second=object[method]();
+    assert(first instanceof Promise && second instanceof Promise && first!==second,method+' fresh promises');
+    const result=await first;
+    const descriptor=Object.getOwnPropertyDescriptor(result,'interrupted');
+    assert(Object.getPrototypeOf(result)===Object.prototype && descriptor.value===false &&
+      descriptor.writable && descriptor.configurable && descriptor.enumerable,method+' ScrollResult');
+    result.interrupted=true;
+    const other=await second;
+    assert(other!==result && other.interrupted===false,method+' independent results');
     for(const key of members) for(const sentinel of [{},null,undefined,7]) {
       const reads=[];let caught=false,error;
-      try {await object[method](new Proxy({}, {get(_,name) {
+      const pending=object[method](new Proxy({}, {get(_,name) {
         reads.push(name); if(name===key) throw sentinel;return undefined;
-      }, has() {throw Error('Get required');}}));} catch(e) {caught=true;error=e;}
-      assert(object===window ? caught && error===sentinel : !caught,
-        method+' Window rejects while legacy Element conversion cancels');
+      }, has() {throw Error('Get required');}}));
+      assert(pending instanceof Promise,method+' getter error returns a promise');
+      try {await pending;} catch(e) {caught=true;error=e;}
+      assert(caught && error===sentinel,method+' preserves getter exception identity');
       assert(reads.join()===members.slice(0,members.indexOf(key)+1).join(),method+' conversion order/short circuit: '+reads);
     }
     const reads=[];
     let error;
     try {await object[method](new Proxy({}, {get(_,name) {reads.push(name);return 'invalid';}}));}
     catch(e) {error=e;}
-    assert(object===window ? error instanceof TypeError : error===undefined,
-      method+' invalid enum boundary');
+    assert(error instanceof TypeError,method+' rejects invalid enum');
     assert(reads.join()==='behavior',method+' invalid enum must stop conversion');
   }
   window.scrollTo(10,20);
@@ -46,7 +55,7 @@
     let error;
     try {await object[method]({valueOf(){first++;throw 7;}},{valueOf(){second++;return 2;}});}
     catch(e) {error=e;}
-    assert(object===window ? error===7 : error===undefined,method+' numeric error boundary');
+    assert(error===7,method+' numeric error boundary');
     assert(first===1 && second===0,method+' numeric overload stops at first error');
   }
   window.scrollTo(10,20);
@@ -58,10 +67,15 @@
   assert(scrollX===10 && scrollY===20,'nonfinite deltas normalize to zero');
   for(const method of ['scroll','scrollTo','scrollBy','scrollIntoView']) {
     const detached=document.createElement('div'),reads=[];
-    detached[method](new Proxy({}, {get(_,name){reads.push(name);return undefined;}}));
+    const result=await detached[method](new Proxy({}, {get(_,name){reads.push(name);return undefined;}}));
+    assert(result.interrupted===false,method+' detached scroll completes');
     const expected=method==='scrollIntoView'?'behavior,block,container,inline':'behavior,left,top';
     assert(reads.join()===expected,method+' converts detached receiver options');
   }
+  const removed=document.createElement('div');
+  document.body.append(removed);
+  const result=await removed.scrollIntoView({get behavior(){removed.remove();return 'instant';}});
+  assert(!removed.isConnected && result.interrupted===false,'removal during conversion completes');
   let prototypeReads=0;
   try {
     for(const name of ['behavior','left','top']) Object.defineProperty(Object.prototype,name,{configurable:true,get(){prototypeReads++;throw Error('nullish prototype');}});

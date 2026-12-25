@@ -1,4 +1,5 @@
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost, scroll_options};
+use moli_webapi_declare::WebApiInstance;
 
 use super::super::super::{
     document,
@@ -119,24 +120,19 @@ fn node_scroll_position_setter_for_object<'s>(
 
 fn scroll_node_to<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: v8::Local<'s, v8::Object>,
+    coordinates: scroll_options::ScrollCoordinates,
     relative: bool,
 ) -> Result<(), moli_layout::LayoutError> {
-    if node_runtime_and_handle_from_object_or_detached(scope, args.this()).is_err() {
-        return Ok(());
-    }
-    let Some(coordinates) = scroll_options::coordinates(scope, &args) else {
-        return Ok(());
-    };
     // Conversion may detach or replace the receiver's document. Resolve its
-    // native owner again before reading state or requesting layout.
+    // native owner only after conversion.
     let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+        node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {
         return Ok(());
     };
     let receiver_is_detached =
-        document::detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some();
+        document::detached_native_handle_for_runtime(scope, runtime_ptr, receiver).is_some();
     if receiver_is_detached {
         return Ok(());
     }
@@ -412,24 +408,53 @@ pub(in crate::native_bridge) fn node_scroll_left_setter_function<'s>(
 
 pub(in crate::native_bridge) fn node_scroll_to_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Err(error) = scroll_node_to(scope, args, false) {
-        throw_scroll_layout_error(scope, "scrollTo", error);
-    }
-    rv.set_undefined();
+    node_scroll_callback(scope, instance, args, rv, false);
 }
 
 pub(in crate::native_bridge) fn node_scroll_by_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    node_scroll_callback(scope, instance, args, rv, true);
+}
+
+fn node_scroll_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+    relative: bool,
+) {
+    let Some(coordinates) = scroll_options::coordinates(scope, &args) else {
+        return;
+    };
+    let receiver = instance.target();
+    if let Err(error) = scroll_node_to(scope, receiver, coordinates, relative) {
+        let operation = if relative { "scrollBy" } else { "scrollTo" };
+        throw_scroll_layout_error(scope, operation, error);
+        return;
+    }
+    complete_element_scroll(scope, receiver, rv);
+}
+
+fn complete_element_scroll<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Err(error) = scroll_node_to(scope, args, true) {
-        throw_scroll_layout_error(scope, "scrollBy", error);
-    }
-    rv.set_undefined();
+    // As for Window, success belongs to the receiver's realm. Conversion
+    // errors are rejected by the WebIDL binding in the method's realm.
+    let realm = receiver
+        .get_creation_context(scope)
+        .unwrap_or_else(|| scope.get_current_context());
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    scroll_options::set_completed_scroll_promise(scope, &mut rv);
 }
 
 pub(in crate::native_bridge) fn node_offset_width_getter_function<'s>(
@@ -509,23 +534,23 @@ pub(in crate::native_bridge) fn node_scroll_into_view_if_needed_callback(
 
 pub(in crate::native_bridge) fn node_scroll_into_view_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if node_runtime_and_handle_from_object_or_detached(scope, args.this()).is_err() {
-        return;
-    }
     let Some((horizontal, vertical)) = scroll_options::into_view_alignments(scope, &args) else {
         return;
     };
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this())
+    let receiver = instance.target();
+    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, receiver)
         && let Err(error) =
             scroll_node_into_view(scope, runtime_ptr, handle, None, horizontal, vertical)
     {
         throw_scroll_layout_error(scope, "scrollIntoView", error);
+        return;
     }
-    reveal_lazy_images_for_scroll(scope, args.this());
-    rv.set_undefined();
+    reveal_lazy_images_for_scroll(scope, receiver);
+    complete_element_scroll(scope, receiver, rv);
 }
 
 pub(crate) fn throw_scroll_layout_error(
