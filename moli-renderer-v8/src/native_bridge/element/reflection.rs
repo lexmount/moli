@@ -182,6 +182,7 @@ pub(super) enum DomStringReflection {
     AreaType,
     BrClear,
     DataValue,
+    ElementTiming,
     EmbedHeight,
     EmbedType,
     EmbedWidth,
@@ -431,6 +432,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::DataValue,
             DomStringReflectionDescriptor::new("HTMLDataElement", "value", "value"),
+        ),
+        (
+            DomStringReflection::ElementTiming,
+            DomStringReflectionDescriptor::new("Element", "elementtiming", "elementTiming"),
         ),
         (
             DomStringReflection::EmbedHeight,
