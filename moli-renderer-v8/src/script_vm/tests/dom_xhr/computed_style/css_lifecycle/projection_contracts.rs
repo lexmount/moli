@@ -96,6 +96,51 @@ fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
 }
 
 #[test]
+fn computed_style_map_measures_animated_container_units_on_first_read_and_resize() {
+    use moli_page_types::LayoutPolicy;
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = new_parsed_test_vm(
+            "https://animation-projection.test/typed-container",
+            r#"<!doctype html>
+            <div id="container" style="container-type: inline-size; width: 200px">
+                <div id="target"></div>
+            </div>"#,
+        );
+        vm.set_layout_policy(policy);
+        vm.eval(
+            r#"
+            const map = target.computedStyleMap();
+            const motion = target.animate({width: ['0cqw', '100cqw']}, 1000);
+            motion.pause();
+            motion.currentTime = 500;
+            const first = map.get('width');
+            const initial = getComputedStyle(target).width;
+            container.style.width = '320px';
+            const read = () => {
+                const current = map.getAll('width')[0];
+                return JSON.stringify([first.value, first.unit, initial,
+                    current.value, current.unit, getComputedStyle(target).width]);
+            };
+            "#,
+        )
+        .unwrap();
+        if policy == LayoutPolicy::Lazy {
+            // Lazy keeps the original container measurements until publication.
+            assert_eq!(
+                vm.eval("read()").unwrap(),
+                r#"[100,"px","100px",100,"px","100px"]"#
+            );
+            vm.publish_layout().unwrap();
+        }
+        assert_eq!(
+            vm.eval("read()").unwrap(),
+            r#"[100,"px","100px",160,"px","160px"]"#,
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
 fn lazy_pseudo_resolves_container_units_from_an_animated_custom_property() {
     assert_eq!(
         sample(

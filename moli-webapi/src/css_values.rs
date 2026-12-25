@@ -184,22 +184,46 @@ pub fn css_unit_value_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
+/// A value ready to bind in the style map's realm. Computed numbers keep
+/// their original precision until JavaScript requests a string.
+pub enum StyleValue {
+    Unit { value: f64, unit: String },
+    Keyword(String),
+    Opaque(String),
+}
+
+impl StyleValue {
+    pub fn from_text(text: &str, allow_keyword: bool) -> Self {
+        if let Some((value, unit)) = parse_single_unit_value(text) {
+            return Self::Unit { value, unit };
+        }
+        if allow_keyword && let Some(keyword) = parse_single_keyword_value(text) {
+            return Self::Keyword(keyword);
+        }
+        Self::Opaque(text.to_owned())
+    }
+
+    pub fn bind<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+        match self {
+            Self::Unit { value, unit } => CssUnitValueObjectDeclaration::new(value, unit)
+                .bind(scope)
+                .expect("CSSUnitValue declaration should bind"),
+            Self::Keyword(keyword) => CssKeywordValueObjectDeclaration::new(keyword)
+                .bind(scope)
+                .expect("CSSKeywordValue declaration should bind"),
+            Self::Opaque(text) => CssStyleValueObjectDeclaration::new(text)
+                .bind(scope)
+                .expect("CSSStyleValue declaration should bind"),
+        }
+    }
+}
+
 pub fn style_value_from_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     text: &str,
     allow_keyword: bool,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some((value, unit)) = parse_single_unit_value(text) {
-        return CssUnitValueObjectDeclaration::new(value, unit)
-            .bind(scope)
-            .expect("CSSUnitValue declaration should bind");
-    }
-    if allow_keyword && let Some(keyword) = parse_single_keyword_value(text) {
-        return CssKeywordValueObjectDeclaration::new(keyword)
-            .bind(scope)
-            .expect("CSSKeywordValue declaration should bind");
-    }
-    opaque_style_value(scope, text)
+    StyleValue::from_text(text, allow_keyword).bind(scope)
 }
 
 /// Bind text that represents a whole CSS value, even if it looks like a
@@ -208,9 +232,7 @@ pub fn opaque_style_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     text: &str,
 ) -> v8::Local<'s, v8::Object> {
-    CssStyleValueObjectDeclaration::new(text.to_owned())
-        .bind(scope)
-        .expect("CSSStyleValue declaration should bind")
+    StyleValue::Opaque(text.to_owned()).bind(scope)
 }
 
 fn parse_single_keyword_value(text: &str) -> Option<String> {
