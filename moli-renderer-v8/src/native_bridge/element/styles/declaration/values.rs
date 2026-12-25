@@ -4,7 +4,7 @@ use crate::{
     {
         css_style::{
             CssStyleEntry as StyleEntry, box_shorthand_value_components,
-            canonical_style_property_name, top_level_comma_separated_component_values,
+            canonical_style_property_name,
         },
         document_runtime::DomHandle,
         native_bridge::element::geometry::{
@@ -27,10 +27,7 @@ use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::used_horizontal_margins_from_layout_snapshot;
-use super::{
-    StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_entries,
-    transition_shorthand_longhands,
-};
+use super::{StyleMode, all_shorthand_applies_to, css_wide_keyword, style_entries};
 
 fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
     use style::{
