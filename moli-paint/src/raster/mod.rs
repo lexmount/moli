@@ -479,7 +479,32 @@ fn paint_snapshot_contents(
 // Vello's Pixmap stores premultiplied channels; RasterImage and our software
 // color filters consume straight-alpha RGBA. Convert at each backend readback.
 fn unpremultiply<const BGRA: bool>(rgba: &mut [u8]) {
-    for pixel in rgba.as_chunks_mut::<4>().0 {
+    // Opaque viewport pixels need only a channel swap for BGRA. Test a
+    // block at a time so both loops can vectorize, even on unaligned rows.
+    let (blocks, tail) = rgba.as_chunks_mut::<4>().0.as_chunks_mut::<128>();
+    for block in blocks {
+        let mask = block
+            .iter()
+            .fold(u32::MAX, |mask, px| mask & u32::from_le_bytes(*px));
+        if mask >> 24 == 255 {
+            if BGRA {
+                for pixel in block {
+                    // Little-endian ABGR -> RGBA -> ARGB.
+                    *pixel = u32::from_le_bytes(*pixel)
+                        .swap_bytes()
+                        .rotate_right(8)
+                        .to_le_bytes();
+                }
+            }
+        } else {
+            convert_pixels::<BGRA>(block);
+        }
+    }
+    convert_pixels::<BGRA>(tail);
+}
+
+fn convert_pixels<const BGRA: bool>(pixels: &mut [[u8; 4]]) {
+    for pixel in pixels {
         let alpha = u16::from(pixel[3]);
         if alpha == 0 {
             pixel[..3].fill(0);
