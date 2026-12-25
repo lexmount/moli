@@ -22,8 +22,12 @@ use taffy::{
 };
 
 use crate::{
-    LayoutBoxId, LayoutBoxKind, LayoutWorld,
-    style::{LayoutInlineAlignment, LayoutStyleView, NumericStyle, resolve_stylo_calc_value},
+    LayoutBoxId, LayoutBoxKind, LayoutPosition, LayoutWorld,
+    inline::relative_atomic_inset_offset,
+    style::{
+        InlineDirection, LayoutInlineAlignment, LayoutStyleView, NumericStyle,
+        resolve_stylo_calc_value,
+    },
     taffy_tree::MeasuredSizes,
 };
 
@@ -1233,6 +1237,70 @@ fn apply_structural_layout<N>(
             bounds.end - bounds.start,
             content_height,
         );
+    }
+
+    apply_relative_offsets(world, &context.structure, part_width);
+}
+
+/// The grid has placed every part in the table. A row group or a row with
+/// `position: relative` takes the parts inside it along.
+fn apply_relative_offsets<N>(
+    world: &mut LayoutWorld<N>,
+    structure: &TableStructure,
+    available_width: f32,
+) where
+    N: Copy + Debug + Eq + Hash,
+{
+    for section in &structure.sections {
+        let section_offset = relative_offset(world, section.id, available_width);
+        move_table_part(world, section.id, section_offset);
+
+        for row in &structure.rows[section.rows.clone()] {
+            let mut row_offset = section_offset;
+            // A row without a row group is its own section.
+            if row.id != section.id {
+                row_offset = row_offset + relative_offset(world, row.id, available_width);
+                move_table_part(world, row.id, row_offset);
+            }
+
+            for cell in &structure.cells[row.cells.clone()] {
+                move_table_part(world, cell.id, row_offset);
+            }
+        }
+    }
+}
+
+fn relative_offset<N>(world: &LayoutWorld<N>, id: LayoutBoxId, available_width: f32) -> Point<f32>
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    let part = &world.boxes[id];
+    if part.style.position() != LayoutPosition::Relative {
+        return Point::ZERO;
+    }
+
+    let direction = part.parent.map_or_else(InlineDirection::default, |parent| {
+        world.boxes[parent].style.direction()
+    });
+    // The rows decide the height of their parent, so there is no height that a
+    // percentage could refer to.
+    relative_atomic_inset_offset(
+        part.style.numeric().inset(),
+        Size {
+            width: Some(available_width),
+            height: None,
+        },
+        direction,
+    )
+}
+
+fn move_table_part<N>(world: &mut LayoutWorld<N>, id: LayoutBoxId, offset: Point<f32>)
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    if offset != Point::ZERO {
+        let location = &mut world.boxes[id].unrounded_layout.location;
+        *location = *location + offset;
     }
 }
 

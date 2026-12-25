@@ -715,8 +715,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 }
 
 /// Full and local projection must use the same visual parent. The numeric
-/// table grid places sections, rows and cells relative to the table. Restore
-/// their visual ancestry and return the origin for table-relative sticky bounds.
+/// table grid places sections, rows, cells and the positioned boxes that a row
+/// contains relative to the table. Restore their visual ancestry and return the
+/// origin for table-relative sticky bounds.
 fn box_placement<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     index: usize,
@@ -726,8 +727,12 @@ fn box_placement<N: Copy + Debug + Eq + Hash>(
     let location = node.final_layout.location;
     let mut parent = node.layout_parent;
     let mut parent_origin = LayoutPoint::ZERO;
-    if node.kind.is_internal_table_box()
-        && let Some(part) = node.parent
+    let table_part = if node.kind.is_internal_table_box() {
+        node.parent
+    } else {
+        node.positioned_containing_block
+    };
+    if let Some(part) = table_part
         && crate::table::is_table_structural(world.boxes[part].kind)
         && world.boxes[part].layout_parent == parent
     {
