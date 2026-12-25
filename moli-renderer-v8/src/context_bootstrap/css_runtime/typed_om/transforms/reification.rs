@@ -1,58 +1,142 @@
 use super::*;
-use style::typed_om::{PerspectiveValue, TransformComponent, TransformValue};
+use style::moli_declaration_block::{Expression, TransformInput as Op};
+use style::typed_om::TransformValue;
 
-/// Preserve the style engine's component kinds and dimensional flags. Do not
-/// collapse a transform list to a matrix: percentages and relative units must
-/// remain available to Typed OM callers without a layout context.
+/// Snapshot only the active axes, just as toMatrix() does. No public
+/// getters or stringifiers run while the declaration is being prepared.
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Vec<Op>> {
+    let list = components(scope, object)?;
+    let mut result = Vec::with_capacity(list.length() as usize);
+    for i in 0..list.length() {
+        let component = item(scope, list, i)?;
+        let kind = kind(scope, component)?;
+        let flat = is_2d(scope, component);
+        let args = operands(scope, component)?;
+        let mut read = |index| {
+            let v = item(scope, args, index)?;
+            math::snapshot(scope, v)
+        };
+        result.push(match kind {
+            Kind::Translate => {
+                Op::Translate(read(0)?, read(1)?, if flat { None } else { Some(read(2)?) })
+            }
+            Kind::Scale => Op::Scale(read(0)?, read(1)?, if flat { None } else { Some(read(2)?) }),
+            Kind::Rotate => Op::Rotate(
+                if flat {
+                    None
+                } else {
+                    Some([read(0)?, read(1)?, read(2)?].into())
+                },
+                read(3)?,
+            ),
+            Kind::Skew => Op::Skew(read(0)?, read(1)?),
+            Kind::SkewX => Op::SkewX(read(0)?),
+            Kind::SkewY => Op::SkewY(read(0)?),
+            Kind::Perspective => {
+                let v = item(scope, args, 0)?;
+                if let Some(keyword) = moli_webapi::css_values::css_keyword_value(scope, v) {
+                    if !keyword.eq_ignore_ascii_case("none") {
+                        throw_type_error(scope, "Invalid perspective keyword");
+                        return None;
+                    }
+                    Op::Perspective(None)
+                } else {
+                    Op::Perspective(Some(math::snapshot(scope, v)?))
+                }
+            }
+            Kind::Matrix => {
+                let (matrix, _) = matrix::component(scope, component)?;
+                let data = matrix.to_array();
+                if !data.iter().all(|v| v.is_finite()) {
+                    webidl::throw_dom_exception(
+                        scope,
+                        "InvalidStateError",
+                        "Matrix contains non-finite values",
+                    );
+                    return None;
+                }
+                Op::Matrix(data.into(), flat)
+            }
+        });
+    }
+    Some(result)
+}
+
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: &TransformValue,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let ops = value
+        .iter()
+        .map(Op::from_component)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| crate::util::throw_range_error(scope, "CSS transform is too large"))
+        .ok()?;
+    from_specified(scope, &ops)
+}
+
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: &[Op],
+) -> Option<v8::Local<'s, v8::Object>> {
     let mut components = Vec::with_capacity(value.len());
-    for component in value {
-        let (kind, is_2d, operands): (_, _, Vec<_>) = match component {
-            TransformComponent::Translate(v) => (Kind::Translate, v.is_2d, vec![&v.x, &v.y, &v.z]),
-            TransformComponent::Rotate(v) => {
-                (Kind::Rotate, v.is_2d, vec![&v.x, &v.y, &v.z, &v.angle])
+    for op in value {
+        let mut read = |v: &Expression| math::from_expression(scope, v, false);
+        let (kind, is_2d, items) = match op {
+            Op::Translate(x, y, z) | Op::Scale(x, y, z) => {
+                let translate = matches!(op, Op::Translate(..));
+                let kind = if translate {
+                    Kind::Translate
+                } else {
+                    Kind::Scale
+                };
+                let items = vec![
+                    read(x)?,
+                    read(y)?,
+                    match z {
+                        Some(z) => read(z)?,
+                        None if translate => values::unit_value(scope, 0., "px".into()),
+                        None => values::unit_value(scope, 1., "number".into()),
+                    },
+                ];
+                (kind, z.is_none(), items)
             }
-            TransformComponent::Scale(v) => (Kind::Scale, v.is_2d, vec![&v.x, &v.y, &v.z]),
-            TransformComponent::Skew(v) => (Kind::Skew, true, vec![&v.ax, &v.ay]),
-            TransformComponent::SkewX(v) => (Kind::SkewX, true, vec![v]),
-            TransformComponent::SkewY(v) => (Kind::SkewY, true, vec![v]),
-            TransformComponent::Perspective(v) => (
+            Op::Rotate(axis, angle) => {
+                let angle = read(angle)?;
+                let args = match axis {
+                    Some(axis) => vec![read(&axis[0])?, read(&axis[1])?, read(&axis[2])?, angle],
+                    None => vec![
+                        values::unit_value(scope, 0., "number".into()),
+                        values::unit_value(scope, 0., "number".into()),
+                        values::unit_value(scope, 1., "number".into()),
+                        angle,
+                    ],
+                };
+                (Kind::Rotate, axis.is_none(), args)
+            }
+            Op::Skew(x, y) => (Kind::Skew, true, vec![read(x)?, read(y)?]),
+            Op::SkewX(x) => (Kind::SkewX, true, vec![read(x)?]),
+            Op::SkewY(y) => (Kind::SkewY, true, vec![read(y)?]),
+            Op::Perspective(v) => (
                 Kind::Perspective,
                 false,
-                match &v.length {
-                    PerspectiveValue::Numeric(v) => vec![v],
-                    PerspectiveValue::Keyword(_) => vec![],
-                },
+                vec![match v {
+                    Some(v) => read(v)?,
+                    None => values::keyword_value(scope, "none".into()),
+                }],
             ),
-            TransformComponent::Matrix(v) => (Kind::Matrix, v.is_2d, vec![]),
+            Op::Matrix(data, flat) => (
+                Kind::Matrix,
+                *flat,
+                vec![geometry_runtime::build_dom_matrix_clone_object(
+                    scope, true, *flat, **data,
+                )],
+            ),
         };
-        let mut items = operands
-            .into_iter()
-            .map(|value| math::from_native(scope, value).map(Into::into))
-            .collect::<Option<Vec<_>>>()?;
-        match component {
-            TransformComponent::Perspective(v) => {
-                if let PerspectiveValue::Keyword(value) = &v.length {
-                    items.push(values::keyword_value(scope, value.0.clone()).into());
-                }
-            }
-            TransformComponent::Matrix(v) => {
-                let m = &v.matrix;
-                let data = [
-                    m.m11, m.m12, m.m13, m.m14, m.m21, m.m22, m.m23, m.m24, m.m31, m.m32, m.m33,
-                    m.m34, m.m41, m.m42, m.m43, m.m44,
-                ]
-                .map(f64::from);
-                items.push(
-                    geometry_runtime::build_dom_matrix_clone_object(scope, true, v.is_2d, data)
-                        .into(),
-                );
-            }
-            _ => {}
-        }
+        let items = items.into_iter().map(Into::into).collect::<Vec<_>>();
         let items = v8::Array::new_with_elements(scope, &items);
         macro_rules! bind {
             ($declaration:ident) => {

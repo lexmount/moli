@@ -1,11 +1,6 @@
 use super::*;
 use style::typed_om::NumericValue;
 
-enum Work<'a> {
-    Value(&'a NumericValue),
-    Bind(Kind, usize),
-}
-
 /// Project the style engine's computed calculation tree directly into native
 /// Typed OM objects. An explicit stack bounds work and avoids recursive V8
 /// allocation; no public constructors or serialized CSS participate.
@@ -30,36 +25,51 @@ fn bind<'s>(
     value: &NumericValue,
     retain_root_sum: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let realm = scope.get_current_context();
-    let mut work = vec![Work::Value(value)];
-    let mut objects = Vec::new();
-    let mut budget = graph::Budget::new();
-    while let Some(next) = work.pop() {
-        match next {
-            Work::Value(NumericValue::Unit(unit)) => {
-                let name = unit.css_unit_name().to_owned();
-                objects.push(values::unit_value(scope, f64::from(unit.value), name));
-            }
-            Work::Value(NumericValue::Math(value)) => {
-                let (kind, children) = value.operands();
-                budget.reserve(scope, children.len())?;
-                // The style engine wraps a scalar calculation in a unary sum.
-                // At computed-value time it is the scalar CSSUnitValue.
-                if kind == Kind::Sum && children.len() == 1 && !(retain_root_sum && work.is_empty())
-                {
-                    work.push(Work::Value(&children[0]));
-                    continue;
-                }
-                work.push(Work::Bind(kind, children.len()));
-                work.extend(children.iter().rev().map(Work::Value));
-            }
-            Work::Bind(kind, count) => {
-                let start = objects.len().checked_sub(count)?;
-                let object = math_value(scope, kind, &objects[start..], realm)?;
-                objects.truncate(start);
-                objects.push(object);
-            }
-        }
+    if let NumericValue::Unit(unit) = value {
+        return Some(values::unit_value(
+            scope,
+            f64::from(unit.value),
+            unit.css_unit_name().to_owned(),
+        ));
     }
-    objects.pop()
+    let nodes = Node::from_value(value)
+        .map_err(|e| conversion::throw(scope, e))
+        .ok()?;
+    from_expression(scope, &nodes, retain_root_sum)
+}
+
+/// Rebuild with fresh private slots in the caller's realm. A shared operand
+/// has one identity within a read and is never retained across reads.
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_expression<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    nodes: &[Node],
+    retain_root_sum: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let realm = scope.get_current_context();
+    if let [Node::Unit(v)] = nodes {
+        return Some(values::unit_value(scope, v.value, v.unit.clone()));
+    }
+    let order = Node::postorder(nodes)
+        .map_err(|e| conversion::throw(scope, e))
+        .ok()?;
+    let mut objects = vec![None; nodes.len()];
+    for index in order {
+        let object = match &nodes[index] {
+            Node::Unit(v) => values::unit_value(scope, v.value, v.unit.clone()),
+            Node::Math(Kind::Sum, children)
+                if children.len() == 1 && !(index == 0 && retain_root_sum) =>
+            {
+                objects[children[0]]?
+            }
+            Node::Math(kind, children) => {
+                let args = children
+                    .iter()
+                    .map(|&id| objects[id])
+                    .collect::<Option<Vec<_>>>()?;
+                math_value(scope, *kind, &args, realm)?
+            }
+        };
+        objects[index] = Some(object);
+    }
+    objects[0]
 }

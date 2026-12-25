@@ -70,3 +70,48 @@ fn css_numeric_operations_bound_expansion_and_share_deep_graph_work() {
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn css_numeric_writes_snapshot_math_and_transform_operands_before_serialization() {
+    let mut vm = new_parsed_test_vm("https://css-numeric-writes.test/", "<!doctype html><body>");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const check = (ok, message) => { if (!ok) throw new Error(message); };
+        const el = document.body, map = el.attributeStyleMap;
+        for (const n of [123456.25, 1.234567890123]) {
+            const x = CSS.px(n);
+            map.set("width", new CSSMathSum(x));
+            check(map.get("width").value === n, "single term");
+            map.set("width", new CSSMathSum(x, CSS.percent(25)));
+            map.set("transform", new CSSTransformValue([new CSSTranslate(x, CSS.px(0))]));
+            x.value = 9;
+            const sum = map.get("width");
+            check(sum instanceof CSSMathSum && sum.values[0].value === n &&
+                sum.values[1].unit === "percent" && sum.values[1].value === 25, "mixed sum");
+            const translate = map.get("transform")[0];
+            check(translate.is2D && translate.x.value === n, "translate");
+            translate.x.value = 8;
+            check(map.get("transform")[0].x.value === n, "fresh read");
+            const m = new DOMMatrix([1, 0, 0, 1, n, 0]);
+            map.set("transform", new CSSTransformValue([new CSSMatrixComponent(m)]));
+            m.e = 3;
+            check(map.get("transform")[0].matrix.e === n, "matrix");
+        }
+        map.set("width", new CSSMathSum(CSS.px(-1)));
+        check(String(map.get("width")) === "calc(-1px)", "deferred range check");
+        let invalid = false;
+        try { map.set("width", new CSSMathSum(CSS.s(2))); }
+        catch (e) { invalid = e instanceof TypeError; }
+        check(invalid && String(map.get("width")) === "calc(-1px)", "atomic rejection");
+        const n = 1.234567890123;
+        map.set("width", new CSSMathSum(CSS.px(n)));
+        el.style.width = n + "px";
+        check(map.get("width").value === Math.fround(n), "ordinary CSS replacement");
+        return true;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
