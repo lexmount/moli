@@ -1002,6 +1002,39 @@ fn input_src_reflects_the_current_owner_document_base_and_query_encoding() {
 }
 
 #[test]
+fn adopting_template_contents_preserves_the_host_and_inert_owner_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://adopt-hosted-template-fragment.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const other=document.implementation.createHTMLDocument();
+  for (const destination of [document,other]) {
+    const template=document.createElement('template');
+    const fragment=template.content;
+    const child=fragment.appendChild(document.createTextNode('kept'));
+    const owner=fragment.ownerDocument;
+    if (destination.adoptNode(fragment)!==fragment || fragment!==template.content) return 'identity';
+    if (fragment.ownerDocument!==owner || child.ownerDocument!==owner || child.parentNode!==fragment) return 'owner';
+    const plain=new Document().createDocumentFragment();
+    destination.adoptNode(plain);
+    if (plain.ownerDocument!==destination) return 'ordinary';
+    const root=document.createElement('div').attachShadow({mode:'open'});
+    try { destination.adoptNode(root); return 'shadow'; }
+    catch (e) { if (e.name!=='HierarchyRequestError') throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("leave hosted template fragments in their contents document");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_src_resolves_live_bases_and_tracks_adoption() {
     let mut vm = new_storage_html_test_vm("https://input-source-url.test/");
     let result = vm.eval(r##"
