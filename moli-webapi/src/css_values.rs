@@ -218,23 +218,6 @@ impl StyleValue {
     }
 }
 
-pub fn style_value_from_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    text: &str,
-    allow_keyword: bool,
-) -> v8::Local<'s, v8::Object> {
-    StyleValue::from_text(text, allow_keyword).bind(scope)
-}
-
-/// Bind text that represents a whole CSS value, even if it looks like a
-/// single numeric or keyword token.
-pub fn opaque_style_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    text: &str,
-) -> v8::Local<'s, v8::Object> {
-    StyleValue::Opaque(text.to_owned()).bind(scope)
-}
-
 fn parse_single_keyword_value(text: &str) -> Option<String> {
     let input = text;
     let mut parser = Parser::new(input);

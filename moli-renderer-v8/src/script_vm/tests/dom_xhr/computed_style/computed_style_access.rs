@@ -241,6 +241,69 @@ fn computed_style_map_reifies_background_and_mask_layers_independently() {
 }
 
 #[test]
+fn computed_style_map_keeps_custom_property_text_whole() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-custom-values.test/",
+        "<!doctype html><body style='--name: block; --list: one, two; --amount: 25%; --empty: ;'>",
+    );
+    let result = vm.eval(r#"
+        const map = document.body.computedStyleMap();
+        const list = map.getAll('--list');
+        const amount = map.get('--amount');
+        JSON.stringify([map.get('--name').constructor === CSSStyleValue, list.length, String(list[0]),
+                        amount.value, amount.unit, map.has('--empty'), String(map.get('--empty')),
+                        map.has('--missing')])
+    "#).unwrap();
+    assert_eq!(result, r#"[true,1,"one, two",25,"percent",true,"",false]"#);
+}
+
+#[test]
+fn computed_style_map_keeps_typed_siblings_of_opaque_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-mixed-values.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body;
+  const map = el.computedStyleMap();
+  el.style.backgroundPositionX = '123.45678px, calc(50% + 2px), 25%, calc(75% - 1px)';
+  const positions = map.getAll('background-position-x');
+  if (positions.length !== 4) return 'positions: ' + positions;
+  if (positions[0].value !== Math.fround(123.45678) || positions[0].unit !== 'px')
+    return 'lost precision: ' + positions[0].value;
+  if (positions[2].value !== 25 || positions[2].unit !== 'percent') return 'percentage';
+  for (const i of [1, 3]) {
+    if (positions[i].constructor !== CSSStyleValue) return 'expression ' + i;
+  }
+  el.style.backgroundImage = 'url("data:,a,b"), none';
+  const images = map.getAll('background-image');
+  if (images.length !== 2 || images[0].constructor !== CSSStyleValue ||
+      String(images[0]) !== 'url("data:,a,b")' || images[1].value !== 'none') return 'images: ' + images;
+  return positions.join(', ');
+})()
+"#).unwrap();
+    assert_eq!(result, "123.457px, calc(50% + 2px), 25%, calc(75% - 1px)");
+}
+
+#[test]
+fn computed_style_map_keeps_unsupported_transforms_in_computed_form() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-computed-transform.test/",
+        "<!doctype html><div id=target style='transform:translateX(12px)'></div>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm.eval(r#"
+        const value = target.computedStyleMap().get('transform');
+        JSON.stringify([value.constructor === CSSStyleValue, String(value), getComputedStyle(target).transform])
+    "#).unwrap();
+    assert_eq!(
+        result,
+        r#"[true,"translateX(12px)","matrix(1, 0, 0, 1, 12, 0)"]"#
+    );
+}
+
+#[test]
 fn computed_style_map_preserves_computed_width_before_layout_resolution() {
     let mut vm = new_parsed_test_vm(
         "https://typed-om-resolved.test/",
@@ -1455,15 +1518,18 @@ fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() 
   for (const [name,raw] of [['font-family','Foo'],['font-family','foo, bar, serif'],
       ['text-shadow','1px 2px red, 3px 4px blue'],['box-shadow','1px 2px, 2px 3px'],
       ['cursor','url("data:,a"), pointer'],['will-change','opacity, top'],
-      ['stroke-dasharray','10, 20'],['transition-property','opacity, color']]) {
+      ['stroke-dasharray','10'],['stroke-dasharray','10, 20'],['will-change','opacity'],
+      ['transition-property','opacity, color']]) {
     el.style.setProperty(name,raw);
     const values=map.getAll(name);
     if (values.length!==1 || values[0].constructor!==CSSStyleValue) return 'type '+name;
     if (String(values[0])!==getComputedStyle(el).getPropertyValue(name) || String(map.get(name))!==String(values[0])) return name;
   }
-  for (const [name,keyword] of [['box-shadow','none'],['cursor','pointer'],['will-change','auto']]) {
+  for (const [name,keyword] of [['box-shadow','none'],['text-shadow','none'],['cursor','pointer'],
+      ['will-change','auto'],['stroke-dasharray','none'],['transition-property','opacity']]) {
     el.style.setProperty(name,keyword);
-    if (!(map.get(name) instanceof CSSKeywordValue)) return 'keyword '+name;
+    const value = map.get(name);
+    if (!(value instanceof CSSKeywordValue) || value.value !== keyword) return 'keyword '+name;
   }
   el.style.backgroundImage='none, none';
   if (map.getAll('background-image').length!==2) return 'layers';

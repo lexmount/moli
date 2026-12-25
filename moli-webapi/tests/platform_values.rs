@@ -268,9 +268,9 @@ fn rtc_encoded_frame_copies_keep_bytes_metadata_and_native_brands() {
 #[test]
 fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
-        let numeric = css_values::style_value_from_text(scope, "25px", true);
-        let keyword = css_values::style_value_from_text(scope, "block", true);
-        let fallback = css_values::style_value_from_text(scope, "rgb(1, 2, 3)", false);
+        let numeric = css_values::StyleValue::from_text("25px", true).bind(scope);
+        let keyword = css_values::StyleValue::from_text("block", true).bind(scope);
+        let fallback = css_values::StyleValue::from_text("rgb(1, 2, 3)", false).bind(scope);
         publish(scope, "parsedNumeric", numeric);
         publish(scope, "parsedKeyword", keyword);
         publish(scope, "parsedFallback", fallback);
