@@ -8,8 +8,16 @@ use cssparser::{Parser, Token};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 mod map;
+mod math;
 mod unparsed;
 mod values;
+
+pub(in crate::context_bootstrap) use math::{
+    css_math_clamp_constructor_callback, css_math_invert_constructor_callback,
+    css_math_max_constructor_callback, css_math_min_constructor_callback,
+    css_math_negate_constructor_callback, css_math_product_constructor_callback,
+    css_math_sum_constructor_callback,
+};
 
 pub(in crate::context_bootstrap) use unparsed::{
     css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
@@ -25,6 +33,7 @@ pub(in crate::context_bootstrap) fn install_css_typed_om_template_bindings<'s>(
     interface_name: &str,
 ) {
     unparsed::install_template_bindings(scope, template, interface_name);
+    math::install(scope, template, interface_name);
     map::install_computed_style_map_template_bindings(scope, template, interface_name);
     values::install_typed_value_template_bindings(scope, template, interface_name);
 }

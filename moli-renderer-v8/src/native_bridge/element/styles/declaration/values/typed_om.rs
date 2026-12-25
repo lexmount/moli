@@ -138,6 +138,9 @@ impl ComputedStyleRead<'_> {
                 value: f64::from(unit.value),
                 unit: unit.unit,
             },
+            Some(TypedValue::Numeric(value @ NumericValue::Math(_))) => {
+                return StyleMapValue::Math(Box::new(value));
+            }
             Some(TypedValue::Keyword(keyword)) => StyleValue::Keyword(keyword.0),
             Some(TypedValue::Unparsed(mut segments)) => {
                 use style::typed_om::UnparsedSegment;

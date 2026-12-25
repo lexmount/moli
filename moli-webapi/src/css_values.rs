@@ -10,13 +10,12 @@ const CSS_KEYWORD_VALUE_VALUE_SLOT: &str = "__moliCssKeywordValueValue";
 const CSS_UNIT_VALUE_VALUE_SLOT: &str = "__moliCssUnitValueValue";
 const CSS_UNIT_VALUE_UNIT_SLOT: &str = "__moliCssUnitValueUnit";
 
-const VALID_UNIT_NAMES: &[&str] = &[
-    "number", "percent", "em", "ex", "ch", "ic", "cap", "rem", "lh", "rlh", "rcap", "rch", "ric",
-    "rex", "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin",
-    "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin",
-    "cqmax", "vw", "vh", "vi", "vb", "vmin", "vmax", "cm", "mm", "q", "in", "pt", "pc", "px",
-    "deg", "grad", "rad", "turn", "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "fr",
-];
+mod numeric_array;
+pub use numeric_array::new as new_numeric_array;
+
+mod factories;
+use factories::VALID_UNIT_NAMES;
+pub use factories::install as install_numeric_factories;
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue)]
@@ -84,7 +83,7 @@ struct CssUnitValuePrototypeDeclaration {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CSSUnitValue")]
 struct CssUnitValueConstructorArgs {
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     value: f64,
     #[webidl(required)]
     unit: String,
@@ -126,6 +125,7 @@ pub fn install_typed_value_template_bindings<'s>(
         "CSSKeywordValue" => {
             CssKeywordValuePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "CSSNumericArray" => numeric_array::install(scope, template),
         "CSSUnitValue" => {
             CssUnitValuePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
@@ -194,9 +194,7 @@ pub enum StyleValue {
 impl StyleValue {
     pub fn bind<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         match self {
-            Self::Unit { value, unit } => CssUnitValueObjectDeclaration::new(value, unit)
-                .bind(scope)
-                .expect("CSSUnitValue declaration should bind"),
+            Self::Unit { value, unit } => new_unit_value(scope, value, unit),
             Self::Keyword(keyword) => CssKeywordValueObjectDeclaration::new(keyword)
                 .bind(scope)
                 .expect("CSSKeywordValue declaration should bind"),
@@ -207,7 +205,7 @@ impl StyleValue {
     }
 }
 
-fn normalize_unit_name(unit: &str) -> Option<String> {
+pub fn normalize_unit_name(unit: &str) -> Option<String> {
     if unit == "%" {
         return Some("percent".to_owned());
     }
@@ -215,19 +213,47 @@ fn normalize_unit_name(unit: &str) -> Option<String> {
     VALID_UNIT_NAMES.contains(&unit.as_str()).then_some(unit)
 }
 
+pub fn new_unit_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: f64,
+    unit: String,
+) -> v8::Local<'s, v8::Object> {
+    CssUnitValueObjectDeclaration::new(value, unit)
+        .bind(scope)
+        .expect("CSSUnitValue declaration should bind")
+}
+
+pub fn serialize_unit_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    let unit = css_unit_value_unit(scope, object)?;
+    let value = css_unit_value_number(scope, object)?;
+    let number = match value {
+        f64::INFINITY => "infinity".to_owned(),
+        f64::NEG_INFINITY => "-infinity".to_owned(),
+        _ => moli_css_parse::format_css_numeric_literal(value),
+    };
+    let suffix = match unit.as_str() {
+        "number" => "",
+        "percent" => "%",
+        other => other,
+    };
+    Some(if value.is_finite() {
+        format!("{number}{suffix}")
+    } else if suffix.is_empty() {
+        number
+    } else {
+        format!("{number} * 1{suffix}")
+    })
+}
+
 pub fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(unit) = css_unit_value_unit(scope, args.this()) {
-        let value = css_unit_value_number(scope, args.this()).unwrap_or(0.0);
-        let number = moli_css_parse::format_css_numeric_literal(value);
-        let text = match unit.as_str() {
-            "number" => number,
-            "percent" => format!("{number}%"),
-            _ => format!("{number}{unit}"),
-        };
+    if let Some(text) = serialize_unit_value(scope, args.this()) {
         if let Some(text) = v8_string(scope, &text) {
             rv.set(text.into());
         }
@@ -352,7 +378,7 @@ fn css_unit_value_unit_getter_callback<'s>(
     }
 }
 
-fn css_unit_value_number<'s>(
+pub fn css_unit_value_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
@@ -360,7 +386,7 @@ fn css_unit_value_number<'s>(
         .and_then(|value| value.number_value(scope))
 }
 
-fn css_keyword_value<'s>(
+pub fn css_keyword_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
@@ -369,7 +395,7 @@ fn css_keyword_value<'s>(
         .map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn css_unit_value_unit<'s>(
+pub fn css_unit_value_unit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
