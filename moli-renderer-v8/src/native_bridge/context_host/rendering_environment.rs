@@ -83,6 +83,24 @@ impl PageScriptHost {
             .collect()
     }
 
+    pub(super) fn sample_window_resize(
+        &self,
+        owner: OwnerDispatchScope,
+        previous: crate::protocol_types::ViewportSurface,
+        current: crate::protocol_types::ViewportSurface,
+    ) -> Option<WindowDocumentTaskTarget> {
+        let window_resize = (previous.inner_width, previous.inner_height)
+            != (current.inner_width, current.inner_height);
+        let visual_resize =
+            previous.visual_viewport_geometry() != current.visual_viewport_geometry();
+        if !window_resize && !visual_resize {
+            return None;
+        }
+        let target = self.current_window_document_task_target_for_dispatch_scope(owner)?;
+        self.queue_resize_notification(target, window_resize, visual_resize, false);
+        Some(target)
+    }
+
     pub(super) fn sample_root_viewport_change(
         &self,
         previous: Option<crate::protocol_types::ViewportSurface>,
@@ -90,16 +108,7 @@ impl PageScriptHost {
     ) {
         let previous = previous.unwrap_or_default();
         let current = self.viewport_surface().unwrap_or_default();
-        let window_resize = (previous.inner_width, previous.inner_height)
-            != (current.inner_width, current.inner_height);
-        let visual_resize =
-            previous.visual_viewport_geometry() != current.visual_viewport_geometry();
-        if (window_resize || visual_resize)
-            && let Some(target) =
-                self.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
-        {
-            self.queue_resize_notification(target, window_resize, visual_resize, false);
-        }
+        self.sample_window_resize(OwnerDispatchScope::Top, previous, current);
         for child in children {
             // A child has no independent visual viewport scale.
             if self.child_window_inner_size(child.frame) != child.size {

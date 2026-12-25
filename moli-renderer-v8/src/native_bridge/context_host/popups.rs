@@ -923,6 +923,37 @@ impl PageScriptHost {
         self.viewport_surface()
     }
 
+    pub(crate) fn update_popup_viewport(
+        &mut self,
+        owner: OwnerDispatchScope,
+        update: impl FnOnce(moli_page_types::ViewportSurface) -> moli_page_types::ViewportSurface,
+    ) {
+        // Only script-created popup windows have an independently movable
+        // surface. A frame or a tab must not resize its enclosing browser.
+        let window = match owner {
+            OwnerDispatchScope::Top => self.auxiliary_window(),
+            OwnerDispatchScope::Child(_) => None,
+            OwnerDispatchScope::LightweightPopup(id) => self
+                .lightweight_popup_record(id)
+                .filter(|record| record.is_open())
+                .map(|record| record.auxiliary_window.clone()),
+        };
+        let Some(window) = window.filter(|window| window.is_open() && window.is_popup()) else {
+            return;
+        };
+        let previous = self.window_viewport_surface(owner).unwrap_or_default();
+        let current = update(previous);
+        if previous == current {
+            return;
+        }
+        window.stage_viewport(current);
+        if owner == OwnerDispatchScope::Top {
+            self.set_viewport_surface(Some(current));
+        } else if let Some(target) = self.sample_window_resize(owner, previous, current) {
+            self.sample_media_queries(Some(target));
+        }
+    }
+
     pub(crate) fn open_lightweight_popup_window<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,

@@ -3,6 +3,7 @@ use super::*;
 use moli_webapi::base64;
 mod dialogs;
 mod find;
+pub(super) mod geometry;
 mod navigator;
 mod obsolete;
 mod performance;

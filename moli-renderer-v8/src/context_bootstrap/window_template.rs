@@ -155,6 +155,18 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
     #[webapi(method, length = 1, callback = window_report_error_callback, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     report_error: (),
 
+    #[webapi(method, length = 2, callback = geometry::move_to, access_policy = require_same_origin_window_receiver)]
+    move_to: (),
+
+    #[webapi(method, length = 2, callback = geometry::move_by, access_policy = require_same_origin_window_receiver)]
+    move_by: (),
+
+    #[webapi(method, length = 2, callback = geometry::resize_to, access_policy = require_same_origin_window_receiver)]
+    resize_to: (),
+
+    #[webapi(method, length = 2, callback = geometry::resize_by, access_policy = require_same_origin_window_receiver)]
+    resize_by: (),
+
     #[webapi(method, length = 0, callback = window_host::window_scroll_to_callback, returns_promise, access_policy = crate::context_bootstrap::require_same_origin_window_receiver)]
     scroll_to: (),
 
