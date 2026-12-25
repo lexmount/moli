@@ -1633,9 +1633,8 @@ pub(super) struct MathMlAnchorElementPrototypeDeclaration {
     type_: (),
     #[webapi(
         accessor_property = "relList",
-        getter = html_rel_list_getter_function,
-        setter = html_rel_list_setter_function,
-        setter_data = ElementReflectionInterface::MathMlAnchorElement
+        getter = rel_list_getter_function,
+        setter = rel_list_setter_function
     )]
     rel_list: (),
 }
@@ -2520,8 +2519,8 @@ macro_rules! html_rel_bindings {
                 rel: (),
                 #[webapi(
                     accessor_property = "relList",
-                    getter = html_rel_list_getter_function,
-                    setter = html_rel_list_setter_function
+                    getter = rel_list_getter_function,
+                    setter = rel_list_setter_function
                 )]
                 rel_list: (),
             }
@@ -2606,8 +2605,8 @@ pub(super) struct SvgAElementPrototypeDeclaration {
 
     #[webapi(
         accessor_property = "relList",
-        getter = html_rel_list_getter_function,
-        setter = svg_rel_list_setter_function
+        getter = rel_list_getter_function,
+        setter = rel_list_setter_function
     )]
     rel_list: (),
 }

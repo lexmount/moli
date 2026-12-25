@@ -1,5 +1,4 @@
 use super::*;
-use crate::util::{throw_type_error, v8str};
 
 fn token_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -34,36 +33,6 @@ fn token_list_getter<'s>(
     }
 }
 
-fn set_token_list_for_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-    owner: &'static str,
-    property: &'static str,
-    attribute: &'static str,
-) {
-    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, receiver) else {
-        return;
-    };
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    else {
-        return;
-    };
-    let Some(units) =
-        super::super::reflection::property_dom_string_utf16_value(scope, value, owner, property)
-    else {
-        return;
-    };
-    super::super::reflection::set_reflected_attribute_utf16(
-        scope,
-        runtime_ptr,
-        handle,
-        attribute,
-        units,
-    );
-}
-
 pub(in crate::native_bridge) fn blocking_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -75,20 +44,12 @@ pub(in crate::native_bridge) fn blocking_getter_function<'s>(
 pub(in crate::native_bridge) fn blocking_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(target) = args.this().get(scope, v8str(scope, "blocking").into()) else {
-        return;
-    };
-    let Ok(target) = v8::Local::<v8::Object>::try_from(target) else {
-        throw_type_error(scope, "The blocking getter did not return an object.");
-        return;
-    };
-    // [PutForwards=value] passes the original value to the property setter.
-    let _ = target.set(scope, v8str(scope, "value").into(), args.get(0));
+    super::super::forward_token_list_value(scope, args.this(), "blocking", args.get(0));
 }
 
-pub(in crate::native_bridge) fn html_rel_list_getter_function<'s>(
+pub(in crate::native_bridge) fn rel_list_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
@@ -96,12 +57,15 @@ pub(in crate::native_bridge) fn html_rel_list_getter_function<'s>(
     token_list_getter(scope, args, rv, DomTokenListKind::Rel);
 }
 
-pub(in crate::native_bridge) fn html_rel_list_setter_function<'s>(
+pub(in crate::native_bridge) fn rel_list_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    super::super::forward_token_list_value(scope, args.this(), "relList", args.get(0));
+    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        return;
+    };
+    super::super::forward_token_list_value(scope, receiver, "relList", args.get(0));
 }
 
 pub(in crate::native_bridge) fn iframe_sandbox_getter_function<'s>(
@@ -118,22 +82,6 @@ pub(in crate::native_bridge) fn iframe_sandbox_setter_function<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     super::super::forward_token_list_value(scope, args.this(), "sandbox", args.get(0));
-}
-
-pub(in crate::native_bridge) fn svg_rel_list_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    set_token_list_for_receiver(
-        scope,
-        args.this(),
-        args.get(0),
-        "SVGAElement",
-        "relList",
-        "rel",
-    );
-    rv.set_undefined();
 }
 
 pub(in crate::native_bridge) fn output_html_for_getter_function<'s>(

@@ -264,9 +264,8 @@ pub(crate) use canvas::{
 };
 pub(crate) use class_list::install_dom_token_list_template_bindings;
 pub(super) use class_list::{
-    html_rel_list_getter_function, html_rel_list_setter_function, link_sizes_getter_function,
-    link_sizes_setter_function, output_html_for_getter_function, output_html_for_setter_function,
-    svg_rel_list_setter_function,
+    link_sizes_getter_function, link_sizes_setter_function, output_html_for_getter_function,
+    output_html_for_setter_function, rel_list_getter_function, rel_list_setter_function,
 };
 pub(super) use content::{
     node_after_html_callback, node_after_html_unsafe_callback, node_append_html_callback,
