@@ -142,6 +142,22 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLVideoElement, enumerable)]
 pub(super) struct HtmlVideoElementPrototypeDeclaration {
     #[webapi(
+        accessor_property = "onenterpictureinpicture",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onenterpictureinpicture")
+    )]
+    onenterpictureinpicture: (),
+    #[webapi(
+        accessor_property = "onleavepictureinpicture",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onleavepictureinpicture")
+    )]
+    onleavepictureinpicture: (),
+    #[webapi(
         accessor_property,
         getter = media_poster_getter_function,
         setter = media_poster_setter_function

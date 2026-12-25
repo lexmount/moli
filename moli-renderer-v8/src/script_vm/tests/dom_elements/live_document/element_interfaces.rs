@@ -443,6 +443,41 @@ fn detached_specialized_element_surfaces_are_inherited() {
 }
 
 #[test]
+fn video_picture_in_picture_handlers_are_independent_and_video_only() {
+    let mut vm = new_parsed_test_vm(
+        "https://video-picture-in-picture-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const video = document.createElement('video');
+  const audio = document.createElement('audio');
+  const calls = [];
+  for (const type of ['enterpictureinpicture', 'leavepictureinpicture']) {
+    const prop = 'on' + type;
+    if (video[prop] !== null || prop in audio) return 'scope';
+    const d = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, prop);
+    try { d.set.call(audio, () => {}); return 'receiver'; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+    video[prop] = () => calls.push('old');
+    video.addEventListener(type, () => calls.push('listener'));
+    video[prop] = function(e) { if (this === video && e.type === type) calls.push(type); };
+    video.dispatchEvent(new Event(type));
+    video[prop] = null;
+    video.dispatchEvent(new Event(type));
+  }
+  const expected = 'enterpictureinpicture,listener,listener,leavepictureinpicture,listener,listener';
+  return calls.join(',') === expected ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register picture-in-picture handlers on video elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_form_and_target_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
