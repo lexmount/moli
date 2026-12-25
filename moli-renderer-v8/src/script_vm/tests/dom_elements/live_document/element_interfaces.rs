@@ -831,6 +831,34 @@ fn legacy_boolean_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn virtual_keyboard_policy_canonicalizes_only_known_keywords() {
+    let mut vm = new_parsed_test_vm(
+        "https://html-virtual-keyboard-policy.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const node = document.createElement('textarea');
+  if (node.virtualKeyboardPolicy !== '') return 'initial';
+  for (const [raw, value] of [['MaNuAl', 'manual'], ['AUTO', 'auto'], [' manual ', ''], ['never', '']]) {
+    node.virtualKeyboardPolicy = raw;
+    if (node.getAttribute('virtualkeyboardpolicy') !== raw || node.virtualKeyboardPolicy !== value) return raw;
+  }
+  node.setAttribute('virtualkeyboardpolicy', 'MANUAL');
+  if (node.cloneNode().virtualKeyboardPolicy !== 'manual') return 'clone';
+  const {get} = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'virtualKeyboardPolicy');
+  try { get.call(document.createElementNS('http://www.w3.org/2000/svg', 'text')); return 'receiver'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'error'; }
+})()
+"##,
+        )
+        .expect("reflect virtualKeyboardPolicy using its known keywords");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_and_meta_legacy_metadata_reflect_on_native_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://metadata-reflection.test/",

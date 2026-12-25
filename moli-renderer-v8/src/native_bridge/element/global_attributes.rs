@@ -797,6 +797,43 @@ pub(in crate::native_bridge) fn node_input_mode_setter_function<'s>(
     rv.set_undefined();
 }
 
+pub(super) fn virtual_keyboard_policy_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    canonical_attribute_getter_from_object(
+        scope,
+        instance.target(),
+        "virtualkeyboardpolicy",
+        |raw| {
+            ["auto", "manual"]
+                .into_iter()
+                .find(|value| raw.eq_ignore_ascii_case(value))
+                .unwrap_or("")
+        },
+        rv,
+    );
+}
+
+pub(super) fn virtual_keyboard_policy_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    set_dom_string_attribute_property_on_object(
+        scope,
+        instance.target(),
+        "virtualkeyboardpolicy",
+        args.get(0),
+        "HTMLElement",
+        "virtualKeyboardPolicy",
+    );
+    rv.set_undefined();
+}
+
 pub(in crate::native_bridge) fn node_enter_key_hint_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

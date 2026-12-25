@@ -922,6 +922,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     enter_key_hint: (),
     #[webapi(
+        accessor_property = "virtualKeyboardPolicy",
+        enumerable,
+        resolved_getter = global_attributes::virtual_keyboard_policy_getter,
+        resolved_setter = global_attributes::virtual_keyboard_policy_setter
+    )]
+    virtual_keyboard_policy: (),
+    #[webapi(
         accessor_property = "isContentEditable",
         enumerable,
         getter = node_is_content_editable_getter_function
