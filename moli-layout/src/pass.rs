@@ -1251,8 +1251,7 @@ where
             world.layout_results = None;
         }
         prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated);
-        // A document solve invalidates all paragraphs and tables. Only
-        // simple text still paints in the same order after rewrapping.
+        // Only simple text still paints in the same order after rewrapping.
         stable_order &= invalidated.iter().all(|&id| {
             let item = &world.boxes[id];
             !crate::table::is_table_root(item.kind) && item.has_stable_inline_order()
@@ -1451,15 +1450,35 @@ fn prepare_numeric_styles<N>(
 {
     let root_id = world.root;
     let defining_body = world.viewport_scroll_policy.defining_body();
-    for (id, layout_box) in world.boxes.keyed_mut() {
-        if reuse_numeric_layout
-            && (layout_box.inline_formatting_context
-                || layout_box.inline_context_owner.is_some()
-                // Table used geometry belongs to this numeric pass.
-                || crate::table::is_table_root(layout_box.kind))
-        {
-            invalidated.push(id);
+    if reuse_numeric_layout {
+        let same_graph = world.layout_results.is_some()
+            && world
+                .numeric_tree
+                .as_ref()
+                .is_some_and(|tree| tree.covers(world.len()));
+        for (id, item) in world.boxes.keyed() {
+            // Construction and font validation retire changed contexts.
+            // A new or probe-only paragraph still needs final placements.
+            // Taffy's normal cache key checks changes to outer constraints.
+            let paragraph = if item.inline_formatting_context {
+                Some(id)
+            } else {
+                item.inline_context_owner
+            };
+            let needs_lines = paragraph.is_some_and(|owner| {
+                !same_graph
+                    || world.boxes[owner]
+                        .inline_layout
+                        .as_ref()
+                        .is_none_or(|context| context.laid_out.is_none())
+            });
+            // Table used geometry belongs to this numeric pass.
+            if needs_lines || crate::table::is_table_root(item.kind) {
+                invalidated.push(id);
+            }
         }
+    }
+    for (id, layout_box) in world.boxes.keyed_mut() {
         if id == root_id {
             layout_box.style.prepare_viewport_root_layout();
         } else if defining_body == Some(id) {

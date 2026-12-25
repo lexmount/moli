@@ -377,6 +377,7 @@ impl DocumentLayoutRevisions {
 pub(crate) struct NativeLayoutWorkingSetMetrics {
     pub(crate) box_count: usize,
     pub(crate) retained_box_count: usize,
+    pub(crate) retained_numeric_layout_hits: usize,
     pub(crate) retained_inline_layout_hits: usize,
 }
 
@@ -386,6 +387,7 @@ impl NativeLayoutWorkingSetMetrics {
         Self {
             box_count: pass.metrics().box_count,
             retained_box_count: pass.metrics().retained_box_count,
+            retained_numeric_layout_hits: pass.metrics().retained_numeric_layout_hits,
             retained_inline_layout_hits: pass.retained_inline_layout_hits(),
         }
     }

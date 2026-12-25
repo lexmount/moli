@@ -2711,6 +2711,9 @@ where
         .numeric_tree
         .as_ref()
         .is_some_and(|tree| tree.covers(world.boxes.len()));
+    // A retained numeric cache hit skips inline layout entirely. Keep the
+    // final lines and atomic positions it relies on alongside the box layouts.
+    let keep_placements = scope.is_none() && reuse_roles && world.layout_results.is_some();
     let scoped_boxes = scope.map(|root| {
         world
             .boxes_in_subtree_order(&root)
@@ -2732,7 +2735,7 @@ where
         if retain_prepared {
             if let Some(context) = layout_box.inline_layout.as_mut() {
                 let preserve_numeric = reuse.as_ref().is_some_and(|reuse| reuse.contains(id));
-                context.prepare_for_retention(preserve_numeric);
+                context.prepare_for_retention(keep_placements || preserve_numeric);
             }
         } else {
             layout_box.inline_layout = None;
