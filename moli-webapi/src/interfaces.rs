@@ -327,6 +327,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     EventTarget;
     External;
     ExtendableEvent: Event;
+    InstallEvent: ExtendableEvent;
     ExtendableMessageEvent: ExtendableEvent;
     FetchEvent: ExtendableEvent;
     File: Blob;
