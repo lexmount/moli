@@ -279,7 +279,7 @@ fn computed_style_map_keeps_typed_siblings_of_opaque_values() {
   }
   el.style.backgroundImage = 'url("data:,a,b"), none';
   const images = map.getAll('background-image');
-  if (images.length !== 2 || images[0].constructor !== CSSStyleValue ||
+  if (images.length !== 2 || images[0].constructor !== CSSImageValue ||
       String(images[0]) !== 'url("data:,a,b")' || images[1].value !== 'none') return 'images: ' + images;
   return positions.join(', ');
 })()
@@ -288,7 +288,7 @@ fn computed_style_map_keeps_typed_siblings_of_opaque_values() {
 }
 
 #[test]
-fn computed_style_map_keeps_unsupported_transforms_in_computed_form() {
+fn computed_style_map_keeps_transforms_in_computed_form() {
     let mut vm = new_parsed_test_vm(
         "https://typed-om-computed-transform.test/",
         "<!doctype html><div id=target style='transform:translateX(12px)'></div>",
@@ -296,11 +296,11 @@ fn computed_style_map_keeps_unsupported_transforms_in_computed_form() {
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
     let result = vm.eval(r#"
         const value = target.computedStyleMap().get('transform');
-        JSON.stringify([value.constructor === CSSStyleValue, String(value), getComputedStyle(target).transform])
+        JSON.stringify([value instanceof CSSTransformValue, String(value), getComputedStyle(target).transform])
     "#).unwrap();
     assert_eq!(
         result,
-        r#"[true,"translateX(12px)","matrix(1, 0, 0, 1, 12, 0)"]"#
+        r#"[true,"translate(12px, 0px)","matrix(1, 0, 0, 1, 12, 0)"]"#
     );
 }
 

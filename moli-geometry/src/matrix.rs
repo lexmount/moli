@@ -74,12 +74,35 @@ impl DomMatrixComponents {
         }
     }
 
+    /// Keep the six components of a two-dimensional affine transform.
+    pub fn flattened_2d(self) -> Self {
+        Self {
+            m11: self.m11,
+            m12: self.m12,
+            m21: self.m21,
+            m22: self.m22,
+            m41: self.m41,
+            m42: self.m42,
+            ..Self::identity()
+        }
+    }
+
+    pub fn to_array(self) -> [f64; DOM_MATRIX_COMPONENT_COUNT] {
+        [
+            self.m11, self.m12, self.m13, self.m14, self.m21, self.m22, self.m23, self.m24,
+            self.m31, self.m32, self.m33, self.m34, self.m41, self.m42, self.m43, self.m44,
+        ]
+    }
+
     pub fn rotation_axis_angle(x: f64, y: f64, z: f64, degrees: f64) -> Self {
-        let length = (x * x + y * y + z * z).sqrt();
-        if length == 0.0 {
+        // Normalize the largest component first so squaring finite axes
+        // cannot overflow or erase the direction of a tiny rotation axis.
+        if x == 0.0 && y == 0.0 && z == 0.0 {
             return Self::identity();
         }
-
+        let scale = x.abs().max(y.abs()).max(z.abs());
+        let (x, y, z) = (x / scale, y / scale, z / scale);
+        let length = (x * x + y * y + z * z).sqrt();
         let x = x / length;
         let y = y / length;
         let z = z / length;
@@ -285,8 +308,7 @@ impl DomMatrixComponents {
     }
 
     pub fn rotated_axis_angle(self, x: f64, y: f64, z: f64, degrees: f64) -> Self {
-        let length = (x * x + y * y + z * z).sqrt();
-        if length == 0.0 {
+        if x == 0.0 && y == 0.0 && z == 0.0 {
             return self;
         }
         self.multiply(Self::rotation_axis_angle(x, y, z, degrees))

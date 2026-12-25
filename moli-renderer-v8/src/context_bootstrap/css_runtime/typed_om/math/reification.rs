@@ -20,12 +20,8 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
     while let Some(next) = work.pop() {
         match next {
             Work::Value(NumericValue::Unit(unit)) => {
-                let name = values::native_unit_name(unit.unit_str());
-                objects.push(values::unit_value(
-                    scope,
-                    f64::from(unit.value),
-                    name.to_owned(),
-                ));
+                let name = values::native_unit_name(unit.unit.clone());
+                objects.push(values::unit_value(scope, f64::from(unit.value), name));
             }
             Work::Value(NumericValue::Math(value)) => {
                 let (kind, children): (_, &[NumericValue]) = match value {

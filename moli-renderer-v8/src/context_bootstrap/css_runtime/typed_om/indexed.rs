@@ -1,6 +1,16 @@
 use super::*;
 use moli_webapi_declare::{DataPropertyDescriptorDeclaration, define_array_data_property};
 
+pub(super) const ITEMS_SLOT: &str = "__moliCssIndexedItems";
+
+pub(super) fn items<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    get_private_object(scope, object, ITEMS_SLOT)
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+}
+
 pub(super) fn install(template: v8::Local<'_, v8::ObjectTemplate>) {
     // V8 calls the setter only when the interceptor holder is the receiver.
     // Inherited writes use ordinary receiver semantics; Proxy forwarding can
@@ -23,7 +33,7 @@ fn getter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Some(value) = segments(scope, args.holder())
+    let Some(value) = items(scope, args.holder())
         .filter(|values| index < values.length())
         .and_then(|values| values.get_index(scope, index))
     else {
@@ -39,7 +49,7 @@ fn query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    if segments(scope, args.holder()).is_some_and(|values| index < values.length()) {
+    if items(scope, args.holder()).is_some_and(|values| index < values.length()) {
         rv.set_int32(v8::PropertyAttribute::NONE.as_u32() as i32);
         v8::Intercepted::kYes
     } else {
@@ -53,7 +63,7 @@ fn deleter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    if segments(scope, args.holder()).is_some_and(|values| index < values.length()) {
+    if items(scope, args.holder()).is_some_and(|values| index < values.length()) {
         rv.set_bool(false);
         v8::Intercepted::kYes
     } else {
@@ -97,15 +107,25 @@ fn store<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Some(values) = segments(scope, args.holder()) else {
+    let Some(values) = items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    let value = match webidl::convert::<Segment<'s>>(
-        scope,
-        value,
-        webidl::Context::member("CSSUnparsedValue", "indexed setter"),
-    ) {
-        Ok(value) => value.0,
+    let is_unparsed =
+        crate::web_api_interfaces::CSSUnparsedValue::is_instance(scope, args.holder());
+    let name = if is_unparsed {
+        "CSSUnparsedValue"
+    } else {
+        "CSSTransformValue"
+    };
+    let context = webidl::Context::member(name, "indexed setter");
+    let converted = if is_unparsed {
+        webidl::convert::<unparsed::Segment<'s>>(scope, value, context).map(|item| item.0)
+    } else {
+        webidl::convert::<transforms::Component<'s>>(scope, value, context)
+            .map(|item| item.0.into())
+    };
+    let value = match converted {
+        Ok(value) => value,
         Err(error) => {
             webidl::throw_error(scope, &error);
             return v8::Intercepted::kYes;
@@ -113,7 +133,7 @@ fn store<'s>(
     };
     // Conversion can append another segment. Check the live length afterward.
     if index > values.length() {
-        crate::util::throw_range_error(scope, "CSSUnparsedValue index is outside its range");
+        crate::util::throw_range_error(scope, &format!("{name} index is outside its range"));
         return v8::Intercepted::kYes;
     }
     rv.set_bool(define_array_data_property(scope, values, index, value).is_some());
@@ -126,7 +146,7 @@ fn descriptor<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Some(value) = segments(scope, args.holder())
+    let Some(value) = items(scope, args.holder())
         .filter(|values| index < values.length())
         .and_then(|values| values.get_index(scope, index))
     else {
@@ -145,7 +165,7 @@ fn enumerator<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    let length = segments(scope, args.holder()).map_or(0, |values| values.length());
+    let length = items(scope, args.holder()).map_or(0, |values| values.length());
     let keys = (0..length)
         .map(|index| v8::Integer::new_from_unsigned(scope, index).into())
         .collect::<Vec<_>>();

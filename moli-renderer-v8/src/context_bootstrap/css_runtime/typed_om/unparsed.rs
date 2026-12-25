@@ -1,21 +1,20 @@
 use super::*;
 use crate::web_api_interfaces;
 
-mod indexed;
+use indexed::{ITEMS_SLOT, items as segments};
 mod reification;
 mod serialization;
 
 pub(super) use reification::from_native;
 pub(super) use serialization::serialize;
 
-const SEGMENTS_SLOT: &str = "__moliCssUnparsedSegments";
 const VARIABLE_SLOT: &str = "__moliCssVariableReferenceName";
 const FALLBACK_SLOT: &str = "__moliCssVariableReferenceFallback";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSUnparsedValue)]
 struct UnparsedValueDeclaration<'s> {
-    #[webapi(slot = SEGMENTS_SLOT)]
+    #[webapi(slot = ITEMS_SLOT)]
     segments: v8::Local<'s, v8::Array>,
 }
 
@@ -70,7 +69,7 @@ struct VariableReferenceArgs<'s> {
     fallback: v8::Local<'s, v8::Value>,
 }
 
-struct Segment<'s>(v8::Local<'s, v8::Value>);
+pub(super) struct Segment<'s>(pub(super) v8::Local<'s, v8::Value>);
 
 impl<'s> webidl::WebIdlConverter<'s> for Segment<'s> {
     type Options = ();
@@ -191,14 +190,6 @@ fn valid_variable_name(scope: &mut v8::PinScope<'_, '_>, value: &str) -> bool {
         throw_type_error(scope, "A custom property name must start with --");
         false
     }
-}
-
-fn segments<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    get_private_object(scope, object, SEGMENTS_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
 }
 
 fn length_getter<'s>(

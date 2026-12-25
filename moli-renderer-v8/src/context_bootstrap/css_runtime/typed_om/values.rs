@@ -1,13 +1,20 @@
 use super::*;
 use crate::native_bridge::element::StyleMapValue;
 use crate::web_api_interfaces;
+use style::typed_om::{NumericValue, TypedValue};
+use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
-    css_unit_value_number, css_unit_value_unit, new_unit_value as unit_value, normalize_unit_name,
+    css_unit_value_number, css_unit_value_unit, new_keyword_value as keyword_value,
+    new_unit_value as unit_value, normalize_unit_name,
 };
 
-pub(super) fn native_unit_name(unit: &str) -> &str {
-    if unit == "%" { "percent" } else { unit }
+pub(super) fn native_unit_name(unit: String) -> String {
+    if unit == "%" {
+        "percent".to_owned()
+    } else {
+        unit
+    }
 }
 
 impl StyleMapValue {
@@ -15,11 +22,25 @@ impl StyleMapValue {
         self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        match self {
-            Self::Simple(value) => Some(value.bind(scope)),
-            Self::Unparsed(segments) => Some(unparsed::from_native(scope, segments)),
-            Self::Math(value) => math::from_native(scope, &value),
-        }
+        let value = match self {
+            Self::Typed(value) => value,
+            Self::Opaque(text) => {
+                return Some(moli_webapi::css_values::new_style_value(scope, text));
+            }
+        };
+        // Exhaustive so a new Stylo representation must choose a Web API binding.
+        Some(match value {
+            TypedValue::Keyword(keyword) => keyword_value(scope, keyword.0),
+            TypedValue::Numeric(NumericValue::Unit(unit)) => {
+                unit_value(scope, f64::from(unit.value), native_unit_name(unit.unit))
+            }
+            TypedValue::Numeric(value) => math::from_native(scope, &value)?,
+            TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
+            TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
+            TypedValue::Image(image) => {
+                moli_webapi::css_values::new_image_value(scope, image.to_css_string())
+            }
+        })
     }
 }
 
@@ -52,21 +73,25 @@ fn css_style_value_to_string_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if web_api_interfaces::CSSMathValue::is_instance(scope, args.this()) {
-        if let Some(text) = math::serialize(scope, args.this())
-            && let Some(text) = v8_string(scope, &text)
-        {
-            rv.set(text.into());
-        }
-        return;
+    if let Some(text) = serialize(scope, args.this())
+        && let Some(text) = v8_string(scope, &text)
+    {
+        rv.set(text.into());
     }
-    if web_api_interfaces::CSSUnparsedValue::is_instance(scope, args.this()) {
-        if let Some(text) = unparsed::serialize(scope, args.this())
-            && let Some(text) = v8_string(scope, &text)
-        {
-            rv.set(text.into());
-        }
-        return;
+}
+
+pub(super) fn serialize<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
+        return math::serialize(scope, object);
     }
-    moli_webapi::css_values::css_style_value_to_string_callback(scope, args, rv);
+    if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
+        return unparsed::serialize(scope, object);
+    }
+    if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
+        return transforms::serialize(scope, object);
+    }
+    moli_webapi::css_values::serialize_style_value(scope, object)
 }

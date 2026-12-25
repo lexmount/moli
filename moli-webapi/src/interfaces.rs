@@ -243,6 +243,17 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSMathClamp: CSSMathValue;
     CSSMathNegate: CSSMathValue;
     CSSMathInvert: CSSMathValue;
+    CSSImageValue: CSSStyleValue;
+    CSSTransformComponent;
+    CSSTransformValue: CSSStyleValue;
+    CSSTranslate: CSSTransformComponent;
+    CSSRotate: CSSTransformComponent;
+    CSSScale: CSSTransformComponent;
+    CSSSkew: CSSTransformComponent;
+    CSSSkewX: CSSTransformComponent;
+    CSSSkewY: CSSTransformComponent;
+    CSSPerspective: CSSTransformComponent;
+    CSSMatrixComponent: CSSTransformComponent;
     CSSUnitValue: CSSNumericValue;
     Cache;
     CacheStorage;
