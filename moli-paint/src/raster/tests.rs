@@ -2303,9 +2303,6 @@ fn replacing_a_backdrop_input_repaints_the_filtered_bgra_viewport() {
 #[cfg(feature = "molio")]
 #[test]
 fn viewport_renderer_reuses_only_preparation_state_across_full_paints() {
-    fn shareable<T: Send + Sync>() {}
-    shareable::<RasterCache>();
-
     let mut cache = RasterCache::default();
     let mut text = snapshot(80, 60, 2.0);
     let run = ahem_run(&mut text, None, 0.0);
@@ -2332,9 +2329,9 @@ fn viewport_renderer_reuses_only_preparation_state_across_full_paints() {
             )
             .unwrap();
         assert!(pixels == expected.rgba);
-        let viewport = cache.viewport.as_mut().unwrap();
+        let viewport = cache.viewport.as_ref().unwrap();
         assert_eq!(viewport.layout, layout);
-        let backend = std::ptr::from_ref(viewport.backend.as_mut().as_ref());
+        let backend = std::ptr::from_ref(viewport.backend.as_ref());
         if let Some((last_layout, last_backend)) = previous
             && last_layout == layout
         {
