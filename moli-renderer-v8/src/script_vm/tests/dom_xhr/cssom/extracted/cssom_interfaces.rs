@@ -1354,6 +1354,33 @@ fn layer_statement_name_list_ignores_inherited_array_setters() {
 }
 
 #[test]
+fn element_scroll_operations_have_enumerable_prototype_descriptors() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-scroll-method-descriptors.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const names = ['scroll', 'scrollBy', 'scrollIntoView', 'scrollTo'];
+  const proto = Element.prototype;
+  const keys = Object.keys(proto);
+  for (const key of names) {
+    const d = Object.getOwnPropertyDescriptor(proto, key);
+    if (!keys.includes(key) || !d.writable || !d.configurable || d.value.length !== 0) return key;
+    const el = document.createElement('div');
+    if (d.value.call(el, {behavior: 'instant', top: 2}) !== undefined) return 'result ' + key;
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose enumerable scrolling methods on Element");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_layer_rules_expose_cssom_surface() {
     let mut vm = new_storage_test_vm("https://css-layer-rules.test/");
 
