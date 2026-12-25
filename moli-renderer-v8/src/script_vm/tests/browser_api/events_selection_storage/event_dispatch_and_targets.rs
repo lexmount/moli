@@ -2085,6 +2085,35 @@ fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
 }
 
 #[test]
+fn document_webkit_visibility_aliases_observe_the_receiver_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-prefixed-visibility.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const detached = document.implementation.createHTMLDocument('offline');
+  for (const key of ['hidden', 'visibilityState']) {
+    const alias = 'webkit' + key[0].toUpperCase() + key.slice(1);
+    const d = Object.getOwnPropertyDescriptor(Document.prototype, alias);
+    if (!d || !d.enumerable || d.set !== undefined) return 'descriptor';
+    for (const doc of [document, frame.contentDocument, detached]) {
+      if (d.get.call(doc) !== doc[key] || doc[alias] !== doc[key]) return alias;
+    }
+    try { d.get.call(frame); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose WebKit visibility aliases on Document");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn sparse_dispatch_recomputes_visibility_across_a_closed_shadow_root() {
     let mut vm = new_storage_test_vm("https://sparse-shadow-path.test/");
     let result = vm

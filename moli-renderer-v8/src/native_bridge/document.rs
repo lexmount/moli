@@ -592,6 +592,10 @@ struct DocumentStatePrototypeDeclaration {
         getter = document_visibility_state_getter_function
     )]
     visibility_state: (),
+    #[webapi(accessor_property = "webkitHidden", getter = document_hidden_getter_function)]
+    webkit_hidden: (),
+    #[webapi(accessor_property = "webkitVisibilityState", getter = document_visibility_state_getter_function)]
+    webkit_visibility_state: (),
     #[webapi(accessor_property, getter = document_prerendering_getter_function)]
     prerendering: (),
     #[webapi(
