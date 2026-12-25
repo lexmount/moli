@@ -222,6 +222,8 @@ pub(super) enum DomStringReflection {
     LinkType,
     LiType,
     MarqueeBgColor,
+    MarqueeBehavior,
+    MarqueeDirection,
     MarqueeHeight,
     MarqueeWidth,
     MetaContent,
@@ -648,6 +650,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::MarqueeBgColor,
             DomStringReflectionDescriptor::new("HTMLMarqueeElement", "bgcolor", "bgColor"),
+        ),
+        (
+            DomStringReflection::MarqueeBehavior,
+            DomStringReflectionDescriptor::new("HTMLMarqueeElement", "behavior", "behavior"),
+        ),
+        (
+            DomStringReflection::MarqueeDirection,
+            DomStringReflectionDescriptor::new("HTMLMarqueeElement", "direction", "direction"),
         ),
         (
             DomStringReflection::MarqueeHeight,

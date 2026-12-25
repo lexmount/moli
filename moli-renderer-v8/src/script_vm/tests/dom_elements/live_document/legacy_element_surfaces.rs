@@ -84,6 +84,37 @@ fn html_reflected_legacy_unsigned_attributes() {
 }
 
 #[test]
+fn marquee_behavior_and_direction_reflect_raw_motion_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://marquee-motion-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('marquee');
+  for (const [name, value] of [['behavior','AlTeRnAtE'],['direction','LEFT']]) {
+    if (el[name] !== '') return 'missing '+name;
+    el[name]=value;
+    if (el.getAttribute(name)!==value) return 'write '+name;
+    el.setAttribute(name,' unknown ');
+    if (el[name] !== ' unknown ') return 'read '+name;
+    el.removeAttribute(name);
+    if (el[name] !== '') return 'removal';
+    const {set}=Object.getOwnPropertyDescriptor(HTMLMarqueeElement.prototype,name);
+    try {set.call(document.createElement('div'),value); return 'brand';}
+    catch(e) {if (!(e instanceof TypeError)) throw e;}
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect marquee behavior and direction as DOMStrings");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn meta_string_attributes_keep_member_spelling_and_conversion_order() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
