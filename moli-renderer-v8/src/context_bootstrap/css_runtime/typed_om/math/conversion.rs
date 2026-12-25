@@ -29,28 +29,7 @@ fn throw(scope: &mut v8::PinScope<'_, '_>, error: Error) {
     }
 }
 
-// DOM quantities must stay f64. Stylo's NoCalcNumeric/SumValue use f32 and
-// currently omit frequency/resolution/flex; only the fixed CSS ratios live
-// here. Relative units remain independent of layout and of one another.
-pub(in crate::context_bootstrap::css_runtime::typed_om) fn canonical(unit: &str) -> (&str, f64) {
-    match unit {
-        "in" => ("px", 96.0),
-        "cm" => ("px", 96.0 / 2.54),
-        "mm" => ("px", 96.0 / 25.4),
-        "q" => ("px", 96.0 / 101.6),
-        "pt" => ("px", 96.0 / 72.0),
-        "pc" => ("px", 16.0),
-        "rad" => ("deg", 180.0 / std::f64::consts::PI),
-        "grad" => ("deg", 0.9),
-        "turn" => ("deg", 360.0),
-        "ms" => ("s", 0.001),
-        "khz" => ("hz", 1000.0),
-        "dpi" => ("dppx", 1.0 / 96.0),
-        "dpcm" => ("dppx", 2.54 / 96.0),
-        "x" => ("dppx", 1.0),
-        _ => (unit, 1.0),
-    }
-}
+pub(super) use style::moli_declaration_block::canonical_unit as canonical;
 
 impl Unit {
     fn convert(&self, unit: &str) -> Option<f64> {

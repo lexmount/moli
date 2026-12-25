@@ -19,11 +19,14 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     let base_url = runtime.element_inline_style_base_url(handle);
     let url_data = UrlExtraData::from(base_url.clone());
     let context = style_context(&url_data, mode);
-    let Some(parsed) = input.parse(&context) else {
+    let cached = runtime.element_inline_style_declaration_state(handle);
+    let Some(parsed) = input.parse(&context, cached.as_deref().map(|state| &state.block)) else {
+        input.reject(scope);
         return false;
     };
-    let cached = runtime.element_inline_style_declaration_state(handle);
-    let update_base = input.name == "background-image" && !input.value.is_empty();
+    let update_base = parsed.property().longhand_id()
+        == Some(style::properties::LonghandId::BackgroundImage)
+        && !parsed.is_removal();
     let parse_context = InlineStyleParseContext {
         document,
         url_data,
