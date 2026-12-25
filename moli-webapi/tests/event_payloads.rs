@@ -59,9 +59,7 @@ fn initialize_wrapper<'s>(
         {
             continue;
         }
-        let getter = v8::Function::builder(state::event_value_attribute_getter)
-            .data(key)
-            .build(scope)?;
+        let getter = v8::Function::builder(core_getter).data(key).build(scope)?;
         let attributes = backing.get_property_attributes(scope, key)?;
         let mut descriptor =
             v8::PropertyDescriptor::new_from_get_set(getter.into(), v8::undefined(scope).into());

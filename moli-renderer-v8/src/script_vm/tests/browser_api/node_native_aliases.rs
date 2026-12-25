@@ -372,6 +372,50 @@ fn detached_node_alias_setters_update_backing() {
 }
 
 #[test]
+fn declared_event_payloads_retain_object_identity_and_subclass_checks() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const data = {value: 7};
+        globalThis.nodeAliasTargets = [
+          new MessageEvent('message', {data, origin: 'https://source.test', lastEventId: '42'}),
+          new ErrorEvent('error', {message: 'failed', lineno: 9, error: data}),
+          new StorageEvent('storage', {key: 'key', oldValue: 'previous'}),
+          new PopStateEvent('popstate', {state: data}),
+          new KeyboardEvent('keydown', {key: 'A', code: 'KeyA'}),
+        ];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(MessageEvent, 'data') === target.data, 'data');
+  assertAlias(read(MessageEvent, 'lastEventId') === '42', 'id');
+  assertAlias(read(ErrorEvent, 'error', nodeAliases[1]) === target.data, 'error');
+  assertAlias(read(ErrorEvent, 'lineno', nodeAliases[1]) === 9, 'line');
+  assertAlias(read(StorageEvent, 'oldValue', nodeAliases[2]) === 'previous', 'old value');
+  assertAlias(read(PopStateEvent, 'state', nodeAliases[3]) === target.data, 'state');
+  assertAlias(read(KeyboardEvent, 'code', nodeAliases[4]) === 'KeyA', 'key');
+  reject(() => read(InputEvent, 'data', alias));
+  reject(() => read(MessageEvent, 'origin', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn clipboard_item_aliases_retain_presentation_and_type_list_identity() {
     let mut vm = native_node_alias_test_vm(
         r#"
