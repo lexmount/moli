@@ -319,6 +319,86 @@ fn inline_block_pseudos_survive_edits_but_still_follow_content_changes() {
 }
 
 #[test]
+fn retained_paragraphs_keep_layout_cache_across_sibling_edits() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex; font:16px/20px sans-serif }
+            #first { flex:none; width:16px }
+            section { flex:none; width:320px }
+            p { margin:0 }
+        </style><div id=first></div><section id=stable><p id=para>one two three four</p></section>"#,
+    );
+    assert_eq!(
+        vm.eval("const read=()=>[stable.getBoundingClientRect().left,para.offsetHeight].join(','); read()").unwrap(),
+        "16,20"
+    );
+    assert_eq!(
+        vm.eval("first.style.width='30px'; read()").unwrap(),
+        "30,20"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert!(metrics.retained_numeric_layout_hits > 0, "{metrics:?}");
+    assert_published_layout_matches_fresh(&mut vm, &["stable", "para"], "moved");
+    for edit in [
+        "stable.style.width='52px'",
+        "para.firstChild.data='two'",
+        "para.firstChild.data='one two three four'",
+        "stable.style.width='320px'",
+        "stable.style.fontSize='24px'",
+        "para.style.whiteSpace='nowrap'",
+    ] {
+        vm.eval(edit).unwrap();
+        assert_published_layout_matches_fresh(&mut vm, &["stable", "para"], edit);
+    }
+}
+
+#[test]
+fn retained_atomic_inlines_follow_new_constraints_and_child_edits() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex; font:16px/20px sans-serif }
+            #spacer { flex:none; width:16px }
+            #row { flex:none; width:200px }
+            #part { display:inline-block; position:relative; width:40%; height:24px }
+            #mark { position:absolute; right:0; top:0; width:8px; height:8px }
+        </style><div id=spacer></div><div id=row>before <span id=part>12<b id=mark></b></span> after</div>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            "const read=()=>[row.offsetLeft,part.offsetWidth,mark.offsetLeft].join(','); read()"
+        )
+        .unwrap(),
+        "16,80,72"
+    );
+    assert_eq!(
+        vm.eval("spacer.style.width='30px'; read()").unwrap(),
+        "30,80,72"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert!(metrics.retained_numeric_layout_hits > 0, "{metrics:?}");
+    let nodes = ["row", "part", "mark"];
+    assert_published_layout_matches_fresh(&mut vm, &nodes, "translated row");
+    for (edit, expected) in [
+        ("row.style.width='100px'", "30,40,32"),
+        ("part.style.width='60%'", "30,60,52"),
+        ("mark.style.width='16px'", "30,60,44"),
+        ("row.firstChild.data='two lines of text '", "30,60,44"),
+        ("row.dir='rtl'", "30,60,44"),
+        ("part.style.fontSize='24px'", "30,60,44"),
+        ("row.style.width='200px'", "30,120,104"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("{edit}; read()")).unwrap(),
+            expected,
+            "{edit}"
+        );
+        assert_published_layout_matches_fresh(&mut vm, &nodes, edit);
+    }
+}
+
+#[test]
 fn retained_container_display_switches_match_fresh_after_warming_numeric_layout() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{margin:0;overflow:hidden;font:16px sans-serif}",

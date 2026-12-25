@@ -1286,13 +1286,14 @@ where
         let previous_role = crate::stacking::role(self, id);
         let previous = &mut self.boxes[id];
         if previous.kind == replacement.kind
-            && previous.inline_layout.is_some()
+            && let Some(mut context) = previous.inline_layout.take()
             && previous.style.same_inline_preparation(&replacement.style)
         {
             // New sizing inputs invalidate measurements and line placement.
             // The shaped runs remain valid when the inline inputs match and
             // construction retains the children.
-            replacement.inline_layout = previous.inline_layout.take();
+            context.prepare_for_retention(false);
+            replacement.inline_layout = Some(context);
         }
         self.invalidate_retained_inline(id);
         self.clear_layout_caches(id);
