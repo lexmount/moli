@@ -3503,6 +3503,37 @@ fn token_list_index_access_tracks_unique_tokens_and_live_descriptors() {
 }
 
 #[test]
+fn map_areas_is_a_live_collection_of_html_descendants_in_tree_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://map-areas-live-collection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const map=document.createElement('map');
+  const areas=map.areas;
+  if (!(areas instanceof HTMLCollection) || areas.length || map.areas!==areas) return 'empty';
+  const wrap=document.createElement('div');
+  const a=document.createElement('area'), b=document.createElement('area');
+  b.id='target';
+  wrap.append(b,document.createElementNS('urn:test','area'));
+  map.append(a, wrap);
+  if (areas.length!==2 || areas[0]!==a || areas.namedItem('target')!==b) return 'filter';
+  map.prepend(b);
+  if (areas[0]!==b || areas[1]!==a) return 'move';
+  a.remove();
+  if (areas.length!==1 || areas.item(1)!==null || map.areas!==areas) return 'removal';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose live area collections on image maps");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_sizes_and_output_html_for_are_distinct_live_forwarding_token_lists() {
     let mut vm = new_storage_html_test_vm("https://link-output-token-lists.test/");
     let result = vm.eval(r##"

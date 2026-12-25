@@ -1513,6 +1513,7 @@ pub(crate) fn install_element_template_bindings<'s>(
         ),
         "HTMLHRElement" => install!(HtmlHrElementLegacyPrototypeDeclaration),
         "HTMLFontElement" => install!(HtmlFontElementLegacyPrototypeDeclaration),
+        "HTMLMapElement" => install!(HtmlMapElementPrototypeDeclaration),
         "HTMLMarqueeElement" => install!(HtmlMarqueeElementLegacyPrototypeDeclaration),
         "HTMLScriptElement" => {
             HtmlScriptElementTemplateDeclaration::initialize_template(scope, template);

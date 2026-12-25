@@ -12,6 +12,35 @@ use super::forms::control_matches_validity_pseudo;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::webidl;
 
+pub(super) fn map_areas_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        return;
+    };
+    let Some(context) = args.this().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let areas = collections::build_live_collection_for_node(
+        scope,
+        runtime_ptr,
+        handle,
+        CollectionKind::HtmlCollection,
+        LiveCollectionQueryKind::TagNameNs,
+        Some(encode_tag_name_ns_query(
+            Some("http://www.w3.org/1999/xhtml"),
+            "area",
+        )),
+        false,
+    );
+    rv.set(areas.into());
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Element.querySelector")]
 struct ElementQuerySelectorArgs {
