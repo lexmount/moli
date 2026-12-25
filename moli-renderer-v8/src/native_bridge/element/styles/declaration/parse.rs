@@ -10,6 +10,6 @@ mod cssom_mutation;
 mod entry_conversion;
 
 pub(in crate::native_bridge::element::styles) use cssom_mutation::{
-    set_inline_style_css_text, set_inline_style_property,
+    replace_inline_style_block, set_inline_style_css_text, set_inline_style_property,
 };
 pub(super) use entry_conversion::style_entries;

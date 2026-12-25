@@ -316,6 +316,14 @@ fn combined_type<'s>(
     Some(result)
 }
 
+pub(super) fn unit_calculation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let realm = scope.get_current_context();
+    math_value(scope, Kind::Sum, &[value], realm)
+}
+
 fn math_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: Kind,

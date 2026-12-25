@@ -76,3 +76,15 @@ fn css_style_property_map_uses_the_backup_reaction_queue() {
     );
     assert_eq!(vm.eval("observedWidths.join(',')").unwrap(), "25,75");
 }
+
+#[test]
+fn css_style_property_maps_retain_precise_unit_inputs_until_replacement() {
+    let mut vm = new_parsed_test_vm(
+        "https://declared-units.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_declared_units.js")).unwrap(),
+        "true"
+    );
+}

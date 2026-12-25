@@ -38,6 +38,15 @@ impl StyleMapValue {
         property: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let value = match self {
+            Self::SpecifiedUnit(unit) => {
+                let calc = unit.is_calculation();
+                let object = unit_value(scope, unit.value, unit.unit);
+                return if calc {
+                    math::unit_calculation(scope, object)
+                } else {
+                    Some(object)
+                };
+            }
             Self::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
             Self::Typed(value) => value,
             Self::Opaque(text) => {

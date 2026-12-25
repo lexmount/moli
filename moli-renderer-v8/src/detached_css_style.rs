@@ -1155,7 +1155,11 @@ fn set_style_entry<'s>(
     priority: bool,
 ) {
     if let Some(rule) = style_rule_owner(scope, style) {
-        set_rule_style_property(scope, rule, name, value, priority);
+        set_rule_style_property(
+            scope,
+            rule,
+            crate::css_style::CssPropertyInput::cssom(name, value, priority),
+        );
         return;
     }
     let name = canonical_style_property_name(name);

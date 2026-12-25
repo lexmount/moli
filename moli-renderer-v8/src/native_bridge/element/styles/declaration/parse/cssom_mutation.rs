@@ -1,15 +1,13 @@
 use super::*;
 use crate::css_style::{CssomStyleAttribute, InlineStyleParseContext};
-use moli_css_parse::{CssDeclarationBlock, CssSetResult, ParsedCssomProperty};
+use moli_css_parse::{CssDeclarationBlock, CssSetResult};
 use style::moli_declaration_block::style_context;
 
 pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    name: &str,
-    value: &str,
-    priority: bool,
+    input: crate::css_style::CssPropertyInput<'_>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
@@ -21,11 +19,11 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     let base_url = runtime.element_inline_style_base_url(handle);
     let url_data = UrlExtraData::from(base_url.clone());
     let context = style_context(&url_data, mode);
-    let Some(parsed) = ParsedCssomProperty::parse(name, value, priority, &context) else {
+    let Some(parsed) = input.parse(&context) else {
         return false;
     };
     let cached = runtime.element_inline_style_declaration_state(handle);
-    let update_base = name == "background-image" && !value.is_empty();
+    let update_base = input.name == "background-image" && !input.value.is_empty();
     let parse_context = InlineStyleParseContext {
         document,
         url_data,
@@ -100,6 +98,18 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_css_text(
     css_text: &str,
     base_url: &url::Url,
 ) {
+    replace_inline_style_block(scope, runtime_ptr, handle, base_url, |context| {
+        Some(CssDeclarationBlock::parse_css_text(css_text, context))
+    });
+}
+
+pub(in crate::native_bridge::element::styles) fn replace_inline_style_block(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    base_url: &url::Url,
+    build: impl FnOnce(&style::parser::ParserContext<'_>) -> Option<CssDeclarationBlock>,
+) {
     let runtime = unsafe { &*runtime_ptr };
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return;
@@ -107,8 +117,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_css_text(
     let quirks_mode = runtime.inline_style_quirks_mode(document);
     let url_data = UrlExtraData::from(base_url.clone());
     moli_css_parse::ensure_stylo_browser_compat_prefs();
-    let block =
-        CssDeclarationBlock::parse_css_text(css_text, &style_context(&url_data, quirks_mode));
+    let Some(block) = build(&style_context(&url_data, quirks_mode)) else {
+        return;
+    };
     let style_input_changed = runtime
         .element_inline_style_declaration_state(handle)
         .is_none_or(|old| old.block != block);

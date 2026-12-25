@@ -48,6 +48,7 @@ use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query}
 pub(crate) enum StyleMapValue {
     Typed(style::typed_om::TypedValue),
     SpecifiedCalculation(style::typed_om::NumericValue),
+    SpecifiedUnit(style::properties::SpecifiedUnit),
     Opaque(String),
 }
 
@@ -94,7 +95,7 @@ pub(crate) fn with_inline_style_declarations<'s, R>(
 pub(crate) fn edit_inline_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
-    change: Option<(&str, &str)>,
+    change: Option<crate::css_style::CssPropertyInput<'_>>,
 ) {
     let Ok((runtime, handle)) = node_runtime_and_handle_from_object_or_detached(scope, element)
     else {
@@ -102,8 +103,8 @@ pub(crate) fn edit_inline_style_declaration<'s>(
     };
     // Typed OM uses the current or backup reaction queue, with no new
     // synchronous [CEReactions] scope. Empty deletions must be silent.
-    if let Some((name, value)) = change {
-        declaration::set_inline_style_property(scope, runtime, handle, name, value, false);
+    if let Some(input) = change {
+        declaration::set_inline_style_property(scope, runtime, handle, input);
     } else if unsafe { &*runtime }
         .element_inline_style_declaration_state(handle)
         .is_some_and(|state| !state.block.is_empty())
@@ -131,19 +132,19 @@ pub(crate) fn commit_animation_style_values(
         .map(|state| state.block.clone())
         .unwrap_or_default();
     use moli_css_parse::CssSetResult;
-    let mut changed = false;
-    for (property, value) in values {
-        changed |= matches!(
-            block.set_property(property, value, false),
-            CssSetResult::ModifiedExisting | CssSetResult::ChangedPropertySet,
-        );
-    }
-    if !changed {
-        return;
-    }
-    let text = block.css_text();
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime, |scope| {
-        declaration::set_inline_style_css_text(scope, runtime, handle, &text, &base_url);
+        declaration::replace_inline_style_block(scope, runtime, handle, &base_url, |context| {
+            // Commit the edited native block. Reparsing cssText would discard
+            // the specified units and doubles of unrelated declarations.
+            let mut changed = false;
+            for (property, value) in values {
+                changed |= matches!(
+                    block.set_property_in_context(property, value, false, context),
+                    CssSetResult::ModifiedExisting | CssSetResult::ChangedPropertySet,
+                );
+            }
+            changed.then_some(block)
+        });
     });
 }
 

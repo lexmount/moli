@@ -80,12 +80,13 @@ pub(crate) fn replace_rule_style_css_text<'s>(
 pub(crate) fn set_rule_style_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: &str,
-    priority: bool,
+    input: crate::css_style::CssPropertyInput<'_>,
 ) {
     edit_rule_style_declarations(scope, rule, |block, context| {
-        let result = block.set_property_in_context(name, value, priority, context);
+        let Some(parsed) = input.parse(context) else {
+            return ((), false);
+        };
+        let result = block.set_parsed_property(parsed);
         (
             (),
             matches!(
