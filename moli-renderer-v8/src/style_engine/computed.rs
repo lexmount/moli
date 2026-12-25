@@ -248,6 +248,10 @@ impl StyloComputedStyleSnapshot {
         }
     }
 
+    pub(crate) fn computed_values_ref(&self) -> &ComputedValues {
+        &self.primary
+    }
+
     pub(crate) fn computed_values(&self) -> ServoArc<ComputedValues> {
         self.primary.clone()
     }

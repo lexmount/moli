@@ -116,7 +116,6 @@ pub(crate) fn style_get_property_value_callback<'s>(
 fn with_computed_style_map<'s, R: Default>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    target: StyleReadTarget<'_>,
     project: impl FnOnce(&super::ComputedStyleRead<'_>) -> R,
 ) -> Option<R> {
     let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
@@ -127,7 +126,14 @@ fn with_computed_style_map<'s, R: Default>(
         return Some(R::default());
     }
     let runtime = unsafe { &*runtime_ptr };
-    let context = live_style_read_context(scope, style, runtime, handle, mode, target)?;
+    let context = live_style_read_context(
+        scope,
+        style,
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Computed,
+    )?;
     Some(project(&super::ComputedStyleRead::new_with_context(
         runtime, handle, context,
     )))
@@ -137,9 +143,10 @@ pub(crate) fn computed_style_map_values_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
+    selection: super::MapValueSelection,
 ) -> Option<Vec<StyleValue>> {
-    with_computed_style_map(scope, style, StyleReadTarget::Property(property), |read| {
-        read.typed_om_values(property).unwrap_or_default()
+    with_computed_style_map(scope, style, |read| {
+        read.typed_om_values(property, selection)
     })
 }
 
@@ -148,18 +155,14 @@ pub(crate) fn computed_style_map_has_from_object<'s>(
     style: v8::Local<'s, v8::Object>,
     property: &str,
 ) -> Option<bool> {
-    with_computed_style_map(scope, style, StyleReadTarget::Names, |read| {
-        read.typed_om_has(property)
-    })
+    with_computed_style_map(scope, style, |read| read.typed_om_has(property))
 }
 
 pub(crate) fn computed_style_map_entries_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<(String, Vec<StyleValue>)>> {
-    with_computed_style_map(scope, style, StyleReadTarget::AllValues, |read| {
-        read.typed_om_entries()
-    })
+    with_computed_style_map(scope, style, |read| read.typed_om_entries())
 }
 
 pub(crate) fn computed_style_property_names_from_object<'s>(
