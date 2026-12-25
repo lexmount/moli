@@ -69,6 +69,8 @@ pub(super) fn computed_style_property_value_after_style_update(
         "mask-position" => Some(ShorthandId::MaskPosition),
         "font" => Some(ShorthandId::Font),
         "mask" => Some(ShorthandId::Mask),
+        "text-emphasis" => Some(ShorthandId::TextEmphasis),
+        "-webkit-text-stroke" => Some(ShorthandId::WebkitTextStroke),
         _ => None,
     };
     if let Some(shorthand) = shorthand {
@@ -81,12 +83,6 @@ pub(super) fn computed_style_property_value_after_style_update(
         let wrap = resolution.computed_property(runtime, handle, "flex-wrap");
         return format!("{direction} {wrap}");
     }
-    if property == "text-decoration" {
-        return computed_text_decoration_shorthand_value(runtime, handle, resolution);
-    }
-    if property == "text-emphasis" {
-        return computed_text_emphasis_shorthand_value(runtime, handle, resolution);
-    }
     if property == "background" {
         return prepared_style.map_or_else(String::new, |style| {
             background::computed_shorthand(style.computed_values_ref())
@@ -97,9 +93,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     }
     if let Some(side) = border_side_shorthand_property(property) {
         return computed_border_side_shorthand_value(runtime, handle, side, resolution);
-    }
-    if property == "-webkit-text-stroke" {
-        return computed_webkit_text_stroke_shorthand_value(runtime, handle, resolution);
     }
     if !context.boxless_document
         && let Some(style) = prepared_style
@@ -122,10 +115,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     let value = raw_value
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| computed_style_default_value(runtime, handle, property));
-    let value = shadow_tree_inherited_value_for_initial_stylo_value(
-        runtime, handle, property, &value, resolution,
-    )
-    .unwrap_or(value);
     let value = resolution
         .observation
         .resolve_custom_functions(
@@ -283,16 +272,6 @@ fn computed_non_inherited_css_keyword_property_value(
     }
 }
 
-fn computed_text_emphasis_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let style = resolution.computed_property(runtime, handle, "text-emphasis-style");
-    let color = resolution.computed_property(runtime, handle, "text-emphasis-color");
-    format!("{style} {color}")
-}
-
 /// Give the existing shorthand serializer the resolved declarations from
 /// one style sample. No longhand is flattened into text and parsed again.
 fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String {
@@ -367,97 +346,4 @@ fn coordinate_lists(
             _ => {}
         }
     }
-}
-
-fn computed_webkit_text_stroke_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let width = resolution.computed_property(runtime, handle, "-webkit-text-stroke-width");
-    let color = resolution.computed_property(runtime, handle, "-webkit-text-stroke-color");
-    format!("{width} {color}")
-}
-
-fn computed_text_decoration_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let line = resolution.computed_property(runtime, handle, "text-decoration-line");
-    let thickness = resolution.computed_property(runtime, handle, "text-decoration-thickness");
-    let style = resolution.computed_property(runtime, handle, "text-decoration-style");
-    let color = resolution.computed_property(runtime, handle, "text-decoration-color");
-    let color_is_currentcolor = resolution
-        .with_style(handle, |snapshot| {
-            Some(matches!(
-                snapshot.computed_values_ref().clone_text_decoration_color(),
-                style::values::computed::Color::CurrentColor
-            ))
-        })
-        .unwrap_or(true);
-    serialize_text_decoration_shorthand(&line, &thickness, &style, &color, color_is_currentcolor)
-}
-
-fn serialize_text_decoration_shorthand(
-    line: &str,
-    thickness: &str,
-    style: &str,
-    color: &str,
-    color_is_currentcolor: bool,
-) -> String {
-    let line = text_decoration_component_or_initial(line, "none");
-    let thickness = text_decoration_component_or_initial(thickness, "auto");
-    let style = text_decoration_component_or_initial(style, "solid");
-    let defaults =
-        line == "none" && thickness == "auto" && style == "solid" && color_is_currentcolor;
-
-    let mut values = Vec::new();
-    if defaults || line != "none" {
-        values.push(line);
-    }
-    if thickness != "auto" {
-        values.push(thickness);
-    }
-    if style != "solid" {
-        values.push(style);
-    }
-    if !color_is_currentcolor {
-        values.push(text_decoration_component_or_initial(color, "currentcolor"));
-    }
-    values.join(" ")
-}
-
-fn text_decoration_component_or_initial<'a>(value: &'a str, initial: &'static str) -> &'a str {
-    let value = value.trim();
-    if value.is_empty() || css_wide_keyword(value).is_some() {
-        initial
-    } else {
-        value
-    }
-}
-
-fn shadow_tree_inherited_value_for_initial_stylo_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let initial = match property {
-        "color" => "rgb(0, 0, 0)",
-        _ => return None,
-    };
-    if resolution
-        .observation
-        .containing_shadow_root(handle)
-        .is_none()
-        || value != initial
-        || inline_style_entry_for_inline_style(runtime, handle, property).is_some()
-    {
-        return None;
-    }
-    inherited_style_parent(runtime, handle)
-        .map(|parent| resolution.computed_property(runtime, parent, property))
-        .filter(|value| !value.is_empty() && value != initial)
 }

@@ -2487,3 +2487,58 @@ fn option_checked_styles_follow_select_multiple_attribute_removal() {
         .expect("option colors should evaluate");
     assert_eq!(result, "rgb(0, 128, 0)|A|rgb(0, 128, 0)|rgb(255, 0, 0)");
 }
+
+#[test]
+fn shadow_color_obeys_the_cascade_even_when_it_matches_the_initial_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-color.test/",
+        "<!doctype html><body><div id=host style='color:red'></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.getElementById('host');
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<style>.black{color:black}.reset{color:initial}.inherit{color:inherit}</style>' +
+    '<b></b><b class="black"></b><b class="reset"></b><b class="inherit"></b>';
+  const samples = [...root.querySelectorAll('b')].map(el => [getComputedStyle(el), el.computedStyleMap()]);
+  function read() {
+    return samples.map(([css, typed]) => {
+      if (String(typed.get('color')) !== css.color) throw new Error('inconsistent color');
+      return css.color;
+    }).join('|');
+  }
+  const first = read();
+  host.style.color = 'blue';
+  return first + ';' + read();
+})()
+"#).expect("honor inherited, reset and explicit colors in a shadow root");
+    assert_eq!(
+        result,
+        concat!(
+            "rgb(255, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 0)|rgb(255, 0, 0);",
+            "rgb(0, 0, 255)|rgb(0, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 255)"
+        )
+    );
+}
+
+#[test]
+fn computed_text_decoration_distinguishes_currentcolor_from_an_equal_explicit_color() {
+    let mut vm = new_parsed_test_vm(
+        "https://decoration-color.test/",
+        "<!doctype html><body><div style='color:red;text-decoration:underline red'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.querySelector('div');
+  const style = getComputedStyle(target);
+  const explicit = style.textDecoration;
+  target.style.textDecorationColor = 'currentcolor';
+  return [explicit, style.textDecoration, style.textDecorationColor].join('|');
+})()
+"#,
+        )
+        .expect("omit currentcolor only when the computed keyword survives");
+    assert_eq!(result, "underline rgb(255, 0, 0)|underline|rgb(255, 0, 0)");
+}
