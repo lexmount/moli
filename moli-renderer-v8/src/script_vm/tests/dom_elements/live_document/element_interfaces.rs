@@ -182,10 +182,18 @@ fn specialized_element_methods_live_on_owner_prototypes() {
                   method(prototype, name, length);
                 }
               }
+              const tableMethods = [
+                "createCaption", "deleteCaption", "createTHead", "deleteTHead",
+                "createTFoot", "deleteTFoot", "createTBody"
+              ];
+              for (const name of tableMethods) {
+                method(HTMLTableElement.prototype, name, 0);
+              }
               for (const [name, length] of [
                 ["insertRow", 0],
                 ["deleteRow", 1]
               ]) {
+                method(HTMLTableElement.prototype, name, length);
                 method(HTMLTableSectionElement.prototype, name, length);
               }
               for (const [name, length] of [
@@ -223,6 +231,7 @@ fn specialized_element_methods_live_on_owner_prototypes() {
                 [meter, ["labels"]],
                 [progress, ["labels"]],
                 [select, ["add", "item", "namedItem", "remove", "showPicker", "labels", "validity", "validationMessage", "willValidate", "checkValidity", "reportValidity", "setCustomValidity"]],
+                [document.querySelector("table"), [...tableMethods, "insertRow", "deleteRow"]],
                 [tbody, ["insertRow", "deleteRow"]],
                 [row, ["insertCell", "deleteCell"]],
                 [image, ["decode"]],
