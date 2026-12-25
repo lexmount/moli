@@ -130,3 +130,22 @@ fn registered_style_map_uses_the_same_live_properties_for_reads_and_iteration() 
     })()"###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn computed_map_presence_tracks_empty_and_non_inheriting_properties() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-map-presence.test/",
+        "<!doctype html><body><div id='el' style='--empty:; --inherited: green'></div>",
+    );
+    let result = vm.eval(r#"
+        CSS.registerProperty({name: '--local', syntax: '<length>', inherits: false, initialValue: '3px'});
+        const map = el.computedStyleMap();
+        const check = () => ['color', 'margin', '--empty', '--local', '--inherited', '--missing']
+            .map(key => map.has(key) === (map.get(key) !== undefined) ? +map.has(key) : 'error').join('');
+        const before = check();
+        el.style.removeProperty('--empty');
+        el.style.removeProperty('--inherited');
+        [before, check()].join('/');
+    "#).unwrap();
+    assert_eq!(result, "111110/110100");
+}

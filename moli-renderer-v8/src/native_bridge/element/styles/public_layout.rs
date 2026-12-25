@@ -11,19 +11,27 @@ use super::{
 };
 use crate::{css_style::canonical_style_property_name, util::v8_string};
 
+pub(super) enum StyleReadTarget<'a> {
+    Names,
+    Property(&'a str),
+    AllValues,
+}
+
 /// Public CSSOM observation boundary. Internal layout style resolution never
 /// enters here: it already owns a pass-specific viewport and style context.
 pub(super) fn prepare_public_style_read(
     runtime: &PageScriptHost,
     handle: DomHandle,
     mode: StyleMode,
-    property: Option<&str>,
+    target: StyleReadTarget<'_>,
 ) -> Result<(), LayoutError> {
     if mode == StyleMode::Computed
         && runtime.layout_policy().is_realtime()
         && let Some(document) = runtime.layout_document_for_source(handle)
-        && style_read_needs_layout(runtime, handle, document, || {
-            property.is_some_and(property_may_observe_used_geometry)
+        && style_read_needs_layout(runtime, handle, document, || match target {
+            StyleReadTarget::Names => false,
+            StyleReadTarget::Property(property) => property_may_observe_used_geometry(property),
+            StyleReadTarget::AllValues => true,
         })
     {
         runtime.ensure_observable_document_layout(document)?;
@@ -116,9 +124,9 @@ pub(super) fn live_style_read_context<'s>(
     runtime: &PageScriptHost,
     handle: DomHandle,
     mode: StyleMode,
-    property: Option<&str>,
+    target: StyleReadTarget<'_>,
 ) -> Option<StyleComputationContext> {
-    if let Err(error) = prepare_public_style_read(runtime, handle, mode, property) {
+    if let Err(error) = prepare_public_style_read(runtime, handle, mode, target) {
         if let Some(message) = v8_string(scope, &format!("Layout failed: {error}")) {
             let exception = v8::Exception::error(scope, message);
             scope.throw_exception(exception);
@@ -139,7 +147,14 @@ pub(super) fn read_live_style_property<'s>(
     mode: StyleMode,
     property: &str,
 ) -> Option<String> {
-    let context = live_style_read_context(scope, style, runtime, handle, mode, Some(property))?;
+    let context = live_style_read_context(
+        scope,
+        style,
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Property(property),
+    )?;
     Some(match style_object_pseudo_element(scope, style, mode) {
         Some(pseudo) => style_property_value_for_pseudo_with_context(
             runtime, handle, &pseudo, property, context,

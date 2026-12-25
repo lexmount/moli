@@ -3,7 +3,7 @@ use super::declaration::{
     style_property_index_exists_with_context, style_property_name_at_with_context,
     style_runtime_and_handle_from_object,
 };
-use super::public_layout::{live_style_read_context, read_live_style_property};
+use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
 use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
 use crate::{
     css_style::css_style_declaration_property_value,
@@ -95,8 +95,14 @@ pub(super) fn style_indexed_getter<'s>(
         rv.set(value.into());
         return v8::Intercepted::kYes;
     }
-    let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.holder(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return v8::Intercepted::kYes;
     };
     let Some(name) =
@@ -132,8 +138,14 @@ pub(super) fn style_indexed_query<'s>(
         rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
         return v8::Intercepted::kYes;
     }
-    let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.holder(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return v8::Intercepted::kYes;
     };
     if !style_property_index_exists_with_context(runtime, handle, mode, context, index as usize) {
@@ -169,8 +181,14 @@ pub(super) fn style_indexed_enumerator<'s>(
         rv.set(v8::Array::new_with_elements(scope, &keys));
         return;
     }
-    let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.holder(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return;
     };
     let keys = (0..style_property_count_with_context(runtime, handle, mode, context))
