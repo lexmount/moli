@@ -89,7 +89,10 @@ impl ComputedStyleRead<'_> {
             let values = snapshot.computed_values_ref();
             let mut items = Vec::new();
             let mut visit = |item: &dyn StyleItem| {
-                items.push(self.reify(item, property, snapshot));
+                items.push(match item.reify() {
+                    Some(value) => StyleMapValue::Typed(value),
+                    None => StyleMapValue::Opaque(item.css_text()),
+                });
                 match selection {
                     MapValueSelection::First => ControlFlow::Break(()),
                     MapValueSelection::All => ControlFlow::Continue(()),
@@ -101,6 +104,19 @@ impl ComputedStyleRead<'_> {
             }
             if let PropertyId::Custom(name) = &id {
                 if let Some(custom) = values.custom_properties().get_for_cssom(name) {
+                    if let Some(value) = custom.as_universal()
+                        && let Some(text) = self.resolve_custom_functions(
+                            self.handle,
+                            property,
+                            &value.css,
+                            |parts| parts.concat(),
+                        )
+                    {
+                        let segment = UnparsedSegment::String(text);
+                        return vec![StyleMapValue::Typed(TypedValue::Unparsed(
+                            std::iter::once(segment).collect(),
+                        ))];
+                    }
                     let _ = custom.visit_computed_items(&mut visit);
                 }
                 return items;
@@ -124,28 +140,5 @@ impl ComputedStyleRead<'_> {
             .and_then(|style| style.property_value(property))
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| self.serialize_property(property, style))
-    }
-
-    fn reify(
-        &self,
-        item: &dyn StyleItem,
-        property: &str,
-        style: &StyloComputedStyleSnapshot,
-    ) -> StyleMapValue {
-        if let Some(mut value) = item.reify() {
-            if let TypedValue::Unparsed(segments) = &mut value
-                && let [UnparsedSegment::String(text)] = segments.as_mut_slice()
-                && !super::dashed_no_arg_function_calls(text).is_empty()
-            {
-                *text = self.serialize_property(property, Some(style));
-            }
-            return StyleMapValue::Typed(value);
-        }
-        let text = item.css_text();
-        let text = super::computed_shadow_text(property, &text, || {
-            style.property_value("color").unwrap_or_default()
-        })
-        .unwrap_or(text);
-        StyleMapValue::Opaque(text)
     }
 }

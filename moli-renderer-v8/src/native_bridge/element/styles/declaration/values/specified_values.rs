@@ -311,31 +311,6 @@ fn stylo_computed_pseudo_style_value(
     (!value.is_empty()).then_some(value)
 }
 
-pub(super) fn normalized_stylo_computed_style_value_with_inputs(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    context: StyleComputationContext,
-    inputs: &FullStyleWorldSnapshot,
-) -> Option<String> {
-    let read_document = context.resolved_read_document(runtime, handle);
-    let value = runtime.computed_style_property_value_from_stylo(
-        handle,
-        property,
-        None,
-        inputs,
-        read_document,
-        context.viewport,
-    )?;
-    Some(normalize_stylo_computed_style_value(
-        runtime,
-        handle,
-        property,
-        value,
-        StyleResolutionContext::independent(context),
-    ))
-}
-
 pub(super) fn normalize_stylo_computed_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,

@@ -1,5 +1,5 @@
 use super::*;
-use cssparser::{TokenSerializationType, serialize_identifier};
+use cssparser::serialize_identifier;
 
 struct Frame<'s> {
     owner: v8::Local<'s, v8::Object>,
@@ -84,30 +84,5 @@ pub(in super::super) fn serialize<'s>(
             close_fallback: true,
         });
     }
-    Some(serialize_tokens(&text))
-}
-
-pub(super) fn serialize_tokens(mut source: &str) -> String {
-    let mut output = String::new();
-    let mut previous = TokenSerializationType::Nothing;
-    // Read one raw token at a time, without a component-value parser consuming
-    // nested blocks or synthesizing closing tokens for arbitrary string input.
-    while !source.is_empty() {
-        let mut parser = Parser::new(source);
-        let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
-            break;
-        };
-        let consumed = parser.position().byte_index();
-        if !matches!(token, Token::Comment(_)) {
-            let next = token.serialization_type();
-            if previous.needs_separator_when_before(next) {
-                output.push_str("/**/");
-            }
-            // Preserve the spelling and precision of unparsed tokens.
-            output.push_str(&source[..consumed]);
-            previous = next;
-        }
-        source = &source[consumed..];
-    }
-    output
+    Some(moli_css_parse::serialize_unparsed_tokens(&text))
 }

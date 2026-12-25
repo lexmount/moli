@@ -14,7 +14,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_native<'s>(
         match parts.next() {
             Some(UnparsedSegment::String(text)) => {
                 let text = if text.contains("/*") {
-                    serialization::serialize_tokens(&text)
+                    moli_css_parse::serialize_unparsed_tokens(&text)
                 } else {
                     text
                 };

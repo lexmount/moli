@@ -1505,36 +1505,6 @@ impl PageScriptHost {
             .script_css_custom_property_registration_records_for_document(document)
     }
 
-    pub(crate) fn computed_style_property_value_from_stylo(
-        &self,
-        handle: DomHandle,
-        property: &str,
-        pseudo_element: Option<&str>,
-        inputs: &FullStyleWorldSnapshot,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<String> {
-        #[cfg(test)]
-        self.stylo_computed_style_property_reads.set(
-            self.stylo_computed_style_property_reads
-                .get()
-                .saturating_add(1),
-        );
-        let document_context = self.style_source_document_context_for_read_document(read_document);
-        self.style_engine
-            .computed_style_property_value_with_document_context(
-                self.dom_host(),
-                self.document_url(),
-                handle,
-                property,
-                pseudo_element,
-                inputs,
-                document_context.as_ref(),
-                read_document,
-                viewport,
-            )
-    }
-
     /// Runs a compatibility-only provenance probe against an isolated style
     /// engine. The probe must never replace or flush the page's retained
     /// Document style world.
@@ -1546,6 +1516,12 @@ impl PageScriptHost {
         read_document: DomHandle,
         viewport: StyleViewport,
     ) -> Option<String> {
+        #[cfg(test)]
+        self.stylo_computed_style_property_reads.set(
+            self.stylo_computed_style_property_reads
+                .get()
+                .saturating_add(1),
+        );
         let document_context = self.style_source_document_context_for_read_document(read_document);
         let inputs = inputs.independent_style_engine_projection();
         crate::style_engine::MoliStyleEngine::new_with_author_styles_disabled(
@@ -1881,26 +1857,6 @@ impl PageScriptHost {
     ) -> usize {
         self.style_engine
             .pending_style_invalidation_work_item_count_for_document_for_test(document)
-    }
-
-    pub(crate) fn computed_style_snapshot_from_stylo_after_style_update(
-        &self,
-        handle: DomHandle,
-        inputs: &FullStyleWorldSnapshot,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<crate::style_engine::StyloComputedStyleSnapshot> {
-        let document_context = self.style_source_document_context_for_read_document(read_document);
-        self.style_engine
-            .computed_style_snapshot_after_style_update_with_document_context(
-                self.dom_host(),
-                self.document_url(),
-                handle,
-                inputs,
-                document_context.as_ref(),
-                read_document,
-                viewport,
-            )
     }
 
     pub(crate) fn specified_svg_url_is_local(
