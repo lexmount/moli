@@ -153,6 +153,7 @@ pub(super) enum DomTokenListKind {
     Rel,
     HtmlFor,
     Sizes,
+    Controls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

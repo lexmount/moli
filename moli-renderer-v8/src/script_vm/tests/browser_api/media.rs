@@ -5159,6 +5159,38 @@ fn media_query_list_listeners_use_event_listener_callback_interface_semantics() 
 }
 
 #[test]
+fn media_controls_list_is_live_forwarded_and_has_a_distinct_supported_token_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-controls-list-tokens.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const el of [new Audio(), document.createElement('video')]) {
+    const list = el.controlsList;
+    if (!(list instanceof DOMTokenList) || list === el.classList || list.length) return 'initial';
+    el.controlsList = 'nodownload nofullscreen nodownload';
+    if (list !== el.controlsList || list.length !== 2 || list[0] !== 'nodownload') return 'forward';
+    list.remove('nodownload');
+    if (el.getAttribute('controlslist') !== 'nofullscreen') return 'write';
+    el.setAttribute('controlslist', 'custom');
+    if (!list.contains('custom') || list.supports('custom')) return 'tokens';
+    for (const name of ['NODOWNLOAD','nofullscreen','noplaybackrate','noremoteplayback']) {
+      if (!list.supports(name)) return name;
+    }
+    if (list.supports('noopener') || el.controls) return 'independent';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose a live controlsList on audio and video elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_query_list_listener_uses_callback_realm_and_exact_window_lifetime() {
     let mut vm = new_parsed_test_vm(
         "https://mql-callback-realm.test/",

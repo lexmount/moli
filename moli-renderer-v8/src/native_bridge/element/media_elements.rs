@@ -130,6 +130,8 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
         setter = media_controls_setter_function
     )]
     controls: (),
+    #[webapi(accessor_property = "controlsList", getter = class_list::media_controls_list_getter_function, setter = class_list::media_controls_list_setter_function)]
+    controls_list: (),
     #[webapi(
         accessor_property = "loop",
         getter = media_loop_getter_function,
