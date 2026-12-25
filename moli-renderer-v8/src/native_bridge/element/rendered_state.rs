@@ -58,90 +58,18 @@ impl ElementRenderedStyle {
                 text_wrap_mode: facts.text_wrap_mode,
             };
         }
-        let display_value = style.property("display");
-        let display = computed_display_kind(&display_value);
+        // Without a style snapshot the property getters also use defaults.
+        // Avoid seven recursive CSSOM reads and a second display classifier.
         Self {
-            display,
+            display: style.display().into(),
             effective_zoom,
-            visibility_visible: style.property("visibility") == "visible",
-            hides_contents: fallback_content_visibility_applicable(&display_value)
-                && style.property("content-visibility") == "hidden",
-            opacity_zero: computed_opacity_is_zero(&style.property("opacity")),
-            text_transform: computed_text_transform_kind(&style.property("text-transform")),
-            white_space_collapse: computed_white_space_collapse_kind(
-                &style.property("white-space-collapse"),
-            ),
-            text_wrap_mode: computed_text_wrap_mode_kind(&style.property("text-wrap-mode")),
+            visibility_visible: true,
+            hides_contents: false,
+            opacity_zero: false,
+            text_transform: ComputedTextTransformKind::None,
+            white_space_collapse: ComputedWhiteSpaceCollapseKind::Collapse,
+            text_wrap_mode: ComputedTextWrapModeKind::Wrap,
         }
-    }
-}
-
-fn computed_display_kind(value: &str) -> ComputedDisplayKind {
-    match value {
-        "none" => ComputedDisplayKind::None,
-        "contents" => ComputedDisplayKind::Contents,
-        "inline" => ComputedDisplayKind::Inline,
-        "inline-block" | "inline-flex" | "inline-grid" | "inline-flow-root" => {
-            ComputedDisplayKind::InlineAtomic
-        }
-        "block" => ComputedDisplayKind::Block,
-        "table" => ComputedDisplayKind::Table,
-        "inline-table" => ComputedDisplayKind::InlineTable,
-        "table-row-group" | "table-header-group" | "table-footer-group" | "table-column"
-        | "table-column-group" => ComputedDisplayKind::TableInternal,
-        "table-row" => ComputedDisplayKind::TableRow,
-        "table-cell" => ComputedDisplayKind::TableCell,
-        "list-item" => ComputedDisplayKind::ListItem,
-        _ => ComputedDisplayKind::Other,
-    }
-}
-
-fn fallback_content_visibility_applicable(display: &str) -> bool {
-    !matches!(
-        display,
-        "none"
-            | "contents"
-            | "inline"
-            | "table"
-            | "inline-table"
-            | "table-row-group"
-            | "table-column"
-            | "table-column-group"
-            | "table-header-group"
-            | "table-footer-group"
-            | "table-row"
-            | "table-caption"
-    )
-}
-
-fn computed_text_transform_kind(value: &str) -> ComputedTextTransformKind {
-    value
-        .split_ascii_whitespace()
-        .find_map(|value| match value.to_ascii_lowercase().as_str() {
-            "none" => Some(ComputedTextTransformKind::None),
-            "uppercase" => Some(ComputedTextTransformKind::Uppercase),
-            "lowercase" => Some(ComputedTextTransformKind::Lowercase),
-            "capitalize" => Some(ComputedTextTransformKind::Capitalize),
-            _ => None,
-        })
-        .unwrap_or(ComputedTextTransformKind::Other)
-}
-
-fn computed_white_space_collapse_kind(value: &str) -> ComputedWhiteSpaceCollapseKind {
-    match value {
-        "collapse" => ComputedWhiteSpaceCollapseKind::Collapse,
-        "preserve" => ComputedWhiteSpaceCollapseKind::Preserve,
-        "preserve-breaks" => ComputedWhiteSpaceCollapseKind::PreserveBreaks,
-        "break-spaces" => ComputedWhiteSpaceCollapseKind::BreakSpaces,
-        _ => ComputedWhiteSpaceCollapseKind::Other,
-    }
-}
-
-fn computed_text_wrap_mode_kind(value: &str) -> ComputedTextWrapModeKind {
-    match value {
-        "wrap" => ComputedTextWrapModeKind::Wrap,
-        "nowrap" => ComputedTextWrapModeKind::NoWrap,
-        _ => ComputedTextWrapModeKind::Other,
     }
 }
 
@@ -369,14 +297,6 @@ pub(super) fn node_current_css_zoom_getter_function<'s>(
 
     let zoom = ElementRenderedState::read(runtime, handle).current_css_zoom();
     rv.set(v8::Number::new(scope, zoom).into());
-}
-
-fn computed_opacity_is_zero(value: &str) -> bool {
-    let value = value.trim();
-    if let Some(percent) = value.strip_suffix('%') {
-        return percent.trim().parse::<f64>().ok() == Some(0.0);
-    }
-    value.parse::<f64>().ok() == Some(0.0)
 }
 
 pub(crate) fn selection_text_display(

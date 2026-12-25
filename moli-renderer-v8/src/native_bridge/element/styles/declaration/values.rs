@@ -201,6 +201,15 @@ impl<'a> ComputedStyleRead<'a> {
         StyleResolutionContext::observed(self.context, self, self.handle, self.stylo_style.as_ref())
     }
 
+    pub(in crate::native_bridge::element) fn display(
+        &self,
+    ) -> style::values::specified::box_::Display {
+        self.computed_values().map_or_else(
+            || specified_values::default_display(self.runtime, self.handle),
+            |style| style.clone_display(),
+        )
+    }
+
     pub(crate) fn rendered_style_facts(&self) -> Option<ComputedRenderedStyleFacts> {
         Some(
             StyloComputedStyleSnapshot::from_primary(self.computed_values()?)

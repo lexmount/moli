@@ -177,12 +177,8 @@ fn element_is_hidden_input(runtime: &PageScriptHost, handle: DomHandle) -> bool 
 }
 
 fn display_generates_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let style = ComputedStyleRead::new(runtime, handle);
-    if let Some(values) = style.computed_values() {
-        let display = values.clone_display();
-        return !display.is_none() && !display.is_contents();
-    }
-    !matches!(style.property("display").as_str(), "none" | "contents")
+    let display = ComputedStyleRead::new(runtime, handle).display();
+    !display.is_none() && !display.is_contents()
 }
 
 enum ShellHint {

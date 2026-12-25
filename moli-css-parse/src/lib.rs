@@ -61,7 +61,7 @@ pub use media::{
     media_query_list_items, normalize_media_query_list, parse_media_query_list_with_context,
     screen_media_query_matches,
 };
-pub use root_margin::{normalize_root_margin, root_margin_components};
+pub use root_margin::{ObserverMargin, normalize_root_margin, root_margin_components};
 pub use style::moli_declaration_block::{
     CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
 };

@@ -51,7 +51,7 @@ use crate::dom::native::{
 };
 use crate::webidl;
 use indexmap::IndexSet;
-use moli_css_parse::{normalize_root_margin, root_margin_components};
+use moli_css_parse::ObserverMargin;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 use super::{
@@ -290,8 +290,8 @@ struct IntersectionObserverState {
 #[derive(Clone)]
 pub(super) struct IntersectionObserverOptions {
     root: Option<NativeNodeId>,
-    root_margin: String,
-    scroll_margin: String,
+    root_margin: ObserverMargin,
+    scroll_margin: ObserverMargin,
     thresholds: Vec<f64>,
     delay: i32,
     track_visibility: bool,
@@ -341,8 +341,8 @@ impl Default for IntersectionObserverOptions {
     fn default() -> Self {
         Self {
             root: None,
-            root_margin: "0px 0px 0px 0px".to_owned(),
-            scroll_margin: "0px 0px 0px 0px".to_owned(),
+            root_margin: ObserverMargin::default(),
+            scroll_margin: ObserverMargin::default(),
             thresholds: vec![0.0],
             delay: 0,
             track_visibility: false,
@@ -1384,12 +1384,12 @@ fn parse_intersection_observer_options<'s>(
         ..IntersectionObserverOptions::default()
     };
 
-    options.root_margin = normalize_root_margin(&init.root_margin).ok_or(
+    options.root_margin = ObserverMargin::parse(&init.root_margin).ok_or(
         IntersectionObserverOptionsError::Syntax(
             "Failed to construct 'IntersectionObserver': rootMargin must contain 1 to 4 px or percentage values.",
         ),
     )?;
-    options.scroll_margin = normalize_root_margin(&init.scroll_margin).ok_or(
+    options.scroll_margin = ObserverMargin::parse(&init.scroll_margin).ok_or(
         IntersectionObserverOptionsError::Syntax(
             "Failed to construct 'IntersectionObserver': scrollMargin must contain 1 to 4 px or percentage values.",
         ),
@@ -1436,7 +1436,7 @@ fn define_intersection_observer_slots(
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| v8::null(scope).into());
     set_private_value(scope, observer, INTERSECTION_OBSERVER_ROOT_SLOT, root_value);
-    if let Some(root_margin) = v8_string(scope, &options.root_margin) {
+    if let Some(root_margin) = v8_string(scope, &options.root_margin.to_string()) {
         set_private_value(
             scope,
             observer,
@@ -1444,7 +1444,7 @@ fn define_intersection_observer_slots(
             root_margin.into(),
         );
     }
-    if let Some(scroll_margin) = v8_string(scope, &options.scroll_margin) {
+    if let Some(scroll_margin) = v8_string(scope, &options.scroll_margin.to_string()) {
         set_private_value(
             scope,
             observer,
@@ -1648,10 +1648,8 @@ fn clip_intersection_by_scroll_ancestors(
         }
         if node_establishes_scroll_clip(cache, dom_host, ancestor) {
             let clip_rect = rect_from_intersection_geometry(runtime, ancestor);
-            let clip_rect = clip_rect.expand_by_margin(root_margin_components(
-                &options.scroll_margin,
-                clip_rect.width,
-            ));
+            let clip_rect =
+                clip_rect.expand_by_margin(options.scroll_margin.resolve(clip_rect.width));
             intersection_rect = intersection_rect.intersection(clip_rect);
         }
         current = dom_host.node(ancestor).and_then(|node| node.parent_node());
@@ -1675,10 +1673,8 @@ fn clip_bounds_by_scroll_ancestors(
         }
         if node_establishes_scroll_clip(cache, dom_host, ancestor) {
             let ancestor_rect = rect_from_intersection_geometry(runtime, ancestor);
-            let ancestor_rect = ancestor_rect.expand_by_margin(root_margin_components(
-                &options.scroll_margin,
-                ancestor_rect.width,
-            ));
+            let ancestor_rect =
+                ancestor_rect.expand_by_margin(options.scroll_margin.resolve(ancestor_rect.width));
             clip_rect = clip_rect.intersection_bounds(ancestor_rect);
         }
         current = dom_host.node(ancestor).and_then(|node| node.parent_node());
@@ -1986,15 +1982,9 @@ fn mock_intersection_entry_metrics(
         } else {
             rect_from_intersection_geometry(runtime, root)
         };
-        let root_rect = root_rect.expand_by_margin(root_margin_components(
-            &options.root_margin,
-            root_rect.width,
-        ));
+        let root_rect = root_rect.expand_by_margin(options.root_margin.resolve(root_rect.width));
         let root_rect = if root_clips {
-            root_rect.expand_by_margin(root_margin_components(
-                &options.scroll_margin,
-                root_rect.width,
-            ))
+            root_rect.expand_by_margin(options.scroll_margin.resolve(root_rect.width))
         } else {
             root_rect
         };
@@ -2049,7 +2039,7 @@ fn mock_intersection_entry_metrics(
             .and_then(|node| node.parent_node())
             .is_some();
     let root_rect = IntersectionRectData::new(0.0, 0.0, 1920.0, 1080.0)
-        .expand_by_margin(root_margin_components(&options.root_margin, 1920.0));
+        .expand_by_margin(options.root_margin.resolve(1920.0));
     let target_rect = if dom_host.is_connected(target) {
         // Rootless IO is part of the lazy-load surface. Use bounded mock
         // geometry for connected targets, but avoid trusting deep DOM flow
@@ -2210,7 +2200,7 @@ mod tests {
         rootless_previous_flow_unit_count, thresholds_crossed,
     };
     use crate::dom::native::{DomHost, NativeDom};
-    use moli_css_parse::{normalize_root_margin, root_margin_components};
+    use moli_css_parse::ObserverMargin;
 
     fn test_host() -> DomHost {
         DomHost::from_dom(NativeDom::new_html(
@@ -2219,15 +2209,11 @@ mod tests {
     }
 
     #[test]
-    fn root_margin_helpers_are_available_to_observer_runtime() {
-        assert_eq!(
-            normalize_root_margin("10px /*comment*/ 5% 0px -2.5px").as_deref(),
-            Some("10px 5% 0px -2.5px")
-        );
-        assert_eq!(
-            root_margin_components("10px 5% 0px -2.5px", 200.0),
-            [10.0, 10.0, 0.0, -2.5]
-        );
+    fn observer_margins_keep_percentages_when_the_root_changes() {
+        let margin = ObserverMargin::parse("10px /*comment*/ 5% 0px -2.5px").unwrap();
+        assert_eq!(margin.to_string(), "10px 5% 0px -2.5px");
+        assert_eq!(margin.resolve(200.0), [10.0, 10.0, 0.0, -2.5]);
+        assert_eq!(margin.resolve(400.0), [10.0, 20.0, 0.0, -2.5]);
     }
 
     #[test]
