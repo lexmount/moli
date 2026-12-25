@@ -1442,22 +1442,8 @@ pub(crate) fn install_element_template_bindings<'s>(
         _ => {}
     }
 
-    if let Some(interface) = HTML_ALIGN_REFLECTION_INTERFACES
-        .iter()
-        .copied()
-        .find(|interface| interface.name() == interface_name)
-    {
-        install_html_align_template_binding(scope, prototype, interface);
-    }
-    if HTML_COMPACT_REFLECTION_INTERFACES.contains(&interface_name) {
-        install!(HtmlCompactPrototypeDeclaration);
-    }
-    if let Some(interface) = HTML_NAME_REFLECTION_INTERFACES
-        .iter()
-        .copied()
-        .find(|interface| interface.name() == interface_name)
-    {
-        install_html_name_template_binding(scope, prototype, interface);
+    if interface_name.starts_with("HTML") {
+        install_shared_html_attributes(scope, prototype, interface_name);
     }
     if HTML_FORM_OWNER_REFLECTION_INTERFACES
         .iter()

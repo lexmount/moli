@@ -1038,70 +1038,98 @@ pub(super) struct HtmlElementPopoverPrototypeDeclaration {
     popover: (),
 }
 
-pub(super) fn install_html_align_template_binding<'s>(
+pub(super) fn install_shared_html_attributes<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: ElementReflectionInterface,
+    interface: &str,
 ) {
-    let getter = v8::FunctionTemplate::builder(html_align_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get align"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_align_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set align"));
-    prototype.set_accessor_property(
-        v8str(scope, "align").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
+    macro_rules! bind_attribute {
+        ($prop:ident, $getter:ident, $setter:ident, $(($owner:ident, $data:ident)),+ $(,)?) => {
+            match interface {
+                $(stringify!($owner) => {
+                    #[derive(WebApiFunctionTemplate)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+                    struct Reflection {
+                        #[webapi(
+                            accessor_property,
+                            getter = $getter,
+                            setter = $setter,
+                            setter_data = ElementReflectionInterface::$data
+                        )]
+                        $prop: (),
+                    }
+                    Reflection::initialize_prototype_template(scope, prototype);
+                })+
+                _ => {}
+            }
+        };
+    }
+    bind_attribute!(
+        align,
+        html_align_getter_function,
+        html_align_setter_function,
+        (HTMLDivElement, HtmlDivElement),
+        (HTMLHeadingElement, HtmlHeadingElement),
+        (HTMLParagraphElement, HtmlParagraphElement),
+        (HTMLHRElement, HtmlHrElement),
+        (HTMLImageElement, HtmlImageElement),
+        (HTMLObjectElement, HtmlObjectElement),
+        (HTMLIFrameElement, HtmlIFrameElement),
+        (HTMLEmbedElement, HtmlEmbedElement),
+        (HTMLLegendElement, HtmlLegendElement),
+        (HTMLTableCaptionElement, HtmlTableCaptionElement),
+        (HTMLTableElement, HtmlTableElement),
+        (HTMLTableSectionElement, HtmlTableSectionElement),
+        (HTMLTableRowElement, HtmlTableRowElement),
+        (HTMLTableColElement, HtmlTableColElement),
+        (HTMLTableCellElement, HtmlTableCellElement),
+        (HTMLInputElement, HtmlInputElement),
+    );
+    bind_attribute!(
+        name,
+        html_name_getter_function,
+        html_name_setter_function,
+        (HTMLAnchorElement, HtmlAnchorElement),
+        (HTMLButtonElement, HtmlButtonElement),
+        (HTMLDetailsElement, HtmlDetailsElement),
+        (HTMLEmbedElement, HtmlEmbedElement),
+        (HTMLFieldSetElement, HtmlFieldSetElement),
+        (HTMLFrameElement, HtmlFrameElement),
+        (HTMLIFrameElement, HtmlIFrameElement),
+        (HTMLImageElement, HtmlImageElement),
+        (HTMLInputElement, HtmlInputElement),
+        (HTMLMapElement, HtmlMapElement),
+        (HTMLMetaElement, HtmlMetaElement),
+        (HTMLObjectElement, HtmlObjectElement),
+        (HTMLOutputElement, HtmlOutputElement),
+        (HTMLParamElement, HtmlParamElement),
+        (HTMLSelectElement, HtmlSelectElement),
+        (HTMLTextAreaElement, HtmlTextAreaElement),
+    );
+    macro_rules! compact {
+        ($($owner:ident),+ $(,)?) => {
+            match interface {
+                $(stringify!($owner) => {
+                    #[derive(WebApiFunctionTemplate)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+                    struct Compact {
+                        #[webapi(accessor_property, getter = html_compact_getter_function, setter = html_compact_setter_function)]
+                        compact: (),
+                    }
+                    Compact::initialize_prototype_template(scope, prototype);
+                })+
+                _ => {}
+            }
+        };
+    }
+    compact!(
+        HTMLDirectoryElement,
+        HTMLDListElement,
+        HTMLMenuElement,
+        HTMLOListElement,
+        HTMLUListElement
     );
 }
-
-pub(super) const HTML_ALIGN_REFLECTION_INTERFACES: &[ElementReflectionInterface] = &[
-    ElementReflectionInterface::HtmlDivElement,
-    ElementReflectionInterface::HtmlHeadingElement,
-    ElementReflectionInterface::HtmlParagraphElement,
-    ElementReflectionInterface::HtmlHrElement,
-    ElementReflectionInterface::HtmlImageElement,
-    ElementReflectionInterface::HtmlObjectElement,
-    ElementReflectionInterface::HtmlIFrameElement,
-    ElementReflectionInterface::HtmlEmbedElement,
-    ElementReflectionInterface::HtmlLegendElement,
-    ElementReflectionInterface::HtmlTableCaptionElement,
-    ElementReflectionInterface::HtmlTableElement,
-    ElementReflectionInterface::HtmlTableSectionElement,
-    ElementReflectionInterface::HtmlTableRowElement,
-    ElementReflectionInterface::HtmlTableColElement,
-    ElementReflectionInterface::HtmlTableCellElement,
-    ElementReflectionInterface::HtmlInputElement,
-];
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "Object", enumerable)]
-pub(super) struct HtmlCompactPrototypeDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = html_compact_getter_function,
-        setter = html_compact_setter_function
-    )]
-    compact: (),
-}
-
-pub(super) const HTML_COMPACT_REFLECTION_INTERFACES: &[&str] = &[
-    "HTMLDirectoryElement",
-    "HTMLDListElement",
-    "HTMLMenuElement",
-    "HTMLOListElement",
-    "HTMLUListElement",
-];
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLLIElement, enumerable)]

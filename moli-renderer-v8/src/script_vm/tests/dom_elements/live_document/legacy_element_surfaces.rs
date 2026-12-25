@@ -140,6 +140,45 @@ fn meta_reflection_preserves_namespaced_metadata() {
 }
 
 #[test]
+fn borrowed_shared_attribute_accessors_require_the_declaring_html_interface() {
+    let mut vm = new_parsed_test_vm(
+        "https://reflected-legacy-member-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  let conversions = 0;
+  const input = {toString() { ++conversions; return 'changed'; }};
+  for (const [prop, tags] of [
+    ['name', ['input', 'button', 'select', 'iframe', 'embed', 'textarea']],
+    ['align', ['p', 'div', 'table', 'hr', 'td', 'img', 'input']],
+    ['compact', ['ol', 'ul', 'dl', 'menu', 'dir']],
+  ]) {
+    for (const tag of tags) {
+      const el = document.createElement(tag);
+      const wrong = document.createElement(tag === tags[0] ? tags[1] : tags[0]);
+      const proto = Object.getPrototypeOf(other.document.createElement(tag));
+      const {get, set} = Object.getOwnPropertyDescriptor(proto, prop);
+      set.call(el, 'yes');
+      if (get.call(el) !== (prop === 'compact' ? true : 'yes')) return tag + ' positive';
+      for (const fn of [get, set]) {
+        try { fn.call(wrong, input); return tag + '.' + prop; }
+        catch (e) { if (!(e instanceof other.TypeError)) throw e; }
+      }
+    }
+  }
+  return conversions === 0 ? 'ok' : 'converted';
+})()
+"##,
+        )
+        .expect("check owners of shared name, align and compact accessors");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_media_quote_mod_time_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/base/page.html",

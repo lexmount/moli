@@ -2529,52 +2529,6 @@ pub(super) fn install_html_rel_template_bindings<'s>(
     );
 }
 
-pub(super) fn install_html_name_template_binding<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: ElementReflectionInterface,
-) {
-    let getter = v8::FunctionTemplate::builder(html_name_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get name"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_name_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set name"));
-    prototype.set_accessor_property(
-        v8str(scope, "name").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
-    );
-}
-
-pub(super) const HTML_NAME_REFLECTION_INTERFACES: &[ElementReflectionInterface] = &[
-    ElementReflectionInterface::HtmlAnchorElement,
-    ElementReflectionInterface::HtmlButtonElement,
-    ElementReflectionInterface::HtmlDetailsElement,
-    ElementReflectionInterface::HtmlEmbedElement,
-    ElementReflectionInterface::HtmlFieldSetElement,
-    ElementReflectionInterface::HtmlFrameElement,
-    ElementReflectionInterface::HtmlIFrameElement,
-    ElementReflectionInterface::HtmlImageElement,
-    ElementReflectionInterface::HtmlInputElement,
-    ElementReflectionInterface::HtmlMapElement,
-    ElementReflectionInterface::HtmlMetaElement,
-    ElementReflectionInterface::HtmlObjectElement,
-    ElementReflectionInterface::HtmlOutputElement,
-    ElementReflectionInterface::HtmlParamElement,
-    ElementReflectionInterface::HtmlSelectElement,
-    ElementReflectionInterface::HtmlTextAreaElement,
-];
-
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
 pub(super) struct SvgAElementPrototypeDeclaration {
