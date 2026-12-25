@@ -481,6 +481,42 @@ fn node_alias_dom_calls_reject_author_and_revoked_proxies_without_traps() {
 }
 
 #[test]
+fn session_description_aliases_share_native_fields_and_create_independent_snapshots() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new RTCSessionDescription({type:'offer',sdp:'v=0'})];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(RTCSessionDescription, 'type') === 'offer', 'type');
+  assertAlias(read(RTCSessionDescription, 'sdp') === target.sdp, 'sdp');
+  const json = RTCSessionDescription.prototype.toJSON.call(alias);
+  assertAlias(json.type === target.type && json.sdp === target.sdp, 'snapshot');
+  json.sdp = 'changed';
+  assertAlias(read(RTCSessionDescription, 'sdp') === 'v=0', 'isolated');
+  reject(() => read(RTCSessionDescription, 'type', new Proxy(target, {})));
+  reject(() => RTCSessionDescription.prototype.toJSON.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_aliases_resolve_backing_without_running_author_traps() {
     let mut vm = new_parsed_test_vm(
         "https://node-native-aliases.test/",

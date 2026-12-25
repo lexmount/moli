@@ -59,11 +59,11 @@ struct SessionDescriptionObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::RTCSessionDescription, enumerable)]
 struct SessionDescriptionPrototypeDeclaration {
-    #[webapi(accessor_property, getter = description_attribute_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = description_attribute_getter, data = callback_data_index_value(scope, 0))]
     r#type: (),
-    #[webapi(accessor_property, getter = description_attribute_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = description_attribute_getter, data = callback_data_index_value(scope, 1))]
     sdp: (),
-    #[webapi(method = "toJSON", length = 0, callback = description_to_json_callback)]
+    #[webapi(method = "toJSON", length = 0, resolved_callback = description_to_json_callback)]
     to_json: (),
 }
 
@@ -123,6 +123,7 @@ pub fn native_description<'s>(
 
 fn description_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -134,7 +135,7 @@ fn description_attribute_getter<'s>(
     ) else {
         return;
     };
-    if let Some(value) = get_private_value(scope, args.this(), slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), slot) {
         rv.set(value);
     } else {
         throw_type_error(scope, "Illegal invocation");
@@ -143,14 +144,15 @@ fn description_attribute_getter<'s>(
 
 fn description_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(kind) = get_private_value(scope, args.this(), DESCRIPTION_TYPE_SLOT) else {
+    let Some(kind) = get_private_value(scope, instance.target(), DESCRIPTION_TYPE_SLOT) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
-    let Some(sdp) = get_private_value(scope, args.this(), DESCRIPTION_SDP_SLOT)
+    let Some(sdp) = get_private_value(scope, instance.target(), DESCRIPTION_SDP_SLOT)
         .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
     else {
         return;
