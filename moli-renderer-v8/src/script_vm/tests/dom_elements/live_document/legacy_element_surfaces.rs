@@ -24,6 +24,42 @@ fn iframe_srcdoc_reads_the_current_unqualified_markup_verbatim() {
 }
 
 #[test]
+fn foreign_element_attribute_mixins_validate_their_own_interfaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://html-foreign-shared-members.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const nodes = [
+    document.createElement('div'),
+    document.createElementNS('http://www.w3.org/2000/svg', 'g'),
+    document.createElementNS('http://www.w3.org/1998/Math/MathML', 'math'),
+  ];
+  const w = frame.contentWindow;
+  for (const [i, C] of [w.HTMLElement, w.SVGElement, w.MathMLElement].entries()) {
+    const right = nodes[i], wrong = nodes[(i + 1) % nodes.length];
+    for (const key of ['dataset', 'autofocus', 'nonce', 'tabIndex']) {
+      const {get, set} = Object.getOwnPropertyDescriptor(C.prototype, key);
+      if (get.call(right) !== right[key]) return 'valid ' + key;
+      for (const fn of [get, set].filter(Boolean)) {
+        try { fn.call(wrong, {valueOf() { throw Error('converted'); }}); return 'accepted ' + key; }
+        catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+      }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("validate HTMLOrSVGElement mixin accessors per prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn iframe_loading_and_global_keywords_follow_live_attribute_changes() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm

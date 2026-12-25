@@ -984,46 +984,65 @@ pub(super) struct MathMlElementFocusPrototypeDeclaration {
     blur: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "HTMLOrForeignElement")]
-pub(super) struct HtmlOrForeignElementPrototypeDeclaration {
-    #[webapi(accessor_property, enumerable, getter = node_dataset_getter_function)]
-    dataset: (),
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = node_nonce_getter_function,
-        setter = node_nonce_setter_function
-    )]
-    nonce: (),
-    #[webapi(
-        accessor_property = "focusGroup",
-        enumerable,
-        getter = node_focus_group_getter_function,
-        setter = node_focus_group_setter_function
-    )]
-    focus_group: (),
-    #[webapi(
-        accessor_property = "focusGroupStart",
-        enumerable,
-        getter = node_focus_group_start_getter_function,
-        setter = node_focus_group_start_setter_function
-    )]
-    focus_group_start: (),
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = node_autofocus_getter_function,
-        setter = node_autofocus_setter_function
-    )]
-    autofocus: (),
-    #[webapi(
-        accessor_property = "tabIndex",
-        enumerable,
-        getter = node_tab_index_getter_function,
-        setter = node_tab_index_setter_function
-    )]
-    tab_index: (),
+macro_rules! declare_foreign_attributes {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner)]
+            pub(super) struct $declaration {
+                #[webapi(
+                    accessor_property,
+                    enumerable,
+                    getter = node_style_getter_function,
+                    setter = node_style_setter_function
+                )]
+                style: (),
+                #[webapi(accessor_property, enumerable, getter = node_dataset_getter_function)]
+                dataset: (),
+                #[webapi(
+                    accessor_property,
+                    enumerable,
+                    getter = node_nonce_getter_function,
+                    setter = node_nonce_setter_function
+                )]
+                nonce: (),
+                #[webapi(
+                    accessor_property = "focusGroup",
+                    enumerable,
+                    getter = node_focus_group_getter_function,
+                    setter = node_focus_group_setter_function
+                )]
+                focus_group: (),
+                #[webapi(
+                    accessor_property = "focusGroupStart",
+                    enumerable,
+                    getter = node_focus_group_start_getter_function,
+                    setter = node_focus_group_start_setter_function
+                )]
+                focus_group_start: (),
+                #[webapi(
+                    accessor_property,
+                    enumerable,
+                    getter = node_autofocus_getter_function,
+                    setter = node_autofocus_setter_function
+                )]
+                autofocus: (),
+                #[webapi(
+                    accessor_property = "tabIndex",
+                    enumerable,
+                    getter = node_tab_index_getter_function,
+                    setter = node_tab_index_setter_function
+                )]
+                tab_index: (),
+            }
+        )+
+    };
+}
+
+declare_foreign_attributes! {
+    HtmlSharedAttributes => HTMLElement,
+    SvgSharedAttributes => SVGElement,
+    MathMlSharedAttributes => MathMLElement,
 }
 
 #[derive(WebApiFunctionTemplate)]
