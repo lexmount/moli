@@ -1197,12 +1197,6 @@ impl ScriptVm {
                 .borrow_mut()
                 .set_compat_mouse_press_owner(prepared.button, None);
         }
-        if event_name == "mousemove" {
-            // A move may be the first event after a button was released outside the page.
-            self._context_host
-                .borrow_mut()
-                .retain_mouse_presses(|button| prepared.buttons & mouse_button_mask(button) != 0);
-        }
         if idle_move {
             self.suppress_compat_mouse_events = false;
         }
@@ -1474,14 +1468,9 @@ impl ScriptVm {
                         single_changed_mouse_button(current_buttons & !previous_pressed_buttons)
                     })
                     .unwrap_or(-1),
-                "mouseup" => self
-                    ._context_host
-                    .borrow()
-                    .mouse_press_button()
-                    .or_else(|| {
-                        buttons.and_then(|current_buttons| {
-                            single_changed_mouse_button(previous_pressed_buttons & !current_buttons)
-                        })
+                "mouseup" => buttons
+                    .and_then(|current_buttons| {
+                        single_changed_mouse_button(previous_pressed_buttons & !current_buttons)
                     })
                     .or_else(|| single_changed_mouse_button(previous_pressed_buttons))
                     .unwrap_or(-1),
@@ -1519,6 +1508,16 @@ impl ScriptVm {
                 && matches!(self.primary_mouse_gesture, Some(PrimaryMouseGesture::DragCandidate(press)) if press.deferred_caret.is_none()))
         {
             self.primary_mouse_gesture = None;
+        }
+        // The native button mask can be the first indication of a missed
+        // release. Keep this release's target until click dispatch finishes.
+        if tracks_mouse_hover_for_event(event_name) {
+            self._context_host
+                .borrow_mut()
+                .retain_mouse_presses(|pressed| {
+                    (event_name == "mouseup" && button == pressed)
+                        || buttons & mouse_button_mask(pressed) != 0
+                });
         }
         PreparedMouseInputDispatch {
             button,
