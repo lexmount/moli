@@ -25,22 +25,22 @@ struct OptionsCollectionPrototypeDeclaration {
 
     #[webapi(
         accessor_property,
-        getter = collection_length_getter,
-        setter = options_collection_length_setter
+        resolved_getter = collection_length_getter,
+        resolved_setter = options_collection_length_setter
     )]
     length: (),
 
     #[webapi(
         accessor_property,
-        getter = options_collection_selected_index_getter,
-        setter = options_collection_selected_index_setter
+        resolved_getter = options_collection_selected_index_getter,
+        resolved_setter = options_collection_selected_index_setter
     )]
     selected_index: (),
 
-    #[webapi(method, length = 1, callback = options_collection_add_callback)]
+    #[webapi(method, length = 1, resolved_callback = options_collection_add_callback)]
     add: (),
 
-    #[webapi(method, length = 1, callback = options_collection_remove_callback)]
+    #[webapi(method, length = 1, resolved_callback = options_collection_remove_callback)]
     remove: (),
 }
 
@@ -67,7 +67,7 @@ struct HtmlCollectionPrototypeMembersDeclaration {
     #[webapi(
         accessor_property,
         enumerable,
-        getter = collection_length_getter
+        resolved_getter = collection_length_getter
     )]
     length: (),
 
@@ -75,7 +75,7 @@ struct HtmlCollectionPrototypeMembersDeclaration {
         method,
         length = 1,
         enumerable,
-        callback = html_collection_item_callback
+        resolved_callback = html_collection_item_callback
     )]
     item: (),
 
@@ -97,10 +97,10 @@ struct HtmlCollectionPrototypeMembersDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::NodeList)]
 struct NodeListPrototypeMembersDeclaration {
-    #[webapi(accessor_property, enumerable, getter = collection_length_getter)]
+    #[webapi(accessor_property, enumerable, resolved_getter = collection_length_getter)]
     length: (),
 
-    #[webapi(method, length = 1, enumerable, callback = node_list_item_callback)]
+    #[webapi(method, length = 1, enumerable, resolved_callback = node_list_item_callback)]
     item: (),
 
     #[webapi(
@@ -535,10 +535,11 @@ pub(crate) fn install_collection_template_bindings<'s>(
 
 fn collection_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(length) = native_collection_length(scope, args.this()) else {
+    let Some(length) = native_collection_length(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
