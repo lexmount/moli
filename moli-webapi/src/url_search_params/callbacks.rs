@@ -82,6 +82,10 @@ pub(super) fn url_search_params_get_all_callback<'s>(
     let values =
         SearchParams::from_pairs(url_search_params_pairs(scope, object)).get_all(&parsed.name);
     use moli_webapi_declare::WebApiValue;
+    let Some(context) = object.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let array = values
         .as_slice()
         .to_v8_value(scope)

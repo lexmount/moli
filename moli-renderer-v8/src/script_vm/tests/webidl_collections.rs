@@ -179,6 +179,37 @@ fn generated_maplike_and_setlike_for_each_use_typed_callback_semantics() {
     );
 }
 
+#[test]
+fn borrowed_query_params_collections_stay_live_and_use_the_parameter_list_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://query-params-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const url = new w.URL('https://host.test/?q=a&q=b');
+  const list = url.searchParams;
+  const p = URLSearchParams.prototype;
+  const snapshot = p.getAll.call(list, 'q');
+  if (!(snapshot instanceof w.Array) || snapshot.join() !== 'a,b') return 'array';
+  const pairs = p.entries.call(list);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(list.entries())) return 'iterator';
+  const first = pairs.next().value;
+  if (!(first instanceof w.Array) || first.join() !== 'q,a') return 'pair';
+  url.search = '?q=changed&q=next&q=last';
+  if (pairs.next().value.join() !== 'q,next' || snapshot.join() !== 'a,b') return 'live';
+  try { p.getAll.call(list, Symbol()); return 'key'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'realm'; }
+})()
+"##,
+        )
+        .expect("allocate URLSearchParams results in their owner realm");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn generated_maplike_and_setlike_for_each_use_callback_relevant_realm() {
     let mut vm = new_storage_test_vm("https://generated-collection-callback-realm.test/");
