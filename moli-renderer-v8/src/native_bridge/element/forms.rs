@@ -201,8 +201,8 @@ pub(in crate::native_bridge) use self::select::{
     select_options_resize_target, select_remove_callback, select_required_getter_function,
     select_required_setter_function, select_selected_index_getter_function,
     select_selected_index_setter_function, select_selected_options_getter_function,
-    select_size_getter_function, select_size_setter_function, select_value_getter_function,
-    select_value_setter_function, set_select_indexed_option,
+    select_size_getter_function, select_size_setter_function, select_type_getter_function,
+    select_value_getter_function, select_value_setter_function, set_select_indexed_option,
 };
 pub(in crate::native_bridge) use self::simple_controls::{
     button_command_for_element_getter_function, button_command_for_element_setter_function,

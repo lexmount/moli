@@ -478,6 +478,23 @@ pub(in crate::native_bridge) fn select_disabled_setter_function<'s>(
     rv.set_undefined();
 }
 
+pub(in crate::native_bridge) fn select_type_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = select_getter_receiver(scope, args.this(), "type") else {
+        return;
+    };
+    let multiple = super::helpers::select_is_multiple(unsafe { &*runtime_ptr }, handle);
+    let name = if multiple {
+        "select-multiple"
+    } else {
+        "select-one"
+    };
+    rv.set(crate::util::v8str(scope, name).into());
+}
+
 pub(in crate::native_bridge) fn select_multiple_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
