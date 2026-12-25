@@ -78,3 +78,10 @@ jobs:
 
       - name: Run desktop tests
         run: cargo nextest run --locked -p molio -p moli-core --bins --test viewport --profile ci
+
+      - name: Test OffscreenCanvas transfers and MediaSource playback
+        run: >-
+          cargo nextest run --locked -p moli-renderer-v8 --lib --profile ci
+          --features webgpu,media-ext
+          -E 'test(offscreen_canvas_transfer) | test(transferred_canvas) |
+          test(media_source) | test(source_buffer)'
