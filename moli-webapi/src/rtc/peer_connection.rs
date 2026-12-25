@@ -108,33 +108,33 @@ struct RtcDataChannelObjectDeclaration<'scope> {
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::RTCPeerConnection, enumerable)]
 struct RtcPeerConnectionPrototypeDeclaration {
-    #[webapi(accessor_property, getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 0))]
     signaling_state: (),
-    #[webapi(accessor_property = "iceGatheringState", getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "iceGatheringState", resolved_getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 1))]
     ice_gathering_state: (),
-    #[webapi(accessor_property = "iceConnectionState", getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "iceConnectionState", resolved_getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 2))]
     ice_connection_state: (),
-    #[webapi(accessor_property = "connectionState", getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "connectionState", resolved_getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 3))]
     connection_state: (),
 
-    #[webapi(accessor_property = "localDescription", getter = rtc_peer_connection_description_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "localDescription", resolved_getter = rtc_peer_connection_description_getter, data = callback_data_index_value(scope, 0))]
     local_description: (),
-    #[webapi(accessor_property = "currentLocalDescription", getter = rtc_peer_connection_description_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "currentLocalDescription", resolved_getter = rtc_peer_connection_description_getter, data = callback_data_index_value(scope, 1))]
     current_local_description: (),
-    #[webapi(accessor_property = "pendingLocalDescription", getter = rtc_peer_connection_description_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "pendingLocalDescription", resolved_getter = rtc_peer_connection_description_getter, data = callback_data_index_value(scope, 2))]
     pending_local_description: (),
 
     #[webapi(method, length = 0, callback = configuration::get_configuration)]
     get_configuration: (),
     #[webapi(method, length = 0, callback = configuration::set_configuration)]
     set_configuration: (),
-    #[webapi(method = "createDataChannel", length = 1, callback = rtc_peer_connection_create_data_channel_callback)]
+    #[webapi(method = "createDataChannel", length = 1, resolved_callback = rtc_peer_connection_create_data_channel_callback)]
     create_data_channel: (),
-    #[webapi(method = "createOffer", length = 0, callback = rtc_peer_connection_create_offer_callback, returns_promise)]
+    #[webapi(method = "createOffer", length = 0, resolved_callback = rtc_peer_connection_create_offer_callback, returns_promise)]
     create_offer: (),
-    #[webapi(method = "setLocalDescription", length = 0, callback = rtc_peer_connection_set_local_description_callback, returns_promise)]
+    #[webapi(method = "setLocalDescription", length = 0, resolved_callback = rtc_peer_connection_set_local_description_callback, returns_promise)]
     set_local_description: (),
-    #[webapi(method, length = 0, callback = rtc_peer_connection_close_callback)]
+    #[webapi(method, length = 0, resolved_callback = rtc_peer_connection_close_callback)]
     close: (),
 }
 
@@ -223,6 +223,7 @@ pub fn rtc_peer_connection_constructor_callback<'s>(
 
 fn rtc_peer_connection_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -236,12 +237,14 @@ fn rtc_peer_connection_state_getter<'s>(
         return;
     };
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
 fn rtc_peer_connection_description_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -254,7 +257,9 @@ fn rtc_peer_connection_description_getter<'s>(
         rv.set_null();
         return;
     };
-    rv.set(get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::null(scope).into()));
+    rv.set(
+        get_private_value(scope, instance.target(), slot).unwrap_or_else(|| v8::null(scope).into()),
+    );
 }
 
 fn ensure_peer_open<'s>(scope: &mut v8::PinScope<'s, '_>, peer: v8::Local<'s, v8::Object>) -> bool {
@@ -272,13 +277,14 @@ fn ensure_peer_open<'s>(scope: &mut v8::PinScope<'s, '_>, peer: v8::Local<'s, v8
 
 fn rtc_peer_connection_create_data_channel_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<peer_options::DataChannelArgs>(scope, &args) else {
         return;
     };
-    if !ensure_peer_open(scope, args.this()) {
+    if !ensure_peer_open(scope, instance.target()) {
         return;
     }
     let options = &parsed.options;
@@ -299,7 +305,7 @@ fn rtc_peer_connection_create_data_channel_callback<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         RTC_PEER_CONNECTION_HAS_DATA_CHANNEL_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
@@ -308,13 +314,14 @@ fn rtc_peer_connection_create_data_channel_callback<'s>(
 
 fn rtc_peer_connection_create_offer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<peer_options::OfferArgs>(scope, &args) else {
         return;
     };
-    if !ensure_peer_open(scope, args.this()) {
+    if !ensure_peer_open(scope, instance.target()) {
         return;
     }
     let audio = parsed.options.offer_to_receive_audio.unwrap_or(-1);
@@ -329,7 +336,7 @@ fn rtc_peer_connection_create_offer_callback<'s>(
     }
     let data = get_private_value(
         scope,
-        args.this(),
+        instance.target(),
         RTC_PEER_CONNECTION_HAS_DATA_CHANNEL_SLOT,
     )
     .is_some_and(|value| value.boolean_value(scope));
@@ -346,6 +353,7 @@ fn rtc_peer_connection_create_offer_callback<'s>(
 
 fn rtc_peer_connection_set_local_description_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -353,7 +361,7 @@ fn rtc_peer_connection_set_local_description_callback<'s>(
     else {
         return;
     };
-    if !ensure_peer_open(scope, args.this()) {
+    if !ensure_peer_open(scope, instance.target()) {
         return;
     }
     let kind = parsed
@@ -364,7 +372,7 @@ fn rtc_peer_connection_set_local_description_callback<'s>(
     if kind == session_description::SdpType::Offer && sdp.length() == 0 {
         let data = get_private_value(
             scope,
-            args.this(),
+            instance.target(),
             RTC_PEER_CONNECTION_HAS_DATA_CHANNEL_SLOT,
         )
         .is_some_and(|value| value.is_true());
@@ -376,19 +384,19 @@ fn rtc_peer_connection_set_local_description_callback<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT,
         description.into(),
     );
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         RTC_PEER_CONNECTION_PENDING_LOCAL_DESCRIPTION_SLOT,
         description.into(),
     );
     set_string_slot(
         scope,
-        args.this(),
+        instance.target(),
         RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT,
         "have-local-offer",
     );
@@ -401,7 +409,8 @@ fn rtc_peer_connection_set_local_description_callback<'s>(
 
 fn rtc_peer_connection_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     for (slot, state) in [
@@ -409,7 +418,7 @@ fn rtc_peer_connection_close_callback<'s>(
         (RTC_PEER_CONNECTION_ICE_CONNECTION_STATE_SLOT, "closed"),
         (RTC_PEER_CONNECTION_CONNECTION_STATE_SLOT, "closed"),
     ] {
-        set_string_slot(scope, args.this(), slot, state);
+        set_string_slot(scope, instance.target(), slot, state);
     }
     rv.set_undefined();
 }

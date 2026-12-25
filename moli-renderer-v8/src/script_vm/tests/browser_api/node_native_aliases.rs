@@ -975,6 +975,45 @@ fn native_node_alias_results_use_the_canonical_receivers_realm() {
 }
 
 #[test]
+fn peer_connection_close_updates_the_registered_target_and_guards_channel_creation() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new RTCPeerConnection()];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const Type = RTCPeerConnection;
+  const proto = Type.prototype;
+  assertAlias(read(Type, 'signalingState') === 'stable', 'initial');
+  assertAlias(read(Type, 'localDescription') === null, 'description');
+  proto.close.call(alias);
+  assertAlias(target.signalingState === 'closed', 'target');
+  assertAlias(read(Type, 'connectionState') === 'closed', 'wrapper');
+  let result;
+  try { proto.createDataChannel.call(alias, 'late'); } catch (e) { result = e.name; }
+  assertAlias(result === 'InvalidStateError', 'late channel ' + result);
+  reject(() => read(Type, 'signalingState', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_text_encoder_aliases_keep_the_encoding_label_and_utf8_operations() {
     let mut vm = native_node_alias_test_vm(
         r#"
