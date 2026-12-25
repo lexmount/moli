@@ -1301,20 +1301,33 @@ fn element_class_list_getter_function<'s>(
     }
 }
 
+// [PutForwards=value] observes an overridden getter and passes the original
+// value to the returned object. Only the native value setter converts it.
+fn forward_token_list_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    property: &'static str,
+    value: v8::Local<'s, v8::Value>,
+) {
+    let Some(target) = receiver.get(scope, v8str(scope, property).into()) else {
+        return;
+    };
+    let Ok(target) = v8::Local::<v8::Object>::try_from(target) else {
+        crate::util::throw_type_error(
+            scope,
+            &format!("The {property} getter did not return an object."),
+        );
+        return;
+    };
+    let _ = target.set(scope, v8str(scope, "value").into(), value);
+}
+
 fn element_class_list_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_setter_receiver(scope, args.this(), "classList")
-    else {
-        return;
-    };
-    let Some(value) = property_dom_string_value(scope, args.get(0), "Element", "classList") else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "class", &value);
-    rv.set_undefined();
+    forward_token_list_value(scope, args.this(), "classList", args.get(0));
 }
 
 fn element_part_getter_function<'s>(
@@ -1339,16 +1352,9 @@ fn element_part_getter_function<'s>(
 fn element_part_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_setter_receiver(scope, args.this(), "part") else {
-        return;
-    };
-    let Some(value) = property_dom_string_value(scope, args.get(0), "Element", "part") else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "part", &value);
-    rv.set_undefined();
+    forward_token_list_value(scope, args.this(), "part", args.get(0));
 }
 
 fn element_attributes_getter_function<'s>(
@@ -1478,31 +1484,19 @@ pub(crate) fn install_element_template_bindings<'s>(
             MathMlAnchorElementUrlPrototypeDeclaration,
             MathMlAnchorElementPrototypeDeclaration,
         ),
-        "HTMLAnchorElement" => {
-            install!(
-                HtmlAnchorElementUrlPrototypeDeclaration,
-                HtmlAnchorElementTargetPrototypeDeclaration,
-                HtmlAnchorElementPrototypeDeclaration,
-            );
-            install_html_rel_template_bindings(
-                scope,
-                prototype,
-                ElementReflectionInterface::HtmlAnchorElement,
-            );
-        }
-        "HTMLAreaElement" => {
-            install!(
-                HtmlAreaElementUrlPrototypeDeclaration,
-                HtmlAreaElementTargetPrototypeDeclaration,
-                HtmlAreaElementReferrerPolicyPrototypeDeclaration,
-                HtmlAreaElementPrototypeDeclaration,
-            );
-            install_html_rel_template_bindings(
-                scope,
-                prototype,
-                ElementReflectionInterface::HtmlAreaElement,
-            );
-        }
+        "HTMLAnchorElement" => install!(
+            HtmlAnchorElementUrlPrototypeDeclaration,
+            HtmlAnchorElementTargetPrototypeDeclaration,
+            HtmlAnchorElementPrototypeDeclaration,
+            HtmlAnchorRelDeclaration,
+        ),
+        "HTMLAreaElement" => install!(
+            HtmlAreaElementUrlPrototypeDeclaration,
+            HtmlAreaElementTargetPrototypeDeclaration,
+            HtmlAreaElementReferrerPolicyPrototypeDeclaration,
+            HtmlAreaElementPrototypeDeclaration,
+            HtmlAreaRelDeclaration,
+        ),
         "HTMLFrameElement" => install!(HtmlFrameElementLegacyPrototypeDeclaration),
         "HTMLIFrameElement" => install!(HtmlIFrameElementPrototypeDeclaration),
         "HTMLSourceElement" => install!(HtmlSourceElementUrlPrototypeDeclaration),
@@ -1511,17 +1505,11 @@ pub(crate) fn install_element_template_bindings<'s>(
             HtmlBaseElementUrlPrototypeDeclaration,
             HtmlBaseElementTargetPrototypeDeclaration,
         ),
-        "HTMLLinkElement" => {
-            install!(
-                HtmlLinkElementUrlPrototypeDeclaration,
-                HtmlLinkElementTargetPrototypeDeclaration,
-            );
-            install_html_rel_template_bindings(
-                scope,
-                prototype,
-                ElementReflectionInterface::HtmlLinkElement,
-            );
-        }
+        "HTMLLinkElement" => install!(
+            HtmlLinkElementUrlPrototypeDeclaration,
+            HtmlLinkElementTargetPrototypeDeclaration,
+            HtmlLinkRelDeclaration,
+        ),
         "HTMLMetaElement" => install!(
             HtmlMetaElementPrototypeDeclaration,
             HtmlMetaElementMediaPrototypeDeclaration,

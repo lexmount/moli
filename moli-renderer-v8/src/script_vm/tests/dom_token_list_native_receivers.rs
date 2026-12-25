@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn html_rel_members_require_their_declaring_interface_before_conversion() {
+    let mut vm = new_storage_html_test_vm("https://rel-receivers.test/");
+    let result = vm.eval(r#"
+        document.body.innerHTML = '<iframe></iframe>';
+        const child = document.querySelector('iframe').contentWindow;
+        const tags = ['a', 'area', 'form', 'link'];
+        const value = { toString() { throw Error('unexpected conversion'); } };
+        for (const tag of tags) {
+            const el = document.createElement(tag);
+            const other = child.document.createElement(tag);
+            for (const name of ['rel', 'relList']) {
+                const proto = Object.getPrototypeOf(other);
+                const {get, set} = Object.getOwnPropertyDescriptor(proto, name);
+                set.call(el, 'first second');
+                if (get.call(el) !== el[name] || el.rel !== 'first second')
+                    throw Error(tag + '.' + name + ' lost cross-realm state');
+                const wrong = document.createElement(tag === 'a' ? 'area' : 'a');
+                Object.defineProperty(wrong, 'relList', {get() { throw Error('unexpected lookup'); }});
+                for (const receiver of [proto, wrong, null, Object.create(el)]) {
+                    for (const access of [get, set]) {
+                        let error;
+                        try { access.call(receiver, value); } catch (e) { error = e; }
+                        if (!(error instanceof child.TypeError)) throw Error(tag + '.' + name);
+                    }
+                }
+            }
+        }
+        'ok';
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://dom-token-list-native-receivers.test/");
     let result = vm.eval(r#"
@@ -55,6 +88,37 @@ fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_calle
 }
 
 #[test]
+fn rel_list_forwards_the_original_value_through_observable_accessors() {
+    let mut vm = new_storage_html_test_vm("https://rel-forwarding.test/");
+    let result = vm.eval(r#"
+        for (const el of [
+            ...['a', 'area', 'form', 'link'].map(tag => document.createElement(tag)),
+            document.createElementNS('http://www.w3.org/2000/svg', 'a'),
+            document.createElementNS('http://www.w3.org/1998/Math/MathML', 'a'),
+        ]) {
+            const {set} = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'relList');
+            const original = el.relList;
+            const value = { toString() { throw Error('early conversion'); } };
+            let received;
+            const target = { set value(v) { received = v; } };
+            Object.defineProperty(el, 'relList', {configurable: true, get() { return target; }, set});
+            el.relList = value;
+            if (received !== value || original.value !== '') throw Error('forwarded to wrong list');
+
+            const sentinel = {};
+            for (const get of [() => { throw sentinel; }, () => ({set value(v) { throw sentinel; }})]) {
+                Object.defineProperty(el, 'relList', {configurable: true, get});
+                let error;
+                try { set.call(el, value); } catch (e) { error = e; }
+                if (error !== sentinel) throw Error('lost exception');
+            }
+        }
+        'ok';
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_anchor_rel_list_tracks_tokens_and_rejects_invalid_batches() {
     let mut vm = new_parsed_test_vm(
         "https://svg-anchor-rel-list-tracks-tokens.test/",
@@ -88,6 +152,44 @@ fn svg_anchor_rel_list_tracks_tokens_and_rejects_invalid_batches() {
         .unwrap(),
         "ok"
     );
+}
+
+#[test]
+fn token_list_forwarding_preserves_original_values_and_observable_property_reads() {
+    let mut vm = new_parsed_test_vm(
+        "https://token-list-put-forwards.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const [tag, key] of [
+    ['div', 'classList'], ['span', 'part'], ['link', 'sizes'],
+    ['output', 'htmlFor'],
+  ]) {
+    const el = document.createElement(tag);
+    const original = el[key];
+    let proto = Object.getPrototypeOf(el);
+    while (!Object.hasOwn(proto, key)) proto = Object.getPrototypeOf(proto);
+    const {set} = Object.getOwnPropertyDescriptor(proto, key);
+    let seen;
+    const incoming = {toString() { throw Error('early conversion'); }};
+    Object.defineProperty(el, key, {
+      configurable: true, get() { return {set value(v) { seen = v; }}; },
+    });
+    set.call(el, incoming);
+    if (seen !== incoming || original.value !== '') return key;
+    delete el[key];
+    set.call(el, 'a b');
+    if (el[key] !== original || original.value !== 'a b') return 'native ' + key;
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("bind relList to its owners and forward token list writes");
+    assert_eq!(result, "ok");
 }
 
 #[test]

@@ -2481,52 +2481,39 @@ pub(super) struct HtmlLinkElementTargetPrototypeDeclaration {
     target: (),
 }
 
-pub(super) fn install_html_rel_template_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: ElementReflectionInterface,
-) {
-    let getter = v8::FunctionTemplate::builder(html_rel_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get rel"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_rel_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set rel"));
-    prototype.set_accessor_property(
-        v8str(scope, "rel").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
-    );
+macro_rules! html_rel_bindings {
+    ($(($name:ident, $interface:ident, $reflection:ident)),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            pub(super) struct $name {
+                #[webapi(
+                    accessor_property,
+                    getter = html_rel_getter_function,
+                    setter = html_rel_setter_function,
+                    setter_data = ElementReflectionInterface::$reflection
+                )]
+                rel: (),
+                #[webapi(
+                    accessor_property = "relList",
+                    getter = html_rel_list_getter_function,
+                    setter = html_rel_list_setter_function
+                )]
+                rel_list: (),
+            }
+        )+
+    };
+}
 
-    let getter = v8::FunctionTemplate::builder(html_rel_list_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get relList"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_rel_list_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set relList"));
-    prototype.set_accessor_property(
-        v8str(scope, "relList").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
-    );
+html_rel_bindings! {
+    (
+        HtmlAnchorRelDeclaration,
+        HTMLAnchorElement,
+        HtmlAnchorElement
+    ),
+    (HtmlAreaRelDeclaration, HTMLAreaElement, HtmlAreaElement),
+    (HtmlFormRelDeclaration, HTMLFormElement, HtmlFormElement),
+    (HtmlLinkRelDeclaration, HTMLLinkElement, HtmlLinkElement),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -2549,8 +2536,7 @@ pub(super) struct SvgAElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "relList",
         getter = html_rel_list_getter_function,
-        setter = dom_string_reflection_setter_function,
-        setter_data = DomStringReflection::SvgAnchorRel
+        setter = html_rel_list_setter_function
     )]
     rel_list: (),
     #[webapi(
