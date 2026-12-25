@@ -2865,3 +2865,50 @@ fn shadow_style_changes_still_reach_assigned_children() {
         "20,40,34"
     );
 }
+
+#[test]
+fn unchanged_child_position_reuses_layout_and_reports_both_mutations() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(r#"
+            const root = document.getElementById('counter').attachShadow({mode:'open'});
+            root.innerHTML = '<style>span{display:inline-block;width:10px}span:first-child{width:20px}</style><div><span>1</span><span>2</span></div>';
+            const digits = root.querySelector('div');
+            const [first, last] = digits.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(digits, {childList:true});
+            const position = () => [last.getBoundingClientRect().left, last.offsetWidth].join(',');
+            const recordsMatch = (node, prev, next) => {
+                const records = observer.takeRecords();
+                return records.length === 2 &&
+                    records[0].removedNodes[0] === node && records[1].addedNodes[0] === node &&
+                    records.every(r => r.previousSibling === prev && r.nextSibling === next);
+            };
+            position()
+        "#).unwrap(),
+        "20,10"
+    );
+    let before = solves();
+    for action in [
+        "digits.appendChild(last); recordsMatch(last, first, null)",
+        "digits.insertBefore(first, last); recordsMatch(first, null, last)",
+        "digits.append(last); recordsMatch(last, first, null)",
+        "digits.prepend(first); recordsMatch(first, null, last)",
+    ] {
+        assert_eq!(vm.eval(action).unwrap(), "true", "{action}");
+        assert_eq!(vm.eval("position()").unwrap(), "20,10", "{action}");
+        assert_eq!(solves(), before, "{action}");
+    }
+    assert_eq!(vm.eval("digits.append(first); position()").unwrap(), "0,20");
+    assert!(solves() > before);
+
+    let reordered = solves();
+    assert_eq!(
+        vm.eval("last.style.width='42px'; digits.insertBefore(last, first); position()")
+            .unwrap(),
+        "0,42"
+    );
+    assert!(solves() > reordered);
+}

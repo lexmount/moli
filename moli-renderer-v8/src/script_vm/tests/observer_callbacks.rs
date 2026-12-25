@@ -553,6 +553,43 @@ fn document_preinsert_validation_precedes_mutation_and_adoption() {
 }
 
 #[test]
+fn append_existing_child_preserves_removal_effects_and_custom_element_reactions() {
+    let mut vm = new_parsed_test_vm(
+        "https://append-existing-child.test/",
+        "<!doctype html><body><div id=container></div></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const parent = document.getElementById('container');
+                const events = [];
+                customElements.define('digit-box', class extends HTMLElement {
+                    connectedCallback() { events.push('connected'); }
+                    disconnectedCallback() { events.push('disconnected'); }
+                });
+                const wrapper = document.createElement('span');
+                const box = wrapper.appendChild(document.createElement('digit-box'));
+                const input = box.appendChild(document.createElement('input'));
+                parent.append(wrapper);
+                input.focus();
+                input.onblur = () => events.push('blur');
+                const range = document.createRange();
+                range.selectNodeContents(box);
+                events.length = 0;
+                parent.append(wrapper);
+                events.push(document.activeElement === document.body,
+                            range.collapsed && range.startContainer === parent,
+                            parent.firstChild === wrapper);
+                return events.join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "blur|disconnected|connected|true|true|true");
+}
+
+#[test]
 fn queued_mutation_records_preserve_siblings_through_cross_document_moves() {
     let mut vm = new_parsed_test_vm(
         "https://mutation-sibling-identity.test/base.html",

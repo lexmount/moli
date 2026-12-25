@@ -27,34 +27,7 @@ pub(in crate::native_bridge) fn node_append_callback<'s>(
     else {
         return;
     };
-    if !validate_parent_node_insertion(scope, unsafe { &*runtime_ptr }, parent, None, &inserted) {
-        return;
-    }
-    let Some(appended) =
-        custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            let fragment = build_insertion_fragment_from_handles(
-                scope,
-                runtime_ptr,
-                document_handle,
-                &inserted,
-            )?;
-            Some(insert_fragment_with_validation(
-                scope,
-                runtime_ptr,
-                parent,
-                None,
-                &[],
-                fragment,
-                &inserted,
-            ))
-        })
-    else {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return;
-    };
-    if !appended {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-    }
+    insert_parent_node_arguments(scope, runtime_ptr, document_handle, parent, None, &inserted);
 }
 
 pub(in crate::native_bridge) fn node_prepend_callback<'s>(
@@ -75,9 +48,8 @@ pub(in crate::native_bridge) fn node_prepend_callback<'s>(
     else {
         return;
     };
-    // Converting the arguments into a node moves existing children into the
-    // temporary fragment before the pre-insert step. The reference is thus
-    // the first child that is not itself among the converted arguments.
+    // Find the first sibling left in place. This also handles prepending
+    // the first child to itself, where pre-insert uses its next sibling.
     let reference_child = {
         let runtime = unsafe { &*runtime_ptr };
         runtime.dom_host().node(parent).and_then(|node| {
@@ -85,38 +57,70 @@ pub(in crate::native_bridge) fn node_prepend_callback<'s>(
                 .find(|child| !inserted.contains(child))
         })
     };
+    insert_parent_node_arguments(
+        scope,
+        runtime_ptr,
+        document_handle,
+        parent,
+        reference_child,
+        &inserted,
+    );
+}
+
+fn insert_parent_node_arguments(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document_handle: Option<DomHandle>,
+    parent: DomHandle,
+    reference_child: Option<DomHandle>,
+    inserted: &[DomHandle],
+) {
     if !validate_parent_node_insertion(
         scope,
         unsafe { &*runtime_ptr },
         parent,
         reference_child,
-        &inserted,
+        inserted,
     ) {
         return;
     }
-    let Some(prepended) =
+    let changed =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            let fragment = build_insertion_fragment_from_handles(
+            // The temporary fragment hides the original position from pre-insert.
+            // Keep it for subtrees that need separate disconnection reactions.
+            if let [child] = inserted
+                && unsafe { &*runtime_ptr }
+                    .dom_host()
+                    .can_reinsert_plain_child_at(parent, *child, reference_child)
+            {
+                return unsafe { &mut *runtime_ptr }
+                    .insert_before_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        *child,
+                        reference_child,
+                    );
+            }
+            let Some(fragment) = build_insertion_fragment_from_handles(
                 scope,
                 runtime_ptr,
                 document_handle,
-                &inserted,
-            )?;
-            Some(insert_fragment_with_validation(
+                inserted,
+            ) else {
+                return false;
+            };
+            insert_fragment_with_validation(
                 scope,
                 runtime_ptr,
                 parent,
                 reference_child,
                 &[],
                 fragment,
-                &inserted,
-            ))
-        })
-    else {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return;
-    };
-    if !prepended {
+                inserted,
+            )
+        });
+    if !changed {
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
     }
 }
