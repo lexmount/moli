@@ -142,7 +142,7 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     if let Some(value) = values.into_iter().next() {
-        if let Some(object) = value.bind(scope, &property) {
+        if let Some(object) = values::bind(scope, value, &property) {
             rv.set(object.into());
         }
     } else {
@@ -375,11 +375,7 @@ fn style_values_array<'s>(
 ) -> Option<v8::Local<'s, v8::Array>> {
     let values = values
         .into_iter()
-        .map(|value| {
-            value
-                .bind(scope, property)
-                .map(v8::Local::<v8::Value>::from)
-        })
+        .map(|value| values::bind(scope, value, property).map(v8::Local::<v8::Value>::from))
         .collect::<Option<Vec<_>>>()?;
     Some(v8::Array::new_with_elements(scope, &values))
 }

@@ -40,6 +40,22 @@
     map.append('transition-duration', CSS.s(6));
     equal(map.getAll('transition-duration').map(String).join('|'), '3s|4s|5s|6s', 'set and append');
     const exact = 0.12345678912345678;
+    map.set('width', exact + 'px');
+    equal(map.get('width').value, exact, 'text setter retains the same precision as a typed input');
+    map.set('opacity', '3.1%');
+    equal(map.get('opacity').value, 0.031, 'text percent normalized once');
+    map.set('order', '-0');
+    equal(map.get('order').value, -0, 'signed zero in integer grammar');
+    map.set('order', CSS.number(0));
+    equal(map.get('order').value, 0, 'clears signed zero');
+    map.set('order', CSS.number(-0));
+    equal(map.get('order').value, -0, 'typed signed zero');
+    map.set('background-size', 'auto, 2.111111111111111px auto');
+    equal(map.getAll('background-size')[1].value, 2.111111111111111, 'scalar layer with second auto');
+    raises(() => map.set('width', '1e-50'));
+    raises(() => map.set('width', '-1e-50px'));
+    equal(map.get('width').value, exact, 'underflow rejection is atomic');
+    map.clear();
     map.append('transition-duration', { toString() {
       map.set('transition-duration', CSS.s(exact));
       return '3ms';

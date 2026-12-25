@@ -122,28 +122,8 @@ fn snapshot(
     decl: CssomDeclaration<'_>,
     selection: MapValueSelection,
 ) -> Vec<StyleMapValue> {
-    let units = match decl {
-        CssomDeclaration::Property(declaration) => declaration
-            .id()
-            .as_longhand()
-            .map(|id| decls.specified_units(id))
-            .unwrap_or_default(),
-        _ => &[],
-    };
-    let mut units = units.iter().peekable();
     let mut items = Vec::new();
-    let _ = decl.visit_specified_items(&mut |item| {
-        let value = if let Some(unit) = units.next_if(|unit| unit.index == items.len()) {
-            StyleMapValue::SpecifiedUnit(unit.clone())
-        } else {
-            match item.reify() {
-                Some(style::typed_om::TypedValue::Numeric(
-                    n @ style::typed_om::NumericValue::Math(_),
-                )) => StyleMapValue::SpecifiedCalculation(n),
-                Some(other) => StyleMapValue::Typed(other),
-                None => StyleMapValue::Opaque(item.css_text()),
-            }
-        };
+    let _ = decl.visit_style_values(decls, &mut |value| {
         items.push(value);
         match selection {
             MapValueSelection::First => ControlFlow::Break(()),
