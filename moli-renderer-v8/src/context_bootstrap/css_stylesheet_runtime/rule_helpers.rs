@@ -254,22 +254,26 @@ pub(crate) fn v8_dynamic_string_value<'s>(
         .unwrap_or_else(|| v8::String::empty(scope).into())
 }
 
-pub(crate) fn set_descriptor_rule_style<'s>(
+// [PutForwards=cssText] observes overrides on both the rule and its declaration.
+pub(crate) fn forward_rule_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-    style_for: impl FnOnce(
-        &mut v8::PinScope<'s, '_>,
-        v8::Local<'s, v8::Object>,
-    ) -> v8::Local<'s, v8::Object>,
+    args: &v8::FunctionCallbackArguments<'s>,
 ) {
-    let Some(css_text) =
-        cssom_dom_string_property_value(scope, value, "CSSStyleDeclaration", "cssText")
+    let Some(style) = args
+        .this()
+        .get(scope, crate::util::v8str(scope, "style").into())
     else {
         return;
     };
-    let style = style_for(scope, rule);
-    set_style_object_css_text(scope, style, &css_text);
+    let Ok(style) = v8::Local::<v8::Object>::try_from(style) else {
+        crate::util::throw_type_error(scope, "The style getter did not return an object.");
+        return;
+    };
+    let _ = style.set(
+        scope,
+        crate::util::v8str(scope, "cssText").into(),
+        args.get(0),
+    );
 }
 
 pub(crate) fn set_style_object_css_text<'s>(

@@ -990,16 +990,11 @@ pub(crate) fn css_font_face_rule_style_getter_callback<'s>(
 
 pub(crate) fn css_font_face_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    set_descriptor_rule_style(
-        scope,
-        instance.target(),
-        args.get(0),
-        css_font_face_rule_style_object,
-    );
+    forward_rule_style(scope, &args);
 }
 
 pub(crate) fn css_page_rule_style_getter_callback<'s>(
@@ -1014,16 +1009,11 @@ pub(crate) fn css_page_rule_style_getter_callback<'s>(
 
 pub(crate) fn css_page_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    set_descriptor_rule_style(
-        scope,
-        instance.target(),
-        args.get(0),
-        css_page_rule_style_object,
-    );
+    forward_rule_style(scope, &args);
 }
 
 pub(crate) fn css_margin_rule_style_getter_callback<'s>(
@@ -1038,16 +1028,11 @@ pub(crate) fn css_margin_rule_style_getter_callback<'s>(
 
 pub(crate) fn css_margin_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    set_descriptor_rule_style(
-        scope,
-        instance.target(),
-        args.get(0),
-        css_margin_rule_style_object,
-    );
+    forward_rule_style(scope, &args);
 }
 
 pub(crate) fn css_font_face_rule_style_object<'s>(
@@ -1274,14 +1259,7 @@ pub(crate) fn css_keyframe_rule_style_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(css_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSStyleDeclaration", "cssText")
-    else {
-        return;
-    };
-    let this = css_rule_receiver(scope, &args);
-    let style = css_keyframe_rule_style_object(scope, this);
-    set_style_object_css_text(scope, style, &css_text);
+    forward_rule_style(scope, &args);
 }
 
 pub(crate) fn css_keyframe_rule_style_object<'s>(
@@ -1356,17 +1334,11 @@ pub(crate) fn css_style_rule_style_getter_callback<'s>(
 
 pub(crate) fn css_style_rule_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(css_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSStyleDeclaration", "cssText")
-    else {
-        return;
-    };
-    let style = css_style_rule_style_object(scope, instance.target());
-    set_style_object_css_text(scope, style, &css_text);
+    forward_rule_style(scope, &args);
 }
 
 pub(crate) fn css_style_rule_style_object<'s>(
@@ -1406,17 +1378,11 @@ pub(crate) fn css_nested_declarations_style_getter_callback<'s>(
 
 pub(crate) fn css_nested_declarations_style_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(css_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSStyleDeclaration", "cssText")
-    else {
-        return;
-    };
-    let style = css_nested_declarations_style_object(scope, instance.target());
-    set_style_object_css_text(scope, style, &css_text);
+    forward_rule_style(scope, &args);
 }
 
 pub(crate) fn css_nested_declarations_style_object<'s>(

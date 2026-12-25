@@ -51,6 +51,47 @@ fn custom_media_rule_query_mutations_update_the_cascade_and_survive_detachment()
 }
 
 #[test]
+fn rule_style_put_forwards_preserves_values_and_getter_exceptions() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-rule-forward-declarations.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p { color: red } @page { color: red } @keyframes k { from { color: red } }');
+  const [style, page, keyframes] = sheet.cssRules;
+  for (const rule of [style, page, keyframes.cssRules[0]]) {
+    const native = rule.style;
+    const initial = native.cssText;
+    const {set} = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(rule), 'style');
+    let seen;
+    const value = {toString() { throw Error('early conversion'); }};
+    Object.defineProperty(rule, 'style', {
+      configurable: true, get() { return {set cssText(v) { seen = v; }}; },
+    });
+    set.call(rule, value);
+    if (seen !== value || native.cssText !== initial) return 'target';
+    const marker = {};
+    Object.defineProperty(rule, 'style', {configurable: true, get() { throw marker; }});
+    try { set.call(rule, 'color: blue'); return 'missing exception'; }
+    catch (e) { if (e !== marker) throw e; }
+    delete rule.style;
+    set.call(rule, 'color: blue');
+    if (native !== rule.style) return 'identity';
+    if (rule !== page && native.getPropertyValue('color') !== 'blue') return 'native';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("forward rule style assignments through the exposed declaration");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_rule_family_exposes_cssom_rule_branding_and_style_rule_surface() {
     let mut vm = new_storage_test_vm("https://css-rule-family.test/");
 
@@ -1791,7 +1832,7 @@ fn css_rule_style_sync_uses_internal_declaration_state_not_css_text_property() {
     );
 }
 #[test]
-fn css_rule_style_assignment_uses_internal_declaration_setter() {
+fn css_rule_style_assignment_respects_shadowed_and_native_css_text() {
     let mut vm = new_storage_test_vm("https://rule-style-internal-assignment.test/");
 
     let result = vm
@@ -1847,6 +1888,19 @@ fn css_rule_style_assignment_uses_internal_declaration_setter() {
   });
   margin.style = 'content: "y"; color: red;';
 
+  // Own cssText properties receive the assignments without mutating the rules.
+  if (rule.style.getPropertyValue('color') || keyframe.style.getPropertyValue('opacity') ||
+      nested.style.getPropertyValue('font-size') !== '12px' ||
+      page.style.getPropertyValue('margin-top') !== '1px' ||
+      margin.style.getPropertyValue('content') !== '"x"') {
+    throw new Error('assignment bypassed an own cssText property');
+  }
+  for (const owner of [rule, keyframe, nested, page, margin]) {
+    const assigned = owner.style.cssText;
+    delete owner.style.cssText;
+    owner.style = assigned;
+  }
+
   return [
     rule.style.getPropertyValue('color'),
     rule.cssText,
@@ -1864,7 +1918,7 @@ fn css_rule_style_assignment_uses_internal_declaration_setter() {
 })()
 "#,
         )
-        .expect("CSS rule style assignment should use internal declaration setter");
+        .expect("CSS rule style assignment should follow the exposed cssText setter");
 
     assert_eq!(
         result,
