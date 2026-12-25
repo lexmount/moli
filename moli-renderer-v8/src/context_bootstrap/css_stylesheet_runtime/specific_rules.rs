@@ -939,16 +939,11 @@ pub(crate) fn css_import_rule_media_getter_callback<'s>(
 
 pub(crate) fn css_import_rule_media_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(media_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSImportRule", "media")
-    else {
-        return;
-    };
-    sync_import_rule_media_text(scope, instance.target(), &media_text);
+    super::media_list::forward_media_text(scope, &args);
 }
 
 pub(crate) fn css_import_rule_layer_name_getter_callback<'s>(

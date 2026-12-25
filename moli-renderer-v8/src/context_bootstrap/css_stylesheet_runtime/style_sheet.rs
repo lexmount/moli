@@ -570,16 +570,11 @@ pub(crate) fn css_style_sheet_media_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_media_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(media_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSStyleSheet", "media")
-    else {
-        return;
-    };
-    sync_style_sheet_media_text(scope, instance.target(), &media_text);
+    super::media_list::forward_media_text(scope, &args);
 }
 
 pub(crate) fn css_style_sheet_insert_rule_callback<'s>(
