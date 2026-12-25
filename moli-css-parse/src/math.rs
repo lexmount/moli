@@ -6,6 +6,51 @@ pub use style::moli_numeric::{
     starts_with_supported_math_function,
 };
 
+/// CSSOM's browser-compatible six-significant-digit numeric representation.
+/// Rust's exponent formatter rounds ties to even, without first scaling the
+/// double (which could overflow, underflow, or introduce another rounding).
+pub fn format_css_numeric_literal(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let rounded = format!("{value:.5e}");
+    let (mantissa, exponent) = rounded.split_once('e').expect("exponent notation");
+    let exponent: i32 = exponent.parse().expect("numeric exponent");
+    if !(-4..6).contains(&exponent) {
+        return format!(
+            "{}e{exponent:+03}",
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        );
+    }
+    let negative = mantissa.starts_with('-');
+    let digits = mantissa.trim_start_matches('-').replace('.', "");
+    let point = exponent + 1;
+    let mut output = if negative {
+        "-".to_owned()
+    } else {
+        String::new()
+    };
+    if point <= 0 {
+        output.push_str("0.");
+        output.extend(std::iter::repeat_n('0', (-point) as usize));
+        output.push_str(&digits);
+    } else {
+        let point = point as usize;
+        output.push_str(&digits[..point]);
+        if point < digits.len() {
+            output.push('.');
+            output.push_str(&digits[point..]);
+        }
+    }
+    if output.contains('.') {
+        output.truncate(output.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    output
+}
+
 pub fn balanced_function_len(raw: &str) -> Option<usize> {
     let mut depth = 0usize;
     for (index, ch) in raw.char_indices() {
@@ -73,9 +118,9 @@ mod tests {
     use super::{
         ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue,
         UnitlessAngle, UnitlessLength, balanced_function_len, css_number_value_is_supported,
-        css_time_value_is_supported, number_len, parse_angle_degrees, parse_number,
-        parse_px_length, resolve_css_number, resolve_css_numeric, resolve_length_percentage,
-        resolve_time_seconds, starts_with_supported_math_function,
+        css_time_value_is_supported, format_css_numeric_literal, number_len, parse_angle_degrees,
+        parse_number, parse_px_length, resolve_css_number, resolve_css_numeric,
+        resolve_length_percentage, resolve_time_seconds, starts_with_supported_math_function,
     };
 
     fn assert_close(actual: f64, expected: f64) {
@@ -83,6 +128,31 @@ mod tests {
             (actual - expected).abs() < 1e-5,
             "expected {actual} to be close to {expected}"
         );
+    }
+
+    #[test]
+    fn css_numeric_literals_use_the_rounded_exponent_and_six_significant_digits() {
+        for (value, expected) in [
+            (-0.0, "0"),
+            (12.5000, "12.5"),
+            (-123.456789, "-123.457"),
+            (123456.5, "123456"),
+            (123457.5, "123458"),
+            (999999.5, "1e+06"),
+            (0.00009999999, "0.0001"),
+            (-0.0000123456789, "-1.23457e-05"),
+            (f64::from_bits(1), "4.94066e-324"),
+            (f64::MAX, "1.79769e+308"),
+        ] {
+            assert_eq!(format_css_numeric_literal(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn css_numeric_literals_preserve_non_finite_dimension_diagnostics() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(format_css_numeric_literal(value), value.to_string());
+        }
     }
 
     #[test]

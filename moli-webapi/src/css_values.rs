@@ -264,48 +264,6 @@ fn normalize_unit_name(unit: &str) -> Option<String> {
     VALID_UNIT_NAMES.contains(&unit.as_str()).then_some(unit)
 }
 
-/// CSSOM's browser-compatible six-significant-digit numeric representation.
-/// Rust's exponent formatter rounds ties to even, without first scaling the
-/// double (which could overflow, underflow, or introduce another rounding).
-fn serialize_css_number(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-    let rounded = format!("{value:.5e}");
-    let (mantissa, exponent) = rounded.split_once('e').expect("exponent notation");
-    let exponent: i32 = exponent.parse().expect("numeric exponent");
-    if !(-4..6).contains(&exponent) {
-        return format!(
-            "{}e{exponent:+03}",
-            mantissa.trim_end_matches('0').trim_end_matches('.')
-        );
-    }
-    let negative = mantissa.starts_with('-');
-    let digits = mantissa.trim_start_matches('-').replace('.', "");
-    let point = exponent + 1;
-    let mut output = if negative {
-        "-".to_owned()
-    } else {
-        String::new()
-    };
-    if point <= 0 {
-        output.push_str("0.");
-        output.extend(std::iter::repeat_n('0', (-point) as usize));
-        output.push_str(&digits);
-    } else {
-        let point = point as usize;
-        output.push_str(&digits[..point]);
-        if point < digits.len() {
-            output.push('.');
-            output.push_str(&digits[point..]);
-        }
-    }
-    if output.contains('.') {
-        output.truncate(output.trim_end_matches('0').trim_end_matches('.').len());
-    }
-    output
-}
-
 fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -313,7 +271,7 @@ fn css_style_value_to_string_callback<'s>(
 ) {
     if let Some(unit) = css_unit_value_unit(scope, args.this()) {
         let value = css_unit_value_number(scope, args.this()).unwrap_or(0.0);
-        let number = serialize_css_number(value);
+        let number = moli_css_parse::format_css_numeric_literal(value);
         let text = match unit.as_str() {
             "number" => number,
             "percent" => format!("{number}%"),

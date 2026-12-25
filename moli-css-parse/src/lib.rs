@@ -48,9 +48,10 @@ pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
 pub use math::{
     ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue, UnitlessAngle,
     UnitlessLength, balanced_function_len, css_number_value_is_supported,
-    css_numeric_value_is_supported, css_time_value_is_supported, number_len, parse_angle_degrees,
-    parse_number, parse_px_length, resolve_css_number, resolve_css_numeric,
-    resolve_length_percentage, resolve_time_seconds, starts_with_supported_math_function,
+    css_numeric_value_is_supported, css_time_value_is_supported, format_css_numeric_literal,
+    number_len, parse_angle_degrees, parse_number, parse_px_length, resolve_css_number,
+    resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
+    starts_with_supported_math_function,
 };
 pub use media::{
     CssCustomMediaQuery, CssCustomMediaRuleView, append_media_query_list_medium,
