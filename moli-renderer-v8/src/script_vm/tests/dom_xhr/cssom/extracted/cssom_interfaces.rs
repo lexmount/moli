@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn inline_style_accessors_check_their_namespace_before_following_put_forwards() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-style-declaring-interface.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const html = document.createElement('span');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const math = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'math');
+  let reads = 0;
+  for (const [C, valid, wrong] of [[HTMLElement, html, svg], [SVGElement, svg, math],
+                                   [MathMLElement, math, html]]) {
+    const {get, set} = Object.getOwnPropertyDescriptor(C.prototype, 'style');
+    set.call(valid, 'color: red');
+    if (get.call(valid) !== valid.style || valid.style.color !== 'red') return 'valid';
+    for (const fn of [get, set]) {
+      try { fn.call(wrong, {toString() { ++reads; return ''; }}); return 'wrong interface'; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  return String(reads);
+})()
+"##,
+        )
+        .expect("bind inline style to each declaring element prototype");
+    assert_eq!(result, "0");
+}
+
+#[test]
 fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
     let mut vm = new_storage_test_vm("https://css-var-cssom-specified.test/");
 

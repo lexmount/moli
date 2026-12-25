@@ -1422,21 +1422,15 @@ pub(crate) fn install_element_template_bindings<'s>(
         ),
         "Document" => install!(DocumentCustomElementRegistryPrototypeDeclaration),
         "HTMLElement" => install!(
-            ElementStylePrototypeDeclaration,
-            HtmlOrForeignElementPrototypeDeclaration,
+            HtmlSharedAttributes,
             HtmlElementStandardPrototypeDeclaration,
             HtmlElementActionPrototypeDeclaration,
             HtmlElementPopoverPrototypeDeclaration,
             HtmlElementGeometryPrototypeDeclaration,
         ),
-        "SVGElement" => install!(
-            ElementStylePrototypeDeclaration,
-            HtmlOrForeignElementPrototypeDeclaration,
-            SvgElementFocusPrototypeDeclaration,
-        ),
+        "SVGElement" => install!(SvgSharedAttributes, SvgElementFocusPrototypeDeclaration,),
         "MathMLElement" => install!(
-            ElementStylePrototypeDeclaration,
-            HtmlOrForeignElementPrototypeDeclaration,
+            MathMlSharedAttributes,
             MathMlElementFocusPrototypeDeclaration,
         ),
         _ => {}
