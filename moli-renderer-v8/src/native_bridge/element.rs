@@ -1459,45 +1459,7 @@ pub(crate) fn install_element_template_bindings<'s>(
     {
         install_html_name_template_binding(scope, prototype, interface);
     }
-    if HTML_FORM_OWNER_REFLECTION_INTERFACES
-        .iter()
-        .any(|interface| interface.name() == interface_name)
-    {
-        install!(HtmlFormOwnerPrototypeDeclaration);
-    }
-    if matches!(
-        interface_name,
-        "HTMLButtonElement"
-            | "HTMLInputElement"
-            | "HTMLMeterElement"
-            | "HTMLOutputElement"
-            | "HTMLProgressElement"
-            | "HTMLSelectElement"
-            | "HTMLTextAreaElement"
-    ) {
-        install!(LabelableElementPrototypeDeclaration);
-    }
-    if matches!(interface_name, "HTMLInputElement" | "HTMLTextAreaElement") {
-        install!(
-            TextControlPrototypeMethodsDeclaration,
-            TextControlSelectionPrototypeDeclaration,
-        );
-    }
-    if matches!(
-        interface_name,
-        "HTMLButtonElement"
-            | "HTMLFieldSetElement"
-            | "HTMLInputElement"
-            | "HTMLObjectElement"
-            | "HTMLOutputElement"
-            | "HTMLSelectElement"
-            | "HTMLTextAreaElement"
-    ) {
-        install!(
-            FormControlValidationPrototypeAccessorsDeclaration,
-            FormControlValidationPrototypeMethodsDeclaration,
-        );
-    }
+    install_form_control_template_bindings(scope, prototype, interface_name);
 
     match interface_name {
         "HTMLLIElement" => install!(HtmlLiElementValuePrototypeDeclaration),
