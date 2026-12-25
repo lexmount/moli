@@ -432,6 +432,7 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     InsertHtml,
+    InsertHorizontalRule,
     InsertText,
     SelectAll,
 }
@@ -486,6 +487,17 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
         return;
     };
     match command {
+        EditingCommand::InsertHorizontalRule => {
+            rv.set_bool(
+                crate::context_bootstrap::horizontal_rule::insert(
+                    scope,
+                    runtime_ptr,
+                    document_handle,
+                )
+                .is_some(),
+            );
+            return;
+        }
         EditingCommand::SelectAll => {
             let selected =
                 exec_command_select_all(scope, runtime_ptr, args.this(), document_handle);
@@ -587,6 +599,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     };
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::InsertHorizontalRule) => {
+            crate::context_bootstrap::horizontal_rule::target(runtime, document_handle).is_some()
+        }
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete | EditingCommand::InsertText) => {
             runtime.document_design_mode_enabled(document_handle)
                 || runtime.active_element_handle().is_some_and(|active| {

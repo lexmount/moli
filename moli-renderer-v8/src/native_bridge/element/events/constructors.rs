@@ -55,6 +55,7 @@ impl ClickEventSource<'_> {
 pub(crate) enum TextEditInputType {
     None,
     InsertText,
+    InsertHorizontalRule,
     #[cfg(feature = "molio")]
     InsertCompositionText,
     #[cfg(feature = "devtools")]
@@ -80,6 +81,7 @@ impl TextEditInputType {
         match self {
             Self::None => "",
             Self::InsertText => "insertText",
+            Self::InsertHorizontalRule => "insertHorizontalRule",
             #[cfg(feature = "molio")]
             Self::InsertCompositionText => "insertCompositionText",
             #[cfg(feature = "devtools")]
@@ -104,6 +106,7 @@ impl TextEditInputType {
     pub(crate) fn data(self, text: &str) -> Option<&str> {
         match self {
             Self::InsertText => Some(text),
+            Self::InsertHorizontalRule => None,
             #[cfg(feature = "molio")]
             Self::InsertCompositionText | Self::InsertFromPaste => Some(text),
             #[cfg(feature = "devtools")]

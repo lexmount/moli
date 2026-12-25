@@ -1435,6 +1435,48 @@ fn range_point_comparison_uses_tree_root_not_owner_document() {
         "throw:WrongDocumentError:4|false|throw:WrongDocumentError:4|1|true|0|true|-1|1|throw:InvalidNodeTypeError:24"
     );
 }
+// WPT input-events/input-events-exec-command.html
+#[test]
+fn horizontal_rule_input_type_matches_the_editing_command() {
+    let mut vm = new_storage_html_test_vm("https://rule-event.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+    const h=document.body.appendChild(document.createElement('div'));
+    h.contentEditable='true'; h.focus();
+    getSelection().collapse(h,0);
+    const events=[];
+    h.onbeforeinput=e=>events.push(e.type);
+    h.oninput=e=>events.push([e.inputType,e.data===null,e.dataTransfer===null].join('/'));
+    if(!document.execCommand('insertHorizontalRule',false,null))return 'support';
+    return events.join();
+ })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "insertHorizontalRule/true/true");
+}
+
+#[test]
+fn horizontal_rule_insertion_splits_text_and_publishes_the_new_caret() {
+    let mut vm = new_storage_html_test_vm("https://insert-horizontal-rule.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection(), cmd='insertHorizontalRule';
+            for(const [start,end,html] of [[1,1,'a<hr>bcd'],[1,3,'a<hr>d']]){
+                h.textContent='abcd';s.setBaseAndExtent(h.firstChild,end,h.firstChild,start);
+                const log=[]; h.oninput=e=>log.push([e.target===h,h.innerHTML,s.isCollapsed].join('/'));
+                if(!document.queryCommandSupported(cmd)||!document.queryCommandEnabled(cmd)||!document.execCommand(cmd))return 'support';
+                if(log.join()!=='true/'+html+'/true'||h.innerHTML!==html||s.anchorNode!==h||s.anchorOffset!==2)return h.innerHTML;
+            }
+            h.contentEditable='plaintext-only';
+            return document.queryCommandEnabled(cmd)?'plain':'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
     let mut vm = new_storage_test_vm("https://cdata-split-text.test/");
