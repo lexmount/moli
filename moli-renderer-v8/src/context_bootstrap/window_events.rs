@@ -34,6 +34,7 @@ pub(crate) const WINDOW_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "oncontentvisibilityautostatechange",
     "onbeforeprint",
     "onbeforetoggle",
+    "onbeforexrselect",
     "onbeforeunload",
     "onblur",
     "oncancel",
