@@ -157,6 +157,34 @@ fn inspector_default_runtime_evaluate_masks_ambient_child_owner_scope() {
 }
 
 #[test]
+fn css_unit_serialization_rounds_once_without_changing_the_stored_double() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-css-unit-number-string.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const [number,expected] of [[1234567,'1.23457e+06'],[0.123456789,'0.123457'],
+       [0.000001,'1e-06'],[0.0001,'0.0001'],[-0,'0'],[9.999999,'10']]) {
+    const value=new CSSUnitValue(number,'px');
+    if (String(value)!==expected+'px' || value.value!==number) return String(number);
+  }
+  const x=new CSSUnitValue(.123456789,'number');
+  if (String(x)!=='0.123457') return 'number';
+  const element=document.body;
+  element.style.opacity='.7';
+  if (String(element.computedStyleMap().get('opacity'))!=='0.7') return 'computed';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("serialize CSS unit values with CSS numeric precision");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn single_token_computed_shorthands_keep_the_base_style_value_type() {
     let mut vm = new_parsed_test_vm(
         "https://typed-om-opaque-single-token.test/base.html",
