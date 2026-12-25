@@ -166,6 +166,11 @@ impl DocumentRuntime {
                     });
                 }
                 custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                    self.enqueue_disabled_fieldset_legend_changes(
+                        scope,
+                        host_ptr,
+                        removal_plan.disabled_fieldset_legend,
+                    );
                     self.enqueue_custom_element_form_association_callbacks_for_form_owner_subtrees(
                         scope,
                         host_ptr,
@@ -240,6 +245,11 @@ impl DocumentRuntime {
                         removal_plan.root,
                     );
                 }
+                self.enqueue_disabled_fieldset_legend_changes(
+                    scope,
+                    host_ptr,
+                    removal_plan.disabled_fieldset_legend,
+                );
             }
         }
     }

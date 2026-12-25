@@ -1,5 +1,6 @@
 use super::{
     adoption::TreeAdoptionPlan,
+    custom_element_lifecycle::DisabledFieldsetLegend,
     live_ranges::LiveRangePreInsertPlan,
     node_iterators::NodeIteratorRemovalPlan,
     resources::{ImageRelevantMutationPlan, InsertionSubtreePlan, MediaRelevantMutationPlan},
@@ -14,6 +15,7 @@ pub(super) struct TreeInsertionPlan<'a> {
     pub(super) insertion_roots: &'a [DomHandle],
     pub(super) inserting_fragment_children: bool,
     pub(super) lifecycle_connected_roots_before_insert: Vec<DomHandle>,
+    pub(super) disabled_fieldset_legends: Vec<DisabledFieldsetLegend>,
     pub(super) adoption: TreeAdoptionPlan,
     pub(super) focus_reset_handle_before_insert: Option<DomHandle>,
     pub(super) live_range_plan: Option<LiveRangePreInsertPlan>,
@@ -135,11 +137,14 @@ impl DocumentRuntime {
             insertion_roots,
             &lifecycle_connected_roots_before_insert,
         );
+        let disabled_fieldset_legends =
+            self.disabled_fieldset_legends_before_insert(host_ptr, parent, insertion_roots);
         TreeInsertionPlan {
             parent,
             insertion_roots,
             inserting_fragment_children: options.inserting_fragment_children,
             lifecycle_connected_roots_before_insert,
+            disabled_fieldset_legends,
             adoption,
             focus_reset_handle_before_insert,
             live_range_plan,
