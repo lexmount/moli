@@ -164,6 +164,161 @@ fn assert_published_layout_matches_fresh(
 }
 
 #[test]
+fn unrelated_flex_edit_keeps_button_layout_and_checks_new_state() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex }
+            #spacer { width:10px }
+            button { display:inline-flex; padding:0; border:0 }
+            button:disabled span { width:60px }
+            span { width:40px; height:15px }
+        </style>
+        <div id=spacer></div><button id=control><span>1</span></button>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        const read=()=>[control.getBoundingClientRect().left,control.offsetWidth].join(',');
+        read()
+    "#
+        )
+        .unwrap(),
+        "10,40"
+    );
+    assert_eq!(
+        vm.eval("spacer.style.width='30px'; read()").unwrap(),
+        "30,40"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_published_layout_matches_fresh(&mut vm, &["spacer", "control"], "retained edit");
+    assert_eq!(vm.eval("control.disabled=true; read()").unwrap(), "30,60");
+    assert_eq!(
+        vm.eval("control.append(control.firstChild.cloneNode(true)); read()")
+            .unwrap(),
+        "30,120"
+    );
+    assert_eq!(vm.eval("control.disabled=false; read()").unwrap(), "30,80");
+    assert_published_layout_matches_fresh(&mut vm, &["spacer", "control"], "updated content");
+}
+
+#[test]
+fn retained_size_container_rechecks_queries_when_its_parent_resizes() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex }
+            #spacer { width:10px }
+            #outer { width:240px }
+            #card { container-type:inline-size }
+            #item { width:50cqw; height:10px }
+            @container (min-width:300px) { #item { height:20px } }
+        </style>
+        <div id=spacer></div><div id=outer><div id=card><div id=item>item</div></div></div>"#,
+    );
+    assert_eq!(
+        vm.eval("const read=()=>[item.getBoundingClientRect().left,item.offsetWidth,item.offsetHeight].join(','); read()").unwrap(),
+        "10,120,10"
+    );
+    assert_eq!(
+        vm.eval("spacer.style.width='30px'; read()").unwrap(),
+        "30,120,10"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_published_layout_matches_fresh(&mut vm, &["spacer", "card", "item"], "retained edit");
+    assert_eq!(
+        vm.eval("outer.style.width='320px'; read()").unwrap(),
+        "30,160,20"
+    );
+    assert_eq!(
+        vm.eval("outer.style.width='140px'; read()").unwrap(),
+        "30,70,10"
+    );
+    assert_published_layout_matches_fresh(&mut vm, &["spacer", "card", "item"], "updated content");
+}
+
+#[test]
+fn flex_whitespace_only_invalidates_numeric_links_when_it_gains_a_box() {
+    let mut vm = realtime_vm(
+        "<!doctype html><style>body{margin:0;display:flex}div{width:20px}</style>\
+         <div id=first></div>\n<div id=second></div>",
+    );
+    assert_eq!(
+        vm.eval("const left=()=>second.getBoundingClientRect().left; String(left())")
+            .unwrap(),
+        "20"
+    );
+    assert_eq!(
+        vm.eval("first.style.width='32px'; String(left())").unwrap(),
+        "32"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_published_layout_matches_fresh(&mut vm, &["first", "second"], "retained edit");
+    assert_eq!(
+        vm.eval("first.nextSibling.data='text'; String(left() > 32)")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval("first.nextSibling.data=' '; String(left())")
+            .unwrap(),
+        "32"
+    );
+    assert_published_layout_matches_fresh(&mut vm, &["first", "second"], "updated content");
+}
+
+#[test]
+fn inline_block_pseudos_survive_edits_but_still_follow_content_changes() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0; display:flex }
+            #row { display:inline-block; position:relative; white-space:nowrap }
+            #row::after { display:inline-block; content:'\200b'; width:4px }
+            #row.wide::after { content:''; width:18px }
+            #row.filled::after { width:auto; content:'visible text' }
+            #row.hidden::after { content:none }
+            #digit { display:inline-block; width:10px }
+        </style><div><span id=row><span id=digit>0</span></span></div>"#,
+    );
+    assert_eq!(
+        vm.eval("const width=()=>row.getBoundingClientRect().width; String(width())")
+            .unwrap(),
+        "14"
+    );
+    assert_eq!(
+        vm.eval("digit.style.width='20px'; String(width())")
+            .unwrap(),
+        "24"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_published_layout_matches_fresh(&mut vm, &["row", "digit"], "retained edit");
+    assert_eq!(
+        vm.eval("row.className='wide'; String(width())").unwrap(),
+        "38"
+    );
+    assert_eq!(
+        vm.eval("digit.style.width='24px'; String(width())")
+            .unwrap(),
+        "42"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_eq!(
+        vm.eval("row.className='filled'; String(width()>24)")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval("row.className='hidden'; String(width())").unwrap(),
+        "24"
+    );
+    assert_eq!(vm.eval("row.className=''; String(width())").unwrap(), "28");
+    assert_published_layout_matches_fresh(&mut vm, &["row", "digit"], "updated content");
+}
+
+#[test]
 fn retained_container_display_switches_match_fresh_after_warming_numeric_layout() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{margin:0;overflow:hidden;font:16px sans-serif}",

@@ -248,13 +248,16 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         // same owners and numeric links survived, these temporary leaves
         // never occupied output slots. Remove them before testing topology.
         if world.boxes.len() > self.original_count
-            && scope.as_ref().is_some_and(|edit| edit.old == edit.new)
+            && scope.as_ref().is_none_or(|edit| edit.old == edit.new)
             && world
                 .numeric_tree
                 .as_ref()
                 .is_some_and(|tree| tree.covers(self.original_count))
             && world.display_contents_mapping.is_empty()
-            && (self.original_count..world.boxes.len()).all(|i| world.boxes[i].kind.is_text())
+            && (self.original_count..world.boxes.len()).all(|i| {
+                let leaf = &world.boxes[i];
+                leaf.kind.is_text() && leaf.parent.is_none()
+            })
         {
             while world.boxes.len() > self.original_count {
                 world.retire_scoped_box(world.boxes.id_at(world.boxes.len() - 1));
@@ -1371,17 +1374,23 @@ where
         {
             return None;
         }
-        // Empty positioned decorations have no text leaf after whitespace
+        // Empty decorations may have no text leaf after whitespace
         // normalization. Do not retain arbitrary anonymous wrappers.
         match run.children.as_slice() {
             [] if text.is_empty()
-                && style.display() == LayoutDisplay::Block
-                && style.is_absolute_positioned()
-                && run.style.is_absolute_positioned() =>
+                && (style.display() == LayoutDisplay::InlineBlock
+                    || (style.display() == LayoutDisplay::Block
+                        && style.is_absolute_positioned()
+                        && run.style.is_absolute_positioned())) =>
             {
                 Some((id, None))
             }
-            &[child] if style.display() == LayoutDisplay::Inline && !text.trim().is_empty() => {
+            &[child]
+                if matches!(
+                    style.display(),
+                    LayoutDisplay::Inline | LayoutDisplay::InlineBlock
+                ) && !text.trim().is_empty() =>
+            {
                 let leaf = &world.boxes[child];
                 (leaf.owner == Some(owner)
                     && leaf.pseudo == Some(pseudo)
@@ -1494,11 +1503,15 @@ where
         let old = &world.boxes[id];
         let display = style.display();
         let previous_display = old.style.display();
-        // A block list item rebuilds its marker and generated content in
-        // build_element_child_stream. Keep the principal so that its ordinary
-        // children still have the same structural parent on the next pass.
+        // List items rebuild their marker, and inline blocks own a separate
+        // child stream. Recheck generated content in both cases without
+        // replacing the structural parent of their ordinary children.
         let can_refresh_children = (display == previous_display
-            && (!has_eager_pseudos || display == LayoutDisplay::BlockListItem))
+            && (!has_eager_pseudos
+                || matches!(
+                    display,
+                    LayoutDisplay::BlockListItem | LayoutDisplay::InlineBlock
+                )))
             || (has_independent_child_stream(previous_display)
                 && has_independent_child_stream(display));
         if old.element_semantics() != Some(semantics)
