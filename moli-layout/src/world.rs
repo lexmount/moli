@@ -594,6 +594,12 @@ impl<N> LayoutBox<N> {
             .is_some_and(LayoutElementSemantics::is_select_listbox)
     }
 
+    pub(crate) fn is_text_area(&self) -> bool {
+        self.element_semantics
+            .as_ref()
+            .is_some_and(LayoutElementSemantics::is_text_area)
+    }
+
     /// Resolve the used ratio at the layout-node boundary, after both authored
     /// style and natural replaced-element sizing are available.
     pub(crate) fn resolved_aspect_ratio(&self) -> Option<taffy::ResolvedAspectRatio> {
