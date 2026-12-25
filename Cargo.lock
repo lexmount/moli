@@ -5616,6 +5616,7 @@ dependencies = [
  "moli-trace",
  "parley 0.11.0",
  "read-fonts 0.41.0",
+ "skrifa 0.50.0",
  "slotmap",
  "stylo",
  "stylo_taffy",
