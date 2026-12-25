@@ -350,38 +350,22 @@ impl LiveCollectionDescriptor {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct LiveCollectionStore {
-    next_id: u32,
-    descriptors: HashMap<u32, LiveCollectionDescriptor>,
-}
-
-impl Default for LiveCollectionStore {
-    fn default() -> Self {
-        Self {
-            next_id: 1,
-            descriptors: HashMap::new(),
-        }
-    }
+    // Append-only. Identical live queries share a stable, one-based ID even
+    // when a named getter must return a new wrapper on every access.
+    descriptors: IndexSet<LiveCollectionDescriptor>,
 }
 
 impl LiveCollectionStore {
     fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
-        let collection_id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .expect("live collection id overflow");
-        let replaced = self.descriptors.insert(collection_id, descriptor);
-        assert!(
-            replaced.is_none(),
-            "live collection ids must never be reused"
-        );
-        collection_id
+        let (index, _) = self.descriptors.insert_full(descriptor);
+        u32::try_from(index + 1).expect("live collection id overflow")
     }
 
     fn descriptor(&self, collection_id: u32) -> Option<&LiveCollectionDescriptor> {
-        self.descriptors.get(&collection_id)
+        self.descriptors
+            .get_index(collection_id.checked_sub(1)? as usize)
     }
 }
 
@@ -833,6 +817,34 @@ mod tests {
     use std::{cell::RefCell, mem::size_of, rc::Rc};
 
     use super::{BridgeCachedWrapper, BridgeHandle, BridgeIdentityStore, ReflectorId};
+
+    #[test]
+    fn live_collection_ids_are_shared_by_query_and_stable_across_new_wrappers() {
+        use super::{
+            CollectionKind, DomHandle, LiveCollectionDescriptor, LiveCollectionQueryKind,
+            LiveCollectionStore,
+        };
+
+        let mut store = LiveCollectionStore::default();
+        let group = |root, name: &str| LiveCollectionDescriptor {
+            root: DomHandle::new(root),
+            collection_kind: CollectionKind::RadioNodeList,
+            query_kind: LiveCollectionQueryKind::FormControlsByName,
+            query: Some(name.to_owned()),
+            include_root: false,
+            tag_name_html_document: None,
+            resolution_cache: Default::default(),
+        };
+        let first = store.register(group(1, "pair"));
+        assert_eq!(first, 1);
+        assert_ne!(store.register(group(2, "pair")), first);
+        assert_ne!(store.register(group(1, "other")), first);
+        assert_eq!(store.register(group(1, "pair")), first);
+        assert_eq!(store.descriptors.len(), 3);
+        assert_eq!(store.descriptor(first), Some(&group(1, "pair")));
+        assert!(store.descriptor(0).is_none());
+        assert!(store.descriptor(4).is_none());
+    }
 
     #[test]
     fn static_handle_collection_releases_its_snapshot_on_wrapper_gc() {
