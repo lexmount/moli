@@ -14,35 +14,60 @@ pub(crate) use moli_dom::native::inline_style::{
 
 /// A single CSSOM mutation. Resolve URLs and quirks in the destination's
 /// parser context and commit any Typed OM inputs with that same declaration.
-pub(crate) struct CssPropertyInput<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) value: &'a str,
-    pub(crate) priority: bool,
-    pub(crate) units: &'a [style::properties::SpecifiedUnit],
+pub(crate) enum CssPropertyInput<'a> {
+    Cssom {
+        name: &'a str,
+        value: &'a str,
+        priority: bool,
+    },
+    Typed {
+        name: &'a str,
+        values: &'a [style::moli_declaration_block::TypedInput],
+        append: bool,
+    },
 }
 
 impl<'a> CssPropertyInput<'a> {
     pub(crate) fn cssom(name: &'a str, value: &'a str, priority: bool) -> Self {
-        Self {
+        Self::Cssom {
             name,
             value,
             priority,
-            units: &[],
         }
     }
 
     pub(crate) fn parse(
         &self,
         context: &style::parser::ParserContext<'_>,
+        existing: Option<&moli_css_parse::CssDeclarationBlock>,
     ) -> Option<moli_css_parse::ParsedCssomProperty> {
-        let mut parsed = moli_css_parse::ParsedCssomProperty::parse(
-            self.name,
-            self.value,
-            self.priority,
-            context,
-        )?;
-        parsed.retain_specified_units(self.units);
-        Some(parsed)
+        use moli_css_parse::ParsedCssomProperty;
+        match self {
+            Self::Cssom {
+                name,
+                value,
+                priority,
+            } => ParsedCssomProperty::parse(name, value, *priority, context),
+            Self::Typed {
+                name,
+                values,
+                append,
+            } => {
+                let prepare = |previous: Option<&style::properties::PropertyDeclarationBlock>| {
+                    ParsedCssomProperty::from_typed(name, values, *append, previous, context)
+                };
+                match existing.filter(|_| *append) {
+                    Some(block) => block.with_declarations(|previous| prepare(Some(previous))),
+                    None => prepare(None),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn reject(&self, scope: &mut v8::PinScope<'_, '_>) {
+        if matches!(self, Self::Typed { .. }) {
+            crate::util::throw_type_error(scope, "Invalid CSS value for property");
+        }
     }
 }
 
