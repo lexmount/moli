@@ -410,6 +410,41 @@ fn detached_node_alias_clone_and_root_preserve_detached_semantics() {
 }
 
 #[test]
+fn motion_vector_aliases_keep_their_components_and_distinct_interface_brands() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const motion = new DeviceMotionEvent('devicemotion', {
+          acceleration: {x:3, y:-2}, rotationRate: {alpha:7, gamma:1}
+        });
+        globalThis.nodeAliasTargets = [motion.acceleration, motion.rotationRate, motion];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(DeviceMotionEvent,'acceleration',nodeAliases[2]) === target, 'event payload');
+  const a = Object.getPrototypeOf(target).constructor;
+  const r = Object.getPrototypeOf(nodeAliasTargets[1]).constructor;
+  assertAlias(read(a,'x') === 3 && read(a,'y') === -2 && read(a,'z') === null, 'acceleration');
+  assertAlias(read(r,'alpha',nodeAliases[1]) === 7 && read(r,'gamma',nodeAliases[1]) === 1, 'rotation');
+  reject(() => read(a, 'x', nodeAliases[1]));
+  reject(() => read(r, 'alpha'));
+  reject(() => read(a, 'x', new Proxy(target, {})));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_node_aliases_follow_adoption_through_dom_methods() {
     let mut vm = native_node_alias_test_vm(
         r#"
