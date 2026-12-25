@@ -1,6 +1,6 @@
 use super::*;
 use crate::context_bootstrap::css_stylesheet_runtime as rules;
-use crate::native_bridge::element::{self, StyleMapValue};
+use crate::native_bridge::element::{self, StyleMapEntries, StyleMapValue};
 use moli_css_parse::CssDeclarationBlock;
 use std::ops::ControlFlow;
 use style::{moli_declaration_block::CssomDeclaration, properties::PropertyId};
@@ -89,22 +89,14 @@ impl<'s> MapSource<'s> {
         }
     }
 
-    pub(super) fn entries(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> Option<Vec<(String, Vec<StyleMapValue>)>> {
+    pub(super) fn entries(self, scope: &mut v8::PinScope<'s, '_>) -> Option<StyleMapEntries> {
         match self {
             Self::Computed(style) => computed_style_map_entries_from_object(scope, style),
             Self::Declared(owner) => owner.read(scope, |block| {
                 block.with_declarations(|decls| {
                     (0..decls.cssom_len())
                         .filter_map(|i| decls.cssom_declaration_at(i))
-                        .map(|decl| {
-                            (
-                                decl.name().into_owned(),
-                                snapshot(decls, decl, MapValueSelection::All),
-                            )
-                        })
+                        .map(|decl| (decl.name(), snapshot(decls, decl, MapValueSelection::All)))
                         .collect()
                 })
             }),
