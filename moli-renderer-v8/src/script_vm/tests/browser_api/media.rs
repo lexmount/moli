@@ -5404,6 +5404,34 @@ fn audio_param_set_value_at_time_is_shared_and_checks_receivers_before_conversio
 }
 
 #[test]
+fn video_disable_picture_in_picture_is_a_video_only_boolean_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://video-disable-picture-in-picture.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const video=document.createElement('video');
+  const key='disablePictureInPicture';
+  if(video[key]!==false || key in document.createElement('audio')) return 'placement';
+  video.setAttribute('disablepictureinpicture','false');
+  if(video[key]!==true) return 'presence';
+  video[key]=0;
+  if(video.hasAttribute('disablepictureinpicture')) return 'remove';
+  video[key]={valueOf(){throw Error('unexpected coercion');}};
+  if(video.getAttribute('disablepictureinpicture')!=='') return 'set';
+  if(!video.cloneNode()[key]) return 'clone';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect disablePictureInPicture on video elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn remote_playback_opt_out_is_a_live_media_boolean_attribute() {
     let mut vm = new_storage_html_test_vm("https://media-playback-opt-out.test/");
     let result = vm.eval(r##"

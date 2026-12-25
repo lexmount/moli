@@ -1060,6 +1060,28 @@ pub(in crate::native_bridge) fn media_plays_inline_getter_function<'s>(
     ));
 }
 
+pub(in crate::native_bridge) fn video_disable_picture_in_picture_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = html_element_getter_receiver(
+        scope,
+        args.this(),
+        "HTMLVideoElement",
+        "disablePictureInPicture",
+        "video",
+    ) else {
+        rv.set_bool(false);
+        return;
+    };
+    rv.set_bool(element_has_attribute(
+        unsafe { &*runtime_ptr },
+        handle,
+        "disablepictureinpicture",
+    ));
+}
+
 pub(in crate::native_bridge) fn media_plays_inline_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1080,6 +1102,31 @@ pub(in crate::native_bridge) fn media_plays_inline_setter_function<'s>(
         runtime_ptr,
         handle,
         "playsinline",
+        args.get(0).boolean_value(scope),
+    );
+    rv.set_undefined();
+}
+
+pub(in crate::native_bridge) fn video_disable_picture_in_picture_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = html_element_setter_receiver(
+        scope,
+        args.this(),
+        "HTMLVideoElement",
+        "disablePictureInPicture",
+        "video",
+    ) else {
+        rv.set_undefined();
+        return;
+    };
+    set_media_reflected_boolean_attribute(
+        scope,
+        runtime_ptr,
+        handle,
+        "disablepictureinpicture",
         args.get(0).boolean_value(scope),
     );
     rv.set_undefined();
