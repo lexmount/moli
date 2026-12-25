@@ -43,10 +43,12 @@ unsafe extern "system" {
         shared: Handle,
         attrs: *const i32,
     ) -> Handle;
+    pub fn eglGetCurrentContext() -> Handle;
     pub fn eglMakeCurrent(display: Handle, draw: Handle, read: Handle, context: Handle) -> u32;
     pub fn eglDestroySurface(display: Handle, surface: Handle) -> u32;
     pub fn eglDestroyContext(display: Handle, context: Handle) -> u32;
     pub fn eglTerminate(display: Handle) -> u32;
+    pub fn eglReleaseThread() -> u32;
     pub fn eglGetConfigAttrib(
         display: Handle,
         config: Handle,

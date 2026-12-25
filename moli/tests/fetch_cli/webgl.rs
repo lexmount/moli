@@ -2,14 +2,11 @@ use serde_json::{Value, json};
 use std::process::Command;
 
 fn run(script: &str, invalid_backend: Option<&str>) -> Value {
-    // Exercise the real executable, which also hosts the graphics helper.
     let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
     if let Some(backend) = invalid_backend {
         command.env("MOLI_WEBGL_BACKEND", backend);
-        command.env_remove("MOLI_VROOOM_ICD");
-        // A joint build with Molio can share a WebGL-capable renderer. Even
-        // a configured helper path must not opt the default CLI into it.
-        command.env("MOLI_WEBGL_EXECUTABLE", env!("CARGO_BIN_EXE_moli"));
+        command.env_remove("VK_DRIVER_FILES");
+        command.env_remove("VK_ICD_FILENAMES");
     }
     let output = command
         .args(["fetch", "--lazy", "--eval", script, "data:text/html,<body>"])

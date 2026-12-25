@@ -80,7 +80,7 @@ fn run_task<'s>(
             let message = if explicit {
                 ""
             } else {
-                "Graphics process unavailable"
+                "WebGL context unavailable"
             };
             if dispatch_context_event(scope, canvas, "webglcontextlost", message) {
                 if explicit {
@@ -101,7 +101,6 @@ fn run_task<'s>(
             s.cfg.set(cfg);
             s.error.set(0);
             s.draw_framebuffer.set(0);
-            s.discard_before_use.set(false);
             s.dirty.set(false);
             s.phase.set(Phase::Active);
             let registry = v8::Object::new(scope);

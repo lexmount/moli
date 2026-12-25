@@ -6480,9 +6480,6 @@ version = "0.1.0"
 dependencies = [
  "khronos_api",
  "moli-angle",
- "postcard",
- "serde",
- "serde_bytes",
 ]
 
 [[package]]

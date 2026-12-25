@@ -309,7 +309,7 @@ impl Device {
 
     pub(super) fn capture_errors(&mut self) -> bool {
         let mut failed = false;
-        // SAFETY: the helper owns the current GL context.
+        // SAFETY: the WebGL thread owns the current GL context.
         loop {
             let code = unsafe { self.surface.gl.GetError() };
             if code == gl::NO_ERROR {

@@ -5952,7 +5952,7 @@ fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
 
 #[cfg(feature = "webgl")]
 #[test]
-#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
+#[ignore = "requires a working graphics driver"]
 fn webgl_image_bitmap_upload_ignores_flip_and_premultiply_without_changing_unpack_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://webgl-bitmap.test/");
     vm.eval(
@@ -5997,7 +5997,7 @@ fn webgl_image_bitmap_upload_ignores_flip_and_premultiply_without_changing_unpac
 
 #[cfg(feature = "webgl")]
 #[test]
-#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
+#[ignore = "requires a working graphics driver"]
 fn webgl_collects_unbound_objects_but_preserves_gl_references() {
     let mut vm = new_storage_page_task_executor_test_vm("https://webgl-gc.test/");
     let collect = |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {

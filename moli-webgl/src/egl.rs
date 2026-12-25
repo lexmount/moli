@@ -1,25 +1,52 @@
-//! The graphics helper owns one EGL context for its lifetime.
+//! EGL objects never leave the WebGL rendering thread.
 use super::{Config, gl};
 use moli_angle::{self as egl, Handle};
-use std::{ffi::CStr, ptr::null_mut};
+use std::{
+    ffi::CStr,
+    ptr::null_mut,
+    rc::{Rc, Weak},
+};
 
 const NONE: i32 = 0x3038;
 const WIDTH: i32 = 0x3057;
 const HEIGHT: i32 = 0x3056;
 
+// eglTerminate invalidates every context on this display. Keep it alive
+// through the last surface, including when creating a new context fails.
+pub(crate) struct Display(Handle);
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        unsafe {
+            egl::eglTerminate(self.0);
+            egl::eglReleaseThread();
+        }
+    }
+}
+
 pub(crate) struct Surface {
     pub gl: gl::Gles2,
-    display: Handle,
+    display: Rc<Display>,
     config: Handle,
     context: Handle,
     surface: Handle,
 }
 
 impl Surface {
-    pub fn new(cfg: &mut Config) -> Option<Self> {
+    pub fn new(cfg: &mut Config, shared: &mut Weak<Display>) -> Option<Self> {
         let backend = std::env::var("MOLI_WEBGL_BACKEND").unwrap_or_default();
         let kind = match backend.as_str() {
-            "vulkan" | "swiftshader" | "vrooom" => 0x3450,
+            "vulkan" | "swiftshader" => 0x3450,
+            // Select the Vulkan driver before starting the process. Mutating
+            // the loader environment here would affect unrelated GPU users.
+            "vrooom"
+                if cfg!(target_os = "linux")
+                    && !cfg.fail_if_major_performance_caveat
+                    && std::env::var_os("VK_DRIVER_FILES")
+                        .is_some_and(|icd| std::path::Path::new(&icd).is_file()) =>
+            {
+                0x3450
+            }
             "d3d11" => 0x3208,
             "metal" => 0x3489,
             "" if cfg!(target_os = "linux") => 0x3450,
@@ -37,13 +64,21 @@ impl Surface {
         // SAFETY: all attribute arrays are EGL_NONE terminated and output
         // pointers refer to the number of values specified in each call.
         unsafe {
-            let display = egl::eglGetPlatformDisplayEXT(0x3202, null_mut(), platform.as_ptr());
-            if display.is_null() || egl::eglInitialize(display, null_mut(), null_mut()) == 0 {
-                return None;
-            }
+            let owner = if let Some(owner) = shared.upgrade() {
+                owner
+            } else {
+                let display = egl::eglGetPlatformDisplayEXT(0x3202, null_mut(), platform.as_ptr());
+                if display.is_null() || egl::eglInitialize(display, null_mut(), null_mut()) == 0 {
+                    return None;
+                }
+                let owner = Rc::new(Display(display));
+                *shared = Rc::downgrade(&owner);
+                owner
+            };
+            let display = owner.0;
             let mut s = Self {
                 gl: gl::Gles2,
-                display,
+                display: owner,
                 config: null_mut(),
                 context: null_mut(),
                 surface: null_mut(),
@@ -130,22 +165,30 @@ impl Surface {
         }
     }
 
+    pub fn make_current(&self) -> bool {
+        unsafe {
+            egl::eglGetCurrentContext() == self.context
+                || egl::eglMakeCurrent(self.display.0, self.surface, self.surface, self.context)
+                    != 0
+        }
+    }
+
     pub fn resize(&mut self, w: u32, h: u32) -> bool {
         if !Config::valid_size(w, h) {
             return false;
         }
         let attrs = [WIDTH, w.max(1) as i32, HEIGHT, h.max(1) as i32, NONE];
         unsafe {
-            let next = egl::eglCreatePbufferSurface(self.display, self.config, attrs.as_ptr());
+            let next = egl::eglCreatePbufferSurface(self.display.0, self.config, attrs.as_ptr());
             if next.is_null() {
                 return false;
             }
-            if egl::eglMakeCurrent(self.display, next, next, self.context) == 0 {
-                egl::eglDestroySurface(self.display, next);
+            if egl::eglMakeCurrent(self.display.0, next, next, self.context) == 0 {
+                egl::eglDestroySurface(self.display.0, next);
                 return false;
             }
             if !self.surface.is_null() {
-                egl::eglDestroySurface(self.display, self.surface);
+                egl::eglDestroySurface(self.display.0, self.surface);
             }
             self.surface = next;
         }
@@ -156,14 +199,15 @@ impl Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
-            egl::eglMakeCurrent(self.display, null_mut(), null_mut(), null_mut());
+            if !self.context.is_null() && egl::eglGetCurrentContext() == self.context {
+                egl::eglMakeCurrent(self.display.0, null_mut(), null_mut(), null_mut());
+            }
             if !self.surface.is_null() {
-                egl::eglDestroySurface(self.display, self.surface);
+                egl::eglDestroySurface(self.display.0, self.surface);
             }
             if !self.context.is_null() {
-                egl::eglDestroyContext(self.display, self.context);
+                egl::eglDestroyContext(self.display.0, self.context);
             }
-            egl::eglTerminate(self.display);
         }
     }
 }

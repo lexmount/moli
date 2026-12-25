@@ -145,9 +145,7 @@ struct WebGl2CanvasDeclaration {
 pub(crate) fn native_webgl_enabled() -> bool {
     #[cfg(feature = "webgl")]
     {
-        #[cfg(test)]
-        moli_webgl::initialize_external_helper();
-        moli_webgl::host_configured()
+        moli_webgl::enabled() || (cfg!(test) && std::env::var_os("MOLI_WEBGL_BACKEND").is_some())
     }
     #[cfg(not(feature = "webgl"))]
     {

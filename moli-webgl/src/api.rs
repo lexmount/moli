@@ -1,8 +1,7 @@
 //! One signature table for template installation, Web IDL conversion and dispatch.
 //! Overloads with a source offset or length are handled when copying their payload.
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Buffer,
     Texture,
@@ -45,7 +44,7 @@ pub struct Method {
 
 macro_rules! api {
     ($($op:ident => ($name:literal,$version:literal,$params:expr,$query:literal),)*) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u16)]
         pub enum Op { $($op),* }
 

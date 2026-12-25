@@ -25,11 +25,7 @@ use tokio::sync::oneshot;
 use crate::{browser::BrowserWindow, cli::Cli, host::BrowserHost};
 
 fn main() -> anyhow::Result<()> {
-    // Graphics helpers must not open a window or acquire the browser profile.
-    if let Some(ok) = moli_webgl::initialize_executable() {
-        anyhow::ensure!(ok, "WebGL helper initialization failed");
-        return Ok(());
-    }
+    moli_webgl::enable();
     let cli = Cli::parse();
     if moli_trace::cpu_profile_enabled() {
         use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};

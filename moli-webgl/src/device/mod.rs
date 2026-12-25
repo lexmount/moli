@@ -1,10 +1,13 @@
 use super::{
     Call, Config, INVALID_ENUM, INVALID_OPERATION, INVALID_VALUE, Kind, MAX_TRANSFER,
-    OUT_OF_MEMORY, Op, Source, Value, egl::Surface, gl,
+    OUT_OF_MEMORY, Op, Source, Value,
+    egl::{Display, Surface},
+    gl,
 };
 use std::collections::HashMap;
 use std::ffi::{CString, c_void};
 use std::ptr::{null, null_mut};
+use std::rc::Weak;
 mod pixels;
 mod query;
 
@@ -29,6 +32,7 @@ pub(crate) struct Device {
     cfg: Config,
     errors: Vec<u32>,
     pack_snapshots: bool,
+    snapshot_buffer: u32,
     syncs: HashMap<u32, gl::types::GLsync>,
     next_sync: u32,
     flip_y: bool,
@@ -42,16 +46,17 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    pub fn new(cfg: &mut Config) -> Option<Self> {
+    pub fn new(cfg: &mut Config, display: &mut Weak<Display>) -> Option<Self> {
         if !matches!(cfg.version, 1 | 2) || !Config::valid_size(cfg.width, cfg.height) {
             return None;
         }
-        let surface = Surface::new(cfg)?;
+        let surface = Surface::new(cfg, display)?;
         // ANGLE's Metal backend uses a GPU transfer for ES3 pixel pack buffers.
         let pack_snapshots =
             cfg.version == 2 && surface.string(gl::RENDERER).contains("Metal Renderer");
         let device = Self {
             pack_snapshots,
+            snapshot_buffer: 0,
             surface,
             cfg: *cfg,
             errors: Vec::new(),
@@ -71,9 +76,16 @@ impl Device {
         Some(device)
     }
 
+    pub fn make_current(&self) -> bool {
+        self.surface.make_current()
+    }
+
     pub fn resize(&mut self, w: u32, h: u32) -> bool {
-        if (w, h) != (self.cfg.width, self.cfg.height) && !self.surface.resize(w, h) {
-            return false;
+        if (w, h) != (self.cfg.width, self.cfg.height) {
+            if !self.surface.resize(w, h) {
+                return false;
+            }
+            self.release_snapshot_buffer();
         }
         self.cfg.width = w;
         self.cfg.height = h;
@@ -186,7 +198,7 @@ impl Device {
                 g.$name(u(0), values.as_ptr().cast())
             }};
         }
-        // SAFETY: the helper alone owns the current context. GLES client arrays
+        // SAFETY: this thread owns the current context. GLES client arrays
         // are disabled, so index and vertex pointers can only denote offsets.
         // Variable length transfers use checked storage or robust ANGLE calls.
         unsafe {
