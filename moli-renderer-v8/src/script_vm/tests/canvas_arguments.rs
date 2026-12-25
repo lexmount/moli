@@ -319,6 +319,7 @@ fn canvas_transform_overloads_reject_invalid_arity_and_primitives() {
     );
 }
 
+#[cfg(feature = "webgpu")]
 #[test]
 fn offscreen_canvas_transfer_keeps_event_listeners_on_the_sender() {
     let mut vm = new_parsed_test_vm(
@@ -348,6 +349,7 @@ fn offscreen_canvas_transfer_keeps_event_listeners_on_the_sender() {
     assert_eq!(result, "receiver|handler|listener");
 }
 
+#[cfg(feature = "webgpu")]
 #[test]
 fn offscreen_canvas_transfer_failure_keeps_the_sender_usable() {
     let mut vm = new_parsed_test_vm(
