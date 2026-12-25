@@ -1098,6 +1098,38 @@ fn event_dispatch_internal_flags_are_not_script_writable() {
 }
 
 #[test]
+fn mousewheel_handler_is_distinct_from_wheel_and_accepts_inline_source() {
+    let mut vm = new_parsed_test_vm(
+        "https://mousewheel-global-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const box = document.body.appendChild(document.createElement('div'));
+  box.setAttribute('onmousewheel', 'this.seen = event.type; return false;');
+  if (box.dispatchEvent(new Event('mousewheel', {cancelable:true})) || box.seen !== 'mousewheel') return 'inline';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  for (const target of [box, svg, document]) {
+    let count = 0;
+    target.onmousewheel = () => ++count;
+    target.dispatchEvent(new Event('wheel'));
+    if (count) return 'wheel';
+    target.dispatchEvent(new Event('mousewheel'));
+    target.onmousewheel = null;
+    target.dispatchEvent(new Event('mousewheel'));
+    if (count !== 1) return 'handler';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("register mousewheel on document and element handler surfaces");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn toggle_event_source_follows_the_listener_scope_and_subsequent_moves() {
     let mut vm = new_parsed_test_vm(
         "https://toggle-event-source-follows-the.test/base.html",

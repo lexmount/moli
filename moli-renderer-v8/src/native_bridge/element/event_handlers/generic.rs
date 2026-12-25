@@ -142,6 +142,7 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "ontransitionend",
     "ontransitionrun",
     "ontransitioncancel",
+    "onmousewheel",
     "onwheel",
     "onbeforeinput",
     "onbeforematch",
