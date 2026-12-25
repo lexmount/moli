@@ -1938,6 +1938,12 @@ impl ScriptVm {
             } else if initial_document.is_none() {
                 return Ok(input_dispatch_outcome(false));
             }
+            // A mouseover/enter listener may have reattached the hit before
+            // this move. A removal by pointermove itself must still retarget
+            // its compatibility event to the surviving ancestor.
+            let reentered = (event_name == "mousemove")
+                .then(|| unsafe { &*runtime_ptr }.reconnected_mouse_target())
+                .flatten();
             if let Some((event, input_document)) = pointer_event
                 && input_document.contains(runtime(), pointer_dispatch_handle)
             {
@@ -1957,7 +1963,7 @@ impl ScriptVm {
                 }
             }
             let mouse_dispatch_handle = if pointer_event_name.is_some() {
-                runtime().mouse_origin().target()
+                unsafe { &mut *runtime_ptr }.compatibility_mouse_target(reentered)
             } else {
                 Some(pointer_dispatch_handle)
             };

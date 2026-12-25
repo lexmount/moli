@@ -23,6 +23,10 @@ impl ScriptVm {
             Err(moli_layout::LayoutError::NoLayoutSnapshot) => InputSurfaceHit::default(),
             result => result?,
         };
+        if let Some(target) = hit.target {
+            unsafe { &mut *runtime_ptr }.restore_stationary_mouse_target(target);
+        }
+        let host = unsafe { &*runtime_ptr };
         let next = hit.target.map_or(BoundaryOrigin::None, BoundaryOrigin::Hit);
         let changed = host.pointer_origin(id) != next || host.mouse_origin() != next;
         let sample = changed.then(|| sample.clone());
