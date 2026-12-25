@@ -622,6 +622,42 @@ fn native_node_aliases_resolve_backing_without_running_author_traps() {
 }
 
 #[test]
+fn media_element_aliases_share_live_text_tracks_and_manual_track_insertion() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [document.createElement('video')];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const list = read(HTMLMediaElement, 'textTracks');
+  assertAlias(list === target.textTracks, 'same list');
+  const first = target.addTextTrack('captions', 'English', 'en');
+  const second = HTMLMediaElement.prototype.addTextTrack.call(alias,'subtitles','French','fr');
+  assertAlias(list.length === 2 && list[0] === first && list[1] === second, 'live order');
+  assertAlias(read(HTMLMediaElement,'textTracks') === list, 'retained');
+  reject(() => read(HTMLMediaElement, 'textTracks', new Proxy(target, {})));
+  reject(() => HTMLMediaElement.prototype.addTextTrack.call(revokedNodeAlias, 'captions'));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn node_receiver_reads_only_branded_targets_and_preserves_attr_and_detached_nodes() {
     let mut vm = native_node_alias_test_vm(
         r#"

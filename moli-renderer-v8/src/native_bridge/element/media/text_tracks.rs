@@ -527,10 +527,11 @@ fn ensure_track_element_text_track<'s>(
 
 pub(in crate::native_bridge) fn media_text_tracks_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     if html_media_element_getter_receiver(scope, holder, "textTracks").is_none() {
         rv.set_undefined();
         return;
@@ -567,11 +568,12 @@ fn media_text_track_list<'s>(
 
 pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some((_, media_handle)) =
-        html_media_element_method_receiver(scope, args.this(), "addTextTrack")
+        html_media_element_method_receiver(scope, instance.target(), "addTextTrack")
     else {
         rv.set_undefined();
         return;
@@ -588,7 +590,8 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     }
     let label = optional_callback_string(scope, &args, 1);
     let language = optional_callback_string(scope, &args, 2);
-    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, instance.target())
+    else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
@@ -604,7 +607,7 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let media = args.this();
+    let media = instance.target();
     let manual = manual_text_track_array(scope, media);
     // Adding a manual track must not invoke an inherited numeric setter.
     let Some(index) = crate::util::v8_string(scope, &manual.length().to_string()) else {
