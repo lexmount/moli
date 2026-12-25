@@ -198,6 +198,7 @@ const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onpointerlockerror",
     "onprerenderingchange",
     "onreadystatechange",
+    "onsearch",
     "onresume",
     "onvisibilitychange",
 ];
@@ -571,6 +572,9 @@ pub(crate) fn inline_handler_event_type<'a>(
     window: bool,
 ) -> Option<&'a str> {
     let event_type = event_handler_event_type(name)?;
+    if name == "onsearch" {
+        return (!window && element.is_html_element("input")).then_some(event_type);
+    }
     // Only the HTML, SVG and MathML element interfaces mix in GlobalEventHandlers.
     if element.wrapper_prototype_name() == "Element" {
         return None;

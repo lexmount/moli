@@ -520,6 +520,7 @@ const CROSS_ORIGIN_DENIED_WINDOW_PROPERTIES: &[&str] = &[
     "onscroll",
     "onseeked",
     "onseeking",
+    "onsearch",
     "onselect",
     "onstalled",
     "onstorage",
