@@ -11,38 +11,102 @@ use super::{
     computed_style_applies_with_observation, top_level_comma_separated_component_values,
 };
 use crate::native_bridge::element::styles::computed_names::computed_property_names_with_custom;
+use crate::style_engine::is_enumerated_longhand;
 
 impl ComputedStyleRead<'_> {
+    pub(in crate::native_bridge::element::styles) fn typed_om_has(&self, property: &str) -> bool {
+        let Some(property) = canonical_computed_cssom_query_property_name(property) else {
+            return false;
+        };
+        if !computed_style_applies_with_observation(self.runtime, self.handle, Some(self)) {
+            return false;
+        }
+        if is_enumerated_longhand(&property) {
+            return true;
+        }
+        self.with_style_sample(None, |read, style| {
+            let id = PropertyId::parse_enabled_for_all_content(&property).ok();
+            if let Some(PropertyId::Custom(name)) = id {
+                return has_custom_property(style, &name);
+            }
+            // Query-only aliases can name a longhand. A shorthand is present
+            // only if its components can be represented together.
+            (style.is_some() && id.as_ref().and_then(PropertyId::longhand_id).is_some())
+                || !read.serialize_property(&property, style).is_empty()
+        })
+    }
+
     pub(in crate::native_bridge::element::styles) fn typed_om_values(
         &self,
         property: &str,
     ) -> Option<Vec<StyleValue>> {
         let property = canonical_computed_cssom_query_property_name(property)?;
-        let id = PropertyId::parse_enabled_for_all_content(&property).ok();
+        if !computed_style_applies_with_observation(self.runtime, self.handle, Some(self)) {
+            return None;
+        }
         self.with_style_sample(None, |read, style| {
-            if !computed_style_applies_with_observation(read.runtime, read.handle, Some(read)) {
-                return None;
-            }
-            if let Some(style) = style
-                && let Some(longhand) = id.as_ref().and_then(PropertyId::longhand_id)
-                && let Some(values) = reify_longhand(&style.computed_values(), longhand)
-            {
-                return Some(values);
-            }
-
-            // Preserve compatibility serialization for grammars with no direct typed result.
-            let text = read.serialize_property(&property, style);
-            if text.is_empty() {
-                // An enumerated property may have an empty value.
-                let custom =
-                    style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names);
-                if !computed_property_names_with_custom(custom).contains(&property) {
-                    return None;
-                }
-            }
-            Some(text_fallback(id, text))
+            read.sampled_typed_values(&property, style)
         })
     }
+
+    pub(in crate::native_bridge::element::styles) fn typed_om_entries(
+        &self,
+    ) -> Vec<(String, Vec<StyleValue>)> {
+        if !computed_style_applies_with_observation(self.runtime, self.handle, Some(self)) {
+            return Vec::new();
+        }
+        self.with_style_sample(None, |read, style| {
+            let custom =
+                style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names);
+            computed_property_names_with_custom(custom)
+                .into_iter()
+                .map(|property| {
+                    let values = read
+                        .sampled_typed_values(&property, style)
+                        .unwrap_or_default();
+                    (property, values)
+                })
+                .collect()
+        })
+    }
+
+    fn sampled_typed_values(
+        &self,
+        property: &str,
+        style: Option<&StyloComputedStyleSnapshot>,
+    ) -> Option<Vec<StyleValue>> {
+        let id = PropertyId::parse_enabled_for_all_content(property).ok();
+        if let Some(style) = style
+            && let Some(longhand) = id.as_ref().and_then(PropertyId::longhand_id)
+            && let Some(values) = reify_longhand(&style.computed_values(), longhand)
+        {
+            return Some(values);
+        }
+
+        let text = self.serialize_property(property, style);
+        if text.is_empty() && !is_enumerated_longhand(property) {
+            let Some(PropertyId::Custom(name)) = &id else {
+                return None;
+            };
+            if !has_custom_property(style, name) {
+                return None;
+            }
+        }
+        Some(text_fallback(id, text))
+    }
+}
+
+fn has_custom_property(
+    style: Option<&StyloComputedStyleSnapshot>,
+    name: &style::custom_properties::Name,
+) -> bool {
+    style.is_some_and(|style| {
+        style
+            .computed_values()
+            .custom_properties()
+            .get_for_cssom(name)
+            .is_some()
+    })
 }
 
 fn reify_longhand(values: &ComputedValues, id: LonghandId) -> Option<Vec<StyleValue>> {

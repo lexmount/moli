@@ -1,4 +1,8 @@
 use super::*;
+use crate::native_bridge::element::{
+    computed_style_map_entries_from_object, computed_style_map_has_from_object,
+    computed_style_map_values_from_object, computed_style_property_names_from_object,
+};
 use crate::web_api_interfaces;
 use crate::webidl_iterator::{
     SnapshotWebIdlIteratorKind, invoke_webidl_collection_for_each_callback,
@@ -132,9 +136,11 @@ fn style_property_map_get_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let values = style_values_for_property(scope, style, &property);
-    if let Some(value) = values.first() {
-        rv.set((*value).into());
+    let Some(values) = computed_style_map_values_from_object(scope, style, &property) else {
+        return;
+    };
+    if let Some(value) = values.into_iter().next() {
+        rv.set(value.bind(scope).into());
     } else {
         rv.set_undefined();
     }
@@ -153,7 +159,10 @@ fn style_property_map_get_all_callback<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    rv.set(style_values_array(scope, style, &property).into());
+    let Some(values) = computed_style_map_values_from_object(scope, style, &property) else {
+        return;
+    };
+    rv.set(style_values_array(scope, values).into());
 }
 
 fn style_property_map_has_callback<'s>(
@@ -165,10 +174,9 @@ fn style_property_map_has_callback<'s>(
     let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
         return;
     };
-    let has =
-        native_bridge::element::computed_style_map_values_from_object(scope, style, &property)
-            .is_some();
-    rv.set_bool(has);
+    if let Some(has) = computed_style_map_has_from_object(scope, style, &property) {
+        rv.set_bool(has);
+    }
 }
 
 fn style_property_map_size_getter_callback<'s>(
@@ -181,7 +189,7 @@ fn style_property_map_size_getter_callback<'s>(
         throw_style_property_map_illegal_invocation(scope, "get size");
         return;
     };
-    let Some(names) = computed_style_property_names(scope, style) else {
+    let Some(names) = computed_style_property_names_from_object(scope, style) else {
         return;
     };
     let size = names.len().min(u32::MAX as usize) as u32;
@@ -198,20 +206,20 @@ fn style_property_map_entries_callback<'s>(
         throw_style_property_map_illegal_invocation(scope, "entries");
         return;
     };
-    let Some(names) = computed_style_property_names(scope, style) else {
-        return;
-    };
     let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let entries = names
+    let Some(items) = computed_style_map_entries_from_object(scope, style) else {
+        return;
+    };
+    let entries = items
         .into_iter()
-        .map(|property| {
+        .map(|(property, values)| {
             let property_value = v8_string(scope, &property)
                 .map(v8::Local::<v8::Value>::from)
                 .unwrap_or_else(|| v8::undefined(scope).into());
-            let values = style_values_array(scope, style, &property);
+            let values = style_values_array(scope, values);
             v8::Array::new_with_elements(scope, &[property_value, values.into()])
         })
         .map(v8::Local::<v8::Value>::from)
@@ -230,7 +238,7 @@ fn style_property_map_keys_callback<'s>(
         throw_style_property_map_illegal_invocation(scope, "keys");
         return;
     };
-    let Some(names) = computed_style_property_names(scope, style) else {
+    let Some(names) = computed_style_property_names_from_object(scope, style) else {
         return;
     };
     let Some(context) = instance.target().get_creation_context(scope) else {
@@ -256,16 +264,16 @@ fn style_property_map_values_callback<'s>(
         throw_style_property_map_illegal_invocation(scope, "values");
         return;
     };
-    let Some(names) = computed_style_property_names(scope, style) else {
-        return;
-    };
     let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let values = names
+    let Some(items) = computed_style_map_entries_from_object(scope, style) else {
+        return;
+    };
+    let values = items
         .into_iter()
-        .map(|property| style_values_array(scope, style, &property))
+        .map(|(_, values)| style_values_array(scope, values))
         .map(v8::Local::<v8::Value>::from)
         .collect::<Vec<_>>();
     let values = v8::Array::new_with_elements(scope, &values);
@@ -290,18 +298,18 @@ fn style_property_map_for_each_callback<'s>(
         return;
     };
     let this_arg = args.get(1);
-    let Some(names) = computed_style_property_names(scope, style) else {
-        return;
-    };
     let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let snapshot = names
+    let Some(items) = computed_style_map_entries_from_object(scope, style) else {
+        return;
+    };
+    let snapshot = items
         .into_iter()
-        .filter_map(|property| {
+        .filter_map(|(property, values)| {
             let property_value = v8_string(scope, &property)?;
-            let values = style_values_array(scope, style, &property);
+            let values = style_values_array(scope, values);
             Some((property_value, values))
         })
         .collect::<Vec<_>>();
@@ -353,52 +361,13 @@ fn canonical_map_property_name(property: &str) -> Option<String> {
 
 fn style_values_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    property: &str,
+    values: Vec<moli_webapi::css_values::StyleValue>,
 ) -> v8::Local<'s, v8::Array> {
-    let values = style_values_for_property(scope, style, property)
+    let values = values
         .into_iter()
-        .map(v8::Local::<v8::Value>::from)
+        .map(|value| v8::Local::<v8::Value>::from(value.bind(scope)))
         .collect::<Vec<_>>();
     v8::Array::new_with_elements(scope, &values)
-}
-
-fn style_values_for_property<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    property: &str,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    native_bridge::element::computed_style_map_values_from_object(scope, style, property)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|value| value.bind(scope))
-        .collect()
-}
-
-fn computed_style_property_names<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<Vec<String>> {
-    // Computed CSSStyleDeclaration and Typed OM enumerate one public property list.
-    let mut names =
-        native_bridge::element::computed_style_property_names_from_object(scope, style)?;
-    names.sort_by(|left, right| {
-        typed_om_property_sort_category(left)
-            .cmp(&typed_om_property_sort_category(right))
-            .then_with(|| left.cmp(right))
-    });
-    names.dedup();
-    Some(names)
-}
-
-fn typed_om_property_sort_category(property: &str) -> u8 {
-    if property.starts_with("--") {
-        2
-    } else if property.starts_with('-') {
-        1
-    } else {
-        0
-    }
 }
 
 fn set_style_property_map_iterator<'s>(

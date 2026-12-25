@@ -36,6 +36,7 @@ pub(crate) use declaration::{
     style_property_value,
 };
 pub(crate) use methods::{
+    computed_style_map_entries_from_object, computed_style_map_has_from_object,
     computed_style_map_values_from_object, computed_style_property_names_from_object,
     style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
     style_remove_property_callback, style_set_property_callback,
@@ -706,7 +707,12 @@ pub(crate) fn computed_style_properties_for_inspector_handle(
     }
     // The complete computed declaration includes used dimensions. Establish
     // geometry before constructing its viewport-specific style context.
-    public_layout::prepare_public_style_read(host, handle, StyleMode::Computed, Some("width"))?;
+    public_layout::prepare_public_style_read(
+        host,
+        handle,
+        StyleMode::Computed,
+        public_layout::StyleReadTarget::AllValues,
+    )?;
     let Some(DocumentSnapshotStyleComputation::Available { context }) =
         style_computation_context_for_document_snapshot(host, handle)
     else {

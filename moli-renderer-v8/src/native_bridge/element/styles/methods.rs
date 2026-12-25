@@ -9,13 +9,14 @@ use crate::{
     webidl,
 };
 use moli_css_parse::cssom_property_name_for_stylo;
+use moli_webapi::css_values::StyleValue;
 
 use super::declaration::{
     StyleMode, set_inline_style_property, style_property_name_at_with_context,
     style_property_names_with_context, style_property_priority,
     style_runtime_and_handle_from_object,
 };
-use super::public_layout::{live_style_read_context, read_live_style_property};
+use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
 use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
 
 pub(crate) fn style_set_property_callback<'s>(
@@ -112,18 +113,53 @@ pub(crate) fn style_get_property_value_callback<'s>(
     }
 }
 
+fn with_computed_style_map<'s, R: Default>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    target: StyleReadTarget<'_>,
+    project: impl FnOnce(&super::ComputedStyleRead<'_>) -> R,
+) -> Option<R> {
+    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
+    if mode != StyleMode::Computed {
+        return None;
+    }
+    if style_object_forces_empty_computed(scope, style, mode) {
+        return Some(R::default());
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    let context = live_style_read_context(scope, style, runtime, handle, mode, target)?;
+    Some(project(&super::ComputedStyleRead::new_with_context(
+        runtime, handle, context,
+    )))
+}
+
 pub(crate) fn computed_style_map_values_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
-) -> Option<Vec<moli_webapi::css_values::StyleValue>> {
-    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
-    if mode != StyleMode::Computed || style_object_forces_empty_computed(scope, style, mode) {
-        return None;
-    }
-    let runtime = unsafe { &*runtime_ptr };
-    let context = live_style_read_context(scope, style, runtime, handle, mode, Some(property))?;
-    super::ComputedStyleRead::new_with_context(runtime, handle, context).typed_om_values(property)
+) -> Option<Vec<StyleValue>> {
+    with_computed_style_map(scope, style, StyleReadTarget::Property(property), |read| {
+        read.typed_om_values(property).unwrap_or_default()
+    })
+}
+
+pub(crate) fn computed_style_map_has_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+) -> Option<bool> {
+    with_computed_style_map(scope, style, StyleReadTarget::Names, |read| {
+        read.typed_om_has(property)
+    })
+}
+
+pub(crate) fn computed_style_map_entries_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> Option<Vec<(String, Vec<StyleValue>)>> {
+    with_computed_style_map(scope, style, StyleReadTarget::AllValues, |read| {
+        read.typed_om_entries()
+    })
 }
 
 pub(crate) fn computed_style_property_names_from_object<'s>(
@@ -140,7 +176,8 @@ pub(crate) fn computed_style_property_names_from_object<'s>(
         return Some(Vec::new());
     }
     let runtime = unsafe { &*runtime_ptr };
-    let context = live_style_read_context(scope, style, runtime, handle, mode, None)?;
+    let context =
+        live_style_read_context(scope, style, runtime, handle, mode, StyleReadTarget::Names)?;
     Some(style_property_names_with_context(
         runtime, handle, mode, context,
     ))
@@ -246,8 +283,14 @@ pub(crate) fn style_item_callback<'s>(
         rv.set_empty_string();
         return;
     }
-    let Some(context) = live_style_read_context(scope, args.this(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.this(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return;
     };
     let Some(name) =

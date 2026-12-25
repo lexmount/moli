@@ -75,8 +75,12 @@ pub(crate) fn computed_longhand_name_at(index: usize) -> Option<&'static str> {
     COMPUTED_LONGHAND_METADATA.longhands.get(index).copied()
 }
 
-pub(crate) fn computed_property_is_queryable(name: &str) -> bool {
+pub(crate) fn is_enumerated_longhand(name: &str) -> bool {
     COMPUTED_LONGHAND_METADATA.contains_name(name)
+}
+
+pub(crate) fn computed_property_is_queryable(name: &str) -> bool {
+    is_enumerated_longhand(name)
         || stylo_property_is_enabled_for_style_rule(name)
         || mask_compat_property_name(name)
         || COMPAT_COMPUTED_QUERY_PROPERTIES.contains(&name)

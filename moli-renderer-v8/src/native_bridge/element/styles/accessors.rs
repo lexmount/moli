@@ -4,7 +4,7 @@ use super::declaration::{
     StyleMode, set_inline_style_css_text, style_base_url, style_css_text_for_computed,
     style_runtime_and_handle_from_object,
 };
-use super::public_layout::live_style_read_context;
+use super::public_layout::{StyleReadTarget, live_style_read_context};
 use super::{
     style_object_forces_empty_computed, style_object_lists_empty_computed_names,
     style_object_property_count_with_context,
@@ -40,7 +40,9 @@ fn set_style_length<'s>(
         rv.set(v8::Integer::new(scope, length as i32).into());
         return;
     }
-    let Some(context) = live_style_read_context(scope, style, runtime, handle, mode, None) else {
+    let Some(context) =
+        live_style_read_context(scope, style, runtime, handle, mode, StyleReadTarget::Names)
+    else {
         return;
     };
     let length =

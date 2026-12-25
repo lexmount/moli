@@ -627,6 +627,28 @@ fn realtime_cssom_horizontal_margins_follow_sampled_parent_width() {
 }
 
 #[test]
+fn computed_map_entries_and_get_agree_after_grid_resize() {
+    let mut vm = realtime_vm(
+        "<!doctype html><div id=target style='display:grid;width:200px;grid-template-columns:1fr 1fr'><div>A</div><div>B</div></div>",
+    );
+    vm.eval("const map = target.computedStyleMap(); map.get('grid-template-columns')")
+        .unwrap();
+    let before = vm.layout_pass_observability_for_test().1;
+    assert_eq!(
+        vm.eval(
+            r#"
+        target.style.width = '400px';
+        const tracks = new Map(map.entries()).get('grid-template-columns')[0];
+        String(tracks) === String(map.get('grid-template-columns'))
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert!(vm.layout_pass_observability_for_test().1 <= before + 1);
+}
+
+#[test]
 fn realtime_cssom_grid_tracks_share_current_geometry() {
     let mut vm = realtime_vm(
         "<!doctype html><div id=target style='display:grid;width:200px;grid-template-columns:1fr 1fr'><div>A</div><div>B</div></div>",
