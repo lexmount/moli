@@ -165,7 +165,9 @@ fn style_property_map_has_callback<'s>(
     let Some((style, property)) = map_style_and_property(scope, instance.target(), &args) else {
         return;
     };
-    let has = style_property_text(scope, style, &property).is_some();
+    let has =
+        native_bridge::element::computed_style_map_values_from_object(scope, style, &property)
+            .is_some();
     rv.set_bool(has);
 }
 
@@ -366,61 +368,11 @@ fn style_values_for_property<'s>(
     style: v8::Local<'s, v8::Object>,
     property: &str,
 ) -> Vec<v8::Local<'s, v8::Object>> {
-    let Some(text) = style_property_text(scope, style, property) else {
-        return Vec::new();
-    };
-    // A shorthand stays opaque even when all its longhands serialize
-    // to the same token (for example, margin: 5px).
-    if style::properties::PropertyId::parse_enabled_for_all_content(property)
-        .is_ok_and(|id| id.as_shorthand().is_ok())
-    {
-        return vec![values::opaque_style_value(scope, text.trim())];
-    }
-    // Commas inside a value do not always separate independent Typed OM
-    // entries. Some grammars also allow a standalone keyword.
-    let opaque = match property {
-        "font-family" => true,
-        "text-shadow" | "box-shadow" | "stroke-dasharray" => text != "none",
-        "will-change" => text != "auto",
-        "cursor" | "transition-property" => text.contains(','),
-        _ => false,
-    };
-    if opaque {
-        return vec![values::opaque_style_value(scope, text.trim())];
-    }
-    let components = if property.starts_with("--") {
-        vec![text]
-    } else {
-        top_level_comma_separated_component_values(&text).unwrap_or_else(|| vec![text])
-    };
-    components
+    native_bridge::element::computed_style_map_values_from_object(scope, style, property)
+        .unwrap_or_default()
         .into_iter()
-        .map(|component| {
-            let component = component.trim();
-            let component = if property == "background-size" {
-                component.strip_suffix(" auto").unwrap_or(component)
-            } else {
-                component
-            };
-            values::style_value_from_text(scope, component, !property.starts_with("--"))
-        })
+        .map(|value| value.bind(scope))
         .collect()
-}
-
-fn style_property_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    property: &str,
-) -> Option<String> {
-    let text =
-        native_bridge::element::computed_style_property_value_from_object(scope, style, property)?;
-    if !text.is_empty() {
-        return Some(text);
-    }
-    computed_style_property_names(scope, style)?
-        .iter()
-        .any(|name| name == property)
-        .then_some(text)
 }
 
 fn computed_style_property_names<'s>(

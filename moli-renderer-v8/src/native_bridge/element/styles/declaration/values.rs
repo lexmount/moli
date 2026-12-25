@@ -183,15 +183,15 @@ impl SnapshotProperties {
         if self.0.iter().all(Option::is_none) {
             return vec![String::new(); self.0.len()];
         }
-        let (measured, style) = read.cssom_sample(None);
-        let read = measured.as_ref().unwrap_or(read);
-        self.0
-            .iter()
-            .map(|name| match name {
-                Some(name) => read.serialize_property(name, style.as_ref()),
-                None => String::new(),
-            })
-            .collect()
+        read.with_style_sample(None, |read, style| {
+            self.0
+                .iter()
+                .map(|name| match name {
+                    Some(name) => read.serialize_property(name, style),
+                    None => String::new(),
+                })
+                .collect()
+        })
     }
 }
 
@@ -295,29 +295,29 @@ impl<'a> ComputedStyleRead<'a> {
             hides_contents: base.is_some_and(StyloComputedStyleSnapshot::hides_contents),
             ..Default::default()
         };
-        let (measured, sampled) = self.cssom_sample(None);
-        let read = measured.as_ref().unwrap_or(self);
-        if !computed_style_applies_with_observation(read.runtime, read.handle, Some(read)) {
-            return export;
-        }
-        let Some(sampled) = sampled else {
-            export.display = Some(specified_values::default_display(read.runtime, read.handle));
-            export.visibility = Some(Visibility::Visible);
-            return export;
-        };
-        let values = sampled.computed_values();
-        export.display = Some(values.clone_display());
-        export.visibility = Some(values.clone_visibility());
-        if let BaselineShift::Keyword(keyword) = values.clone_baseline_shift() {
-            export.baseline_shift = Some(keyword);
-        }
-        export.positioned = values.clone_position().is_absolutely_positioned();
-        export.floated = values.clone_float() != Float::None;
-        export.flex_column = matches!(
-            values.clone_flex_direction(),
-            FlexDirection::Column | FlexDirection::ColumnReverse
-        );
-        export
+        self.with_style_sample(None, |read, sampled| {
+            if !computed_style_applies_with_observation(read.runtime, read.handle, Some(read)) {
+                return export;
+            }
+            let Some(sampled) = sampled else {
+                export.display = Some(specified_values::default_display(read.runtime, read.handle));
+                export.visibility = Some(Visibility::Visible);
+                return export;
+            };
+            let values = sampled.computed_values();
+            export.display = Some(values.clone_display());
+            export.visibility = Some(values.clone_visibility());
+            if let BaselineShift::Keyword(keyword) = values.clone_baseline_shift() {
+                export.baseline_shift = Some(keyword);
+            }
+            export.positioned = values.clone_position().is_absolutely_positioned();
+            export.floated = values.clone_float() != Float::None;
+            export.flex_column = matches!(
+                values.clone_flex_direction(),
+                FlexDirection::Column | FlexDirection::ColumnReverse
+            );
+            export
+        })
     }
 
     pub(crate) fn computed_values(&self) -> Option<ServoArc<ComputedValues>> {
@@ -442,17 +442,16 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     fn property_in_prepared_scope(&self, property: &str) -> String {
-        let (measured, style) = self.cssom_sample(None);
-        measured
-            .as_ref()
-            .unwrap_or(self)
-            .serialize_property(property, style.as_ref())
+        self.with_style_sample(None, |read, style| read.serialize_property(property, style))
     }
 
-    fn cssom_sample(
+    /// Pair the animation sample with the read that produced it, including
+    /// any container measurements, before choosing a value representation.
+    fn with_style_sample<T>(
         &self,
         pseudo_element: Option<&str>,
-    ) -> (Option<Self>, Option<StyloComputedStyleSnapshot>) {
+        project: impl FnOnce(&Self, Option<&StyloComputedStyleSnapshot>) -> T,
+    ) -> T {
         let sample = |read: &Self| match pseudo_element {
             Some(pseudo) => read
                 .pseudo_computed_values(pseudo)
@@ -471,10 +470,9 @@ impl<'a> ComputedStyleRead<'a> {
                         .is_some_and(|primary| self.sample_uses_container_units(primary)))
         }) && let Some(read) = self.read_after_measuring_containers()
         {
-            let style = sample(&read);
-            return (Some(read), style);
+            return project(&read, sample(&read).as_ref());
         }
-        (None, style)
+        project(self, style.as_ref())
     }
 
     fn serialize_property(
@@ -552,10 +550,11 @@ impl<'a> ComputedStyleRead<'a> {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return String::new();
         };
-        self.cssom_sample(Some(pseudo_element))
-            .1
-            .and_then(|style| style.resolved_property_value(&property))
-            .unwrap_or_default()
+        self.with_style_sample(Some(pseudo_element), |_, style| {
+            style
+                .and_then(|style| style.resolved_property_value(&property))
+                .unwrap_or_default()
+        })
     }
 
     fn raw_primary_property(&self, property: &str) -> Option<String> {
@@ -566,29 +565,29 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     pub(in crate::native_bridge::element::styles) fn custom_property_names(&self) -> Vec<String> {
-        self.cssom_sample(None)
-            .1
-            .map_or_else(Vec::new, |style| style.custom_property_names())
+        self.with_style_sample(None, |_, style| {
+            style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names)
+        })
     }
 
     #[cfg(feature = "devtools")]
     pub(in crate::native_bridge::element::styles) fn properties(&self) -> Vec<(String, String)> {
-        let (measured, style) = self.cssom_sample(None);
-        let read = measured.as_ref().unwrap_or(self);
-        let custom_names = style
-            .as_ref()
-            .map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names);
-        super::super::computed_names::computed_property_names_with_custom(custom_names)
-            .into_iter()
-            .map(|name| {
-                let value = read.serialize_property(&name, style.as_ref());
-                (name, value)
-            })
-            .collect()
+        self.with_style_sample(None, |read, style| {
+            let custom_names =
+                style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names);
+            super::super::computed_names::computed_property_names_with_custom(custom_names)
+                .into_iter()
+                .map(|name| {
+                    let value = read.serialize_property(&name, style);
+                    (name, value)
+                })
+                .collect()
+        })
     }
 }
 
 mod specified_values;
+mod typed_om;
 use self::specified_values::*;
 mod computed_properties;
 use self::computed_properties::*;

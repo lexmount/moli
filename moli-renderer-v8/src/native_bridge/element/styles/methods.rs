@@ -112,66 +112,18 @@ pub(crate) fn style_get_property_value_callback<'s>(
     }
 }
 
-pub(crate) fn computed_style_property_value_from_object<'s>(
+pub(crate) fn computed_style_map_values_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
-) -> Option<String> {
-    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
+) -> Option<Vec<moli_webapi::css_values::StyleValue>> {
+    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
+    if mode != StyleMode::Computed || style_object_forces_empty_computed(scope, style, mode) {
         return None;
-    };
-    if mode != StyleMode::Computed {
-        return None;
-    }
-    if style_object_forces_empty_computed(scope, style, mode) {
-        return Some(String::new());
     }
     let runtime = unsafe { &*runtime_ptr };
-    // The Typed OM consumes computed values. CSSOM may instead resolve a
-    // percentage against a containing block or a line height against a font.
-    if matches!(
-        property,
-        "width"
-            | "height"
-            | "inline-size"
-            | "block-size"
-            | "min-width"
-            | "min-height"
-            | "min-inline-size"
-            | "min-block-size"
-            | "max-width"
-            | "max-height"
-            | "max-inline-size"
-            | "max-block-size"
-            | "margin-top"
-            | "margin-right"
-            | "margin-bottom"
-            | "margin-left"
-            | "margin-inline-start"
-            | "margin-inline-end"
-            | "margin-block-start"
-            | "margin-block-end"
-            | "top"
-            | "right"
-            | "bottom"
-            | "left"
-            | "inset-inline-start"
-            | "inset-inline-end"
-            | "inset-block-start"
-            | "inset-block-end"
-            | "line-height"
-    ) {
-        let context = live_style_read_context(scope, style, runtime, handle, mode, Some(property))?;
-        let read = super::ComputedStyleRead::new_with_context(runtime, handle, context);
-        if let Some(values) = read.computed_values()
-            && let Some(value) =
-                crate::style_engine::StyloComputedStyleSnapshot::from_primary(values)
-                    .property_value(property)
-        {
-            return Some(value);
-        }
-    }
-    read_live_style_property(scope, style, runtime, handle, mode, property)
+    let context = live_style_read_context(scope, style, runtime, handle, mode, Some(property))?;
+    super::ComputedStyleRead::new_with_context(runtime, handle, context).typed_om_values(property)
 }
 
 pub(crate) fn computed_style_property_names_from_object<'s>(

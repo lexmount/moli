@@ -212,6 +212,88 @@ fn single_token_computed_shorthands_keep_the_base_style_value_type() {
 }
 
 #[test]
+fn computed_style_map_reifies_background_and_mask_layers_independently() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-size-layers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body;
+  const map = el.computedStyleMap();
+  for (const name of ['background-size', 'mask-size']) {
+    el.style.setProperty(name, '25% auto, 12px 17px, auto 14px, contain, auto, calc(50% + 2px) auto, 5px');
+    const values = map.getAll(name);
+    const css = getComputedStyle(el).getPropertyValue(name).split(', ');
+    if (values.length !== 7 || css.length !== 7) return name + ': ' + values;
+    if (map.get(name).value !== 25 || values[0].unit !== 'percent' ||
+        values[6].value !== 5 || values[6].unit !== 'px') return name + ' units';
+    if (values[3].value !== 'contain' || values[4].value !== 'auto') return name + ' keywords';
+    for (const i of [1, 2, 5]) {
+      if (values[i].constructor !== CSSStyleValue || String(values[i]) !== css[i])
+        return name + ' layer ' + i + ': ' + values[i] + ' vs ' + css[i];
+    }
+  }
+  return 'ok';
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_style_map_preserves_computed_width_before_layout_resolution() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-resolved.test/",
+        "<!doctype html><div style='width:800px'><div id=target style='width:50%'></div></div>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"
+        const map = target.computedStyleMap();
+        const css = getComputedStyle(target);
+        const percent = map.get('width');
+        const used = css.width;
+        target.style.width = 'calc(50% + 2px)';
+        const calc = map.get('width');
+        JSON.stringify([percent.unit, percent.value, used, calc.constructor === CSSStyleValue,
+                        String(calc), css.width])
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["percent",50,"400px",true,"calc(50% + 2px)","402px"]"#
+    );
+}
+
+#[test]
+fn computed_style_map_keeps_unrounded_numbers_and_logical_computed_sizes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-numbers.test/",
+        "<!doctype html><body><div id=target></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  target.style.cssText = 'writing-mode: vertical-rl; width: 50%; height: 25%; ' +
+    'margin-top: 123.45678px; opacity: 0.12345678; line-height: 1.2345678';
+  const map = target.computedStyleMap();
+  for (const [name, expected, unit] of [
+    ['inline-size', 25, 'percent'], ['block-size', 50, 'percent'],
+    ['margin-top', 123.45678, 'px'], ['opacity', 0.12345678, 'number'],
+    ['line-height', 1.2345678, 'number'],
+  ]) {
+    const value = map.get(name);
+    if (!(value instanceof CSSUnitValue) || value.unit !== unit || value.value !== Math.fround(expected))
+      return name + ': ' + value.value + ' ' + value.unit;
+  }
+  return String(map.get('margin-top'));
+})()
+"#).unwrap();
+    assert_eq!(result, "123.457px");
+}
+
+#[test]
 fn background_size_with_automatic_second_axis_exposes_the_first_typed_component() {
     let mut vm = new_parsed_test_vm(
         "https://background-size-single-axis.test/",

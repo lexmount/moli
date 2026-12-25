@@ -673,7 +673,7 @@ pub(super) use styles::{
     build_style_wrapper_template, node_style_getter_function, node_style_setter_function,
 };
 pub(crate) use styles::{
-    computed_style_property_names_from_object, computed_style_property_value_from_object,
+    computed_style_map_values_from_object, computed_style_property_names_from_object,
     is_live_style_declaration_object, live_style_named_property_value,
     set_live_style_named_property_value, style_css_text_getter_callback,
     style_css_text_setter_callback, style_get_property_priority_callback,

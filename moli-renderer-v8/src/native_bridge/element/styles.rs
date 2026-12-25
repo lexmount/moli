@@ -36,7 +36,7 @@ pub(crate) use declaration::{
     style_property_value,
 };
 pub(crate) use methods::{
-    computed_style_property_names_from_object, computed_style_property_value_from_object,
+    computed_style_map_values_from_object, computed_style_property_names_from_object,
     style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
     style_remove_property_callback, style_set_property_callback,
 };
