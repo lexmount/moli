@@ -406,6 +406,41 @@ fn native_node_alias_observers_report_canonical_targets() {
 }
 
 #[test]
+fn registered_image_data_wrappers_expose_the_same_mutable_pixel_view() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new ImageData(3, 2)];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['width', 'height', 'colorSpace', 'data']) {
+    assertAlias(read(ImageData, key) === target[key], key);
+  }
+  read(ImageData, 'data')[5] = 321;
+  assertAlias(target.data[5] === 255, 'clamped backing');
+  reject(() => read(ImageData, 'data', new Proxy(target, {})));
+  reject(() => read(ImageData, 'width', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_node_alias_results_use_the_canonical_receivers_realm() {
     let mut vm = native_node_alias_test_vm(
         r#"
