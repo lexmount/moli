@@ -1547,6 +1547,37 @@ fn mouse_dragstart_bubbles_to_window_once() {
 }
 
 #[test]
+fn file_last_modified_date_uses_native_millis_and_returns_independent_dates() {
+    let mut vm = new_parsed_test_vm(
+        "https://file-last-modified-date.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const file = new File([], 'test.txt', {lastModified: -12345});
+  const date = file.lastModifiedDate;
+  if (!(date instanceof Date) || date.valueOf() !== -12345) return 'timestamp';
+  date.setTime(0);
+  Object.defineProperty(file, 'lastModified', {get(){ throw Error('shadow'); }});
+  if (file.lastModifiedDate === date || file.lastModifiedDate.valueOf() !== -12345) return 'alias';
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const get = Object.getOwnPropertyDescriptor(w.File.prototype, 'lastModifiedDate').get;
+  if (!(get.call(file) instanceof Date)) return 'borrowed';
+  const foreign = new w.File([], 'foreign', {lastModified: 0});
+  const local = Object.getOwnPropertyDescriptor(File.prototype, 'lastModifiedDate').get;
+  if (!(local.call(foreign) instanceof w.Date) || local.call(foreign).getTime() !== 0) return 'realm';
+  try { get.call(new Blob()); return 'brand'; }
+  catch (e) { return e instanceof w.TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("expose a fresh lastModifiedDate from native file metadata");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn file_list_uses_illegal_constructor_and_native_file_sources() {
     let mut vm = new_storage_test_vm("https://file-list-construction.test/");
     let result = vm
