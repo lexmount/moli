@@ -525,6 +525,38 @@ fn computed_style_resolves_zoom() {
 }
 
 #[test]
+fn computed_animation_and_transition_lists_follow_the_cascade_and_timeline() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-animation-lists.test/",
+        r#"<style>
+           #t {
+              animation-duration: auto, 3s !important;
+              animation-delay: -2s !important;
+              animation-iteration-count: 7, infinite !important;
+              transition-duration: 400ms !important;
+              transition-delay: -250ms !important;
+              animation-timeline: --t !important;
+           }
+        </style>
+        <div id=t style="animation-duration: 1s; animation-delay: 2s; animation-iteration-count: 3;
+                         transition-duration: 1s; transition-delay: 2s; animation-timeline: auto"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+                const cs = getComputedStyle(document.getElementById("t"));
+                const read = () => [cs.animationDuration, cs.animationDelay, cs.animationIterationCount,
+                    cs.transitionDuration, cs.transitionDelay].join("|");
+                const first = read();
+                document.querySelector("style").remove();
+                return first + ";" + read();
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "auto, 3s|-2s|7, infinite|0.4s|-0.25s;1s|2s|3|1s|2s");
+}
+
+#[test]
 fn computed_style_resolves_animation_duration_auto_against_timeline() {
     let mut vm = new_parsed_test_vm(
         "https://css-animation-duration-auto.test/",

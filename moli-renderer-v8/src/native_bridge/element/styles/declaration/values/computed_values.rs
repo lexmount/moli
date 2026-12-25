@@ -20,9 +20,6 @@ pub(super) fn resolve_moli_computed_style_value(
     {
         return transform;
     }
-    if property == "animation-duration" {
-        return resolve_computed_animation_duration(runtime, handle, value);
-    }
     if property == "zoom"
         && let Some(zoom) =
             resolve_computed_zoom_with_resolution(runtime, handle, value, resolution)
@@ -318,32 +315,6 @@ pub(super) fn computed_axis_position_shorthand_value(
     )
 }
 
-pub(super) fn resolve_computed_animation_duration(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-) -> String {
-    if !value
-        .split(',')
-        .any(|component| component.trim().eq_ignore_ascii_case("auto"))
-    {
-        return value.to_owned();
-    }
-    let initial_timeline = animation_timeline_is_initial_auto(runtime, handle);
-    value
-        .split(',')
-        .map(|component| {
-            let component = component.trim();
-            if initial_timeline && component.eq_ignore_ascii_case("auto") {
-                "0s"
-            } else {
-                component
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 pub(super) fn resolve_computed_zoom_with_resolution(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -389,19 +360,6 @@ fn resolve_css_zoom_numeric(
         moli_css_parse::resolve_css_numeric(value, moli_css_parse::CssNumericKind::Number, context)
             .and_then(moli_css_parse::CssNumericValue::number)
     })
-}
-
-fn animation_timeline_is_initial_auto(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let Some(entry) = inline_style_entry_for_inline_style(runtime, handle, "animation-timeline")
-    else {
-        return true;
-    };
-    let timelines = top_level_comma_separated_component_values(&entry.value)
-        .unwrap_or_else(|| vec![entry.value]);
-    matches!(
-        timelines.as_slice(),
-        [timeline] if timeline.trim().eq_ignore_ascii_case("auto")
-    )
 }
 
 pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo_with_context(
