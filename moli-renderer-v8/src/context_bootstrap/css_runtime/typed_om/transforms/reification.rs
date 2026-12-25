@@ -138,23 +138,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn from_specified<'s>(
         };
         let items = items.into_iter().map(Into::into).collect::<Vec<_>>();
         let items = v8::Array::new_with_elements(scope, &items);
-        macro_rules! bind {
-            ($declaration:ident) => {
-                $declaration::new(items, is_2d, kind as u32)
-                    .bind(scope)
-                    .expect("CSS transform should bind")
-            };
-        }
-        let object = match kind {
-            Kind::Translate => bind!(TranslateDeclaration),
-            Kind::Rotate => bind!(RotateDeclaration),
-            Kind::Scale => bind!(ScaleDeclaration),
-            Kind::Skew => bind!(SkewDeclaration),
-            Kind::SkewX => bind!(SkewXDeclaration),
-            Kind::SkewY => bind!(SkewYDeclaration),
-            Kind::Perspective => bind!(PerspectiveDeclaration),
-            Kind::Matrix => bind!(MatrixDeclaration),
-        };
+        let object = bind_component(scope, kind, items, is_2d);
         components.push(object.into());
     }
     let components = v8::Array::new_with_elements(scope, &components);

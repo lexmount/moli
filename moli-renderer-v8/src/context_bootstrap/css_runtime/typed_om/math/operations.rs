@@ -7,18 +7,13 @@ fn arguments<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Vec<v8::Local<'s, v8::Object>>> {
     let realm = args.this().get_creation_context(scope)?;
-    (0..args.length())
-        .map(|i| {
-            numberish_in_realm(
-                scope,
-                args.get(i),
-                webidl::Context::argument("CSSNumericValue", i as usize + 1),
-                realm,
-            )
-            .map_err(|error| webidl::throw_error(scope, &error))
-            .ok()
-        })
-        .collect()
+    numberish_arguments(
+        scope,
+        args,
+        args.length() as usize,
+        "CSSNumericValue",
+        realm,
+    )
 }
 
 fn unary<'s>(

@@ -115,3 +115,37 @@ fn css_numeric_writes_snapshot_math_and_transform_operands_before_serialization(
         "true"
     );
 }
+
+#[test]
+fn typed_om_constructor_templates_match_their_prototypes_and_web_idl_arity() {
+    let mut vm = new_storage_test_vm("https://css-typed-om-templates.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const px = CSS.px(2), deg = CSS.deg(10);
+        const cases = [
+            [CSSMathSum, 0, "values", px], [CSSMathProduct, 0, "values", 2],
+            [CSSMathMin, 0, "values", px], [CSSMathMax, 0, "values", px],
+            [CSSMathNegate, 1, "value", px], [CSSMathInvert, 1, "value", 2],
+            [CSSMathClamp, 3, "upper", 1, 2, 3],
+            [CSSTranslate, 2, "z", px, px], [CSSScale, 2, "x", 1, 3],
+            [CSSRotate, 1, "angle", deg], [CSSSkew, 2, "ay", deg, deg],
+            [CSSSkewX, 1, "ax", deg], [CSSSkewY, 1, "ay", deg],
+            [CSSPerspective, 1, "length", px],
+            [CSSMatrixComponent, 1, "matrix", new DOMMatrix()]
+        ];
+        for (const [C, length, name, ...args] of cases) {
+            const instance = new C(...args);
+            const descriptor = Object.getOwnPropertyDescriptor(C.prototype, name);
+            if (C.length !== length || instance.constructor !== C ||
+                !descriptor?.enumerable || descriptor.get.call(instance) === undefined) {
+                throw new Error(C.name);
+            }
+        }
+        return true;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
