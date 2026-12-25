@@ -83,3 +83,55 @@ fn css_numeric_parse_uses_stylo_dimension_algebra_and_the_callee_realm() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn css_style_value_parse_and_maps_distinguish_keywords_from_compound_values() {
+    let mut vm = new_parsed_test_vm("https://typed-keywords.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const body = document.body;
+        const computed = body.computedStyleMap();
+        const inline = body.attributeStyleMap;
+        const defaults = {
+            'grid-row-start': 'auto', 'grid-row-end': 'auto',
+            'grid-column-start': 'auto', 'grid-column-end': 'auto',
+            'paint-order': 'normal', 'position-area': 'none',
+            'view-transition-name': 'none', 'text-overflow': 'clip',
+        };
+        for (const [name, keyword] of Object.entries(defaults)) {
+            const value = computed.get(name);
+            if (!(value instanceof CSSKeywordValue) || value.value !== keyword)
+                return 'default ' + name + ' ' + value;
+        }
+        for (const [name, css, keyword] of [
+            ...Object.entries(defaults).map(([name, value]) => [name, value, value]),
+            ['grid-row-end', 'a\\ b', 'a b'],
+            ['view-transition-name', 'card', 'card'],
+            ['text-overflow', 'ellipsis', 'ellipsis'],
+            ['position-area', 'span-all', 'span-all'],
+            ['grid-column-start', 'span foo'],
+            ['grid-row-start', '2'],
+            ['paint-order', 'fill'],
+            ['position-area', 'top left'],
+        ]) {
+            body.style.setProperty(name, css);
+            const values = [CSSStyleValue.parse(name, css), inline.get(name), computed.get(name)];
+            for (const [index, value] of values.entries()) {
+                if (keyword === undefined ? value?.constructor !== CSSStyleValue :
+                    !(value instanceof CSSKeywordValue) || value.value !== keyword)
+                    return [name, css, index, value?.constructor.name, value].join(' ');
+            }
+        }
+        body.style.setProperty('position-area', 'start span-all');
+        const specified = inline.get('position-area');
+        const area = computed.get('position-area');
+        if (specified?.constructor !== CSSStyleValue || String(specified) !== 'start span-all' ||
+            !(area instanceof CSSKeywordValue) || area.value !== 'block-start')
+            return 'position-area ' + specified + ' / ' + area;
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
