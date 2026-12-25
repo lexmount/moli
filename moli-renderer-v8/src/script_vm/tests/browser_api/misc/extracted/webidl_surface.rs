@@ -1949,6 +1949,44 @@ fn dom_point_from_point_has_a_webidl_operation_descriptor() {
 }
 
 #[test]
+fn content_visibility_and_scroll_snap_handlers_share_global_event_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-visibility-and-snap-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  for (const type of ['contentvisibilityautostatechange','scrollsnapchange','scrollsnapchanging']) {
+    const key='on'+type;
+    for (const target of [el,svg,document,window]) {
+      if(target[key]!==null) return 'default '+type;
+      const events=[];
+      const listener=()=>events.push('listener');
+      target[key]=function(e){if (e.target===this) events.push('handler');};
+      target.addEventListener(type,listener);
+      target.dispatchEvent(new Event(type));
+      target[key]=null;
+      target.dispatchEvent(new Event(type));
+      target.removeEventListener(type,listener);
+      if(events.join()!=='handler,listener,listener') return type;
+    }
+    el.setAttribute(key,'this.hit=event.type');
+    el.dispatchEvent(new Event(type));
+    if (el.hit!==type) return 'inline '+type;
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("register content visibility and scroll snap handlers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn window_bridge_and_bookkeeping_are_private_across_realms() {
     let mut vm = new_storage_test_vm("https://private-window-state.test/");
     assert_eq!(
