@@ -135,7 +135,12 @@ struct NodeListPrototypeMembersDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLFormControlsCollection, signature)]
 struct FormControlsCollectionPrototypeDeclaration {
-    #[webapi(method, length = 1, enumerable, resolved_callback = form_controls_named_item_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        enumerable,
+        resolved_callback = form_controls_named_item_callback
+    )]
     named_item: (),
 
     #[webapi(
@@ -402,15 +407,15 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     wrapper
 }
 
-/// Collection getters can return a fresh JS object for a shared native query.
-/// The form's own named properties still use the realm cache above.
+// Duplicate-name lookups on form.elements and document.all create distinct
+// JavaScript objects, even when they share the same native live query.
 pub(super) fn new_live_collection_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
-    let kind = descriptor.collection_kind;
     let root = descriptor.root;
+    let kind = descriptor.collection_kind;
     let collection_id = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .register_live_collection(descriptor);

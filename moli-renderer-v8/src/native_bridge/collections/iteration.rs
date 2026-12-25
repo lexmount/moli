@@ -17,6 +17,13 @@ struct CollectionNamedItemArgs {
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLFormControlsCollection.namedItem")]
+struct FormControlsNamedItemArgs {
+    #[webidl(required)]
+    name: String,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLAllCollection.namedItem")]
 struct HtmlAllCollectionNamedItemArgs {
     #[webidl(required)]
@@ -121,7 +128,7 @@ fn collection_item_callback_for<'s>(
     rv.set(value);
 }
 
-pub(super) fn collection_named_item_callback<'s>(
+pub(in crate::native_bridge::collections) fn collection_named_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -138,13 +145,6 @@ pub(super) fn collection_named_item_callback<'s>(
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
-}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "HTMLFormControlsCollection.namedItem")]
-struct FormControlsNamedItemArgs {
-    #[webidl(required)]
-    name: String,
 }
 
 pub(super) fn form_controls_named_item_callback<'s>(
