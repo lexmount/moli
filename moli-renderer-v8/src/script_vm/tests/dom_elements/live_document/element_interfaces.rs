@@ -869,6 +869,36 @@ fn meter_progress_content_reflection() {
 }
 
 #[test]
+fn anchor_href_translate_is_a_live_dom_string_local_to_the_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://anchor-href-translate.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.createElement('a');
+  if (link.hrefTranslate !== '' || 'hrefTranslate' in document.createElement('area')) return 'exposure';
+  link.hrefTranslate = 'zh-\ud83c\udf10';
+  if (link.getAttribute('hreftranslate') !== 'zh-\ud83c\udf10') return 'write';
+  link.setAttribute('hreftranslate', 'fr-CA');
+  if (link.hrefTranslate !== 'fr-CA' || link.cloneNode().hrefTranslate !== 'fr-CA') return 'read';
+  link.removeAttribute('hreftranslate');
+  if (link.hrefTranslate !== '') return 'removed';
+  let conversions = 0;
+  const setter = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, 'hrefTranslate').set;
+  try { setter.call(document.body, {toString() { ++conversions; return 'en'; }}); return 'receiver'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return conversions ? 'converted' : 'ok';
+})()
+"##,
+        )
+        .expect("reflect hrefTranslate on HTMLAnchorElement");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn meter_and_progress_borrow_only_the_current_html_attributes() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"
