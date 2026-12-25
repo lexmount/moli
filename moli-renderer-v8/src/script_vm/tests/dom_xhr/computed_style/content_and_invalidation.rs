@@ -2542,3 +2542,39 @@ fn computed_text_decoration_distinguishes_currentcolor_from_an_equal_explicit_co
         .expect("omit currentcolor only when the computed keyword survives");
     assert_eq!(result, "underline rgb(255, 0, 0)|underline|rgb(255, 0, 0)");
 }
+
+#[test]
+fn computed_border_compares_resolved_sides_and_keeps_default_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-border-sides.test/",
+        "<!doctype html><body><div style='color:green'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.querySelector('div');
+  const style = getComputedStyle(el);
+  const values = [style.border, style.flexFlow];
+  el.style.border = '2px solid currentcolor';
+  el.style.borderLeftColor = 'green';
+  el.style.flexFlow = 'row wrap';
+  values.push(style.border, style.flexFlow);
+  el.style.borderRightStyle = 'dotted';
+  values.push(style.border, style.borderRight);
+  el.style.borderStyle = 'hidden';
+  el.style.borderRightWidth = '5px';
+  values.push(style.border);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("compare resolved widths, styles and colors before serializing");
+    assert_eq!(
+        result,
+        concat!(
+            "0px none rgb(0, 128, 0)|row nowrap|2px solid rgb(0, 128, 0)|row wrap|",
+            "|2px dotted rgb(0, 128, 0)|0px hidden rgb(0, 128, 0)"
+        )
+    );
+}
