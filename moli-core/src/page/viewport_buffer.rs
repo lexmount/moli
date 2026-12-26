@@ -3,7 +3,8 @@ use std::{ops::Range, sync::Arc, time::Instant};
 use anyhow::{Context as _, Result};
 use moli_page_types::ViewportSurface;
 use moli_paint::{
-    RasterBufferLayout, RasterCache, RasterPixelFormat, ViewportPlan, raster_buffer_layout,
+    RasterBufferLayout, RasterCache, RasterPixelFormat, ViewportDamage, ViewportPlan,
+    raster_buffer_layout,
 };
 use moli_renderer_v8::{
     RendererDocumentLifecycleIdentity, RendererRasterStream, RendererViewportCursor,
@@ -19,7 +20,9 @@ pub const VIEWPORT_BAND_HEIGHT: u32 = 256;
 
 struct ViewportSlot {
     bytes: Arc<Vec<u8>>,
-    versions: Option<Arc<[u64]>>,
+    // CPU repair is independent of the texture band size. Exactly one
+    // complete slot has no missing rows after a successful write.
+    missing: ViewportDamage,
 }
 
 #[derive(Clone)]
@@ -69,7 +72,7 @@ impl ViewportBuffers {
             layout,
             storage: storage.map(|bytes| ViewportSlot {
                 bytes: Arc::new(bytes),
-                versions: None,
+                missing: ViewportDamage::full(layout),
             }),
             last_frame: None,
             version: 0,
@@ -95,11 +98,10 @@ impl ViewportBuffers {
         // Compare against the last successful raster, including when the
         // watch channel skipped snapshots. A failed write may have retired
         // the last unpinned copy, in which case nothing can be reused.
-        let latest = self.storage.iter().position(|slot| {
-            slot.versions
-                .as_ref()
-                .is_some_and(|v| Arc::ptr_eq(v, &self.band_versions))
-        });
+        let latest = self
+            .storage
+            .iter()
+            .position(|slot| slot.missing.is_current());
         let plan = ViewportPlan::new(latest.and(previous), snapshot)?;
         anyhow::ensure!(
             plan.layout() == self.layout,
@@ -128,14 +130,20 @@ impl ViewportBuffers {
             }));
         }
 
-        // Prefer the current pixels. While a reader pins them a different
-        // slot needs only the bands that have changed since it was last used.
+        // Prefer in-place updates. Otherwise choose by the actual gaps
+        // after this repaint, including buffers released by a slow reader.
         let index = latest
             .filter(|&i| Arc::get_mut(&mut self.storage[i].bytes).is_some())
             .or_else(|| {
                 self.storage
                     .iter_mut()
-                    .position(|slot| Arc::get_mut(&mut slot.bytes).is_some())
+                    .enumerate()
+                    .filter_map(|(i, slot)| {
+                        Arc::get_mut(&mut slot.bytes)?;
+                        Some((i, plan.repair_cost(&slot.missing)))
+                    })
+                    .min_by_key(|&(_, cost)| cost)
+                    .map(|(i, _)| i)
             })
             .context("no writable viewport buffer")?;
         let version = self
@@ -149,17 +157,18 @@ impl ViewportBuffers {
         let slot = &mut self.storage[index];
         let bytes = Arc::get_mut(&mut slot.bytes).context("viewport slot no longer writable")?;
         bytes.resize(self.layout.byte_len, 0);
-        // An interrupted repaint may have changed any part of the slot.
-        // Publish the new versions only after every run has succeeded.
-        let old = slot.versions.take();
-        let stale = rows_to_repaint(old.as_deref(), &self.band_versions, self.layout.height);
-        let (rendered, copied) = plan.render_into(
+        let result = plan.render_into(
             cache,
             bytes,
             RasterPixelFormat::Bgra8,
             source.as_deref().map(Vec::as_slice),
-            stale,
-        )?;
+            slot.missing.rows(),
+        );
+        // A failed draw can leave arbitrary pixels in this slot. No other
+        // history, snapshot or reader-visible version may advance.
+        let (rendered, copied) = result.inspect_err(|_| {
+            slot.missing = ViewportDamage::full(self.layout);
+        })?;
         record(rendered, copied);
         self.version = version;
         let versions = Arc::make_mut(&mut self.band_versions);
@@ -168,37 +177,19 @@ impl ViewportBuffers {
             let limit = rows.end.div_ceil(VIEWPORT_BAND_HEIGHT);
             versions[first as usize..limit as usize].fill(self.version);
         }
-        slot.versions = Some(self.band_versions.clone());
+        for (i, slot) in self.storage.iter_mut().enumerate() {
+            if i == index {
+                slot.missing.clear();
+            } else {
+                slot.missing.accumulate(&plan);
+            }
+        }
         self.last_frame = Some(frame.clone());
         Ok(Some(ViewportPixels {
-            bytes: slot.bytes.clone(),
+            bytes: self.storage[index].bytes.clone(),
             band_versions: self.band_versions.clone(),
         }))
     }
-}
-
-/// Contiguous runs missing from a stale writable slot. A hole between two
-/// changes in the viewport stays untouched, even after several missed frames.
-fn rows_to_repaint<'a>(
-    previous: Option<&'a [u64]>,
-    next: &'a [u64],
-    height: u32,
-) -> impl Iterator<Item = Range<u32>> + 'a {
-    let mut changes = next
-        .iter()
-        .enumerate()
-        .filter_map(move |(i, version)| {
-            (previous.and_then(|old| old.get(i)) != Some(version)).then_some(i as u32)
-        })
-        .peekable();
-    std::iter::from_fn(move || {
-        let first = changes.next()?;
-        let mut end = first + 1;
-        while changes.next_if_eq(&end).is_some() {
-            end += 1;
-        }
-        Some(first * VIEWPORT_BAND_HEIGHT..(end * VIEWPORT_BAND_HEIGHT).min(height))
-    })
 }
 
 /// A readable view of the latest completed BGRA frame.
@@ -697,13 +688,9 @@ mod tests {
         let slot = buffers
             .storage
             .iter_mut()
-            .find(|slot| {
-                slot.versions
-                    .as_ref()
-                    .is_some_and(|versions| Arc::ptr_eq(versions, &buffers.band_versions))
-            })
+            .find(|slot| slot.missing.is_current())
             .unwrap();
-        slot.versions = None;
+        slot.missing = ViewportDamage::full(layout);
         Arc::get_mut(&mut slot.bytes).unwrap().fill(0x55);
         let retried = buffers.paint(&frame, &mut cache)?.unwrap();
         assert_eq!(first.bytes, retried.bytes);
@@ -745,7 +732,7 @@ mod tests {
         )?;
         let mut cache = RasterCache::default();
         let mut sequence = 0;
-        let mut pinned = Vec::new();
+        let mut pinned: Vec<ViewportPixels> = Vec::new();
         // The worker sees neither the first color edit nor the first move.
         // Readers keep different generations pinned across the later writes.
         for (script, versions) in [
@@ -764,6 +751,8 @@ mod tests {
             ),
             ("a.style.opacity='.8'", Some([7, 6, 6])),
             ("b.style.opacity='.2'", Some([7, 8, 6])),
+            ("c.style.background='blue'", Some([7, 8, 9])),
+            ("c.style.background='navy'", Some([7, 8, 10])),
         ] {
             if !script.is_empty() {
                 page.evaluate_runtime_expression_async(script).await?;
@@ -780,7 +769,34 @@ mod tests {
             .unwrap();
             sequence = frame.sequence;
             let Some(versions) = versions else { continue };
+            // Release frame 8 just before the last edit. It missed only the
+            // rows of c that are about to be overwritten. Frame 7 also needs b.
+            let reusable = if versions == [7, 8, 10] {
+                let warm = pinned.remove(0);
+                let plan = ViewportPlan::new(
+                    buffers.last_frame.as_ref().unwrap().snapshot.as_deref(),
+                    frame.snapshot.as_deref().unwrap(),
+                )?;
+                let index = buffers
+                    .storage
+                    .iter()
+                    .position(|s| Arc::ptr_eq(&s.bytes, &warm.bytes))
+                    .unwrap();
+                assert_eq!(plan.repair_cost(&buffers.storage[index].missing), 0);
+                assert!(
+                    buffers
+                        .storage
+                        .iter()
+                        .any(|slot| plan.repair_cost(&slot.missing) > 0)
+                );
+                Some(index)
+            } else {
+                None
+            };
             let actual = buffers.paint(&frame, &mut cache)?.unwrap();
+            if let Some(index) = reusable {
+                assert!(Arc::ptr_eq(&buffers.storage[index].bytes, &actual.bytes));
+            }
             assert_eq!(&*actual.band_versions, &versions, "{script}");
             let mut expected = vec![0; layout.byte_len];
             raster_snapshot_into(
@@ -867,20 +883,5 @@ mod tests {
             previous = frame.snapshot;
         }
         Ok(())
-    }
-
-    #[test]
-    fn viewport_damage_checks_all_versions_of_a_stale_slot() {
-        let height = 700;
-        assert!(rows_to_repaint(None, &[1, 2, 3], height).eq(std::iter::once(0..700)));
-        assert!(
-            rows_to_repaint(Some(&[1, 2, 3]), &[1, 2, 3], height)
-                .next()
-                .is_none()
-        );
-        assert!(
-            rows_to_repaint(Some(&[1, 2, 3]), &[1, 5, 6], height).eq(std::iter::once(256..700))
-        );
-        assert!(rows_to_repaint(Some(&[1, 2, 3]), &[5, 2, 6], height).eq([0..256, 512..700]));
     }
 }
