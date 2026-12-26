@@ -5445,6 +5445,59 @@ fn button_invoker_properties_reflect_the_host_even_when_its_reference_target_is_
 }
 
 #[test]
+fn invoker_properties_reflect_the_host_even_when_its_reference_target_is_missing() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-invoker-reflection.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('div');
+  host.id = 'host';
+  host.popover = 'auto';
+  const root = host.attachShadow({ mode: 'closed', referenceTarget: 'missing' });
+  const target = document.createElement('div');
+  target.id = 'target';
+  target.popover = 'auto';
+  root.append(target);
+  document.body.append(host);
+  const button = document.createElement('button');
+  const input = document.createElement('input');
+  input.type = 'button';
+  document.body.append(button, input);
+
+  for (const [source, attr, prop] of [
+    [button, 'commandfor', 'commandForElement'],
+    [button, 'interestfor', 'interestForElement'],
+    [button, 'popovertarget', 'popoverTargetElement'],
+    [input, 'popovertarget', 'popoverTargetElement'],
+  ]) {
+    source.setAttribute(attr, host.id);
+    if (source[prop] !== host) return prop + ' via ID';
+    source[prop] = host;
+    if (source[prop] !== host) return prop + ' via setter';
+    host.remove();
+    if (source[prop] !== null) return prop + ' outside scope';
+    document.body.append(host);
+    if (source[prop] !== host) return prop + ' after reinsertion';
+  }
+
+  input.click();
+  if (host.matches(':popover-open') || target.matches(':popover-open')) return 'invalid action';
+  root.referenceTarget = 'target';
+  input.click();
+  if (!target.matches(':popover-open') || input.popoverTargetElement !== host) return 'valid action';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("invoker reflection and activation should resolve references separately");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn command_events_follow_reference_target_source_path() {
     let mut vm = new_streamed_parser_test_vm(
         "https://shadow-reference-target-command-events.test/",
