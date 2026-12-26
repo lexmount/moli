@@ -1,0 +1,132 @@
+(() => {
+  const ns = 'http://www.w3.org/2000/svg',
+    child = document.querySelector('iframe').contentWindow;
+  const checks = [];
+  function check(name, fn) {
+    try {
+      checks.push({ name, passed: fn() === true });
+    } catch (e) {
+      checks.push({ name, passed: false, error: String(e) });
+    }
+  }
+  function throws(fn, C, name) {
+    try {
+      fn();
+      return false;
+    } catch (e) {
+      return e instanceof C && (!name || e.name === name);
+    }
+  }
+  const methods = {
+    clear: 0,
+    initialize: 1,
+    getItem: 1,
+    insertItemBefore: 2,
+    replaceItem: 2,
+    removeItem: 1,
+    appendItem: 1,
+  };
+  for (const realm of [window, child]) {
+    for (const kind of ['live', 'html', 'xml']) {
+      const doc =
+        kind === 'live'
+          ? realm.document
+          : kind === 'html'
+            ? realm.document.implementation.createHTMLDocument('')
+            : new realm.DOMParser().parseFromString('<svg xmlns="' + ns + '"/>', 'image/svg+xml');
+      for (const [tag, attr, type] of [
+        ['text', 'x', 'Length'],
+        ['text', 'y', 'Length'],
+        ['text', 'dx', 'Length'],
+        ['text', 'dy', 'Length'],
+        ['text', 'rotate', 'Number'],
+        ['polygon', 'points', 'Point'],
+        ['polyline', 'points', 'Point'],
+      ]) {
+        const I = 'SVG' + type + 'List',
+          V = type === 'Point' ? 'DOMPoint' : 'SVG' + type;
+        const label = (realm === window ? 'main' : 'child') + '/' + kind + '/' + tag + '/' + attr;
+        const raw = type === 'Length' ? '10px 20px' : type === 'Point' ? '10 20 30 40' : '10 20';
+        const replacement =
+          type === 'Length' ? '30cm 40mm' : type === 'Point' ? '50 60 70 80' : '30 40';
+        const value = (item) =>
+          type === 'Point' ? item.x : type === 'Length' ? item.valueInSpecifiedUnits : item.value;
+        const write = (item, v) => {
+          if (type === 'Point') item.x = v;
+          else if (type === 'Length') item.valueInSpecifiedUnits = v;
+          else item.value = v;
+        };
+        function setup() {
+          const root = doc.createElementNS(ns, 'svg'),
+            e = doc.createElementNS(ns, tag);
+          root.setAttribute('width', '100');
+          root.setAttribute('height', '200');
+          root.appendChild(e);
+          e.setAttribute(attr, raw);
+          const animated = type === 'Point' ? null : e[attr];
+          return {
+            root,
+            e,
+            animated,
+            base: animated ? animated.baseVal : e.points,
+            anim: animated ? animated.animVal : e.animatedPoints,
+          };
+        }
+        function detached(root, v = 5) {
+          const item =
+            type === 'Length'
+              ? root.createSVGLength()
+              : type === 'Number'
+                ? root.createSVGNumber()
+                : new realm.DOMPoint(v, 6, 7, 8);
+          write(item, v);
+          return item;
+        }
+        const tests = {
+          identity: () => {
+            const { e, base, anim } = setup();
+            return (
+              (type === 'Point'
+                ? e.points === base && e.animatedPoints === anim
+                : e[attr].baseVal === base && e[attr].animVal === anim) && base !== anim
+            );
+          },
+          brands: () => {
+            const { base, anim } = setup();
+            return (
+              base instanceof realm[I] &&
+              anim instanceof realm[I] &&
+              base[0] instanceof realm[V] &&
+              anim[0] instanceof realm[V]
+            );
+          },
+          items: () => {
+            const { base } = setup();
+            return (
+              base.length === 2 &&
+              base.numberOfItems === 2 &&
+              base[0] === base.getItem(0) &&
+              value(base[0]) === 10 &&
+              value(base[1]) === (type === 'Point' ? 30 : 20)
+            );
+          },
+          'index/descriptor': () => {
+            const { base } = setup(),
+              d = Object.getOwnPropertyDescriptor(base, '0');
+            return d.value === base.getItem(0) && d.enumerable && d.writable && d.configurable;
+          },
+          'index/outside': () => {
+            const { base } = setup();
+            return (
+              base[2] === undefined &&
+              !Object.hasOwn(base, '2') &&
+              throws(() => base.getItem(2), realm.DOMException, 'IndexSizeError')
+            );
+          },
+        };
+        for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
+      }
+    }
+  }
+  globalThis.bindingChecks = checks;
+})();
