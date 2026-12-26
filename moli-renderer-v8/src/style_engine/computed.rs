@@ -413,12 +413,11 @@ impl StyloComputedStyleSnapshot {
             .contains(ComputedValueFlags::HAS_OWN_VISIBILITY)
     }
 
-    pub(crate) fn resolved_property_value(&self, property: &str) -> Option<String> {
-        if property.starts_with("--") {
-            return serialize_computed_custom_property(&self.primary, property);
+    pub(crate) fn resolved_property_value(&self, id: PropertyId) -> Option<String> {
+        if let PropertyId::Custom(name) = id {
+            return serialize_custom_property_by_name(&self.primary, name);
         }
-        let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        serialize_resolved_computed_property(&self.primary, property_id)
+        serialize_resolved_computed_property(&self.primary, id)
     }
 
     pub(crate) fn custom_property_names(&self) -> Vec<style::custom_properties::Name> {
@@ -1340,6 +1339,13 @@ fn serialize_computed_custom_property(style: &ComputedValues, property: &str) ->
     let PropertyId::Custom(name) = PropertyId::parse_enabled_for_all_content(property).ok()? else {
         return None;
     };
+    serialize_custom_property_by_name(style, name)
+}
+
+fn serialize_custom_property_by_name(
+    style: &ComputedValues,
+    name: style::custom_properties::Name,
+) -> Option<String> {
     style.custom_properties().get_for_cssom(&name)?;
     let serialized = serialize_resolved_computed_property(style, PropertyId::Custom(name))?;
     if serialized.is_empty() {
