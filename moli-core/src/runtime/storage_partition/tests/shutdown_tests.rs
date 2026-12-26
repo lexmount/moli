@@ -69,6 +69,7 @@ fn upgrade(client: &DatabaseClient, version: u64, store: &str) {
         Command::Begin {
             transaction: TX,
             mode: TransactionMode::VersionChange,
+            durability: moli_indexeddb::TransactionDurability::Strict,
             stores: BTreeSet::new(),
             version: Some(version),
             admission: None,
@@ -370,6 +371,7 @@ fn shutdown_drains_deferred_blob_writes_and_cold_commit_recovery() {
             Command::Begin {
                 transaction: TX,
                 mode,
+                durability: moli_indexeddb::TransactionDurability::Relaxed,
                 stores: BTreeSet::from([store]),
                 version: None,
                 admission: Some(lease.handle().clone()),

@@ -9,6 +9,7 @@ use std::{cell::RefCell, collections::BTreeSet, sync::mpsc, time::Duration};
 mod admission_tests;
 mod blob_tests;
 mod cursor_tests;
+mod durability_tests;
 mod fatal_tests;
 mod index_tests;
 mod metadata_tests;
@@ -52,6 +53,7 @@ impl SqlBackend {
         self.execute(Command::Begin {
             transaction: handle,
             mode: TransactionMode::VersionChange,
+            durability: moli_indexeddb::TransactionDurability::Strict,
             stores: BTreeSet::new(),
             version: Some(version),
             admission: None,
@@ -126,6 +128,7 @@ impl SqlBackend {
         backend.execute(Command::Begin {
             transaction,
             mode: TransactionMode::VersionChange,
+            durability: moli_indexeddb::TransactionDurability::Strict,
             stores: BTreeSet::new(),
             version: Some(1),
             admission: None,
@@ -723,6 +726,7 @@ async fn idb_sqlite_schema_corrupt_wire_aborts_backfill_instead_of_skipping_a_ro
     backend.execute(Command::Begin {
         transaction: handle,
         mode: TransactionMode::ReadWrite,
+        durability: moli_indexeddb::TransactionDurability::Relaxed,
         stores: BTreeSet::from([backend.store_id]),
         version: None,
         admission: Some(admission.handle().clone()),
