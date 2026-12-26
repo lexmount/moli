@@ -26,9 +26,8 @@ mod ordering;
 mod text;
 mod tree_ops;
 
-pub(super) use contents::{
-    range_clone_contents, range_delete_contents, range_extract_contents, range_surround_contents,
-};
+pub(crate) use contents::range_delete_contents;
+pub(super) use contents::{range_clone_contents, range_extract_contents, range_surround_contents};
 pub(super) use geometry::{
     new_dom_rect_zero, range_geometry_client_rects, range_geometry_dom_rect,
 };
@@ -64,3 +63,22 @@ pub(in crate::context_bootstrap::range_algorithms) use mutation::{
     range_insert_node_handle_at_boundary, range_insertion_container_handle,
     range_select_node_handle,
 };
+
+pub(crate) fn insert_text_at_range_start<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+    text: &str,
+) -> Option<DomHandle> {
+    let start = native_range_boundary_handles(scope, range)?.start;
+    let document = tree_ops::document_handle_for_node_handle_or_self(scope, start.container)?;
+    let host = context_host_ptr_from_global_bridge(scope)?;
+    let node = unsafe { &mut *host }.create_text_node_for_document(document, text);
+    mutation::range_insert_node_handle_at_boundary(
+        scope,
+        range,
+        start.container,
+        start.offset,
+        node,
+    )?;
+    Some(node)
+}

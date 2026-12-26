@@ -168,15 +168,13 @@ fn selected_dom_range<'s>(
         .and_then(|range| v8::Local::<v8::Object>::try_from(range).ok())
 }
 
-fn create_text_node<'s>(
+fn insert_text_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
     text: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    let document = object_property_as_object(scope, global, "document")?;
-    let text = v8_string(scope, text)?;
-    call_object_method(scope, document, "createTextNode", &[text.into()])
-        .and_then(|node| v8::Local::<v8::Object>::try_from(node).ok())
+    let node = crate::context_bootstrap::insert_text_at_range_start(scope, range, text)?;
+    node_wrapper_from_handle(scope, node)
 }
 
 fn is_text_node(scope: &mut v8::PinScope<'_, '_>, node: v8::Local<'_, v8::Object>) -> bool {
@@ -249,10 +247,7 @@ fn replace_selected_dom_range<'s>(
     let Some(range) = selected_dom_range(scope, target, selection) else {
         return false;
     };
-    let Some(text_node) = create_text_node(scope, replacement_text) else {
-        return false;
-    };
-    if call_object_method(scope, range, "deleteContents", &[]).is_none() {
+    if crate::context_bootstrap::range_delete_contents(scope, range).is_none() {
         return false;
     }
     if mode == TextRangeInsertionMode::Typing
@@ -269,9 +264,9 @@ fn replace_selected_dom_range<'s>(
         );
         return true;
     }
-    if call_object_method(scope, range, "insertNode", &[text_node.into()]).is_none() {
+    let Some(text_node) = insert_text_node(scope, range, replacement_text) else {
         return false;
-    }
+    };
     if mode == TextRangeInsertionMode::Typing && !replacement_text.is_empty() {
         remove_trailing_padding_break(scope, text_node);
     }

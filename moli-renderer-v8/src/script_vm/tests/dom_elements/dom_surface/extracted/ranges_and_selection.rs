@@ -304,6 +304,58 @@ fn adding_a_range_focuses_its_editor_after_storing_it() {
 }
 
 #[test]
+fn typing_in_an_empty_editor_does_not_dispatch_script_overrides_of_range_methods() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '';
+            el.focus();
+            const s = getSelection();
+            s.collapse(el, 0);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            document.createTextNode = fail;
+            const range = s.getRangeAt(0);
+            range.deleteContents = fail;
+            range.insertNode = fail;
+            return document.execCommand('insertText', false, 'hello') &&
+                el.textContent === 'hello' && s.anchorNode === el.firstChild &&
+                s.anchorOffset === 5 && el.firstChild.ownerDocument === document;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn typing_over_multiple_inlines_uses_the_range_after_deletion() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '<b>ab</b><i>cd</i>';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild.firstChild, 1, el.lastChild.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            s.getRangeAt(0).deleteContents = fail;
+            return document.execCommand('insertText', false, 'x') && el.textContent === 'axd' &&
+                s.isCollapsed && s.anchorNode.data === 'x';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_collapse_focuses_contenteditable_editing_host() {
     let mut vm = new_storage_test_vm("https://selection-contenteditable-collapse.test/");
 
