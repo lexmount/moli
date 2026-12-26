@@ -3229,7 +3229,9 @@ css/css-properties-values-api/animate-invalid.html
 css/css-properties-values-api/at-property-cssom.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html
 css/css-properties-values-api/at-property-optional-initial-value.html
+css/css-properties-values-api/at-property-shadow.html
 css/css-properties-values-api/at-property-stylesheets.html
+css/css-properties-values-api/at-property-typedom.html
 css/css-properties-values-api/at-property-viewport-units.html
 css/css-properties-values-api/at-property.html
 css/css-properties-values-api/conditional-rules.html
@@ -3242,6 +3244,7 @@ css/css-properties-values-api/determine-registration.html
 css/css-properties-values-api/font-size-animation.html
 css/css-properties-values-api/get-computed-style-enumeration.html
 css/css-properties-values-api/idlharness.html
+css/css-properties-values-api/initial-value-unit-arithmetic.html
 css/css-properties-values-api/invalid-at-computed-value-time.html
 css/css-properties-values-api/non-computed-unit-cycles.html
 css/css-properties-values-api/property-cascade.html
@@ -3259,7 +3262,9 @@ css/css-properties-values-api/registered-property-parse-crash.html
 css/css-properties-values-api/registered-property-revert.html
 css/css-properties-values-api/resolved-color-value.html
 css/css-properties-values-api/self-utils.html
+css/css-properties-values-api/typedom.html
 css/css-properties-values-api/unit-cycles.html
+css/css-properties-values-api/url-resolution.html
 css/css-properties-values-api/var-reference-registered-properties-002.html
 css/css-properties-values-api/var-reference-registered-properties-cycles.html
 css/css-rhythm/parsing/block-step-align-computed.html
