@@ -663,6 +663,47 @@ media.src = canplaythroughVideoFixture;
     .expect("media source changes should reset playback");
 }
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[tokio::test(flavor = "current_thread")]
+async fn adopted_video_keeps_paused_or_playing_intent_during_resource_selection() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://media-adoption.test/")?,
+        );
+        page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        install_canplaythrough_video_fixture(&mut page)?;
+        page.vm_mut().eval(r#"
+globalThis.media = document.body.appendChild(document.createElement('video'));
+globalThis.child = document.body.appendChild(document.createElement('iframe')).contentDocument;
+media.src = canplaythroughVideoFixture;
+"#)?;
+        run_video_load_turns(&mut page, &loader, 5).await?;
+        assert_eq!(
+            page.vm_mut().eval("media.play(); String(media.paused)")?,
+            "false",
+        );
+        assert_eq!(
+            page.vm_mut().eval("child.body.append(media); [media.ownerDocument === child, media.paused].join('|')")?,
+            "true|false",
+        );
+        run_video_load_turns(&mut page, &loader, 5).await?;
+        assert_eq!(page.vm_mut().eval("[media.readyState >= 2, media.paused].join('|')")?, "true|false");
+        assert_eq!(
+            page.vm_mut().eval("media.pause(); document.body.append(media); [media.ownerDocument === document, media.paused].join('|')")?,
+            "true|true",
+        );
+        run_video_load_turns(&mut page, &loader, 5).await?;
+        assert_eq!(page.vm_mut().eval("[media.readyState >= 2, media.paused].join('|')")?, "true|true");
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("adopting a video should preserve its playback intent");
+}
+
 fn install_canplaythrough_video_fixture(page: &mut PageVm) -> anyhow::Result<()> {
     use base64::Engine as _;
 
