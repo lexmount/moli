@@ -75,31 +75,43 @@ fn convert<'s>(
     }
 }
 
-fn valid<'s>(
+/// CSSKeywordValue is mutable. Recheck its internal value when consuming
+/// a perspective, even if construction or the last assignment succeeded.
+pub(super) fn perspective_is_none<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Object>,
+) -> Option<bool> {
+    match moli_webapi::css_values::css_keyword_value(scope, value) {
+        None => Some(false),
+        Some(keyword) if keyword.eq_ignore_ascii_case("none") => Some(true),
+        Some(_) => {
+            throw_type_error(scope, "Invalid perspective keyword");
+            None
+        }
+    }
+}
+
+fn validate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: Kind,
     index: u32,
     value: v8::Local<'s, v8::Object>,
-) -> bool {
-    if kind == Kind::Matrix {
-        return true;
+) -> Option<()> {
+    if kind == Kind::Matrix || (kind == Kind::Perspective && perspective_is_none(scope, value)?) {
+        return Some(());
     }
-    if kind == Kind::Perspective
-        && let Some(keyword) = moli_webapi::css_values::css_keyword_value(scope, value)
-    {
-        return keyword.eq_ignore_ascii_case("none");
-    }
-    let Some(ty) = math::numeric_type(scope, value) else {
-        return false;
-    };
-    match kind {
+    if math::numeric_type(scope, value).is_some_and(|ty| match kind {
         Kind::Translate if index < 2 => ty.matches_length_percentage(),
         Kind::Translate | Kind::Perspective => ty.matches_length(),
         Kind::Scale => ty.matches_number(),
         Kind::Rotate if index < 3 => ty.matches_number(),
         Kind::Rotate | Kind::Skew | Kind::SkewX | Kind::SkewY => ty.matches_angle(),
         Kind::Matrix => unreachable!(),
+    }) {
+        return Some(());
     }
+    throw_type_error(scope, "Invalid CSS transform operand type");
+    None
 }
 
 pub(super) fn constructor<'s>(
@@ -166,10 +178,7 @@ pub(super) fn constructor<'s>(
         } else {
             index as u32
         };
-        if !valid(scope, kind, operand_index, value) {
-            throw_type_error(scope, "Invalid CSS transform operand type");
-            return None;
-        }
+        validate(scope, kind, operand_index, value)?;
     }
     let is_2d = match kind {
         Kind::Translate | Kind::Scale => {
@@ -224,8 +233,7 @@ pub(super) fn set_operand<'s>(
             return;
         }
     };
-    if !valid(scope, kind, index, value) {
-        throw_type_error(scope, "Invalid CSS transform operand type");
+    if validate(scope, kind, index, value).is_none() {
         return;
     }
     if let Some(items) = operands(scope, object) {
