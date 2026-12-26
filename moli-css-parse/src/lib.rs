@@ -48,11 +48,11 @@ pub use style::moli_numeric::{
     parse_px_length,
 };
 pub use style::moli_rule_tree::{
-    CssRuleInsertError, CssStylesheetRuleTree as CssNativeStylesheet,
     font_face_descriptor_names as font_face_descriptor_property_names_with_stylo,
     page_descriptor_names as page_descriptor_property_names_with_stylo,
     refresh_stylesheet_namespaces_after_cssom_mutation as refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
+pub use style::stylesheets::RulesMutateError as CssRuleInsertError;
 pub use stylesheet_imports::{
     StylesheetImportPlaceholderLoader, StylesheetImports,
     clone_detached_stylesheet_contents_with_stylo, native_stylesheet_import_rules,
@@ -72,6 +72,8 @@ pub use util::{
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
     is_cssom_custom_property_name, style_sheet_text_end_position, unquote_css_string,
 };
+
+pub type CssNativeStylesheet = style::servo_arc::Arc<style::stylesheets::Stylesheet>;
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
 /// in an ordinary author style rule. Callers must install their Stylo

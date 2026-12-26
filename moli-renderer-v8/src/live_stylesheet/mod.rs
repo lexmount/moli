@@ -40,12 +40,6 @@ use moli_css_parse::{
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
 use moli_stylesheet_blocking::StylesheetImportParsedResponse;
-#[cfg(test)]
-use style::moli_rule_tree::{
-    CssStylesheetRuleView as CssRuleSnapshot, keyframe_rule_view_from_native,
-    stylesheet_rule_view_from_native,
-};
-
 /// Exact mutation history is an optimization, not a correctness cache. A
 /// consumer older than this window detects the generation gap and performs a
 /// full retained-stylesheet update instead of keeping old Stylo rule trees
@@ -70,7 +64,7 @@ pub(crate) struct LiveStylesheetMutationMetrics {
     pub(crate) native_nested_mutations: usize,
     pub(crate) native_keyframe_mutations: usize,
     pub(crate) native_rule_value_mutations: usize,
-    pub(crate) recursive_rule_snapshots: usize,
+    pub(crate) rule_serializations: usize,
     pub(crate) detached_subtree_clones: usize,
 }
 
@@ -82,7 +76,7 @@ impl LiveStylesheetMutationMetrics {
             native_nested_mutations: 0,
             native_keyframe_mutations: 0,
             native_rule_value_mutations: 0,
-            recursive_rule_snapshots: 0,
+            rule_serializations: 0,
             detached_subtree_clones: 0,
         }
     }
@@ -136,10 +130,10 @@ fn note_native_rule_value_mutation_for_test() {
 }
 
 #[cfg(test)]
-fn note_recursive_rule_snapshot_for_test() {
+fn note_rule_serialization_for_test() {
     LIVE_STYLESHEET_MUTATION_METRICS.with(|metrics| {
         let mut value = metrics.get();
-        value.recursive_rule_snapshots += 1;
+        value.rule_serializations += 1;
         metrics.set(value);
     });
 }
@@ -269,17 +263,6 @@ impl NativeStylesheetRule {
             Self::Keyframe(rule) => Self::Keyframe(ServoArc::new(
                 lock.wrap(rule.read_with(&guard).deep_clone_with_lock(lock, &guard)),
             )),
-        }
-    }
-
-    #[cfg(test)]
-    fn snapshot(&self, shared_lock: &SharedRwLock) -> CssRuleSnapshot {
-        #[cfg(test)]
-        note_recursive_rule_snapshot_for_test();
-        let guard = shared_lock.read();
-        match self {
-            Self::Css(rule) => stylesheet_rule_view_from_native(rule, &guard),
-            Self::Keyframe(rule) => keyframe_rule_view_from_native(rule, &guard),
         }
     }
 
@@ -596,16 +579,13 @@ impl StylesheetRuleWrapperBinding {
         contents
     }
 
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> CssRuleSnapshot {
-        self.rule.snapshot(&self.shared_lock)
-    }
-
     pub(crate) fn rule_type(&self) -> CssRuleType {
         self.rule.rule_type()
     }
 
     pub(crate) fn css_text(&self) -> String {
+        #[cfg(test)]
+        note_rule_serialization_for_test();
         self.rule.css_text(&self.shared_lock)
     }
 
@@ -682,11 +662,6 @@ impl StylesheetRuleWrapperBinding {
     #[cfg(test)]
     pub(crate) const fn stylesheet_id(&self) -> Option<StylesheetId> {
         self.stylesheet_id
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rule(&self) -> &NativeStylesheetRule {
-        &self.rule
     }
 
     fn mark_detached(&mut self) {
