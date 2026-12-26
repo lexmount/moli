@@ -61,3 +61,19 @@ fn cssom_value_allowed(value: &str) -> bool {
         && (!value.contains(';') || crate::escape_top_level_semicolons(value) == value)
         && !split_declaration_priority(value).is_some_and(|(_, important)| important)
 }
+
+/// Expand a complete border side for CSSOM shorthand serialization. Pending
+/// substitutions must keep their original declaration and cascade order.
+pub fn cssom_border_components(value: &str) -> Option<(String, String, String)> {
+    use style_traits::ToCss;
+    with_detached_style_context(|context| {
+        let (width, line, color) = cssparser::Parser::new(value)
+            .parse_entirely(|input| style::properties::shorthands::parse_border(context, input))
+            .ok()?;
+        Some((
+            width.to_css_string(),
+            line.to_css_string(),
+            color.to_css_string(),
+        ))
+    })
+}

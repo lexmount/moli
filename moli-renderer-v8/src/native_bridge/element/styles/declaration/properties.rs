@@ -17,8 +17,6 @@ pub(in crate::native_bridge::element::styles) fn all_shorthand_applies_to(proper
         && known_style_property(property)
 }
 
-pub(in crate::native_bridge::element::styles) use crate::css_style::css_wide_keyword;
-
 fn inline_style_has_property(runtime: &PageScriptHost, handle: DomHandle, property: &str) -> bool {
     let property = canonical_style_property_name(property);
     style_entries(runtime, handle)

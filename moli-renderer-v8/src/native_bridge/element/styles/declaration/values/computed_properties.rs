@@ -196,75 +196,43 @@ fn computed_style_property_value_from_moli(
     handle: DomHandle,
     property: &str,
 ) -> Option<String> {
-    match property {
-        "bookmark-level" => Some(computed_non_inherited_css_keyword_property_value(
-            runtime, handle, property, "none",
-        )),
-        "bookmark-state" => Some(computed_non_inherited_css_keyword_property_value(
-            runtime, handle, property, "open",
-        )),
-        "color-scheme" => Some(computed_inherited_css_keyword_property_value(
-            runtime, handle, property, "normal",
-        )),
-        "forced-color-adjust" => Some(computed_inherited_css_keyword_property_value(
-            runtime, handle, property, "auto",
-        )),
-        "print-color-adjust" => Some(computed_inherited_css_keyword_property_value(
-            runtime, handle, property, "economy",
-        )),
-        "quotes" => Some(computed_inherited_css_keyword_property_value(
-            runtime, handle, property, "auto",
-        )),
-        "scrollbar-color" => Some(computed_inherited_css_keyword_property_value(
-            runtime, handle, property, "auto",
-        )),
-        "scrollbar-width" => Some(computed_non_inherited_css_keyword_property_value(
-            runtime, handle, property, "auto",
-        )),
-        "link-parameters" => Some(computed_non_inherited_css_keyword_property_value(
-            runtime, handle, property, "none",
-        )),
+    use style::properties::{CSSWideKeyword, PropertyDeclaration, PropertyId};
+    let (inherited, initial) = match property {
+        "bookmark-level" | "link-parameters" => (false, "none"),
+        "bookmark-state" => (false, "open"),
+        "color-scheme" => (true, "normal"),
+        "forced-color-adjust" | "quotes" | "scrollbar-color" => (true, "auto"),
+        "print-color-adjust" => (true, "economy"),
+        "scrollbar-width" => (false, "auto"),
         "transition-property" | "transition-behavior" => {
-            inline_style_entry_for_inline_style(runtime, handle, property).map(|entry| entry.value)
+            return inline_style_entry_for_inline_style(runtime, handle, property)
+                .map(|entry| entry.value);
         }
-        _ => None,
-    }
-}
-
-fn computed_inherited_css_keyword_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    initial: &str,
-) -> String {
-    let Some(value) = inline_style_property_value_for_inline_style(runtime, handle, property)
-    else {
-        return inherited_computed_style_value(runtime, handle, property, initial);
+        _ => return None,
     };
-    match css_wide_keyword(&value).as_deref() {
-        Some("inherit") | Some("unset") => {
-            inherited_computed_style_value(runtime, handle, property, initial)
-        }
-        Some(_) => initial.to_owned(),
-        None => value,
-    }
-}
-
-fn computed_non_inherited_css_keyword_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    initial: &str,
-) -> String {
-    let Some(value) = inline_style_property_value_for_inline_style(runtime, handle, property)
-    else {
-        return initial.to_owned();
-    };
-    match css_wide_keyword(&value).as_deref() {
-        Some("inherit") => inherited_computed_style_value(runtime, handle, property, initial),
-        Some(_) => initial.to_owned(),
-        None => value,
-    }
+    // Determine inheritance before serialization and release the declaration
+    // lock before resolving a value on the parent.
+    let inherit = || inherited_computed_style_value(runtime, handle, property, initial);
+    let value = runtime
+        .element_inline_style_declaration_state(handle)
+        .and_then(|state| {
+            let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+            state.block.with_declarations(|block| {
+                let (declaration, _) = block.get(id.as_shorthand().err()?)?;
+                Some(match declaration {
+                    PropertyDeclaration::CSSWideKeyword(value) => Err(value.keyword),
+                    _ => Ok(style::moli_declaration_block::property_value_by_id(
+                        block, &id,
+                    )),
+                })
+            })
+        });
+    Some(match value {
+        Some(Ok(value)) => value,
+        Some(Err(CSSWideKeyword::Inherit)) => inherit(),
+        None | Some(Err(CSSWideKeyword::Unset)) if inherited => inherit(),
+        _ => initial.to_owned(),
+    })
 }
 
 /// Give the existing shorthand serializer the resolved declarations from
