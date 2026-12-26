@@ -63,6 +63,16 @@
           let symbolError;
           try {desc.set.call(node,g.Symbol('value'));}catch(error){symbolError=error;}
           checks.symbol=symbolError instanceof other.TypeError && node.value===expected;
+          const revoked=g.Proxy.revocable(node,{});revoked.revoke();
+          let receiverConversions=0,traps=0;
+          const authorProxy=new g.Proxy(node,{get(){traps++;},set(){traps++;}});
+          checks.receiver=true;
+          for(const invalid of [{},g.Object.create(node),authorProxy,revoked.proxy,d.createTextNode('')]) {
+            let error;
+            try {desc.set.call(invalid,{toString(){receiverConversions++;return value;}});}catch(e){error=e;}
+            checks.receiver &&= error instanceof other.TypeError;
+          }
+          checks.receiverOrder=receiverConversions===0 && traps===0;
           add(label,checks);
         }catch(error){errors.push({label,message:String(error)});}
         form.remove();
