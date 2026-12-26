@@ -36,6 +36,14 @@ pub(crate) use css::{
 pub(crate) use preload::{ScannedImagePreloadAdmission, SharedScannedImagePreloadLoad};
 pub(super) use state::ImageResourceStore;
 
+pub(super) enum ImageDecodeTarget {
+    Vector,
+    Raster(
+        super::ImageLoadEventId,
+        std::sync::Arc<crate::resource::raster_cache::RasterSource>,
+    ),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum CanvasImageSize {
     Draw {
@@ -501,19 +509,19 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
-    pub(super) fn raster_request(
-        &self,
-        element: DomHandle,
-    ) -> Option<(
-        super::ImageLoadEventId,
-        std::sync::Arc<crate::resource::raster_cache::RasterSource>,
-    )> {
+    pub(super) fn image_decode_target(&self, element: DomHandle) -> Option<ImageDecodeTarget> {
         let (identity, resource) = self.image_resources.ready_request(element)?;
-        let crate::resource::ImageSource::Raster(source) = resource.render_source()?.as_ref()
+        if matches!(
+            resource.descriptor.decode_metadata,
+            ImageDecodeMetadata::Svg(_)
+        ) {
+            return Some(ImageDecodeTarget::Vector);
+        }
+        let crate::resource::ImageSource::Raster(source) = resource.decode_source()?.as_ref()
         else {
             return None;
         };
-        Some((identity.sequence, source.clone()))
+        Some(ImageDecodeTarget::Raster(identity.sequence, source.clone()))
     }
 
     pub(super) fn submit_decode_promise(

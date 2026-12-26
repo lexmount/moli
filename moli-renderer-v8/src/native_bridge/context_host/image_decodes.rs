@@ -2,6 +2,7 @@ use super::{
     ImageDecodeRequestId, ImageDecodeRetirementOutcome, ImageDecodeSource, OwnerDispatchScope,
     PageScriptHost, PendingImageDecodeRequest, PendingImageDecodeRequestState,
     PendingImageLoadNetworkState, RuntimeObservableContextToken,
+    image_resources::ImageDecodeTarget,
 };
 use crate::{
     document_runtime::DomHandle,
@@ -127,9 +128,10 @@ impl PageScriptHost {
         if image_source_can_decode(self, element, source.request_key.url()) {
             // Only a cached result can settle on this microtask. Even
             // tiny cold images can be waiting on an independent producer.
-            let result = match self.raster_request(element) {
-                None => ImageDecodeCompletion::Resolve,
-                Some((sequence, raster)) => match raster.cached_result() {
+            let result = match self.image_decode_target(element) {
+                None => ImageDecodeCompletion::Reject,
+                Some(ImageDecodeTarget::Vector) => ImageDecodeCompletion::Resolve,
+                Some(ImageDecodeTarget::Raster(sequence, raster)) => match raster.cached_result() {
                     Some(true) => ImageDecodeCompletion::Resolve,
                     None if self.submit_decode_promise(source.element_owner, id, raster) => {
                         request.state = PendingImageDecodeRequestState::Decoding(sequence);
@@ -174,12 +176,11 @@ impl PageScriptHost {
             return false;
         };
         let current = ready
-            && request
-                .current_source(self)
-                .and_then(|source| self.raster_request(source.element))
-                .is_some_and(|(sequence, _)| {
-                    request.state == PendingImageDecodeRequestState::Decoding(sequence)
-                });
+            && matches!(
+                request.current_source(self).and_then(|source| self.image_decode_target(source.element)),
+                Some(ImageDecodeTarget::Raster(sequence, _))
+                    if request.state == PendingImageDecodeRequestState::Decoding(sequence)
+            );
         let result = if current {
             ImageDecodeCompletion::Resolve
         } else {
