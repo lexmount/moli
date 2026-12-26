@@ -441,6 +441,15 @@ fn rejects_zero_dimensions_before_backend_creation() {
 
 #[test]
 fn rejects_dimensions_above_vello_cpu_limit() {
+    for (width, height) in [(65_408, 1), (1, 65_532)] {
+        assert!(raster_snapshot(&snapshot(width, height, 1.)).is_ok());
+    }
+    for (width, height, limit) in [(65_409, 1, 65_408), (1, 65_533, 65_532)] {
+        assert!(matches!(
+            raster_snapshot(&snapshot(width, height, 1.)),
+            Err(PaintError::BackendDimensionLimit { max_dimension, .. }) if max_dimension == limit
+        ));
+    }
     assert!(matches!(
         raster_snapshot(&snapshot(u32::from(u16::MAX) + 1, 1, 1.0)),
         Err(PaintError::BackendDimensionLimit { .. })
@@ -2456,6 +2465,34 @@ fn assert_viewport_shadow_matches(cache: &mut RasterCache, frame: &PaintSnapshot
 
 #[cfg(feature = "molio")]
 #[test]
+fn coalesced_device_rows_keep_full_viewport_caches() {
+    let mut cache = RasterCache::default();
+    let frame = blurred_letters(84, 60, 1.25);
+    let expected = raster_snapshot(&frame).unwrap();
+    let mut pixels = vec![0; expected.rgba.len()];
+    let mut previous = None;
+    for _ in 0..5 {
+        // Tile alignment joins both runs and covers the last partial tile.
+        let (layout, rendered) = cache
+            .raster_ranges_into(
+                &frame,
+                &mut pixels,
+                RasterPixelFormat::Rgba8,
+                &[0..31, 32..expected.height],
+            )
+            .unwrap();
+        assert_eq!(rendered, layout.height);
+        assert!(pixels == expected.rgba);
+        let backend = std::ptr::from_ref(cache.viewport.as_ref().unwrap().backend.as_ref());
+        if let Some(last) = previous.replace(backend) {
+            assert_eq!(last, backend);
+        }
+    }
+    assert!(cache.text_shadows.used_bitmap());
+}
+
+#[cfg(feature = "molio")]
+#[test]
 fn repeated_text_shadows_preserve_alpha_clipping_and_device_phase() {
     for scale in [1., 1.25, 2.] {
         let mut frame = blurred_letters(84, 60, scale);
@@ -2906,4 +2943,169 @@ fn opaque_sparse_and_mixed_blocks_match_per_pixel_conversion() {
         }
         assert_eq!(actual, expected);
     }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn disjoint_runs_share_one_recording_and_keep_unaffected_tiles() {
+    use moli_layout::{ImageUnavailable, PaintImageResource, PaintImageSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct Reads(AtomicUsize);
+    impl PaintImageSource for Reads {
+        fn dimensions(&self) -> (u32, u32) {
+            (1, 1)
+        }
+        fn pixels_at_scale(
+            &self,
+            _: f64,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(Arc::new(
+                moli_image::RgbaImage::try_new(1, 1, vec![0, 128, 70, 194]).unwrap(),
+            )))
+        }
+    }
+    let mut frame = snapshot(24, 43, 1.);
+    let reads = Arc::new(Reads::default());
+    let image = frame.add_image(PaintImageResource::Source(reads.clone()));
+    frame.push_fragment(PaintFragment::Image(PaintImage {
+        image,
+        destination: PaintRect::new(0., 0., 24., 43.),
+        sampling: PaintImageSampling::Linear,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    frame.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(1.25, 0.25, 18.75, 42.),
+        PaintColor::new(0.8, 0.1, 0.25, 0.65),
+    ));
+    let layout = raster_buffer_layout(24., 43., 1.).unwrap();
+    let mut expected = vec![0; layout.byte_len];
+    raster_snapshot_into(&frame, &mut expected, RasterPixelFormat::Bgra8).unwrap();
+    assert_eq!(reads.0.swap(0, Ordering::Relaxed), 1);
+    let mut bytes = vec![89; layout.byte_len];
+    let (_, rendered) = RasterCache::default()
+        .raster_ranges_into(
+            &frame,
+            &mut bytes,
+            RasterPixelFormat::Bgra8,
+            &[1..2, 3..5, 10..10, 23..25, 42..90, 99..100],
+        )
+        .unwrap();
+    assert_eq!(rendered, 8 + 8 + 3);
+    assert_eq!(reads.0.load(Ordering::Relaxed), 1);
+    let stride = layout.width as usize * 4;
+    for row in 0..layout.height as usize {
+        let span = row * stride..(row + 1) * stride;
+        if matches!(row, 0..8 | 20..28 | 40..43) {
+            assert_eq!(bytes[span.clone()], expected[span], "row {row}");
+        } else {
+            assert!(bytes[span].iter().all(|&b| b == 89), "row {row}");
+        }
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn partial_rows_keep_transformed_shadow_sampling_at_fractional_scale() {
+    use moli_layout::{ImageUnavailable, PaintImageResource, PaintImageSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Debug)]
+    struct Windows(AtomicUsize);
+    impl PaintImageSource for Windows {
+        fn dimensions(&self) -> (u32, u32) {
+            (100, 4000)
+        }
+        fn pixels_for_region(
+            &self,
+            r: moli_image::RasterRegion,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            if r.height > 85 {
+                Err(ImageUnavailable::PixelBudget)
+            } else {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(None)
+            }
+        }
+        fn pixels_at_scale(
+            &self,
+            _: f64,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            Err(ImageUnavailable::PixelBudget)
+        }
+    }
+    #[derive(Debug)]
+    struct Missing;
+    impl PaintImageSource for Missing {
+        fn dimensions(&self) -> (u32, u32) {
+            (4, 4)
+        }
+        fn pixels_at_scale(
+            &self,
+            _: f64,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            Ok(None)
+        }
+    }
+    let mut frame = PaintSnapshot::new(PaintViewport::new(90, 600, 1.25), PaintColor::TRANSPARENT);
+    frame.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
+        rect: PaintRect::new(7., -50., 70., 140.),
+        radii: PaintCornerRadii::all(PaintCornerRadius::new(10., 10.)),
+        color: PaintColor::BLACK,
+        offset: PaintPoint::new(-4., 2.),
+        blur_radius: 70.,
+        spread_radius: 2.,
+        inset: false,
+        transform: PaintTransform2D::new([1., 0.1, 0.025, 1., 0., 290.]),
+    }));
+    let id = frame.add_image(PaintImageResource::Source(Arc::new(Missing)));
+    frame.push_fragment(PaintFragment::Border {
+        fallback_for: Some(id),
+        rect: PaintRect::new(4., 10.79, 70., 5.),
+        widths: PaintEdgeSizes::new(1., 1., 1., 1.),
+        colors: PaintBorderColors::all(PaintColor::BLACK),
+        styles: PaintBorderStyles::all(PaintBorderStyle::Solid),
+        radii: PaintCornerRadii::default(),
+        transform: PaintTransform2D::new([1., 0., 0., 100., 0., -800.]),
+    });
+    let layout = raster_buffer_layout(90., 600., 1.25).unwrap();
+    let mut expected = vec![0; layout.byte_len];
+    raster_snapshot_into(&frame, &mut expected, RasterPixelFormat::Bgra8).unwrap();
+    // Even a change in decode pressure must leave stationary edges intact.
+    let windows = Arc::new(Windows(AtomicUsize::new(0)));
+    for pressure in [false, true] {
+        if pressure {
+            let image = frame.add_image(PaintImageResource::Source(windows.clone()));
+            frame.push_fragment(PaintFragment::Image(PaintImage {
+                image,
+                destination: PaintRect::new(0., 0., 80., 3200.),
+                sampling: PaintImageSampling::Linear,
+                transform: PaintTransform2D::IDENTITY,
+            }));
+            let mut full = vec![0; layout.byte_len];
+            raster_snapshot_into(&frame, &mut full, RasterPixelFormat::Bgra8).unwrap();
+            assert!(full == expected);
+        }
+        for rows in [256..512, 300..356] {
+            let mut actual = expected.clone();
+            let stride = layout.width as usize * 4;
+            actual[rows.start as usize * stride..rows.end as usize * stride].fill(0);
+            raster_snapshot_rows_into(&frame, &mut actual, RasterPixelFormat::Bgra8, rows).unwrap();
+            assert!(actual == expected);
+        }
+    }
+    // A recording made with a restricted image window cannot supply another run.
+    windows.0.store(0, Ordering::Relaxed);
+    let mut actual = expected.clone();
+    RasterCache::default()
+        .raster_ranges_into(
+            &frame,
+            &mut actual,
+            RasterPixelFormat::Bgra8,
+            &[40..60, 316..332],
+        )
+        .unwrap();
+    assert!(windows.0.load(Ordering::Relaxed) >= 2);
+    assert!(actual == expected);
 }

@@ -6,6 +6,7 @@ use super::{
     rasterize_mask_region,
 };
 use crate::PaintError;
+use crate::raster::check_backend_size;
 
 const TILE_EDGE: f64 = 512.0;
 // Bound a single mask's scratch independently of the raster's available budget.
@@ -28,7 +29,7 @@ pub(super) fn paint(
 
     let region = Region::new(geometry, bounds);
     let work = region.mask.raster_bounds(region.sample);
-    if work.width().max(work.height()) <= f64::from(u16::MAX)
+    if check_backend_size(work.width(), work.height()).is_ok()
         && MaskScratch::required_bytes(work.area() as usize) <= MAX_MASK_SCRATCH_BYTES
     {
         paint_region(scene, geometry, tint, bounds, region, resources, scratch)
@@ -131,13 +132,7 @@ fn paint_region(
         return Ok(());
     }
     let work = region.mask.raster_bounds(region.sample);
-    if work.width().max(work.height()) > f64::from(u16::MAX) {
-        return Err(PaintError::BackendDimensionLimit {
-            width: work.width(),
-            height: work.height(),
-            max_dimension: u32::from(u16::MAX),
-        });
-    }
+    check_backend_size(work.width(), work.height())?;
     let image_bytes = (region.sample.area() as usize).saturating_mul(4);
     resources.check_budget(
         MaskScratch::required_bytes(work.area() as usize).saturating_add(image_bytes),

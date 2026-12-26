@@ -248,7 +248,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "anyrender"
 version = "0.16.0"
-source = "git+https://github.com/lexmount/anyrender?rev=633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd#633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd"
+source = "git+https://github.com/lexmount/anyrender?rev=52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a#52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a"
 dependencies = [
  "image_filters_types",
  "kurbo",
@@ -260,7 +260,7 @@ dependencies = [
 [[package]]
 name = "anyrender_vello_cpu"
 version = "0.20.0"
-source = "git+https://github.com/lexmount/anyrender?rev=633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd#633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd"
+source = "git+https://github.com/lexmount/anyrender?rev=52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a#52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a"
 dependencies = [
  "anyrender",
  "bytemuck",
@@ -4187,7 +4187,7 @@ dependencies = [
 [[package]]
 name = "image_filters_types"
 version = "0.1.0"
-source = "git+https://github.com/lexmount/anyrender?rev=633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd#633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd"
+source = "git+https://github.com/lexmount/anyrender?rev=52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a#52ae0f90ceaa2376d4feb4a0c8ea7aed98a48d5a"
 dependencies = [
  "kurbo",
  "peniko",

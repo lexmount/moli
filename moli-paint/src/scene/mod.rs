@@ -90,7 +90,11 @@ pub(crate) fn paint_fragment(
         } => {
             let transform = device_transform(*transform, scale);
             if let Some(id) = fallback_for {
-                if let Some(rect) = crate::geometry::to_backend_rect(*rect) {
+                if let Some(rect) = snapshot
+                    .pixel_grid()
+                    .snap_rect(*rect)
+                    .and_then(crate::geometry::to_backend_rect)
+                {
                     let bounds = transform.transform_rect_bbox(rect);
                     if bounds.is_finite() && bounds.expand().intersect(input).is_zero_area() {
                         return Ok(());

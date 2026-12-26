@@ -36,6 +36,24 @@ fn record_shadow(
 }
 
 #[test]
+fn wide_shadow_uses_tiles_when_its_halo_exceeds_the_backend_limit() {
+    let mut frame = PaintSnapshot::new(PaintViewport::new(65_408, 4, 1.), PaintColor::TRANSPARENT);
+    let mut ellipse = shadow(PaintRect::new(0., 1., 65_408., 2.), 0.5);
+    ellipse.radii = PaintCornerRadii::all(PaintCornerRadius::new(32_704., 1.));
+    ellipse.offset = PaintPoint::new(0., 0.);
+    frame.push_fragment(PaintFragment::BoxShadow(ellipse));
+    let image = crate::raster_snapshot(&frame).unwrap();
+    assert!(
+        image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] != 0)
+    );
+}
+
+#[test]
 fn box_shadow_reuses_mask_across_sizes_colors_and_offsets() {
     let first = shadow(PaintRect::new(14.25, 16.5, 200.0, 160.0), 7.0);
     let mut second = first.clone();
@@ -292,7 +310,15 @@ fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
         let mut cache = crate::RasterCache::default();
         let mut resources = cache.resources(layout.byte_len);
         resources.remaining_bytes = limit;
-        render_snapshot_band(&snapshot, layout, &mut limited, rows, &mut resources).unwrap();
+        render_snapshot_band(
+            &snapshot,
+            layout,
+            &mut limited,
+            rows,
+            layout.bounds(),
+            &mut resources,
+        )
+        .unwrap();
     }
     assert!(full == limited, "a band repaint changed the shadow pixels");
 }
