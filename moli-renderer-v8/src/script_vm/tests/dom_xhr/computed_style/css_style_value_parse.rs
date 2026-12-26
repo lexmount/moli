@@ -267,3 +267,29 @@ fn typed_om_scalar_variants_and_computed_ranges_share_the_native_grammar() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn css_numeric_parse_handles_wide_expressions_and_recovers_after_excessive_nesting() {
+    let mut vm = new_storage_test_vm("https://css-numeric-parse-limits.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const px = s => CSSNumericValue.parse(s).to("px").value;
+        const nested = n => "calc(".repeat(n) + "1px" + ")".repeat(n);
+        const results = [px(nested(64))];
+        try {
+            px(nested(2000));
+            return "unexpectedly accepted excessive nesting";
+        } catch (e) {
+            results.push(e.name);
+        }
+        const terms = Array(40000).fill("1px");
+        results.push(px("calc(" + terms.join(" + ") + ")"));
+        results.push(px("min(" + terms.join(",") + ")"));
+        results.push(px("calc(1px + 2px)"));
+        return results.join("|");
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|SyntaxError|40000|1|3");
+}
