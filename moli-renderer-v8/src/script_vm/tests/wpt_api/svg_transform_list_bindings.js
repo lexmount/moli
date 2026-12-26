@@ -288,6 +288,78 @@
               (t.setTranslate(20, 30), base.length === 2)
             );
           },
+          'transform/matrix-same-object': () => {
+            const { base } = setup(),
+              t = base.getItem(0),
+              m = t.matrix;
+            t.setTranslate(10, 11);
+            t.setScale(2, 3);
+            return t.matrix === m && m.a === 2 && m.d === 3;
+          },
+          'transform/matrix-write': () => {
+            const { base, anim } = setup(),
+              t = base.getItem(0),
+              m = t.matrix;
+            m.a = 2;
+            return (
+              t.type === 1 &&
+              t.angle === 0 &&
+              t.matrix === m &&
+              base[0].matrix.a === 2 &&
+              anim[0].matrix.a === 2
+            );
+          },
+          'transform/set-matrix': () => {
+            const { base } = setup(),
+              t = base.getItem(0),
+              m = t.matrix;
+            t.setMatrix({ a: 2, d: 3, e: 4, f: 5 });
+            return t.type === 1 && t.matrix === m && near(matrices(m), [2, 0, 0, 3, 4, 5]);
+          },
+          'transform/float': () => {
+            const { base } = setup(),
+              t = base.getItem(0);
+            t.setTranslate(0.1, 16777217);
+            return (
+              t.matrix.e === Math.fround(0.1) &&
+              t.matrix.f === 16777216 &&
+              throws(() => t.setTranslate(1e40, 0), realm.TypeError)
+            );
+          },
+          'transform/rotate': () => {
+            const { base, anim } = setup(),
+              t = base.getItem(0);
+            t.setRotate(90, 3, 4);
+            return (
+              t.type === 4 &&
+              t.angle === 90 &&
+              near(matrices(t.matrix), [0, 1, -1, 0, 7, 1]) &&
+              anim[0].type === 4 &&
+              near(matrices(anim[0].matrix), [0, 1, -1, 0, 7, 1])
+            );
+          },
+          'transform/skew': () => {
+            const { base, anim } = setup(),
+              t = base.getItem(0);
+            t.setSkewX(45);
+            return (
+              t.type === 5 &&
+              t.angle === 45 &&
+              Math.abs(t.matrix.c - 1) < 1e-10 &&
+              anim[0].type === 5 &&
+              (t.setSkewY(45), t.type === 6 && Math.abs(t.matrix.b - 1) < 1e-10)
+            );
+          },
+          'transform/clone-reflection': () => {
+            const { e, base } = setup(),
+              t = base.getItem(0);
+            t.setRotate(90, 3, 4);
+            const clone = e.cloneNode(false);
+            return (
+              clone[attribute].baseVal[0].type === 4 &&
+              near(matrices(clone[attribute].baseVal[0].matrix), [0, 1, -1, 0, 7, 1])
+            );
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
