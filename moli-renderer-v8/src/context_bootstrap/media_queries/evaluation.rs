@@ -407,10 +407,15 @@ pub(crate) fn window_match_media_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(receiver_context) = args.this().get_creation_context(scope) else {
+        return;
+    };
     let Some(parsed) = webidl::parse_args::<MatchMediaArgs>(scope, &args) else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
+    // The list's creation context also owns future reads and change events.
+    let scope = &mut v8::ContextScope::new(scope, receiver_context);
+    let global = receiver_context.global(scope);
     if !prepare_window_viewport_read(scope, global) {
         return;
     }
