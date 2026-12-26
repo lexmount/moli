@@ -461,6 +461,7 @@ impl ScriptVm {
 
     #[cfg(any(test, feature = "devtools"))]
     pub(super) fn collect_renderer_document_isolate_garbage(&mut self) -> Result<()> {
+        crate::resource::raster_cache::trim_idle_pixels(0);
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
                 isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);

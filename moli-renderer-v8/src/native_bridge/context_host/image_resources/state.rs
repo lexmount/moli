@@ -295,6 +295,22 @@ impl ReadyImageResourceIndex {
     }
 }
 
+#[cfg(test)]
+impl crate::native_bridge::PageScriptHost {
+    // Exact allocation and decode counts need an isolated pool even in a
+    // test process running unrelated page VMs.
+    pub(crate) fn isolate_image_budget_for_test(
+        &mut self,
+    ) -> crate::resource::image_budget::SharedImageResourceBudget {
+        assert!(self.image_resources.slots.is_empty());
+        self.image_resources = ImageResourceStore::with_decode(
+            self.image_resources.visual_generation.clone(),
+            ImageDecodeCoordinator::isolated(),
+        );
+        self.image_resources.decode.budget().clone()
+    }
+}
+
 impl Default for ImageResourceStore {
     fn default() -> Self {
         Self::new(VisualResourceGeneration::default())
@@ -305,8 +321,14 @@ impl ImageResourceStore {
     pub(in crate::native_bridge::context_host) fn new(
         visual_generation: VisualResourceGeneration,
     ) -> Self {
+        Self::with_decode(visual_generation, ImageDecodeCoordinator::default())
+    }
+
+    fn with_decode(
+        visual_generation: VisualResourceGeneration,
+        decode: ImageDecodeCoordinator,
+    ) -> Self {
         let ready_by_request = ReadyImageResourceIndex::default();
-        let decode = ImageDecodeCoordinator::default();
         Self {
             slots: HashMap::new(),
             bindings: RefCell::default(),
@@ -1123,7 +1145,8 @@ mod tests {
         use super::super::decode::SvgDecodeBudgetRequest;
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
 
-        let mut store = ImageResourceStore::default();
+        let mut store =
+            ImageResourceStore::with_decode(Default::default(), ImageDecodeCoordinator::isolated());
         let budget = store.decode.budget().clone();
         let occupied = budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)

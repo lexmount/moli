@@ -7,22 +7,21 @@ pub(crate) const IMAGE_DECODE_SLOTS: usize = 64;
 pub(super) const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
 // A full backlog must leave room to read one maximum-size input, including
 // the first digest lookup for an image whose pixels may already be cached.
-pub(crate) const MAX_QUEUED_IMAGE_BYTES: usize =
-    MAX_INPUT_BYTES - moli_image::MAX_ENCODED_IMAGE_BYTES;
+const PROCESS_QUEUE_LIMIT: usize = MAX_INPUT_BYTES - moli_image::MAX_ENCODED_IMAGE_BYTES;
+// One suspended page cannot monopolize the process backlog.
+pub(crate) const MAX_QUEUED_IMAGE_BYTES: usize = PROCESS_QUEUE_LIMIT / 2;
 pub(crate) const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct SharedImageResourceBudget {
     slots: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
     state: Arc<Mutex<ImageResourceBudgetState>>,
 }
 
 impl Default for SharedImageResourceBudget {
     fn default() -> Self {
-        Self {
-            slots: Arc::new(Semaphore::new(IMAGE_DECODE_SLOTS)),
-            state: Arc::default(),
-        }
+        Self::with_state(Arc::default())
     }
 }
 
@@ -43,8 +42,20 @@ pub(crate) enum ImageResourceBudgetError {
 }
 
 impl SharedImageResourceBudget {
-    pub(crate) fn shares_domain(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.state, &other.state)
+    pub(super) fn new_queue(&self) -> Self {
+        Self::with_state(self.state.clone())
+    }
+
+    fn with_state(state: Arc<Mutex<ImageResourceBudgetState>>) -> Self {
+        Self {
+            state,
+            slots: Arc::new(Semaphore::new(IMAGE_DECODE_SLOTS)),
+            waiting: Arc::new(Semaphore::new(MAX_QUEUED_IMAGE_BYTES)),
+        }
+    }
+
+    pub(super) fn same_queue(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slots, &other.slots)
     }
 
     /// Never block the page thread: it needs to drain completions to free slots.
@@ -66,29 +77,36 @@ impl SharedImageResourceBudget {
         &self,
         bytes: usize,
     ) -> Result<ImageInputPermit, ImageResourceBudgetError> {
-        self.reserve_input_bytes(bytes, true)
+        let page = self
+            .waiting
+            .clone()
+            .try_acquire_many_owned(
+                u32::try_from(bytes).map_err(|_| ImageResourceBudgetError::QueueByteLimit)?,
+            )
+            .map_err(|_| ImageResourceBudgetError::QueueByteLimit)?;
+        self.reserve_input_bytes(bytes, Some(page))
     }
 
     pub(crate) fn reserve_input(
         &self,
         bytes: usize,
     ) -> Result<ImageInputPermit, ImageResourceBudgetError> {
-        self.reserve_input_bytes(bytes, false)
+        self.reserve_input_bytes(bytes, None)
     }
 
     fn reserve_input_bytes(
         &self,
         bytes: usize,
-        queued: bool,
+        queued: Option<OwnedSemaphorePermit>,
     ) -> Result<ImageInputPermit, ImageResourceBudgetError> {
         let mut state = self.state.lock();
         if bytes > MAX_INPUT_BYTES - state.input_bytes
-            || (queued && bytes > MAX_QUEUED_IMAGE_BYTES - state.queued_bytes)
+            || (queued.is_some() && bytes > PROCESS_QUEUE_LIMIT - state.queued_bytes)
         {
             return Err(ImageResourceBudgetError::QueueByteLimit);
         }
         state.input_bytes += bytes;
-        if queued {
+        if queued.is_some() {
             state.queued_bytes += bytes;
         }
         Ok(ImageInputPermit {
@@ -134,7 +152,11 @@ impl SharedImageResourceBudget {
     pub(crate) fn counters(&self) -> (usize, usize, usize) {
         let state = self.state.lock();
         let jobs = IMAGE_DECODE_SLOTS - self.slots.available_permits();
-        (jobs, state.queued_bytes, state.decoded_bytes)
+        (
+            jobs,
+            MAX_QUEUED_IMAGE_BYTES - self.waiting.available_permits(),
+            state.decoded_bytes,
+        )
     }
 }
 
@@ -157,7 +179,7 @@ impl ImageDecodeJob {
                     .expect("the image decoder never closes its semaphore");
                 // Transfer the existing charge without racing a new admission.
                 reservation.budget.state.lock().queued_bytes -= reservation.bytes;
-                reservation.queued = false;
+                reservation.queued = None;
                 (slot, Some(reservation))
             }
         }
@@ -167,14 +189,14 @@ impl ImageDecodeJob {
 pub(crate) struct ImageInputPermit {
     budget: SharedImageResourceBudget,
     bytes: usize,
-    queued: bool,
+    queued: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for ImageInputPermit {
     fn drop(&mut self) {
         let mut state = self.budget.state.lock();
         state.input_bytes -= self.bytes;
-        if self.queued {
+        if self.queued.is_some() {
             state.queued_bytes -= self.bytes;
         }
     }
@@ -224,7 +246,7 @@ impl ImageDecodedBytesPermit {
     }
 
     pub(crate) fn belongs_to(&self, budget: &SharedImageResourceBudget) -> bool {
-        self.budget.shares_domain(budget)
+        self.budget.same_queue(budget)
     }
 }
 
@@ -275,6 +297,10 @@ mod tests {
             .collect::<Vec<_>>();
         let waiting = budget.admit_job(MAX_QUEUED_IMAGE_BYTES).unwrap();
         assert!(budget.admit_job(1).is_err());
+        let other = budget.new_queue();
+        assert!(matches!(other.admit_job(1), Ok(ImageDecodeJob::Active(_))));
+        let other_waiting = other.reserve_queued(MAX_QUEUED_IMAGE_BYTES).unwrap();
+        assert!(budget.new_queue().reserve_queued(1).is_err());
         let input = budget
             .reserve_input(moli_image::MAX_ENCODED_IMAGE_BYTES)
             .unwrap();
@@ -283,7 +309,7 @@ mod tests {
         let (slot, active) = waiting.start().await;
         assert_eq!(budget.counters().1, 0);
         assert!(budget.reserve_queued(1).is_err());
-        drop((slot, active, input, busy));
+        drop((slot, active, input, busy, other_waiting));
         let _all = budget.reserve_input(MAX_INPUT_BYTES).unwrap();
         assert!(budget.reserve_queued(1).is_err());
     }
