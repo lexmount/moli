@@ -84,6 +84,10 @@
         }catch(error){errors.push({label,message:String(error)});}
         form.remove();
       }
+      for(const type of ['number','date','month','time','week','datetime-local']) {
+        const node=d.createElement('input');node.type=type;node.value='\uD800';
+        add([realm,documentKind,type,'invalid'].join('/'),{value:node.value===''});
+      }
     }
   }
   globalThis.__uiEventResults={rows,errors,cases:cases.length,values:values.length,
