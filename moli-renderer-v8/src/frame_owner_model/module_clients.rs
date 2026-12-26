@@ -10,13 +10,12 @@ use crate::module_runtime::{
 };
 use crate::planning::{PreparedScript, ScriptFetchMetadata};
 
-use super::lifecycle_tasks::DocumentLinkEventOwner;
+use super::lifecycle_tasks::{ChildDocumentScriptLoadDelay, DocumentLinkEventOwner};
 use super::module_graph::{
     FrameDocumentDynamicImportTerminalPreparedAction, FrameDocumentModuleTerminalQueueFollowup,
 };
 use super::records::{
-    DocumentLoadDelayTokenId, FrameDocumentOwner, FrameDocumentTaskOwner, FrameRealmId,
-    FrameRequestId, FrameRequestKind,
+    FrameDocumentOwner, FrameDocumentTaskOwner, FrameRealmId, FrameRequestId, FrameRequestKind,
 };
 
 /// Exact PageVm-local execution target captured when a child module fetch is
@@ -171,32 +170,20 @@ impl FrameDocumentModuleClientRegistration {
 #[derive(Clone, Debug)]
 pub(crate) struct FrameDocumentParserRootModuleClient {
     script: PreparedScript,
-    pending_script_key: ParserPendingScriptKey,
     script_handle: DomHandle,
-    base_url: url::Url,
-    fetch_metadata: ScriptFetchMetadata,
-    source_is_external: bool,
-    load_delay_token: DocumentLoadDelayTokenId,
+    load_delay: ChildDocumentScriptLoadDelay,
 }
 
 impl FrameDocumentParserRootModuleClient {
     pub(crate) fn new(
-        pending_script_key: ParserPendingScriptKey,
         script: PreparedScript,
         script_handle: DomHandle,
-        base_url: url::Url,
-        fetch_metadata: ScriptFetchMetadata,
-        source_is_external: bool,
-        load_delay_token: DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
     ) -> Self {
         Self {
-            pending_script_key,
             script,
             script_handle,
-            base_url,
-            fetch_metadata,
-            source_is_external,
-            load_delay_token,
+            load_delay,
         }
     }
 
@@ -208,7 +195,7 @@ impl FrameDocumentParserRootModuleClient {
         &self,
         owner: FrameDocumentOwner,
     ) -> ParserPendingScriptId<FrameDocumentOwner> {
-        ParserPendingScriptId::from_key(owner, self.pending_script_key)
+        ParserPendingScriptId::from_key(owner, ParserPendingScriptKey::from_script(&self.script))
     }
 
     pub(crate) fn script_handle(&self) -> DomHandle {
@@ -216,19 +203,19 @@ impl FrameDocumentParserRootModuleClient {
     }
 
     pub(crate) fn base_url(&self) -> &url::Url {
-        &self.base_url
+        &self.script.base_url
     }
 
     pub(crate) fn fetch_metadata(&self) -> &ScriptFetchMetadata {
-        &self.fetch_metadata
+        &self.script.fetch_metadata
     }
 
     pub(crate) fn source_is_external(&self) -> bool {
-        self.source_is_external
+        self.script.source_kind == crate::types::ScriptSourceKind::External
     }
 
-    pub(crate) fn load_delay_token(&self) -> DocumentLoadDelayTokenId {
-        self.load_delay_token
+    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+        self.load_delay
     }
 }
 
@@ -274,7 +261,7 @@ impl FrameDocumentParserModuleRootStartTask {
         pending_script_id: ParserPendingScriptId<FrameDocumentOwner>,
         script_handle: DomHandle,
         script: PreparedScript,
-        load_delay_token: DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
     ) -> Self {
         assert_eq!(script.kind, crate::types::ScriptKind::Module);
         assert_eq!(pending_script_id.owner(), owner.document_owner());
@@ -304,15 +291,7 @@ impl FrameDocumentParserModuleRootStartTask {
                 )
             }
         };
-        let client = FrameDocumentParserRootModuleClient::new(
-            pending_script_id.key(),
-            script.clone(),
-            script_handle,
-            script.base_url.clone(),
-            script.fetch_metadata.clone(),
-            source_is_external,
-            load_delay_token,
-        );
+        let client = FrameDocumentParserRootModuleClient::new(script, script_handle, load_delay);
         assert_eq!(
             client.pending_script_id(owner.document_owner()),
             pending_script_id

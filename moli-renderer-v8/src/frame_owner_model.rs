@@ -66,16 +66,16 @@ pub(crate) use frame_task_sources::{
     PendingChildJavascriptUrlDocumentScript,
 };
 pub(crate) use lifecycle_tasks::{
-    ChildDocumentAsyncClassicScriptLoadDelay, DocumentLinkEventOwner,
-    DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
-    FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentImageLoadEventBinding,
-    FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
-    FrameDocumentLifecycleTaskEffect, FrameDocumentMediaLoadDelayBinding,
-    FrameDocumentUnloadLifecycleAction, MainDocumentCompleteLifecycleAction,
-    MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
-    MainDocumentInteractiveLifecycleAction, MainDocumentMediaLoadDelayBinding,
-    MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
-    MainDocumentScriptLoadDelayRelease, StylesheetSubresourceLoadDelayBinding,
+    ChildDocumentScriptLoadDelay, DocumentLinkEventOwner, DocumentStyleLoadEventBinding,
+    FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
+    FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
+    FrameDocumentLifecycleAction, FrameDocumentLifecycleTaskEffect,
+    FrameDocumentMediaLoadDelayBinding, FrameDocumentUnloadLifecycleAction,
+    MainDocumentCompleteLifecycleAction, MainDocumentDomContentLoadedLifecycleAction,
+    MainDocumentImageLoadDelayBinding, MainDocumentInteractiveLifecycleAction,
+    MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
+    MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
+    StylesheetSubresourceLoadDelayBinding,
 };
 pub(crate) use load_delivery_tasks::{
     FrameDocumentLoadDeliveryAction, FrameDocumentLoadDeliveryAdmission,

@@ -4611,6 +4611,7 @@ fn child_document_script_delays_own_dcl_and_complete_readiness() {
         .expect("parser-deferred script should acquire a DCL and load delay");
     let async_module = store
         .acquire_current_child_async_module_script_load_delay(child_handle, owner)
+        .and_then(ChildDocumentScriptLoadDelay::token)
         .expect("async module should acquire a load-only delay");
 
     let interactive = store
@@ -4667,6 +4668,7 @@ fn child_document_script_delays_own_dcl_and_complete_readiness() {
         .expect("replacement should acquire another parser-deferred delay");
     let retired_async_module = store
         .acquire_current_child_async_module_script_load_delay(child_handle, replacement_owner)
+        .and_then(ChildDocumentScriptLoadDelay::token)
         .expect("replacement should acquire another async-module delay");
 
     let final_transition = store
@@ -4700,6 +4702,7 @@ fn child_document_script_delays_own_dcl_and_complete_readiness() {
         .expect("replacement parser-deferred script should acquire its own delay");
     let replacement_async_module = store
         .acquire_current_child_async_module_script_load_delay(child_handle, final_owner)
+        .and_then(ChildDocumentScriptLoadDelay::token)
         .expect("replacement async module should acquire its own delay");
     assert_eq!(
         store.release_all_document_script_load_delays(final_owner),
@@ -5210,8 +5213,16 @@ fn child_complete_transition_is_invalidated_by_a_new_load_delay() {
     assert!(store.apply_current_child_document_complete_transition(current_complete));
     assert_eq!(
         store.acquire_current_child_async_classic_script_load_delay(child_handle, owner),
-        Some(ChildDocumentAsyncClassicScriptLoadDelay::AlreadyUnblocked),
+        Some(ChildDocumentScriptLoadDelay::AlreadyUnblocked),
         "async classic work remains admissible after load without reopening the load gate"
+    );
+    assert_eq!(
+        store.acquire_current_child_async_module_script_load_delay(child_handle, owner),
+        Some(ChildDocumentScriptLoadDelay::AlreadyUnblocked)
+    );
+    assert_eq!(
+        store.current_child_document_has_load_delay_tokens(child_handle, owner),
+        Some(false)
     );
 }
 

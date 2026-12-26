@@ -2,15 +2,15 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use super::ids::FrameOwnerIdAllocator;
 use super::lifecycle_tasks::{
-    ChildDocumentAsyncClassicScriptLoadDelay, DocumentLinkEventOwner,
-    DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
-    FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentImageLoadEventBinding,
-    FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
-    FrameDocumentMediaLoadDelayBinding, MainDocumentCompleteLifecycleAction,
-    MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
-    MainDocumentInteractiveLifecycleAction, MainDocumentMediaLoadDelayBinding,
-    MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
-    MainDocumentScriptLoadDelayRelease, StylesheetSubresourceLoadDelayBinding,
+    ChildDocumentScriptLoadDelay, DocumentLinkEventOwner, DocumentStyleLoadEventBinding,
+    FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
+    FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
+    FrameDocumentLifecycleAction, FrameDocumentMediaLoadDelayBinding,
+    MainDocumentCompleteLifecycleAction, MainDocumentDomContentLoadedLifecycleAction,
+    MainDocumentImageLoadDelayBinding, MainDocumentInteractiveLifecycleAction,
+    MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
+    MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
+    StylesheetSubresourceLoadDelayBinding,
 };
 use super::load_event_gate::{DocumentLoadDelaySettlement, DocumentLoadGateRelease};
 use super::module_clients::{
@@ -2759,20 +2759,46 @@ impl FrameOwnerStore {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-    ) -> Option<ChildDocumentAsyncClassicScriptLoadDelay> {
+    ) -> Option<ChildDocumentScriptLoadDelay> {
+        self.acquire_current_child_script_load_delay(
+            child_handle,
+            owner,
+            DocumentLoadDelayReason::AsyncClassicScript,
+        )
+    }
+
+    pub(crate) fn acquire_current_child_async_module_script_load_delay(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<ChildDocumentScriptLoadDelay> {
+        self.acquire_current_child_script_load_delay(
+            child_handle,
+            owner,
+            DocumentLoadDelayReason::AsyncModuleScript,
+        )
+    }
+
+    // A dynamic script may start after load. Distinguish an already complete
+    // Document from an invalid owner without reopening the load gate.
+    fn acquire_current_child_script_load_delay(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        reason: DocumentLoadDelayReason,
+    ) -> Option<ChildDocumentScriptLoadDelay> {
         if !self.child_document_task_owner_is_current(child_handle, owner) {
             return None;
         }
-        let load_delay_token =
-            self.acquire_document_load_delay(owner, DocumentLoadDelayReason::AsyncClassicScript);
+        let load_delay_token = self.acquire_document_load_delay(owner, reason);
         if let Some(token) = load_delay_token {
-            return Some(ChildDocumentAsyncClassicScriptLoadDelay::Pending(token));
+            return Some(ChildDocumentScriptLoadDelay::Pending(token));
         }
         self.documents
             .get(&owner.document_id)
             .filter(|document| document.local_window_id == owner.local_window_id)
             .is_some_and(|document| document.lifecycle_progress.is_complete())
-            .then_some(ChildDocumentAsyncClassicScriptLoadDelay::AlreadyUnblocked)
+            .then_some(ChildDocumentScriptLoadDelay::AlreadyUnblocked)
     }
 
     pub(crate) fn acquire_current_child_parser_deferred_script_load_delay(
@@ -3140,18 +3166,6 @@ impl FrameOwnerStore {
                 .lifecycle_progress
                 .has_load_delay_reason(DocumentLoadDelayReason::ParserDeferredScript)
         })
-    }
-
-    pub(crate) fn acquire_current_child_async_module_script_load_delay(
-        &mut self,
-        child_handle: DomHandle,
-        owner: FrameDocumentTaskOwner,
-    ) -> Option<DocumentLoadDelayTokenId> {
-        self.acquire_current_child_document_load_delay(
-            child_handle,
-            owner,
-            DocumentLoadDelayReason::AsyncModuleScript,
-        )
     }
 
     pub(crate) fn accept_current_child_image_load_event(

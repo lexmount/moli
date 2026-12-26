@@ -9,12 +9,12 @@ pub(crate) enum MainDocumentScriptLoadDelayKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChildDocumentAsyncClassicScriptLoadDelay {
+pub(crate) enum ChildDocumentScriptLoadDelay {
     Pending(DocumentLoadDelayTokenId),
     AlreadyUnblocked,
 }
 
-impl ChildDocumentAsyncClassicScriptLoadDelay {
+impl ChildDocumentScriptLoadDelay {
     pub(crate) const fn token(self) -> Option<DocumentLoadDelayTokenId> {
         match self {
             Self::Pending(token) => Some(token),

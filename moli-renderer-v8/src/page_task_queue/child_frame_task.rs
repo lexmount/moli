@@ -750,7 +750,9 @@ mod tests {
             pending_script_id,
             DomHandle::new(41),
             script,
-            DocumentLoadDelayTokenId(53),
+            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+                DocumentLoadDelayTokenId(53),
+            ),
         )
     }
 
@@ -783,7 +785,9 @@ mod tests {
             pending_script_id,
             DomHandle::new(43),
             script,
-            DocumentLoadDelayTokenId(61),
+            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+                DocumentLoadDelayTokenId(61),
+            ),
         )
     }
 

@@ -9,7 +9,7 @@ use crate::{
         ParserOrderedModuleTerminalState, ParserPendingScriptId, ParserPendingScriptKey,
     },
     frame_owner_model::{
-        ChildDocumentAsyncClassicScriptLoadDelay, DocumentId, DocumentLoadDelayTokenId,
+        ChildDocumentScriptLoadDelay, DocumentId, DocumentLoadDelayTokenId,
         FrameClassicDocumentScriptExecutionAction, FrameClassicDocumentScriptExecutionStart,
         FrameDocumentClassicDeferredCompletionApplication,
         FrameDocumentClassicParserResumeApplication,
@@ -78,7 +78,7 @@ pub(in crate::native_bridge::context_host) struct PendingChildExternalClassicDoc
     owner_document_id: DocumentId,
     owner_request_id: FrameRequestId,
     script_handle: DomHandle,
-    load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+    load_delay: ChildDocumentScriptLoadDelay,
     script: PreparedScript,
 }
 
@@ -431,7 +431,7 @@ impl PageScriptHost {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-        load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+        load_delay: ChildDocumentScriptLoadDelay,
     ) -> bool {
         let Some(token) = load_delay.token() else {
             return false;

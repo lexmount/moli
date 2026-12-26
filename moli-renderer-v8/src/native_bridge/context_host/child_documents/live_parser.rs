@@ -1054,11 +1054,7 @@ impl PageScriptHost {
         if script.kind != ScriptKind::Module {
             return ScriptDisposition::Continue;
         }
-        if !self.queue_child_parser_module_root_for_current_document(
-            child_handle,
-            script_handle,
-            script,
-        ) {
+        if !self.queue_child_module_root_for_current_document(child_handle, script_handle, script) {
             return ScriptDisposition::AdmissionFailed { script_handle };
         }
         let _ = self
