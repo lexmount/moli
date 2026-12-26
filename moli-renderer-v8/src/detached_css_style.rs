@@ -1054,19 +1054,15 @@ fn style_get_property_value_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_css_style_declaration_receiver(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
         crate::native_bridge::element::style_get_property_value_callback(scope, args, rv);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<CssStyleDeclarationPropertyArgs>(scope, &args) else {
-        rv.set_empty_string();
+    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
+    let Some(parsed) = webidl::parse_args::<CssStyleDeclarationPropertyArgs>(scope, &args) else {
+        rv.set_empty_string();
         return;
     };
     let value = style_property_value(
