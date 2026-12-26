@@ -271,8 +271,20 @@ impl PageScriptHost {
         &mut self,
         action: MainDocumentDomContentLoadedLifecycleAction,
     ) -> bool {
-        self.frame_owner_store
+        if !self
+            .frame_owner_store
             .apply_current_main_document_domcontentloaded_transition(action)
+        {
+            return false;
+        }
+        if let (Some((_, output)), Some(document)) = (
+            &self.native_interception_output,
+            self.root_document_lifecycle_identity(),
+        ) {
+            self.append_live_turn_output_prefix();
+            output.append_completed_network_prefix(document);
+        }
+        true
     }
 
     pub(crate) fn prepare_current_main_document_complete_transition(

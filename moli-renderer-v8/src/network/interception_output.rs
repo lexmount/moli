@@ -186,6 +186,32 @@ impl InterceptionOutput {
         }
     }
 
+    /// The parser can run DOMContentLoaded before the next networking task.
+    /// Preserve FIFO through the last completed load for this Document. Leave
+    /// later records and the existing wake for the networking task to handle.
+    pub(crate) fn append_completed_network_prefix(
+        &self,
+        document: crate::runtime::RendererDocumentLifecycleIdentity,
+    ) {
+        let mut state = self.inner.state.lock();
+        let last = state.pending.iter().rposition(|record| {
+            matches!(
+                record.item(),
+                crate::runtime::RendererOutputItem::Observation(
+                    crate::runtime::RendererProtocolObservation::Network {
+                        source_document,
+                        item: moli_page_types::ScriptNetworkOutputItem::SubresourceBodyFinished(_),
+                    }
+                ) if *source_document == document
+            )
+        });
+        if let Some(last) = last {
+            self.inner
+                .journal
+                .append_records(state.pending.drain(..=last));
+        }
+    }
+
     /// Called on the selected networking task, after earlier Page output.
     pub(crate) fn drain(&self) {
         let mut state = self.inner.state.lock();
