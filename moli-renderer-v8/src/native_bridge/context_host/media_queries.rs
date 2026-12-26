@@ -4,10 +4,12 @@ use super::{
     PageScriptHost, RuntimeObservableContextToken, WindowDocumentOwner, WindowDocumentTaskTarget,
     WindowExecutionContextIdentity, WindowExecutionContextOwner,
 };
+use style::media_queries::MediaList;
+use style_traits::ToCss;
 
 struct MediaQuery {
     target: WindowDocumentTaskTarget,
-    media: String,
+    media: Rc<MediaList>,
     matches: bool,
     listening: bool,
     queued: bool,
@@ -29,7 +31,6 @@ pub(crate) struct MediaQueryNotification {
 /// native state holds only weak handles and never roots a Context.
 #[derive(Default)]
 pub(super) struct MediaQueryState {
-    next_query: u64,
     queries: BTreeMap<u64, MediaQuery>,
 }
 
@@ -53,21 +54,12 @@ impl PageScriptHost {
             .any(|query| query.queued)
     }
 
-    pub(crate) fn allocate_media_query_id(&self) -> anyhow::Result<u64> {
-        let mut state = self.media_queries.borrow_mut();
-        state.next_query = state
-            .next_query
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("media query identity exhausted"))?;
-        Ok(state.next_query)
-    }
-
     pub(crate) fn register_media_query<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         id: u64,
         target: WindowDocumentTaskTarget,
-        media: String,
+        media: Rc<MediaList>,
         matches: bool,
         list: v8::Local<'s, v8::Object>,
     ) -> anyhow::Result<()> {
@@ -205,7 +197,7 @@ impl PageScriptHost {
                 let matches = self
                     .window_document_handle_for_dispatch_scope(query.target.dispatch_scope())
                     .is_some_and(|document| {
-                        self.media_query_matches_for_document(document, &query.media)
+                        self.parsed_media_matches_for_document(document, &query.media)
                     });
                 (*id, matches)
             })
@@ -257,7 +249,7 @@ impl PageScriptHost {
                     query.notifying = true;
                     Some(MediaQueryNotification {
                         id: *id,
-                        media: query.media.clone(),
+                        media: query.media.to_css_string(),
                         execution_context: query.execution_context,
                         list: Rc::clone(&query.list),
                     })

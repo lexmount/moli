@@ -38,6 +38,24 @@ pub(crate) fn evaluate_media_query_list_with_context(
     moli_css_parse::evaluate_media_query_list(media_text, &device, base_url, quirks_mode)
 }
 
+pub(crate) fn evaluate_parsed_media_list(
+    media: &style::media_queries::MediaList,
+    environment: StyloStyleEnvironment,
+    viewport: StyleViewport,
+    quirks_mode: QuirksMode,
+) -> bool {
+    if media.is_empty() {
+        return true;
+    }
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    media.evaluate(
+        &device,
+        quirks_mode,
+        &mut style::stylesheets::CustomMediaEvaluator::none(),
+    )
+}
+
 pub(crate) fn evaluate_source_size_list(
     sizes: &str,
     environment: StyloStyleEnvironment,

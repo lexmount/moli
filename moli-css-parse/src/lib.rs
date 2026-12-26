@@ -60,8 +60,8 @@ pub use math::{
 pub use media::{
     CssCustomMediaQuery, CssCustomMediaRuleView, append_media_query_list_medium,
     delete_media_query_list_medium, evaluate_media_query_list, evaluate_source_size_list,
-    media_query_list_items, normalize_media_query_list, parse_media_query_list_with_context,
-    screen_media_query_matches,
+    media_query_list_items, normalize_media_query_list, parse_media_query_list,
+    parse_media_query_list_with_context, screen_media_query_matches,
 };
 pub use root_margin::{ObserverMargin, normalize_root_margin, root_margin_components};
 pub use style::moli_declaration_block::{

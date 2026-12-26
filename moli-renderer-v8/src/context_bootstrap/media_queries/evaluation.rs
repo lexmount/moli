@@ -3,17 +3,14 @@ use super::{
     simple_object_event_set_handler,
 };
 use crate::context_bootstrap::DEFAULT_WINDOW_SURFACE_PROFILE;
+use crate::context_bootstrap::MEDIA_QUERY_LIST_ONCHANGE_SLOT;
 use crate::context_bootstrap::window_accessors::{
     prepare_child_viewport_read, prepare_window_viewport_read, window_current_dispatch_scope,
 };
-use crate::context_bootstrap::{MEDIA_QUERY_LIST_MEDIA_SLOT, MEDIA_QUERY_LIST_ONCHANGE_SLOT};
 use crate::native_bridge::{
     OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
 };
-use crate::style_engine::{
-    StyleViewport, StyloStyleEnvironment,
-    media_list::{evaluate_media_query_list, normalize_media_query_list},
-};
+use crate::style_engine::{StyleViewport, media_list::evaluate_parsed_media_list};
 use crate::util::{
     callback_data_index_value, callback_data_item, context_host_ptr_from_global_bridge,
     get_private_value, set_private_value,
@@ -22,6 +19,9 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi::media_query_list::new_media_query_list;
 use moli_webapi_declare::WebApiFunctionTemplate;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use style::{context::QuirksMode, media_queries::MediaList};
+use style_traits::ToCss;
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaQueryList)]
@@ -85,10 +85,11 @@ fn media_query_list_attribute_getter_callback<'s>(
         }
         return;
     }
-    rv.set(
-        media_query_list_slot_value(scope, instance.target(), MEDIA_QUERY_LIST_MEDIA_SLOT)
-            .unwrap_or_else(|| v8::undefined(scope).into()),
-    );
+    if let Some(media) = parsed_query(scope, instance.target())
+        && let Some(value) = crate::util::v8_string(scope, &media.to_css_string())
+    {
+        rv.set(value.into());
+    }
 }
 
 const MEDIA_QUERY_ID_SLOT: &str = "__moliMediaQueryId";
@@ -133,9 +134,14 @@ pub(in crate::context_bootstrap) fn read_media_query_matches<'s>(
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, context);
     let global = context.global(scope);
-    let media = media_query_list_media_slot(scope, list).unwrap_or_default();
+    let media = parsed_query(scope, list)?;
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return Some(evaluate_match_media_query_list(&media, None));
+        return Some(evaluate_parsed_media_list(
+            &media,
+            Default::default(),
+            match_media_style_viewport(None),
+            QuirksMode::NoQuirks,
+        ));
     };
     let host = unsafe { &*host_ptr };
     let owner = window_current_dispatch_scope(scope, global, host);
@@ -148,7 +154,7 @@ pub(in crate::context_bootstrap) fn read_window_media_query_matches(
     scope: &mut v8::PinScope<'_, '_>,
     host: &PageScriptHost,
     owner: Option<OwnerDispatchScope>,
-    media: &str,
+    media: &MediaList,
 ) -> Option<bool> {
     let Some(owner) = owner else {
         return Some(false);
@@ -161,7 +167,7 @@ pub(in crate::context_bootstrap) fn read_window_media_query_matches(
     {
         return None;
     }
-    Some(host.media_query_matches_for_document(document, media))
+    Some(host.parsed_media_matches_for_document(document, media))
 }
 
 pub(in crate::context_bootstrap) fn media_query_listeners_changed<'s>(
@@ -201,10 +207,10 @@ pub(in crate::context_bootstrap) fn media_query_listeners_changed<'s>(
     else {
         return;
     };
-    let Some(media) = media_query_list_media_slot(scope, list) else {
+    let Some(media) = parsed_query(scope, list) else {
         return;
     };
-    let matches = host.media_query_matches_for_document(document, &media);
+    let matches = host.parsed_media_matches_for_document(document, &media);
     if let Err(error) = host.register_media_query(scope, id, target, media, matches, list) {
         crate::context_bootstrap::throw_error(scope, &error.to_string());
         return;
@@ -355,9 +361,8 @@ fn media_query_list_onchange_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value =
-        media_query_list_slot_value(scope, instance.target(), MEDIA_QUERY_LIST_ONCHANGE_SLOT)
-            .unwrap_or_else(|| v8::null(scope).into());
+    let value = get_private_value(scope, instance.target(), MEDIA_QUERY_LIST_ONCHANGE_SLOT)
+        .unwrap_or_else(|| v8::null(scope).into());
     if value.is_null_or_undefined() {
         rv.set_null();
     } else {
@@ -391,54 +396,83 @@ pub(crate) fn window_match_media_callback<'s>(
     let Some(parsed) = webidl::parse_args::<MatchMediaArgs>(scope, &args) else {
         return;
     };
-    let serialized_query = serialize_match_media_query_list(&parsed.query);
     let global = scope.get_current_context().global(scope);
     if !prepare_window_viewport_read(scope, global) {
         return;
     }
-    let host = context_host_ptr_from_global_bridge(scope).map(|host| unsafe { &*host });
-    let mql = new_media_query_list(scope, serialized_query);
+    let media = moli_css_parse::parse_media_query_list(&parsed.query);
+    let mql = new_media_query_list(scope);
     initialize_simple_event_target(scope, mql);
-    if let Some(host) = host {
-        // Media change events follow creation order, even when listeners were
-        // added later. Only subscribed lists enter the native map.
-        let id = match host.allocate_media_query_id() {
-            Ok(id) => id,
-            Err(error) => {
-                crate::context_bootstrap::throw_error(scope, &error.to_string());
-                return;
-            }
-        };
-        let value = v8::BigInt::new_from_u64(scope, id);
-        set_private_value(scope, mql, MEDIA_QUERY_ID_SLOT, value.into());
-    }
+    retain_query(scope, mql, media);
     rv.set(mql.into());
 }
 
-fn media_query_list_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    slot: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    get_private_value(scope, list, slot)
+// IDs give change events creation order even when listeners are added
+// later. Only subscribed lists enter the host's notification registry.
+// A weak handle ties the immutable query to the wrapper's lifetime.
+type QueryStore = Rc<RefCell<ParsedQueries>>;
+
+#[derive(Default)]
+struct ParsedQueries {
+    next_id: u64,
+    entries: HashMap<u64, (v8::Weak<v8::Object>, Rc<MediaList>)>,
 }
 
-fn media_query_list_media_slot<'s>(
+fn retain_query<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    media_query_list_slot_value(scope, list, MEDIA_QUERY_LIST_MEDIA_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
+    media: MediaList,
+) {
+    let store = scope.get_slot::<QueryStore>().cloned().unwrap_or_else(|| {
+        let store = QueryStore::default();
+        scope.set_slot(store.clone());
+        store
+    });
+    let id = {
+        let mut queries = store.borrow_mut();
+        queries.next_id = queries
+            .next_id
+            .checked_add(1)
+            .expect("media query identity exhausted");
+        queries.next_id
+    };
+    let weak = Rc::downgrade(&store);
+    let wrapper = v8::Weak::with_finalizer(
+        scope,
+        list,
+        Box::new(move |_| {
+            if let Some(store) = weak.upgrade() {
+                store.borrow_mut().entries.remove(&id);
+            }
+        }),
+    );
+    store
+        .borrow_mut()
+        .entries
+        .insert(id, (wrapper, Rc::new(media)));
+    set_private_value(
+        scope,
+        list,
+        MEDIA_QUERY_ID_SLOT,
+        v8::BigInt::new_from_u64(scope, id).into(),
+    );
 }
 
+fn parsed_query<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+) -> Option<Rc<MediaList>> {
+    let id = media_query_id(scope, list)?;
+    let store = scope.get_slot::<QueryStore>()?;
+    Some(store.borrow().entries.get(&id)?.1.clone())
+}
+
+#[cfg(test)]
 fn serialize_match_media_query_list(query: &str) -> String {
-    if query.trim().is_empty() {
-        return String::new();
-    }
-    normalize_media_query_list(query)
+    moli_css_parse::parse_media_query_list(query).to_css_string()
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate_match_media_query_list(
     query: &str,
     emulated_media: Option<&crate::protocol_types::EmulatedMediaOverrides>,
@@ -446,17 +480,19 @@ pub(crate) fn evaluate_match_media_query_list(
     evaluate_match_media_query_list_with_viewport_width(query, emulated_media, None)
 }
 
-pub(crate) fn evaluate_match_media_query_list_with_viewport_width(
+#[cfg(test)]
+fn evaluate_match_media_query_list_with_viewport_width(
     query: &str,
     emulated_media: Option<&crate::protocol_types::EmulatedMediaOverrides>,
     viewport_width: Option<f64>,
 ) -> bool {
-    evaluate_media_query_list(
-        query,
+    evaluate_parsed_media_list(
+        &moli_css_parse::parse_media_query_list(query),
         emulated_media
-            .map(StyloStyleEnvironment::from_emulated_media)
+            .map(crate::style_engine::StyloStyleEnvironment::from_emulated_media)
             .unwrap_or_default(),
         match_media_style_viewport(viewport_width),
+        QuirksMode::NoQuirks,
     )
 }
 
