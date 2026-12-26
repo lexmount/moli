@@ -9,7 +9,10 @@ use std::{
     sync::{Arc, atomic::AtomicUsize},
 };
 
-use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, pass::InlineSvgViewport};
+use crate::{
+    LayoutDisplay, LayoutError, LayoutListMarkerPosition, paint::clip_path::BoxClipPath,
+    pass::InlineSvgViewport,
+};
 
 use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
@@ -86,6 +89,9 @@ pub struct FrozenLayoutBox<N> {
     pub(crate) positioned_insets: Option<LayoutUsedInsets>,
     /// A box that can own a self-painting layer for MouseEvent coordinates.
     pub(crate) is_event_layer: bool,
+    /// Clips the hits of this box and its descendants. Its shape follows the
+    /// current geometry of the box.
+    pub(crate) clip_path: Option<BoxClipPath>,
     /// Index into this tree's SVG layout publication.
     pub(crate) svg_layout: Option<InlineSvgLayoutId>,
     /// Shared with the numeric result. A placement update keeps these tracks.

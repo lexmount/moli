@@ -1128,14 +1128,7 @@ impl ResolvedLayoutStyle {
         let Some(computed) = self.stylo_computed_values() else {
             return PaintCornerRadii::ZERO;
         };
-        let width = CSSPixelLength::new(width.max(0.0));
-        let height = CSSPixelLength::new(height.max(0.0));
-        let resolve = |radius: &style::values::computed::BorderCornerRadius| {
-            PaintCornerRadius::new(
-                radius.0.width.0.resolve(width).px().max(0.0),
-                radius.0.height.0.resolve(height).px().max(0.0),
-            )
-        };
+        let resolve = |radius| resolve_corner_radius(radius, width, height);
         let border = computed.get_border();
         PaintCornerRadii {
             top_left: resolve(&border.border_top_left_radius),
@@ -1347,6 +1340,10 @@ impl ResolvedLayoutStyle {
             }
             ColorOrAuto::Auto => self.current_color(),
         }
+    }
+
+    pub(crate) const fn has_clip_path(&self) -> bool {
+        self.has_clip_path
     }
 
     pub(crate) const fn accepts_pointer_events(&self) -> bool {
@@ -2329,6 +2326,23 @@ fn stylo_background_color(computed: &ComputedValues) -> PaintColor {
         .to_color_space(ColorSpace::Srgb);
     let [red, green, blue, alpha] = *absolute.raw_components();
     PaintColor::new(red, green, blue, alpha)
+}
+
+pub(crate) fn resolve_corner_radius(
+    radius: &style::values::computed::BorderCornerRadius,
+    width: f32,
+    height: f32,
+) -> PaintCornerRadius {
+    let resolve = |radius: &style::values::computed::LengthPercentage, size: f32| {
+        radius
+            .resolve(CSSPixelLength::new(size.max(0.0)))
+            .px()
+            .max(0.0)
+    };
+    PaintCornerRadius::new(
+        resolve(&radius.0.width.0, width),
+        resolve(&radius.0.height.0, height),
+    )
 }
 
 pub(crate) fn absolute_paint_color(color: style::color::AbsoluteColor) -> PaintColor {

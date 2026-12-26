@@ -170,7 +170,7 @@ impl ContextEffects {
                 filters: Box::default(),
             });
         }
-        let clip_path_layer = match project_clip_path(style, areas) {
+        let clip_path_layer = match project_clip_path(layout_box, areas) {
             Ok(Some(shape)) => {
                 snapshot.push_fragment(PaintFragment::PushClip { shape, transform });
                 true

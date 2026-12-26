@@ -9,7 +9,7 @@ use style::{
 
 use crate::{
     FrozenLayoutTree, LayoutHit, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
-    PaintFillRule, PaintPathElement, PaintShape, SvgLayoutResult,
+    PaintCornerRadii, PaintFillRule, PaintPathElement, PaintShape, SvgLayoutResult,
 };
 
 use super::{SvgClip, SvgMaskShape, SvgMaskSource, SvgSceneNode, svg_stroke_contains};
@@ -347,12 +347,16 @@ fn mask_shape_contains(shape: &SvgMaskShape, point: LayoutPoint) -> bool {
     }
 }
 
-fn shape_contains(shape: &PaintShape, point: LayoutPoint, rule: PaintFillRule) -> bool {
+pub(crate) fn shape_contains(shape: &PaintShape, point: LayoutPoint, rule: PaintFillRule) -> bool {
     if !shape.bounds().contains(point) {
         return false;
     }
-    let PaintShape::Path(path) = shape else {
-        return true;
+    let path = match shape {
+        PaintShape::Rect(_) => return true,
+        PaintShape::RoundedRect { rect, radii } => {
+            return !is_in_cut_off_corner(*rect, *radii, point);
+        }
+        PaintShape::Path(path) => path,
     };
     let kurbo_point = |point: LayoutPoint| kurbo::Point::new(point.x.into(), point.y.into());
     let path = kurbo::BezPath::from_vec(
@@ -376,6 +380,46 @@ fn shape_contains(shape: &PaintShape, point: LayoutPoint, rule: PaintFillRule) -
         SvgGeometryPoint::new(point.x.into(), point.y.into()),
         fill_rule(rule),
     )
+}
+
+/// Whether a point of the rectangle lies outside of its rounded corners.
+fn is_in_cut_off_corner(rect: LayoutRect, radii: PaintCornerRadii, point: LayoutPoint) -> bool {
+    let PaintCornerRadii {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    } = radii;
+
+    // Paint shrinks all radii together when two of them do not fit on a side.
+    // `9999px` and larger radii are common, so their sum needs an `f64`.
+    let fit = |side: f32, first: f32, second: f32| {
+        f64::from(side) / (f64::from(first) + f64::from(second))
+    };
+    let shrink = [
+        fit(rect.width, top_left.x, top_right.x),
+        fit(rect.width, bottom_left.x, bottom_right.x),
+        fit(rect.height, top_left.y, bottom_left.y),
+        fit(rect.height, top_right.y, bottom_right.y),
+    ]
+    .into_iter()
+    .fold(1.0, f64::min);
+
+    let (left, right) = (point.x - rect.x, rect.right() - point.x);
+    let (top, bottom) = (point.y - rect.y, rect.bottom() - point.y);
+    [
+        (top_left, left, top),
+        (top_right, right, top),
+        (bottom_right, right, bottom),
+        (bottom_left, left, bottom),
+    ]
+    .into_iter()
+    .any(|(radius, x, y)| {
+        // The distances to the center of the corner's ellipse, in radii.
+        let across = 1.0 - f64::from(x) / (f64::from(radius.x) * shrink);
+        let down = 1.0 - f64::from(y) / (f64::from(radius.y) * shrink);
+        across > 0.0 && down > 0.0 && across.hypot(down) > 1.0
+    })
 }
 
 fn fill_rule(rule: PaintFillRule) -> SvgFillRule {

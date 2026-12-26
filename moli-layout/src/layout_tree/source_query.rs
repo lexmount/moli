@@ -1228,6 +1228,7 @@ mod tests {
                 css_sizing: None,
                 positioned_insets: None,
                 is_event_layer: false,
+                clip_path: None,
                 svg_layout: None,
                 resolved_grid_tracks: None,
             }],
