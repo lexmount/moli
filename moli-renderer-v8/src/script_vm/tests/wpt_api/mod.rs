@@ -33,5 +33,5 @@ fn svg_value_list_bindings() {
 
 #[test]
 fn svg_href_bindings() {
-    check_cases(include_str!("svg_href_bindings.js"), 792);
+    check_cases(include_str!("svg_href_bindings.js"), 1716);
 }
