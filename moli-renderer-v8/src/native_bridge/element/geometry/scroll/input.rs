@@ -26,7 +26,7 @@ pub(crate) fn perform_scrollbar_scroll_default_action(
             == Some(source)
     });
     if is_document_scroller {
-        apply_observable_window_scroll(
+        scroll_window_by_user(
             scope,
             runtime_ptr,
             source,
@@ -38,6 +38,31 @@ pub(crate) fn perform_scrollbar_scroll_default_action(
     } else {
         set_node_scroll_position(scope, runtime_ptr, source, target_x, target_y, true)
     }
+}
+
+fn scroll_window_by_user(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    scrolling_element: DomHandle,
+    target_x: f64,
+    target_y: f64,
+    current_x: f64,
+    current_y: f64,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.dom_host().document_element_handle() == Some(scrolling_element) {
+        runtime.stop_waiting_to_restore_scroll_position();
+    }
+
+    apply_observable_window_scroll(
+        scope,
+        runtime_ptr,
+        scrolling_element,
+        target_x,
+        target_y,
+        current_x,
+        current_y,
+    )
 }
 
 /// Raw wheel events use the same scroll target selection as platform gestures.
@@ -161,7 +186,7 @@ fn scroll_wheel_target(
         return panned;
     }
     if node.is_viewport {
-        apply_observable_window_scroll(scope, runtime_ptr, node.source, target_x, target_y, x, y)
+        scroll_window_by_user(scope, runtime_ptr, node.source, target_x, target_y, x, y)
     } else {
         set_node_scroll_position(scope, runtime_ptr, node.source, target_x, target_y, true)
     }

@@ -47,6 +47,7 @@ pub(super) struct PendingMainWorld {
     pub(super) navigator_identity: Option<moli_browser_profile::BrowserIdentityProfile>,
     pub(super) history_position: Option<moli_session_history::SessionHistoryPosition>,
     pub(super) history_entry: Option<crate::native_bridge::NavigationHistoryEntrySeed>,
+    pub(super) restored_history_entry: Option<RetainedHistoryEntry>,
 }
 
 pub(super) fn initialize(
@@ -115,6 +116,9 @@ pub(super) fn initialize(
             crate::context_bootstrap::install_navigation_bootstrap_entry(scope, seed);
         } else if let Some(position) = pending.history_position {
             crate::context_bootstrap::install_session_history_position(scope, position);
+        }
+        if let Some(entry) = pending.restored_history_entry.as_ref() {
+            crate::context_bootstrap::restore_current_history_entry(scope, entry);
         }
         // Frame discovery also runs natively while the main world is absent.
         let host = unsafe { &mut *host.as_ptr() };

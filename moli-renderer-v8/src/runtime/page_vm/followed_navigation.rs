@@ -1325,6 +1325,7 @@ impl PageVm {
             loaded,
             reserved_service_worker_client_id,
         } = prepared;
+        self.vm_mut().retain_history_for_next_document();
         let env = self.followed_location_navigation_env();
         let mut runtime_hooks = self.runtime_hooks.clone().for_cross_document_commit();
         runtime_hooks.web_mcp_navigation = web_mcp_invocation.clone();
@@ -1430,6 +1431,7 @@ impl PageVm {
             .viewport_frames
             .resolve_surface(request.document_settings.viewport_surface);
         request.validate_bootstrap_configuration()?;
+        self.vm_mut().retain_history_for_next_document();
         let navigation_bootstrap_entry = match request
             .main_document_commit
             .as_ref()

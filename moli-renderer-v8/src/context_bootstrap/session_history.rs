@@ -8,6 +8,7 @@ use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::{
     HistoryBinding, NavigationHistoryEntrySeed, OwnerDispatchScope, PageScriptHost,
 };
+use crate::script_vm::{RetainedHistory, RetainedHistoryEntry};
 use crate::util::context_host_ptr_from_global_bridge;
 use moli_history::{HistoryEntry, HistoryEntryRef};
 use moli_page_types::SessionHistoryCommit;
@@ -15,6 +16,7 @@ use moli_session_history::{
     JointSessionHistory, NavigationHistoryEntryKey, SessionHistoryContextId, SessionHistoryEntry,
     SessionHistoryPosition, SessionHistoryStepId, SessionHistoryTraversalPlan,
 };
+use std::collections::HashMap;
 
 pub(super) fn binding<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -147,8 +149,7 @@ pub(super) fn restore<'s>(
 }
 
 fn main_entry_reference(scope: &mut v8::PinScope<'_, '_>) -> Option<SessionHistoryEntry> {
-    let owner = scope.get_current_context().global(scope);
-    let history = super::history_runtime::native::window_history(scope, owner)?;
+    let history = main_window_history(scope)?;
     let entry = history.borrow().current_entry()?.clone();
     Some(native_entry_reference(&entry.borrow()))
 }
@@ -166,6 +167,73 @@ pub(crate) fn install_session_history_position(
     if let Some(entry) = entry {
         history.attach(SessionHistoryContextId::ROOT, None, entry);
     }
+}
+
+/// Stores the entries of the current Document at their steps. Entries of other
+/// Documents stay as those Documents left them. If nothing can be restored from
+/// the current Document, its steps also lose what an earlier Document left there.
+pub(crate) fn retain_document_history(
+    scope: &mut v8::PinScope<'_, '_>,
+    retained: &mut RetainedHistory,
+    can_restore: bool,
+    scroll_position: (f64, f64),
+) {
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let Some(history) = main_window_history(scope) else {
+        return;
+    };
+    let history = history.borrow();
+    let Some(current) = history.current_entry() else {
+        return;
+    };
+    let document = current.borrow().document.clone();
+    let steps = unsafe { &mut *host_ptr }.session_histories.get_mut(None);
+
+    retained.forget_steps_from(steps.position().length());
+    let own_entries = history
+        .entries()
+        .iter()
+        .filter(|entry| entry.borrow().document == document)
+        .map(|entry| (entry.borrow().key.clone(), entry))
+        .collect::<HashMap<_, _>>();
+    for (entry_steps, step_entry) in steps.entries_with_steps(SessionHistoryContextId::ROOT) {
+        let Some(&entry) = own_entries.get(&step_entry.key) else {
+            continue;
+        };
+        if !can_restore {
+            entry_steps.for_each(|step| retained.forget_step(step));
+            continue;
+        }
+
+        let is_current = std::rc::Rc::ptr_eq(entry, current);
+        let entry = entry.borrow();
+        let scroll_position = if is_current {
+            scroll_position
+        } else {
+            entry.scroll_offset.unwrap_or_default()
+        };
+        for step in entry_steps {
+            retained.retain(step, RetainedHistoryEntry::new(&entry, scroll_position));
+        }
+    }
+}
+
+pub(crate) fn restore_current_history_entry(
+    scope: &mut v8::PinScope<'_, '_>,
+    retained: &RetainedHistoryEntry,
+) {
+    if let Some(history) = main_window_history(scope) {
+        retained.restore_to(&mut history.borrow_mut());
+    }
+}
+
+fn main_window_history(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> Option<super::history_runtime::native::HistoryRef> {
+    let owner = scope.get_current_context().global(scope);
+    super::history_runtime::native::window_history(scope, owner)
 }
 
 /// Called after the main realm is admitted. Child realms may be prebootstrapped

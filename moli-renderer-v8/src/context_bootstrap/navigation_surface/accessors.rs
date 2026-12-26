@@ -5,6 +5,7 @@ use super::super::navigation_activation::{
 use super::super::navigation_entry::{
     history_scroll_restoration_value, history_state_value, set_history_scroll_restoration,
 };
+use super::super::navigation_window::runtime_window_is_global;
 use super::*;
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
@@ -232,6 +233,12 @@ fn history_scroll_restoration_setter_function<'s>(
         return;
     };
     set_history_scroll_restoration(scope, args.this(), next_value.label());
+    if next_value == ScrollRestoration::Manual
+        && runtime_window_is_global(scope, owner)
+        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
+    {
+        unsafe { &*host_ptr }.stop_waiting_to_restore_scroll_position();
+    }
     super::super::navigation_serialize::sync_child_navigation_entry_seed_from_owner(scope, owner);
 }
 

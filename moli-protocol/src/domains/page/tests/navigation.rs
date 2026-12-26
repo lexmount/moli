@@ -875,4 +875,5 @@ mod history;
 mod navigation_flow;
 mod reload_and_policy;
 mod requests;
+mod restored_entries;
 mod runtime_contexts;
