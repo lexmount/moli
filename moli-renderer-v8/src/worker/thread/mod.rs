@@ -90,13 +90,11 @@ use super::global_scope::{
     drain_worker_xhr_completion, install_worker_global_scope,
     prepare_worker_global_scope_templates, service_worker_fetch_handler_type,
 };
-#[cfg(test)]
-use super::handle::WorkerErrorReport;
 use super::handle::{
     WorkerBootstrapCompletion, WorkerBootstrapFailure, WorkerBootstrapSuccess, WorkerControlHandle,
-    WorkerErrorPhase, WorkerErrorSource, WorkerFetchHandlerType, WorkerHandle, WorkerMessage,
-    WorkerNetworkPolicy, WorkerParentErrorEventKind, WorkerRuntimeInspectorMessageBatch,
-    WorkerScriptResource, WorkerToParentMessage,
+    WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource, WorkerFetchHandlerType, WorkerHandle,
+    WorkerMessage, WorkerNetworkPolicy, WorkerParentErrorEventKind,
+    WorkerRuntimeInspectorMessageBatch, WorkerScriptResource, WorkerToParentMessage,
 };
 use super::inspector_task_runner::WorkerInspectorTaskRunner;
 #[cfg(feature = "devtools")]
@@ -1687,6 +1685,7 @@ async fn worker_main(
         parent_tx.clone(),
         matches!(global_kind, WorkerGlobalKind::Shared { .. }),
         worker_context_runtime.debugger_enabled(),
+        Arc::clone(&termination_requested),
     );
     #[cfg(feature = "devtools")]
     worker_isolate
@@ -3205,6 +3204,16 @@ async fn worker_main(
     }
 
     // ── Cleanup ────────────────────────────────────────────────────────────
+    if worker_isolate.is_heap_exhausted() {
+        let _ = parent_tx.send(WorkerToParentMessage::Error(WorkerErrorReport::new(
+            "The worker ran out of memory".to_owned(),
+            script_url.clone(),
+            (0, 0),
+            WorkerParentErrorEventKind::ErrorEvent,
+            WorkerErrorPhase::Runtime,
+            WorkerErrorSource::Runtime,
+        )));
+    }
     // Forward nested exceptions already queued when an intermediate Worker
     // stops. Its relays forward any later reports directly to the same owner.
     rx.close();

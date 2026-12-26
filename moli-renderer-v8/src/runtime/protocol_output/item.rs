@@ -37,6 +37,8 @@ pub enum RendererOwnerAction {
     JavaScriptDialog(RendererPendingJavaScriptDialog),
     Popup(RendererPendingPopupActivation),
     CloseAuxiliaryWindow(crate::runtime::RendererAuxiliaryWindow),
+    /// A script of this page filled the V8 heap.
+    PageCrashed,
     NavigateAuxiliaryWindow {
         window: crate::runtime::RendererAuxiliaryWindow,
         url: String,

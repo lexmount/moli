@@ -28,6 +28,7 @@ use crate::{
     },
     resource_owner::ResourceOwnerId,
     runtime::RendererPageContextCancelSender,
+    v8_heap_limit::V8HeapLimit,
     v8_platform::{V8ForegroundTaskWake, V8PlatformIsolateRegistration},
 };
 use anyhow::{Result, anyhow};
@@ -528,6 +529,10 @@ impl RendererPageScriptEnvironment {
             .retire(crate::runtime::RendererOutputStreamCloseReason::ResidenceRetired);
     }
 
+    pub(crate) fn renderer_document_isolate(&self) -> RendererIsolateHandle {
+        self.inner.renderer_document_isolate.clone()
+    }
+
     pub(crate) fn isolate_identity_key(&self) -> usize {
         self.inner.renderer_document_isolate.identity_key()
     }
@@ -705,6 +710,7 @@ impl RendererIsolateHandle {
             V8ForegroundTaskWake::page(v8_foreground_task_sender)?,
             RendererDocumentIsolateTeardown::standalone_test(),
             None,
+            v8::CreateParams::default(),
         )
     }
 
@@ -714,11 +720,13 @@ impl RendererIsolateHandle {
         inspector_io_wake_tx: tokio::sync::mpsc::UnboundedSender<
             crate::devtools::ingress::io::RendererInspectorIoOwnerWake,
         >,
+        isolate_params: v8::CreateParams,
     ) -> Result<RendererDocumentIsolateBootstrap> {
         let bootstrap = Self::new_with_foreground_wake(
             V8ForegroundTaskWake::page(v8_foreground_task_sender)?,
             RendererDocumentIsolateTeardown::owner_reserved_page(),
             Some(devtools_target_shutdown_registry),
+            isolate_params,
         )?;
         // Process-environment notifications belong to the isolate and retain
         // an owner wake after any one Page endpoint is closed.
@@ -735,9 +743,13 @@ impl RendererIsolateHandle {
         foreground_wake: V8ForegroundTaskWake,
         renderer_document_isolate_teardown: RendererDocumentIsolateTeardown,
         devtools_target_shutdown_registry: Option<&RendererDevToolsTargetShutdownRegistry>,
+        isolate_params: v8::CreateParams,
     ) -> Result<RendererDocumentIsolateBootstrap> {
-        let (renderer_document_isolate, bridge_bindings) =
-            RendererIsolateHolder::new_holder(foreground_wake, devtools_target_shutdown_registry)?;
+        let (renderer_document_isolate, bridge_bindings) = RendererIsolateHolder::new_holder(
+            foreground_wake,
+            devtools_target_shutdown_registry,
+            isolate_params,
+        )?;
         let deferred_context_host_releases = renderer_document_isolate
             .deferred_context_host_releases
             .clone();
@@ -843,14 +855,44 @@ impl RendererIsolateHandle {
         self.with_renderer_document_isolate_mut(op)
     }
 
+    /// Whether a script of the turn that ends now has filled the V8 heap.
+    pub(super) fn take_heap_exhaustion(&self) -> bool {
+        self.inner.borrow().heap_limit.take_exhaustion()
+    }
+
+    /// Gives the pages that share the isolate of a removed page their original
+    /// heap limit back.
+    pub(crate) fn restore_heap_limit_after_crash(&self) {
+        let is_last_owner = Rc::strong_count(&self.inner) == 1;
+        if is_last_owner {
+            return;
+        }
+
+        let mut holder = self.inner.borrow_mut();
+        let RendererIsolateHolder {
+            isolate,
+            heap_limit,
+            ..
+        } = &mut *holder;
+        with_entered_owned_isolate(isolate, |isolate| {
+            self.deferred_context_host_releases
+                .drain_on_entered_isolate(isolate);
+            isolate.low_memory_notification();
+            heap_limit.restore(isolate);
+        });
+    }
+
     pub(super) fn maintain_memory_pressure(&self, now: Instant) -> Instant {
         let mut holder = self.inner.borrow_mut();
         let RendererIsolateHolder {
             isolate,
             memory_pressure,
+            heap_limit,
             ..
         } = &mut *holder;
         with_entered_owned_isolate(isolate, |isolate| {
+            // The memory of a crashed page can outlive its removal.
+            heap_limit.restore(isolate);
             if memory_pressure.sample_when_due(now, || isolate_memory_usage(isolate)) {
                 isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
             }
@@ -956,6 +998,8 @@ pub(super) struct RendererIsolateHolder {
     foreground_router: Option<crate::v8_platform::RendererIsolateForegroundTaskRouter>,
     isolate: v8::OwnedIsolate,
     memory_pressure: IsolateMemoryPressure,
+    // V8 can call back into the limit until the isolate is disposed.
+    heap_limit: Rc<V8HeapLimit>,
     // Declared after the isolate so destroyed/live accounting changes only
     // after `OwnedIsolate::drop` has completed disposal.
     _accounting: RendererDocumentIsolateAccountingGuard,
@@ -965,6 +1009,7 @@ impl RendererIsolateHolder {
     fn new_holder(
         foreground_wake: V8ForegroundTaskWake,
         devtools_target_shutdown_registry: Option<&RendererDevToolsTargetShutdownRegistry>,
+        isolate_params: v8::CreateParams,
     ) -> Result<(Self, NativeBridgeBindings)> {
         let foreground_router = foreground_wake.page_router();
         let timing_enabled = moli_trace::cdp_nav_timing_enabled();
@@ -974,7 +1019,7 @@ impl RendererIsolateHolder {
         // Window agents must not block their event loop with Atomics.wait().
         // Blink configures its main-thread isolates the same way; dedicated
         // workers keep V8's default and may use the blocking operation.
-        let mut isolate = v8::Isolate::new(v8::CreateParams::default().allow_atomics_wait(false));
+        let mut isolate = v8::Isolate::new(isolate_params.allow_atomics_wait(false));
         if timing_enabled {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
@@ -983,6 +1028,9 @@ impl RendererIsolateHolder {
                 "v8::Isolate::new (cold, no snapshot)"
             );
         }
+
+        let heap_limit = V8HeapLimit::install(&mut isolate, None);
+        isolate.set_slot(Rc::clone(&heap_limit));
 
         // kExplicit: the owner loop manually checkpoints microtasks at
         // observable page/command boundaries.
@@ -1076,6 +1124,7 @@ impl RendererIsolateHolder {
                 foreground_router,
                 isolate,
                 memory_pressure,
+                heap_limit,
                 _accounting: RendererDocumentIsolateAccountingGuard::new(),
             },
             bridge_bindings,
@@ -1126,6 +1175,9 @@ fn with_entered_owned_isolate<T>(
 ) -> T {
     unsafe {
         isolate.enter();
+    }
+    if let Some(heap_limit) = isolate.get_slot::<Rc<V8HeapLimit>>() {
+        heap_limit.stop_script_if_exhausted();
     }
     let _guard = EnteredIsolateGuard(isolate);
     op(isolate)

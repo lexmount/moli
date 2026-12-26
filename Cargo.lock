@@ -5905,6 +5905,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "v8",
 ]
 
 [[package]]

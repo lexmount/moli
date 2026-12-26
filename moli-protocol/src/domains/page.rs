@@ -103,6 +103,7 @@ mod resource_tree;
 pub(crate) use resource_tree::child_frame_security_identity;
 use resource_tree::*;
 mod termination;
+pub(in crate::domains) use termination::admit_renderer_page_crash;
 pub(crate) use termination::{PreparedPageCrash, PreparedPageTargetTermination};
 #[cfg(test)]
 mod tests;

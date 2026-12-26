@@ -676,6 +676,26 @@ pub(in crate::runtime) fn remove_page_on_bound_owner_local_store(token: Renderer
     with_bound_render_runtime_owner_local_store_session(|mut session| session.remove_page(token))
 }
 
+pub(in crate::runtime) fn remove_crashed_page_on_bound_owner_local_store(token: RendererPageToken) {
+    let isolate = with_bound_render_runtime_owner_local_store_session(|session| {
+        session
+            .store
+            .page_hosts
+            .get(&token.local_host_id)
+            .and_then(|host| host.pages.get(&token.page_id))
+            .map(|slot| {
+                slot.script_environment_pin
+                    .environment
+                    .renderer_document_isolate()
+            })
+    });
+    remove_page_on_bound_owner_local_store(token);
+
+    if let Some(isolate) = isolate {
+        isolate.restore_heap_limit_after_crash();
+    }
+}
+
 pub(in crate::runtime) fn publish_page_navigation_failure_on_bound_owner_local_store(
     token: RendererPageToken,
     failure: PageNavigationOwnerFailure,

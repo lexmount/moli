@@ -1,7 +1,11 @@
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use tokio::sync::mpsc;
 
+use crate::v8_heap_limit::V8HeapLimit;
 use crate::v8_platform::{V8ForegroundTaskWake, V8PlatformIsolateRegistration};
 use crate::worker::{
     handle::WorkerToParentMessage, inspector_task_runner::WorkerInspectorTaskRunner,
@@ -22,6 +26,8 @@ pub(super) struct WorkerIsolateState {
     runtime_inspector: Rc<WorkerRuntimeInspector>,
     platform_registration: V8PlatformIsolateRegistration,
     isolate: v8::OwnedIsolate,
+    // V8 can call back into the limit until the isolate is disposed.
+    heap_limit: Rc<V8HeapLimit>,
 }
 
 impl WorkerIsolateState {
@@ -31,8 +37,10 @@ impl WorkerIsolateState {
         parent_tx: mpsc::UnboundedSender<WorkerToParentMessage>,
         shared_worker: bool,
         debugger_enabled: bool,
+        termination_requested: Arc<AtomicBool>,
     ) -> Self {
         let mut isolate = v8::Isolate::new(Default::default());
+        let heap_limit = V8HeapLimit::install(&mut isolate, Some(termination_requested));
         crate::context_bootstrap::install_agent_microtask_checkpoint_tasks(&mut isolate);
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 32);
@@ -66,11 +74,16 @@ impl WorkerIsolateState {
             runtime_inspector,
             platform_registration,
             isolate,
+            heap_limit,
         }
     }
 
     pub(super) fn worker_isolate_mut(&mut self) -> &mut v8::OwnedIsolate {
         &mut self.isolate
+    }
+
+    pub(super) fn is_heap_exhausted(&self) -> bool {
+        self.heap_limit.is_exhausted()
     }
 
     pub(super) fn worker_runtime_inspector(&self) -> &WorkerRuntimeInspector {

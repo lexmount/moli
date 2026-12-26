@@ -48,6 +48,7 @@ png = "0.18"
 time = "0.3"
 tokio = { version = "1.53.3", features = ["test-util"] }
 tokio-tungstenite = "0.28.0"
+v8.workspace = true
 
 [lints]
 workspace = true

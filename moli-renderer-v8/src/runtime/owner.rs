@@ -43,7 +43,8 @@ use super::owner_local_store::{
     publish_page_navigation_failure_on_bound_owner_local_store,
     release_lifecycle_gate_on_bound_owner_local_store,
     release_post_response_document_lifecycle_on_bound_owner_local_store,
-    remove_page_on_bound_owner_local_store, remove_page_on_bound_owner_local_store_via_local_task,
+    remove_crashed_page_on_bound_owner_local_store, remove_page_on_bound_owner_local_store,
+    remove_page_on_bound_owner_local_store_via_local_task,
     renderer_output_fence_for_tail_on_bound_owner_local_store,
     renderer_page_token_for_owner_context,
     resolve_pending_page_creation_on_bound_owner_local_store,
@@ -1263,12 +1264,27 @@ pub(super) struct RendererOwnerState {
     pub(super) owner_local_host_id: RendererOwnerLocalHostId,
     layout_configuration: Mutex<Option<moli_page_types::LayoutConfiguration>>,
     context_shutdown_notify: tokio::sync::Notify,
+    /// Pages that reported a crash during the current dispatch.
+    crashed_pages: Mutex<Vec<RendererPageToken>>,
+    #[cfg(test)]
+    document_isolate_heap_limit: Mutex<Option<usize>>,
     #[cfg(test)]
     command_dispatch_gate: Mutex<Option<RendererCommandDispatchGateForTesting>>,
     #[cfg(test)]
     publish_next_command_output_before_settlement: std::sync::atomic::AtomicBool,
     #[cfg(debug_assertions)]
     pub(super) owner_local_thread_id: Mutex<Option<ThreadId>>,
+}
+
+impl RendererOwnerState {
+    pub(super) fn document_isolate_params(&self) -> v8::CreateParams {
+        #[cfg(test)]
+        if let Some(heap_limit) = *self.document_isolate_heap_limit.lock() {
+            return v8::CreateParams::default().heap_limits(0, heap_limit);
+        }
+
+        v8::CreateParams::default()
+    }
 }
 
 #[cfg(test)]

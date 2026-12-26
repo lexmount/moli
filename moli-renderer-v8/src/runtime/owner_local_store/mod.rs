@@ -1405,6 +1405,7 @@ impl RendererOwnerLocalStore {
             v8_foreground_task_sender,
             &owner.owner_state.devtools_target_shutdown_registry,
             owner.owner_state.inspector_io_wake_tx.clone(),
+            owner.owner_state.document_isolate_params(),
         )?;
         let host_handle = bootstrap.clone_renderer_document_isolate_handle_for_owner_retention();
         let reservation_id = self.next_renderer_document_isolate_reservation_id;
