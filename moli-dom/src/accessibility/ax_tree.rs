@@ -290,8 +290,16 @@ fn ax_node_payload(
         )?)),
         None => None,
     };
+    // Blink exposes the list marker as the listitem's first AX child. Keep the
+    // childIds mirror in sync with the marker payload emitted alongside, or
+    // CDP clients see a parent_id whose owner never lists the marker.
+    let list_marker_id = ax_list_marker_payload(projection, node_id, backend_node_id_for_node)
+        .map(|marker| marker.node_id);
     let children = projection.children(node_id).ok()?;
-    let mut child_ids = Vec::with_capacity(children.len());
+    let mut child_ids = Vec::with_capacity(children.len() + usize::from(list_marker_id.is_some()));
+    if let Some(marker_id) = list_marker_id {
+        child_ids.push(marker_id);
+    }
     for child_id in children {
         if projection.is_rendered(child_id).ok()? {
             child_ids.push(AccessibilityNodeId::Dom(NonZeroU32::new(
