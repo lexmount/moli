@@ -258,29 +258,22 @@ impl DomHost {
         let mut base_state_changed = false;
         let mut referrer_attribute_changed = false;
         for attribute in attrs {
-            let already_exists = element.attributes().iter().any(|existing| {
-                existing.namespace() == attribute.namespace()
-                    && existing.local_name() == attribute.local_name()
-            });
-
-            if !already_exists {
-                named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
-                    || attribute.local_name().eq_ignore_ascii_case("name");
-                let attribute_changed = element.set_attribute_ns(
-                    attribute.local_name().to_owned(),
-                    attribute.namespace().to_owned(),
-                    attribute.prefix().map(str::to_owned),
-                    attribute.value().to_owned(),
-                );
-                base_state_changed |= attribute_changed
-                    && is_base_element
-                    && attribute.namespace().is_empty()
-                    && matches!(attribute.local_name(), "href" | "target");
-                referrer_attribute_changed |= attribute_changed
-                    && attribute.namespace().is_empty()
-                    && matches!(attribute.local_name(), "name" | "content");
-                changed |= attribute_changed;
+            if element
+                .find_attribute_ns(attribute.namespace(), attribute.local_name())
+                .is_some()
+            {
+                continue;
             }
+
+            named_index_changed |= attribute.local_name().eq_ignore_ascii_case("id")
+                || attribute.local_name().eq_ignore_ascii_case("name");
+            base_state_changed |= is_base_element
+                && attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "href" | "target");
+            referrer_attribute_changed |= attribute.namespace().is_empty()
+                && matches!(attribute.local_name(), "name" | "content");
+            element.append_missing_parser_attribute(attribute);
+            changed = true;
         }
         changed |= element.resanitize_input_value_after_parser_attributes();
         changed |= element.mark_undefined_custom_element_candidate_from_identity();

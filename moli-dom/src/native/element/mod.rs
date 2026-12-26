@@ -8,6 +8,7 @@ mod svg;
 #[cfg(test)]
 mod tests;
 
+pub(super) use attribute::ParserAttributeCache;
 pub use attribute::{Attribute, InlineStyleAttribute};
 pub use control_state::{ElementControlState, SelectedFile};
 pub use interface_names::{
@@ -1578,7 +1579,6 @@ impl Element {
         value: String,
     ) -> bool {
         self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
-        let next_value = value.clone();
         if let Some(index) = self
             .attributes
             .iter()
@@ -1593,6 +1593,7 @@ impl Element {
                 self.invalidate_svg_attribute_at(index);
                 return false;
             }
+            let next_value = value.clone();
             self.attributes[index].set_value(value);
             self.invalidate_svg_attribute_at(index);
             if !self.attributes[index].namespace().is_empty() {
@@ -1607,17 +1608,7 @@ impl Element {
             return true;
         }
 
-        let attribute = Attribute::new(local_name, namespace, prefix, value);
-        let attribute_local_name = attribute
-            .namespace()
-            .is_empty()
-            .then(|| attribute.local_name.clone());
-        self.rare_data
-            .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
-        self.attributes.push(attribute);
-        if let Some(name) = attribute_local_name {
-            self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
-        }
+        self.append_attribute(Attribute::new(local_name, namespace, prefix, value));
         true
     }
 
@@ -1640,7 +1631,6 @@ impl Element {
         replace_existing_prefix: bool,
     ) -> bool {
         self.synchronize_attribute_state_before_change(&namespace, &local_name, Some(&value));
-        let next_value = value.clone();
         if let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.local_name() == local_name && attribute.namespace() == namespace
         }) {
@@ -1653,6 +1643,7 @@ impl Element {
             if prefix_changed {
                 attribute.prefix = prefix.map(Into::into);
             }
+            let next_value = value.clone();
             attribute.set_value(value);
             self.invalidate_svg_attribute_at(index);
             if namespace.is_empty() {
@@ -1661,18 +1652,32 @@ impl Element {
             return true;
         }
 
-        let attribute = Attribute::new(local_name, namespace, prefix, value);
-        let attribute_local_name = attribute
-            .namespace()
-            .is_empty()
-            .then(|| attribute.local_name.clone());
+        self.append_attribute(Attribute::new(local_name, namespace, prefix, value));
+        true
+    }
+
+    pub(in crate::native) fn append_missing_parser_attribute(&mut self, attribute: Attribute) {
+        self.synchronize_attribute_state_before_change(
+            attribute.namespace(),
+            attribute.local_name(),
+            Some(attribute.value()),
+        );
+        self.append_attribute(attribute);
+    }
+
+    fn append_attribute(&mut self, attribute: Attribute) {
         self.rare_data
             .invalidate_svg_attribute(attribute.namespace(), attribute.local_name());
+        // Control state is synchronized against the updated attribute list.
+        let control = attribute.namespace().is_empty().then(|| attribute.clone());
         self.attributes.push(attribute);
-        if let Some(name) = attribute_local_name {
-            self.sync_control_state_from_attribute(name.as_ref(), Some(&next_value), true);
+        if let Some(control) = control {
+            self.sync_control_state_from_attribute(
+                control.local_name(),
+                Some(control.value()),
+                true,
+            );
         }
-        true
     }
 
     fn did_remove_attribute(&mut self, attribute: &Attribute) {

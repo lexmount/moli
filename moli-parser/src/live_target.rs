@@ -3357,22 +3357,13 @@ impl ParserStreamHtmlTreeSinkTarget {
         let attributes: Vec<NativeAttribute> = attrs
             .into_iter()
             .map(|attribute| {
-                if attribute.name.ns.to_string().is_empty()
+                if attribute.name.ns.is_empty()
                     && AsRef::<str>::as_ref(&attribute.name.local)
                         .eq_ignore_ascii_case("customelementregistry")
                 {
                     has_null_custom_element_registry_attribute = true;
                 }
-                NativeAttribute::new(
-                    attribute.name.local.to_string(),
-                    attribute.name.ns.to_string(),
-                    attribute
-                        .name
-                        .prefix
-                        .as_ref()
-                        .map(|prefix| prefix.to_string()),
-                    attribute.value.to_string(),
-                )
+                self.construction.create_attribute(attribute)
             })
             .collect();
 
@@ -3587,18 +3578,8 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
         let attrs = attrs
             .iter()
-            .map(|attribute| {
-                NativeAttribute::new(
-                    attribute.name.local.to_string(),
-                    attribute.name.ns.to_string(),
-                    attribute
-                        .name
-                        .prefix
-                        .as_ref()
-                        .map(|prefix| prefix.to_string()),
-                    attribute.value.to_string(),
-                )
-            })
+            .cloned()
+            .map(|attribute| self.construction.create_attribute(attribute))
             .collect::<Vec<_>>();
         self.attach_declarative_shadow_for_dom_host(host_id, template_id, attrs)
     }
@@ -3606,14 +3587,7 @@ impl ParserStreamHtmlTreeSinkTarget {
     pub(super) fn add_attrs_if_missing(&mut self, node_id: NativeNodeId, attrs: Vec<Attribute>) {
         let attrs = attrs
             .into_iter()
-            .map(|attribute| {
-                NativeAttribute::new(
-                    attribute.name.local.to_string(),
-                    attribute.name.ns.to_string(),
-                    attribute.name.prefix.map(|prefix| prefix.to_string()),
-                    attribute.value.to_string(),
-                )
-            })
+            .map(|attribute| self.construction.create_attribute(attribute))
             .collect();
         self.add_attrs_if_missing_for_parser(node_id, attrs);
     }
@@ -3889,6 +3863,31 @@ impl StylesheetBlockingReadView for ParserStreamHtmlTreeSinkTarget {
                 )
         }
     }
+}
+
+#[test]
+fn parser_attributes_share_text_but_mutate_independently() {
+    let stream = crate::DocumentStream::new_scripting_enabled_parser_stream_for_testing(
+        Url::parse("https://attributes.test/").unwrap(),
+    );
+    stream.feed("<!doctype html><body><p id='a' class='shared-class' style='color:red'></p>");
+    stream.feed("<p id='b' class='shared-class' style='color:red'></p>");
+    let mut host = stream.take_parser_stream_dom_host();
+    let a = host.element_handle_by_id("a").unwrap();
+    let b = host.element_handle_by_id("b").unwrap();
+    let element = |id| host.node(id).and_then(Node::as_element).unwrap();
+    let old = element(a).clone();
+    let value = old.attribute("class").unwrap();
+    assert!(std::ptr::eq(value, element(b).attribute("class").unwrap()));
+    assert!(old.find_attribute("style").unwrap().cssom_style().is_some());
+    assert!(host.set_attribute(a, "class", "changed"));
+    assert!(host.set_attribute(a, "style", "color:blue"));
+    let element = |id| host.node(id).and_then(Node::as_element).unwrap();
+    assert_eq!(element(a).attribute("class"), Some("changed"));
+    assert_eq!(element(b).attribute("class"), Some("shared-class"));
+    assert_eq!(old.attribute("class"), Some("shared-class"));
+    assert_eq!(element(b).attribute("style"), old.attribute("style"));
+    assert_ne!(element(a).attribute("style"), old.attribute("style"));
 }
 
 #[test]

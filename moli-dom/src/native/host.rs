@@ -9,6 +9,7 @@ use indexmap::IndexSet;
 use url::Url;
 
 use super::NodeData;
+use super::string_value::ThinArcStr;
 use super::{Element, LiveDomNodeMetadata, NativeDom, NativeNodeId, Node, NodeType};
 
 mod adoption;
@@ -56,7 +57,7 @@ use self::query_index::ElementQueryIndex;
 use self::types::{
     CachedConnectedShadowRoots, CachedLiveCollection, LiveCollectionCacheKey,
     LiveCollectionCacheKind, MutationScope, NamedElementHandles, NamedElementIndex,
-    ShadowRootState, ShadowSlotNameIndex, ThinArcStr,
+    ShadowRootState, ShadowSlotNameIndex,
 };
 pub use self::types::{ConnectedShadowRootSnapshot, DomHandle, DomHost};
 pub use self::types::{
