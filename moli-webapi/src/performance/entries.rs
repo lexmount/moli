@@ -290,7 +290,7 @@ macro_rules! declare_entry_detail {
             struct $declaration {
                 #[webapi(
                     accessor_property,
-                    getter = performance_entry_detail_attribute_getter_callback,
+                    resolved_getter = performance_entry_detail_attribute_getter_callback,
                     data = callback_data_index_value(scope, 0),
                     enumerable
                 )]
@@ -576,6 +576,7 @@ fn performance_entry_base_attribute_getter_callback<'s>(
 
 fn performance_entry_detail_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -588,7 +589,7 @@ fn performance_entry_detail_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    performance_entry_attribute_getter(scope, args.this(), slot, &mut rv);
+    performance_entry_attribute_getter(scope, instance.target(), slot, &mut rv);
 }
 
 fn performance_resource_timing_attribute_getter_callback<'s>(

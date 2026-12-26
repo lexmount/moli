@@ -2303,6 +2303,7 @@ mod input_value_native_receivers;
 mod canvas_webgl;
 mod child_dynamic_inline_scripts;
 mod close_watchers;
+mod color_schemes;
 mod convolver_interfaces;
 mod credential_interface_exposure_interfaces;
 mod credential_interfaces;
@@ -2573,3 +2574,5 @@ mod svg_legacy_rectangle_contracts;
 mod indexed_db_prototype_handlers;
 
 mod beacon_receiver_owner;
+
+mod child_history_committed_url;

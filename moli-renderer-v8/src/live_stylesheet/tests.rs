@@ -854,10 +854,10 @@ fn rule_wrapper_lease_tracks_native_identity_across_copy_on_write_and_detach() {
     assert_eq!(rebound.path, vec![2, 0]);
     assert!(
         rebound
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[2, 0]).unwrap())
     );
-    assert!(!rebound.rule().ptr_eq(&original_rule));
+    assert!(!rebound.native_rule().ptr_eq(&original_rule));
     assert!(original_rule.ptr_eq(&second.native_rule_at_path(&[1, 0]).unwrap()));
 
     assert!(registry.release_rule_wrapper(lease_id));
@@ -899,21 +899,15 @@ fn parent_rule_replacement_rebinds_root_and_detaches_old_descendants() {
     assert_eq!(parent.path, vec![0]);
     assert!(
         parent
-            .rule()
+            .native_rule()
             .ptr_eq(&stylesheet.native_rule_at_path(&[0]).unwrap())
     );
-    assert!(!parent.rule().ptr_eq(&old_parent));
+    assert!(!parent.native_rule().ptr_eq(&old_parent));
 
     let child = registry.rule_wrapper_binding(child_id).unwrap();
     assert_eq!(child.stylesheet_id(), None);
-    assert!(child.rule().ptr_eq(&old_child));
-    assert_eq!(
-        registry
-            .retained_rule_wrapper_snapshot_for_detach(child_id)
-            .unwrap()
-            .css_text,
-        ".old { color: red; }"
-    );
+    assert!(child.native_rule().ptr_eq(&old_child));
+    assert_eq!(child.css_text(), ".old { color: red; }");
     assert!(
         registry
             .with_attached_rule_wrapper(child_id, stylesheet_id, |_| ())
@@ -948,7 +942,7 @@ fn top_level_native_mutations_include_namespace_parser_state() {
         .insert_rule(".inserted { color: green; }", 1)
         .unwrap();
     assert_eq!(
-        live_stylesheet_mutation_metrics_for_test().recursive_rule_snapshots,
+        live_stylesheet_mutation_metrics_for_test().rule_serializations,
         0,
         "native insert must not project the inserted rule"
     );
@@ -963,8 +957,8 @@ fn top_level_native_mutations_include_namespace_parser_state() {
     let metrics = live_stylesheet_mutation_metrics_for_test();
     assert_eq!(metrics.native_top_level_mutations, 3);
     assert_eq!(
-        metrics.recursive_rule_snapshots, 0,
-        "native mutation reads must not build detached snapshots"
+        metrics.rule_serializations, 0,
+        "native edits should not serialize rule wrappers"
     );
 
     let namespace_stylesheet = registry.create(
@@ -998,8 +992,8 @@ fn top_level_native_mutations_include_namespace_parser_state() {
     let metrics = live_stylesheet_mutation_metrics_for_test();
     assert_eq!(metrics.native_top_level_mutations, 7);
     assert_eq!(
-        metrics.recursive_rule_snapshots, 0,
-        "namespace-aware mutations must not build detached snapshots"
+        metrics.rule_serializations, 0,
+        "namespace-aware edits should not serialize rule wrappers"
     );
 }
 
@@ -1105,18 +1099,18 @@ fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(rebound_first.stylesheet_id(), Some(first_id));
     assert!(
         rebound_first
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 0]).unwrap())
     );
-    assert!(!rebound_first.rule().ptr_eq(&first_rule));
+    assert!(!rebound_first.native_rule().ptr_eq(&first_rule));
     let rebound_second = registry.rule_wrapper_binding(second_lease_id).unwrap();
     assert_eq!(rebound_second.path, vec![0, 2]);
     assert!(
         rebound_second
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 2]).unwrap())
     );
-    assert!(!rebound_second.rule().ptr_eq(&second_rule));
+    assert!(!rebound_second.native_rule().ptr_eq(&second_rule));
     assert_eq!(
         registry
             .with_attached_rule_wrapper(second_lease_id, first_id, |binding| binding.css_text())
@@ -1132,7 +1126,11 @@ fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     first.delete_nested_rule(&[0], 0).unwrap();
     let detached_first = registry.rule_wrapper_binding(first_lease_id).unwrap();
     assert_eq!(detached_first.stylesheet_id(), None);
-    assert!(detached_first.rule().ptr_eq(rebound_first.rule()));
+    assert!(
+        detached_first
+            .native_rule()
+            .ptr_eq(rebound_first.native_rule())
+    );
     assert!(
         registry
             .with_attached_rule_wrapper(first_lease_id, first_id, |_| ())
@@ -1142,13 +1140,13 @@ fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(shifted_second.path, vec![0, 1]);
     assert!(
         shifted_second
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 1]).unwrap())
     );
 
-    let before_replacement = shifted_second.rule().clone();
-    let projections_before_replacement =
-        live_stylesheet_mutation_metrics_for_test().recursive_rule_snapshots;
+    let before_replacement = shifted_second.native_rule().clone();
+    let serializations_before_replacement =
+        live_stylesheet_mutation_metrics_for_test().rule_serializations;
     first
         .replace_nested_rule(
             &[0],
@@ -1159,9 +1157,9 @@ fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
         )
         .unwrap();
     assert_eq!(
-        live_stylesheet_mutation_metrics_for_test().recursive_rule_snapshots,
-        projections_before_replacement,
-        "native replacement must not project the replacement subtree"
+        live_stylesheet_mutation_metrics_for_test().rule_serializations,
+        serializations_before_replacement,
+        "native replacement should not serialize the replacement subtree"
     );
     assert_eq!(
         native_rule_css_text(&first, &[0, 1]),
@@ -1171,10 +1169,10 @@ fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(replaced_second.path, vec![0, 1]);
     assert!(
         replaced_second
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 1]).unwrap())
     );
-    assert!(!replaced_second.rule().ptr_eq(&before_replacement));
+    assert!(!replaced_second.native_rule().ptr_eq(&before_replacement));
     assert_eq!(
         registry
             .with_attached_rule_wrapper(second_lease_id, first_id, |binding| binding.css_text())
@@ -1189,7 +1187,10 @@ fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(first.contents_revision(), revision + 3);
     assert_eq!(metrics.native_nested_mutations, 3);
     assert_eq!(metrics.native_keyframe_mutations, 0);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(
+        metrics.rule_serializations, 2,
+        "only the two explicit cssText reads serialize a rule"
+    );
 }
 
 #[test]
@@ -1257,18 +1258,18 @@ fn keyframe_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(rebound_first.stylesheet_id(), Some(first_id));
     assert!(
         rebound_first
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 0]).unwrap())
     );
-    assert!(!rebound_first.rule().ptr_eq(&first_rule));
+    assert!(!rebound_first.native_rule().ptr_eq(&first_rule));
     let rebound_second = registry.rule_wrapper_binding(second_lease_id).unwrap();
     assert_eq!(rebound_second.path, vec![0, 2]);
     assert!(
         rebound_second
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 2]).unwrap())
     );
-    assert!(!rebound_second.rule().ptr_eq(&second_rule));
+    assert!(!rebound_second.native_rule().ptr_eq(&second_rule));
     assert_eq!(
         registry
             .with_attached_rule_wrapper(second_lease_id, first_id, |binding| binding.css_text())
@@ -1279,7 +1280,11 @@ fn keyframe_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     first.delete_keyframe_rule(&[0], 0).unwrap();
     let detached_first = registry.rule_wrapper_binding(first_lease_id).unwrap();
     assert_eq!(detached_first.stylesheet_id(), None);
-    assert!(detached_first.rule().ptr_eq(rebound_first.rule()));
+    assert!(
+        detached_first
+            .native_rule()
+            .ptr_eq(rebound_first.native_rule())
+    );
     assert!(
         registry
             .with_attached_rule_wrapper(first_lease_id, first_id, |_| ())
@@ -1288,15 +1293,15 @@ fn keyframe_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     let shifted_second = registry.rule_wrapper_binding(second_lease_id).unwrap();
     assert_eq!(shifted_second.path, vec![0, 1]);
 
-    let before_replacement = shifted_second.rule().clone();
-    let projections_before_replacement =
-        live_stylesheet_mutation_metrics_for_test().recursive_rule_snapshots;
+    let before_replacement = shifted_second.native_rule().clone();
+    let serializations_before_replacement =
+        live_stylesheet_mutation_metrics_for_test().rule_serializations;
     first
         .replace_keyframe_rule(&[0], "100% { opacity: 0.75; }", 1)
         .unwrap();
     assert_eq!(
-        live_stylesheet_mutation_metrics_for_test().recursive_rule_snapshots,
-        projections_before_replacement,
+        live_stylesheet_mutation_metrics_for_test().rule_serializations,
+        serializations_before_replacement,
         "native keyframe replacement must not project the replacement rule"
     );
     assert_eq!(
@@ -1307,10 +1312,10 @@ fn keyframe_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(replaced_second.path, vec![0, 1]);
     assert!(
         replaced_second
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0, 1]).unwrap())
     );
-    assert!(!replaced_second.rule().ptr_eq(&before_replacement));
+    assert!(!replaced_second.native_rule().ptr_eq(&before_replacement));
     assert_eq!(
         registry
             .with_attached_rule_wrapper(second_lease_id, first_id, |binding| binding.css_text())
@@ -1325,7 +1330,10 @@ fn keyframe_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     assert_eq!(first.contents_revision(), revision + 3);
     assert_eq!(metrics.native_nested_mutations, 0);
     assert_eq!(metrics.native_keyframe_mutations, 3);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(
+        metrics.rule_serializations, 2,
+        "only the two explicit cssText reads serialize a rule"
+    );
 }
 
 #[test]
@@ -1370,7 +1378,10 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     ));
 
     first
-        .set_media_rule_media(&[1], "print and (min-width: 10px)")
+        .set_rule_media(
+            &[1],
+            moli_css_parse::parse_media_query_list("print and (min-width: 10px)"),
+        )
         .unwrap();
     first
         .set_style_rule_selector(&[1, 0], "svg|rect", CssRuleType::Media.bit(), None)
@@ -1378,26 +1389,37 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     first
         .set_style_rule_declarations(&[1, 0], "background-image: url(icon.svg); color: green;")
         .unwrap();
-    first
-        .set_font_face_rule_descriptors(
-            &[2],
+    let descriptors = first.with_parser_context(CssRuleType::FontFace, None, |context| {
+        style::moli_rule_tree::parse_font_face_cssom_style(
+            context,
             "font-family: After; src: url(after.woff2) !important;",
         )
-        .unwrap();
+    });
     first
-        .set_page_rule_descriptors(&[3], "size: A4; margin-left: 5px; color: red;")
+        .set_font_face_rule_descriptors(&[2], descriptors)
         .unwrap();
-    first
-        .set_page_margin_rule_descriptors(
-            &[3, 0],
+    for (path, kind, text) in [
+        (
+            &[3][..],
+            CssRuleType::Page,
+            "size: A4; margin-left: 5px; color: red;",
+        ),
+        (
+            &[3, 0][..],
+            CssRuleType::Margin,
             "content: \"after\"; margin-top: 4px; bad-descriptor: 1;",
-        )
-        .unwrap();
+        ),
+    ] {
+        let block = first.with_parser_context(kind, None, |context| {
+            rule_operations::parse_rule_declarations(context, text)
+        });
+        first.set_declarations(path, kind, block).unwrap();
+    }
     first
         .set_keyframe_rule_declarations(&[4], 1, "opacity: 0.5; transform: translateX(1px);")
         .unwrap();
     first
-        .set_keyframe_rule_selector(&[4], 1, "75%, to")
+        .set_keyframe_rule_selector(&[4], 1, super::parse_keyframe_selectors("75%, to").unwrap())
         .unwrap();
     first
         .set_nested_declarations_rule_declarations(&[5, 1], "padding: 1px 2px;")
@@ -1407,14 +1429,13 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     let metrics = live_stylesheet_mutation_metrics_for_test();
     assert_eq!(first.contents_revision(), revision + 9);
     assert_eq!(metrics.native_rule_value_mutations, 9);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(metrics.rule_serializations, 0);
 
     assert_eq!(
         first
             .native_rule_at_path(&[1])
             .unwrap()
-            .condition_rule_read(&first.stylesheet.shared_lock)
-            .map(|view| view.condition_text)
+            .condition_text(&first.stylesheet.shared_lock)
             .as_deref(),
         Some("print and (min-width: 10px)")
     );
@@ -1440,7 +1461,7 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     assert_eq!(serialized_stylesheet_text(&second), second_text_before);
 
     assert_eq!(
-        live_stylesheet_mutation_metrics_for_test().recursive_rule_snapshots,
+        live_stylesheet_mutation_metrics_for_test().rule_serializations,
         0
     );
 }
@@ -1578,16 +1599,16 @@ fn font_feature_values_mutations_preserve_cow_and_wrapper_binding_without_projec
     assert_eq!(rebound.path, vec![0]);
     assert!(
         rebound
-            .rule()
+            .native_rule()
             .ptr_eq(&first.native_rule_at_path(&[0]).unwrap())
     );
-    assert!(!rebound.rule().ptr_eq(&original_rule));
+    assert!(!rebound.native_rule().ptr_eq(&original_rule));
     assert!(original_rule.ptr_eq(&second.native_rule_at_path(&[0]).unwrap()));
 
     let metrics = live_stylesheet_mutation_metrics_for_test();
     assert_eq!(first.contents_revision(), revision + 5);
     assert_eq!(metrics.native_rule_value_mutations, 5);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(metrics.rule_serializations, 0);
 
     let first_text = serialized_stylesheet_text(&first);
     assert!(first_text.contains("@font-feature-values \"serif\", \"foo bar\", changed_family"));
@@ -1629,8 +1650,11 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
 
     reset_live_stylesheet_mutation_metrics_for_test();
     let revision = root.contents_revision();
-    root.set_import_rule_media(&[0], "print and (width)")
-        .unwrap();
+    root.set_rule_media(
+        &[0],
+        moli_css_parse::parse_media_query_list("print and (width)"),
+    )
+    .unwrap();
 
     let imported_stylesheet = match root.native_rule_at_path(&[0]).unwrap() {
         NativeStylesheetRule::Css(CssRule::Import(rule)) => {
@@ -1653,11 +1677,11 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
     let binding = registry.rule_wrapper_binding(lease_id).unwrap();
     assert_eq!(binding.stylesheet_id(), Some(root.id()));
     assert_eq!(binding.path, vec![0]);
-    assert!(binding.rule().ptr_eq(&original_import_rule));
+    assert!(binding.native_rule().ptr_eq(&original_import_rule));
     let metrics = live_stylesheet_mutation_metrics_for_test();
     assert_eq!(root.contents_revision(), revision + 1);
     assert_eq!(metrics.native_rule_value_mutations, 1);
-    assert_eq!(metrics.recursive_rule_snapshots, 0);
+    assert_eq!(metrics.rule_serializations, 0);
 
     let rule_text = native_rule_css_text(&root, &[0]);
     assert!(rule_text.contains("url(\"./child.css\")"));
@@ -1667,10 +1691,12 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
 
     root.delete_rule(0).unwrap();
     let detached = registry
-        .retained_rule_wrapper_for_detach(lease_id)
+        .rule_wrapper_binding(lease_id)
         .unwrap()
         .for_detached_subtree();
-    detached.replace_media_text("speech").unwrap();
+    detached
+        .replace_media(detached.parse_media("speech"))
+        .unwrap();
     assert!(detached.css_text().ends_with(" speech;"));
     assert_eq!(
         original_import_rule.css_text(&root.stylesheet.shared_lock),

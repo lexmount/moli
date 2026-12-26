@@ -7,8 +7,8 @@ use crate::{
         throw_range_error, throw_type_error,
     },
     worker::{
-        WorkerGlobalKind, WorkerHandle, WorkerNetworkPolicy, WorkerSecureContextPolicy,
-        WorkerSpawnOptions, spawn_worker_with_options,
+        WorkerGlobalKind, WorkerHandle, WorkerSecureContextPolicy, WorkerSpawnOptions,
+        spawn_worker_with_options,
     },
 };
 

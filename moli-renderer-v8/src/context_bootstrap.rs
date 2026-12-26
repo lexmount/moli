@@ -32,7 +32,7 @@ mod css_fontface_runtime;
 pub(crate) use css_fontface_runtime::font_request_discovery_count;
 pub(crate) use css_fontface_runtime::{
     bind_stylesheet_font_face, discover_font_requests, finish_font_face_url_load,
-    publish_font_face_load_changes,
+    font_face_matches_descriptor, new_stylesheet_font_face, publish_font_face_load_changes,
 };
 mod css_runtime;
 pub(crate) mod css_stylesheet_runtime;
@@ -199,7 +199,8 @@ pub(crate) mod viewport_edit;
 pub(crate) use self::storage_access::request_storage_access_with_types;
 pub(crate) use self::window_runtime::{
     LegacyStorageQuotaCallbackOutcome, LegacyStorageQuotaCallbackTask,
-    LegacyStorageQuotaCallbackTaskEffect, window_close_callback, window_noop_callback,
+    LegacyStorageQuotaCallbackTaskEffect, WindowOpenArgs, open_window, window_close_callback,
+    window_noop_callback,
 };
 
 pub use moli_storage_service::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES;
@@ -349,10 +350,7 @@ pub(crate) use self::css_stylesheet_runtime::{
     initialize_css_style_sheet_rules_from_text, new_css_style_sheet_object,
     new_style_sheet_list_object, set_css_style_sheet_href, set_css_style_sheet_origin_clean,
     set_css_style_sheet_owner_node, set_style_sheet_list_contents,
-    sync_constructed_css_style_sheet_rules_from_text,
-    sync_css_style_sheet_document_adopted_owner_tracking,
-    sync_css_style_sheet_media_list_from_owner,
-    sync_css_style_sheet_shadow_root_adopted_owner_tracking,
+    sync_constructed_css_style_sheet_rules_from_text, sync_css_style_sheet_adopted_owner_tracking,
 };
 pub(crate) use self::dom_rect::build_dom_rect_object;
 pub(crate) use self::dom_rect_list::build_dom_rect_list_object;

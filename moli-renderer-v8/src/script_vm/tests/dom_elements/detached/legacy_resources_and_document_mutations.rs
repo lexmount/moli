@@ -536,6 +536,7 @@ fn detached_html_media_element_accessors_reject_incompatible_receivers() {
     }
   }
 
+  globalThis.pendingPlayRejections = mediaBadReceivers.length;
   const mediaMethods = {
     play: [],
     pause: [],
@@ -549,6 +550,14 @@ fn detached_html_media_element_accessors_reject_incompatible_receivers() {
     method.call(audio, ...args);
     method.call(video, ...args);
     for (const receiver of mediaBadReceivers) {
+      if (name === "play") {
+        const promise = method.call(receiver);
+        assert(promise instanceof Promise, "play method promise");
+        promise.catch(error => {
+          if (error instanceof TypeError) --pendingPlayRejections;
+        });
+        continue;
+      }
       assert(throwsTypeError(() => method.call(receiver, ...args)), `${name} method receiver`);
     }
   }
@@ -581,6 +590,7 @@ fn detached_html_media_element_accessors_reject_incompatible_receivers() {
         .expect("detached HTML media element receiver brand checks should evaluate");
 
     assert_eq!(result, "ok");
+    assert_eq!(vm.eval("pendingPlayRejections").unwrap(), "0");
 }
 
 #[test]

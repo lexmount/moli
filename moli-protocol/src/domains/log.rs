@@ -3,19 +3,11 @@ use crate::automation::{DevToolsError, DevToolsErrorKind};
 use crate::conn::{CdpConnection, Cmd, DevToolsLogViolationThreshold};
 use crate::domains::actions::LogAction;
 use crate::domains::command_output::CommandOutputPlan;
-use crate::domains::log_output_state::TargetNetworkLogEntry;
-use crate::domains::observable_output::log_lifecycle_error_level_and_text;
+use crate::domains::observable_output::replay_log_for_session;
 use serde::Deserialize;
 
-pub(crate) struct TargetLogReplaySnapshot {
-    pub(crate) lifecycle_errors: Vec<(String, String)>,
-    pub(crate) network_entries: Vec<TargetNetworkLogEntry>,
-}
-
 pub(crate) enum SessionOwnerLogEnableResult {
-    Handled {
-        replay: Option<TargetLogReplaySnapshot>,
-    },
+    Handled { replay: bool },
     UnknownSession,
 }
 
@@ -52,8 +44,8 @@ fn enable_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> CommandOutputPlan 
     match conn.enable_log_for_session_owner(cmd.session_id) {
         SessionOwnerLogEnableResult::Handled { replay } => {
             let mut plan = CommandOutputPlan::default();
-            if let Some(replay) = replay {
-                append_log_replay_snapshot(conn, &mut plan, cmd.session_id, replay);
+            if replay {
+                replay_log_for_session(conn, &mut plan, cmd.session_id);
             }
             // Blink's Log.enable synchronously replays ConsoleMessageStorage
             // before the generated dispatcher writes the command response.
@@ -128,46 +120,6 @@ fn unknown_session_output_plan() -> CommandOutputPlan {
     ))
 }
 
-fn append_log_replay_snapshot(
-    conn: &mut CdpConnection,
-    plan: &mut CommandOutputPlan,
-    session_id: Option<&str>,
-    snapshot: TargetLogReplaySnapshot,
-) {
-    let base_timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs_f64() * 1_000.0)
-        .unwrap_or_default();
-    let mut index = 0;
-    for (error, url) in snapshot.lifecycle_errors {
-        index += 1;
-        let (level, text) = log_lifecycle_error_level_and_text(&error);
-        plan.push_background_event(crate::conn::BackgroundProtocolEvent::log_entry_added(
-            session_id,
-            "javascript",
-            level,
-            text,
-            &url,
-            base_timestamp + (index as f64 * 0.001),
-            None,
-        ));
-    }
-    for entry in snapshot.network_entries {
-        let request_id = entry.request_handle().and_then(|handle| {
-            conn.network_request_id_for_subresource_handle_for_session_owner(session_id, handle)
-        });
-        plan.push_background_event(crate::conn::BackgroundProtocolEvent::log_entry_added(
-            session_id,
-            "network",
-            "error",
-            entry.text(),
-            entry.url(),
-            entry.timestamp_millis(),
-            request_id.as_deref(),
-        ));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::automation::AutomationEvent;
@@ -175,6 +127,7 @@ mod tests {
     use crate::domains::observable_output::{
         ObservableOutputProjectionStep, ObservablePreparedOutputSlot,
         live_log_prepared_outputs_for_renderer_network_fact,
+        runtime_lifecycle_error_prepared_outputs,
     };
     use crate::testing::{TestContext, wait_until_message, wait_until_messages};
     use moli_core::page::{
@@ -210,8 +163,7 @@ mod tests {
                 .and_then(|slot| slot.observable_output_latest_source_tail())
                 .is_some_and(|source| {
                     source
-                        .lifecycle_error_records()
-                        .iter()
+                        .lifecycle_errors_from(0)
                         .any(|(text, _)| text.contains(needle))
                 })
         })
@@ -545,6 +497,43 @@ mod tests {
             messages[0]["params"]["entry"]["url"],
             json!("https://example.test/live-network-missing")
         );
+
+        // The network cursor is now nonzero. A subsequent script error must
+        // advance only the lifecycle cursor without losing or repeating either entry.
+        let mut events = Vec::new();
+        ctx.with_fixture(|conn| {
+            let prepared = runtime_lifecycle_error_prepared_outputs(
+                conn,
+                "after network".into(),
+                Some(1),
+                &owner,
+            );
+            ObservablePreparedOutputSlot::from_outputs(prepared).emit_activity_background_events(
+                ObservableOutputProjectionStep::Log,
+                conn,
+                &mut events,
+                Some("SID-1"),
+            );
+        });
+        assert_eq!(events.len(), 1);
+        let event = events.pop().unwrap().into_wire_message().unwrap();
+        assert_eq!(event["sessionId"], "SID-1");
+        assert_eq!(event["params"]["entry"]["text"], "after network");
+
+        ctx.process_async(json!({"id": 2, "method": "Log.enable", "sessionId": "SID-2"}))
+            .await;
+        assert_eq!(ctx.sent.len(), 3);
+        assert!(
+            ctx.sent[..2]
+                .iter()
+                .all(|event| event["method"] == "Log.entryAdded" && event["sessionId"] == "SID-2")
+        );
+        assert_eq!(ctx.sent[0]["params"]["entry"]["text"], "after network");
+        assert_eq!(
+            ctx.sent[1]["params"]["entry"]["url"],
+            "https://example.test/live-network-missing"
+        );
+        assert_eq!(ctx.sent[2]["id"], 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -718,7 +718,7 @@ fn retained_stylesheet_resource_manifest_tracks_effective_font_faces_across_medi
         "@font-face { font-family: OwnerPrint; src: url(owner-print.woff2); }".into(),
         document_url.clone(),
     )
-    .with_owner_media_text("print");
+    .with_owner_media_text("print", style::context::QuirksMode::NoQuirks);
     let nested_media_source = StyloStylesheetSource::new(
         "@media print { @font-face { font-family: NestedPrint; src: url(nested-print.woff2); } }\
          @media screen { @font-face { font-family: ScreenOnly; src: url(screen.woff2); } }"

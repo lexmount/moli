@@ -1,11 +1,3 @@
-pub use style::moli_numeric::{
-    ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue, UnitlessAngle,
-    UnitlessLength, css_number_value_is_supported, css_numeric_value_is_supported,
-    css_time_value_is_supported, parse_angle_degrees, parse_number, parse_px_length,
-    resolve_css_number, resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
-    starts_with_supported_math_function,
-};
-
 /// CSSOM's browser-compatible six-significant-digit numeric representation.
 /// Rust's exponent formatter rounds ties to even, without first scaling the
 /// double (which could overflow, underflow, or introduce another rounding).
@@ -51,76 +43,14 @@ pub fn format_css_numeric_literal(value: f64) -> String {
     output
 }
 
-pub fn balanced_function_len(raw: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    for (index, ch) in raw.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(index + ch.len_utf8());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-pub fn number_len(value: &str) -> Option<usize> {
-    let bytes = value.as_bytes();
-    let mut index = 0;
-
-    if matches!(bytes.get(index), Some(b'+' | b'-')) {
-        index += 1;
-    }
-
-    let integer_start = index;
-    while matches!(bytes.get(index), Some(b'0'..=b'9')) {
-        index += 1;
-    }
-    let integer_digits = index - integer_start;
-
-    let mut fraction_digits = 0;
-    if matches!(bytes.get(index), Some(b'.')) {
-        index += 1;
-        let fraction_start = index;
-        while matches!(bytes.get(index), Some(b'0'..=b'9')) {
-            index += 1;
-        }
-        fraction_digits = index - fraction_start;
-    }
-
-    if integer_digits == 0 && fraction_digits == 0 {
-        return None;
-    }
-
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
-        index += 1;
-        if matches!(bytes.get(index), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let exponent_start = index;
-        while matches!(bytes.get(index), Some(b'0'..=b'9')) {
-            index += 1;
-        }
-        if index == exponent_start {
-            return None;
-        }
-    }
-
-    Some(index)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
+    use super::format_css_numeric_literal;
+    use style::moli_numeric::{
         ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue,
-        UnitlessAngle, UnitlessLength, balanced_function_len, css_number_value_is_supported,
-        css_time_value_is_supported, format_css_numeric_literal, number_len, parse_angle_degrees,
-        parse_number, parse_px_length, resolve_css_number, resolve_css_numeric,
-        resolve_length_percentage, resolve_time_seconds, starts_with_supported_math_function,
+        UnitlessAngle, UnitlessLength, css_number_value_is_supported, css_time_value_is_supported,
+        parse_angle_degrees, parse_number, parse_px_length, resolve_css_number,
+        resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
     };
 
     fn assert_close(actual: f64, expected: f64) {
@@ -156,10 +86,7 @@ mod tests {
     }
 
     #[test]
-    fn number_scanner_handles_svg_and_css_numeric_tokens() {
-        assert_eq!(number_len("-1.25e+3px"), Some(8));
-        assert_eq!(number_len(".5"), Some(2));
-        assert_eq!(number_len("e10"), None);
+    fn parse_number_requires_finite_values() {
         assert_eq!(parse_number(" 12.5 "), Some(12.5));
         assert_eq!(parse_number("Infinity"), None);
     }
@@ -189,14 +116,6 @@ mod tests {
             parse_angle_degrees("calc(90deg + 1rad)", UnitlessAngle::Degrees).unwrap(),
             90.0 + 180.0 / std::f64::consts::PI,
         );
-    }
-
-    #[test]
-    fn balanced_function_helpers_find_supported_css_math() {
-        assert!(starts_with_supported_math_function("calc(1px + 2px)"));
-        assert!(starts_with_supported_math_function("round(up, 2.2px, 1px)"));
-        assert_eq!(balanced_function_len("calc(min(1px, 2px)) tail"), Some(19));
-        assert_eq!(balanced_function_len("calc(1px"), None);
     }
 
     #[test]

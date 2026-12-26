@@ -72,511 +72,102 @@ pub(crate) fn css_animation_effect_keyframes(
     Some(frames)
 }
 
-#[cfg(test)]
-pub(super) fn animation_shorthand_names(value: &str) -> Vec<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    let mut names = Vec::new();
-    let mut current = None;
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Comma => {
-                if let Some(name) = current.take() {
-                    names.push(name);
-                }
-            }
-            Token::Ident(value) if !ident_is_animation_shorthand_keyword(&value) => {
-                current = Some(value.to_string());
-            }
-            Token::Function(_) => {
-                let _ = input.parse_nested_block(|_| Ok::<_, cssparser::ParseError<()>>(()));
-            }
-            _ => {}
-        }
-    }
-    if let Some(name) = current {
-        names.push(name);
-    }
-    names
-}
-
-#[cfg(test)]
-fn ident_is_animation_shorthand_keyword(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "none"
-            | "normal"
-            | "linear"
-            | "ease"
-            | "ease-in"
-            | "ease-out"
-            | "ease-in-out"
-            | "step-start"
-            | "step-end"
-            | "infinite"
-            | "alternate"
-            | "alternate-reverse"
-            | "reverse"
-            | "forwards"
-            | "backwards"
-            | "both"
-            | "running"
-            | "paused"
-    )
-}
-
-#[cfg(test)]
-pub(super) fn keyframe_property_values(
-    css_text: &str,
-    animation_names: &[String],
-    property: &str,
-) -> Option<(String, String)> {
-    let rules = moli_css_parse::parse_stylesheet_rule_snapshots_with_stylo(css_text);
-    keyframe_rule_snapshots_property_values(&rules, animation_names, property, 0)
-}
-
-#[cfg(test)]
-pub(super) const KEYFRAME_NESTING_DEPTH_LIMIT: usize = 32;
-
-#[cfg(test)]
-pub(super) fn keyframe_has_supported_animation_values(
-    css_text: &str,
-    animation_names: &[String],
-) -> bool {
-    let rules = moli_css_parse::parse_stylesheet_rule_snapshots_with_stylo(css_text);
-    keyframe_rule_snapshots_have_supported_animation_values(&rules, animation_names, 0)
-}
-
-#[cfg(test)]
-fn keyframe_rule_snapshots_property_values(
-    rules: &[moli_css_parse::CssRuleSnapshot],
-    animation_names: &[String],
-    property: &str,
-    depth: usize,
-) -> Option<(String, String)> {
-    if depth > KEYFRAME_NESTING_DEPTH_LIMIT {
-        return None;
-    }
-    for rule in rules {
-        match rule.rule_type {
-            CssRuleType::Keyframes if keyframe_rule_name_matches(rule, animation_names) => {
-                if let Some(values) =
-                    keyframe_child_rule_snapshots_property_values(&rule.child_rules, property)
-                {
-                    return Some(values);
-                }
-            }
-            CssRuleType::Media | CssRuleType::Supports => {
-                if let Some(values) = keyframe_rule_snapshots_property_values(
-                    &rule.child_rules,
-                    animation_names,
-                    property,
-                    depth + 1,
-                ) {
-                    return Some(values);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-fn keyframe_rule_snapshots_have_supported_animation_values(
-    rules: &[moli_css_parse::CssRuleSnapshot],
-    animation_names: &[String],
-    depth: usize,
-) -> bool {
-    if depth > KEYFRAME_NESTING_DEPTH_LIMIT {
-        return false;
-    }
-    for rule in rules {
-        match rule.rule_type {
-            CssRuleType::Keyframes if keyframe_rule_name_matches(rule, animation_names) => {
-                if keyframe_child_rule_snapshots_have_supported_animation_values(&rule.child_rules)
-                {
-                    return true;
-                }
-            }
-            CssRuleType::Media | CssRuleType::Supports
-                if keyframe_rule_snapshots_have_supported_animation_values(
-                    &rule.child_rules,
-                    animation_names,
-                    depth + 1,
-                ) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-fn keyframe_rule_name_matches(
-    rule: &moli_css_parse::CssRuleSnapshot,
-    animation_names: &[String],
-) -> bool {
-    moli_css_parse::parse_keyframes_rule_view_with_stylo(&rule.css_text)
-        .is_some_and(|view| animation_names.iter().any(|name| name == &view.name))
-}
-
-#[cfg(test)]
-fn keyframe_child_rule_snapshots_have_supported_animation_values(
-    rules: &[moli_css_parse::CssRuleSnapshot],
-) -> bool {
-    keyframe_child_rule_snapshots_property_values(rules, "left").is_some_and(|(from, to)| {
-        moli_css_parse::parse_px_length(&from, moli_css_parse::UnitlessLength::ZeroOnly).is_some()
-            && moli_css_parse::parse_px_length(&to, moli_css_parse::UnitlessLength::ZeroOnly)
-                .is_some()
-    }) || keyframe_child_rule_snapshots_property_values(rules, "transform").is_some_and(
-        |(from, to)| {
-            transform_translate_x_px(&from).is_some() && transform_translate_x_px(&to).is_some()
-        },
-    ) || keyframe_child_rule_snapshots_property_values(rules, "color")
-        .is_some_and(|(from, to)| from.eq_ignore_ascii_case(&to))
-        || keyframe_child_rule_snapshots_property_values(rules, "background-color")
-            .is_some_and(|(from, to)| from.eq_ignore_ascii_case(&to))
-}
-
-#[cfg(test)]
-fn keyframe_child_rule_snapshots_property_values(
-    rules: &[moli_css_parse::CssRuleSnapshot],
-    property: &str,
-) -> Option<(String, String)> {
-    let mut from = None;
-    let mut to = None;
-    for snapshot in rules {
-        if snapshot.rule_type != CssRuleType::Keyframe {
-            continue;
-        }
-        let Some(selector_text) = snapshot.selector_text.as_deref() else {
-            continue;
-        };
-        let Some(selector_text) =
-            moli_css_parse::normalize_keyframe_selector_text_with_stylo(selector_text)
-        else {
-            continue;
-        };
-        let Some(style_text) = snapshot.declaration_text.as_deref() else {
-            continue;
-        };
-        let value = moli_css_parse::parse_declaration_block(style_text)
-            .property_value(property)
-            .filter(|value| !value.is_empty());
-        let Some(value) = value else {
-            continue;
-        };
-        if keyframe_selector_text_contains_normalized_endpoint(&selector_text, "0%") {
-            from = Some(value.clone());
-        }
-        if keyframe_selector_text_contains_normalized_endpoint(&selector_text, "100%") {
-            to = Some(value);
-        }
-    }
-    Some((from?, to?))
-}
-
-#[cfg(test)]
-fn keyframe_selector_text_contains_normalized_endpoint(
-    selector_text: &str,
-    endpoint: &str,
-) -> bool {
-    selector_text
-        .split(',')
-        .any(|selector| selector.trim() == endpoint)
-}
-
-#[cfg(test)]
-fn transform_translate_x_px(value: &str) -> Option<f64> {
-    let function = moli_css_parse::parse_transform_function_list(value)?
-        .into_iter()
-        .find(|function| matches!(function.name.as_str(), "translate" | "translatex"))?;
-    let raw = function.arguments.first()?;
-    moli_css_parse::parse_px_length(raw, moli_css_parse::UnitlessLength::ZeroOnly)
-}
-
-fn stylo_computed_pseudo_style_value(
+pub(super) fn normalized_stylo_computed_pseudo_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
     property: &str,
     context: StyleComputationContext,
 ) -> Option<String> {
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    let value = read.raw_pseudo_property(pseudo_element, property);
-    (!value.is_empty()).then_some(value)
+    let property = canonical_computed_cssom_query_property_name(property)?;
+    read.with_style_sample(Some(pseudo_element), |read, snapshot| {
+        let snapshot = snapshot?;
+        // A normal marker generates the list item’s counter or bullet.
+        if property == "content"
+            && !pseudo_element.is_marker()
+            && matches!(
+                snapshot.computed_values_ref().get_counters().content,
+                style::values::computed::Content::Normal
+            )
+        {
+            return Some("none".to_owned());
+        }
+        if property == "width"
+            && !context.boxless_document
+            && let Some(width) = resolved_pseudo_width(
+                runtime,
+                handle,
+                snapshot.computed_values_ref(),
+                read.resolution_context(),
+            )
+        {
+            return Some(width);
+        }
+        computed_properties::resolved_longhand(snapshot, &property)
+            .filter(|value| !value.is_empty())
+    })
 }
 
-pub(super) fn normalize_stylo_computed_style_value(
+/// Detached elements and mock flow use only inline hints. Inspect the
+/// already parsed declaration without triggering a style or layout update.
+pub(crate) fn with_inline_longhand<T>(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    property: &str,
-    value: String,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
-        return "manipulation".to_owned();
-    }
-    if color_property_is_resolved_color(property) {
-        return resolve_computed_color_property_value(
-            runtime, handle, property, &value, resolution,
-        );
-    }
-    value
-}
-
-pub(super) fn normalized_stylo_computed_pseudo_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    pseudo_element: &str,
-    property: &str,
-    context: StyleComputationContext,
-) -> Option<String> {
-    let value =
-        stylo_computed_pseudo_style_value(runtime, handle, pseudo_element, property, context)?;
-    Some(normalize_stylo_computed_style_value(
-        runtime,
-        handle,
-        property,
-        value,
-        StyleResolutionContext::independent(context),
-    ))
-}
-
-pub(super) fn inline_style_entry_for_inline_style(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<StyleEntry> {
-    // Non-computed CSSStyleDeclaration reads are specified/inline style only.
-    // Stylesheet cascade is resolved by Stylo in the computed-style branch.
-    inline_style_entry(runtime, handle, property)
-}
-
-pub(super) fn inline_style_property_value_for_inline_style(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
+    id: style::properties::LonghandId,
+    read: impl FnOnce(&style::properties::PropertyDeclaration) -> Option<T>,
+) -> Option<T> {
+    use style::properties::PropertyDeclarationId;
     runtime
-        .element_inline_style_declaration_state(handle)
-        .and_then(|state| state.block.property_value(property))
-        .filter(|value| !value.is_empty())
+        .element_inline_style_declaration_state(handle)?
+        .block
+        .with_declarations(|block| {
+            let (value, _) = block.get(PropertyDeclarationId::Longhand(id))?;
+            read(value)
+        })
 }
 
-pub(crate) fn raw_inline_style_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    inline_style_property_value_for_inline_style(runtime, handle, property)
-}
-
-pub(super) fn normalize_cssom_font_family_value(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    let input = trimmed;
-    let mut input = Parser::new(input);
-    let token = input
-        .next_including_whitespace_and_comments()
-        .cloned()
-        .ok()?;
-    if let Token::QuotedString(name) = token {
-        while let Ok(token) = input.next_including_whitespace_and_comments() {
-            if !matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-                return moli_css_parse::normalize_cssom_component_value_serialization(trimmed);
+/// Serialize each family independently. A quoted literal that would be
+/// parsed as a generic or a CSS-wide keyword must remain a literal.
+pub(super) fn serialize_font_families(style: &ComputedValues) -> String {
+    use style::values::computed::font::SingleFontFamily;
+    use style_traits::ToCss;
+    let mut result = String::new();
+    for family in style.get_font().font_family.families.iter() {
+        if !result.is_empty() {
+            result.push_str(", ");
+        }
+        match family {
+            SingleFontFamily::Generic(_) => family
+                .to_css(&mut style_traits::CssWriter::new(&mut result))
+                .unwrap(),
+            SingleFontFamily::FamilyName(family) => {
+                let name: &str = family.name.as_ref();
+                if font_family_can_be_identifiers(name) {
+                    result.push_str(name);
+                } else {
+                    serialize_string(name, &mut result).unwrap();
+                }
             }
         }
-        let name = name.to_string();
-        if font_family_name_can_serialize_unquoted(&name) {
-            return Some(name);
-        }
-        let mut quoted = String::new();
-        serialize_string(&name, &mut quoted).ok()?;
-        return Some(quoted);
     }
-    moli_css_parse::normalize_cssom_component_value_serialization(trimmed)
+    result
 }
 
-fn font_family_name_can_serialize_unquoted(name: &str) -> bool {
-    // An unquoted family must not start with a generic or reserved keyword.
+fn font_family_can_be_identifiers(name: &str) -> bool {
     let first = name.split_once(' ').map_or(name, |(first, _)| first);
-    if font_family_name_is_reserved(&first.to_ascii_lowercase())
-        || name.chars().any(|ch| ch.is_whitespace() && ch != ' ')
+    if style::properties::CSSWideKeyword::from_ident(first).is_ok()
+        || cssparser::match_ignore_ascii_case! { first,
+            "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" |
+            "system-ui" | "ui-serif" | "ui-sans-serif" | "ui-monospace" |
+            "ui-rounded" | "math" | "fangsong" | "default" => true,
+            _ => false,
+        }
     {
         return false;
     }
-    // A family name may serialize as CSS identifiers joined by single spaces.
-    // Empty segments and names that need identifier escapes retain their quotes.
-    name.split(' ').all(font_family_ident_is_valid)
-}
-
-fn font_family_name_is_reserved(lowered: &str) -> bool {
-    matches!(
-        lowered,
-        "serif"
-            | "sans-serif"
-            | "monospace"
-            | "cursive"
-            | "fantasy"
-            | "system-ui"
-            | "ui-serif"
-            | "ui-sans-serif"
-            | "ui-monospace"
-            | "ui-rounded"
-            | "math"
-            | "fangsong"
-            | "initial"
-            | "inherit"
-            | "unset"
-            | "revert"
-            | "revert-layer"
-            | "revert-rule"
-            | "default"
-    )
-}
-
-fn font_family_ident_is_valid(ident: &str) -> bool {
-    let mut chars = ident.chars();
-    let Some(mut first) = chars.next() else {
-        return false;
-    };
-    if first == '-' {
-        let Some(next) = chars.next() else {
-            return false;
-        };
-        first = next;
-    }
-    (first.is_ascii_alphabetic() || first == '_' || !first.is_ascii())
-        && chars.all(font_family_ident_char_is_valid)
-}
-
-fn font_family_ident_char_is_valid(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || !ch.is_ascii()
-}
-
-pub(super) fn inline_style_entry(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<StyleEntry> {
-    let property = canonical_style_property_name(property);
-    if property == "all" {
-        return inline_all_style_entry(runtime, handle);
-    }
-    if let Some((shorthand, shorthand_index)) = box_shorthand_for_longhand(&property) {
-        return inline_style_entries_for_property(runtime, handle, |entry| {
-            if entry.name == property {
-                Some(entry.clone())
-            } else if entry.name == "all" && all_shorthand_applies_to(&property) {
-                Some(StyleEntry {
-                    name: "all".to_owned(),
-                    value: entry.value.clone(),
-                    priority: entry.priority,
-                })
-            } else if entry.name == shorthand {
-                if moli_css_parse::css_value_may_contain_var_function(&entry.value) {
-                    return Some(StyleEntry {
-                        name: property.clone(),
-                        value: String::new(),
-                        priority: entry.priority,
-                    });
-                }
-                box_shorthand_component(&entry.value, shorthand_index).map(|value| StyleEntry {
-                    name: property.clone(),
-                    value,
-                    priority: entry.priority,
-                })
-            } else {
-                None
-            }
-        });
-    }
-    inline_style_entries_for_property(runtime, handle, |entry| match entry.name.as_str() {
-        name if name == property => Some(entry.clone()),
-        "all" if all_shorthand_applies_to(&property) => Some(StyleEntry {
-            name: "all".to_owned(),
-            value: entry.value.clone(),
-            priority: entry.priority,
-        }),
-        _ => None,
-    })
-}
-
-fn inline_all_style_entry(runtime: &PageScriptHost, handle: DomHandle) -> Option<StyleEntry> {
-    let entries = style_entries(runtime, handle);
-    let all_index = entries
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, entry)| entry.name == "all")
-        .map(|(index, _)| index)?;
-    let all = entries[all_index].clone();
-    let overridden = entries.iter().skip(all_index + 1).any(|entry| {
-        all_shorthand_applies_to(&entry.name)
-            && (entry.priority != all.priority || entry.value != all.value)
-    });
-    (!overridden).then_some(all)
-}
-
-fn inline_style_entries_for_property(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    candidate: impl Fn(&StyleEntry) -> Option<StyleEntry>,
-) -> Option<StyleEntry> {
-    let mut normal = None;
-    let mut important = None;
-    style_entries(runtime, handle)
-        .into_iter()
-        .filter_map(|entry| candidate(&entry))
-        .for_each(|entry| {
-            if entry.priority {
-                important = Some(entry);
-            } else {
-                normal = Some(entry);
-            }
-        });
-    important.or(normal)
-}
-
-fn box_shorthand_for_longhand(property: &str) -> Option<(&'static str, usize)> {
-    Some(match property {
-        "margin-top" => ("margin", 0),
-        "margin-right" => ("margin", 1),
-        "margin-bottom" => ("margin", 2),
-        "margin-left" => ("margin", 3),
-        "padding-top" => ("padding", 0),
-        "padding-right" => ("padding", 1),
-        "padding-bottom" => ("padding", 2),
-        "padding-left" => ("padding", 3),
-        "overscroll-behavior-x" => ("overscroll-behavior", 0),
-        "overscroll-behavior-y" => ("overscroll-behavior", 1),
-        _ => return None,
-    })
-}
-
-pub(super) fn box_shorthand_component(value: &str, shorthand_index: usize) -> Option<String> {
-    let components = box_shorthand_value_components(value)?;
-    match components.as_slice() {
-        [single] => Some(single.clone()),
-        [vertical, _horizontal] if shorthand_index == 0 || shorthand_index == 2 => {
-            Some(vertical.clone())
-        }
-        [_vertical, horizontal] => Some(horizontal.clone()),
-        [top, _right, _bottom] if shorthand_index == 0 => Some(top.clone()),
-        [_top, right, _bottom] if shorthand_index == 1 || shorthand_index == 3 => {
-            Some(right.clone())
-        }
-        [_top, _right, bottom] => Some(bottom.clone()),
-        [top, _right, _bottom, _left] if shorthand_index == 0 => Some(top.clone()),
-        [_top, right, _bottom, _left] if shorthand_index == 1 => Some(right.clone()),
-        [_top, _right, bottom, _left] if shorthand_index == 2 => Some(bottom.clone()),
-        [_top, _right, _bottom, left] => Some(left.clone()),
-        _ => None,
-    }
+    name.split(' ')
+        .all(crate::css_style::is_unescaped_font_family_identifier)
 }
 
 pub(super) fn default_display(
@@ -604,155 +195,6 @@ pub(super) fn default_display(
     }
 }
 
-pub(in crate::native_bridge::element::styles::declaration) fn computed_style_default_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> String {
-    let property = property.to_ascii_lowercase();
-    match property.as_str() {
-        "display" => style_traits::ToCss::to_css_string(&default_display(runtime, handle)),
-        "visibility" => "visible".to_owned(),
-        "will-change" => "auto".to_owned(),
-        "zoom" => "1".to_owned(),
-        "direction" => "ltr".to_owned(),
-        "unicode-bidi" => "normal".to_owned(),
-        "container-name" => "none".to_owned(),
-        "container-type" => "normal".to_owned(),
-        "container" => "none".to_owned(),
-        "bookmark-level" => "none".to_owned(),
-        "bookmark-state" => "open".to_owned(),
-        "color-scheme" => inherited_computed_style_value(runtime, handle, "color-scheme", "normal"),
-        "forced-color-adjust" => {
-            inherited_computed_style_value(runtime, handle, "forced-color-adjust", "auto")
-        }
-        "opacity" => "1".to_owned(),
-        "pointer-events" => {
-            inherited_computed_style_value(runtime, handle, "pointer-events", "auto")
-        }
-        "touch-action" => "auto".to_owned(),
-        "accent-color" => "auto".to_owned(),
-        "appearance" | "-webkit-appearance" => "none".to_owned(),
-        "color" => inherited_computed_style_value(runtime, handle, "color", "rgb(0, 0, 0)"),
-        "font-size" => inherited_computed_style_value(runtime, handle, "font-size", "16px"),
-        "font-style" => "normal".to_owned(),
-        "font-variant" => "normal".to_owned(),
-        "font-variant-alternates"
-        | "font-variant-caps"
-        | "font-variant-east-asian"
-        | "font-variant-emoji"
-        | "font-variant-ligatures"
-        | "font-variant-numeric"
-        | "font-variant-position" => "normal".to_owned(),
-        "font-weight" => "400".to_owned(),
-        "line-height" => "normal".to_owned(),
-        "link-parameters" => "none".to_owned(),
-        "content" => "normal".to_owned(),
-        "content-visibility" => "visible".to_owned(),
-        "background-color" => "rgba(0, 0, 0, 0)".to_owned(),
-        "background-attachment" => "scroll".to_owned(),
-        "background-blend-mode" | "mix-blend-mode" => "normal".to_owned(),
-        "background-image" => "none".to_owned(),
-        "background-position-x"
-        | "background-position-y"
-        | "-webkit-mask-position-x"
-        | "-webkit-mask-position-y" => "0%".to_owned(),
-        "background" => "none".to_owned(),
-        "alignment-baseline" => "baseline".to_owned(),
-        "baseline-source" => "auto".to_owned(),
-        "border-collapse" => "separate".to_owned(),
-        "border-image" => "none".to_owned(),
-        "caption-side" => "top".to_owned(),
-        "clear" => "none".to_owned(),
-        "clip" => "auto".to_owned(),
-        "empty-cells" => "show".to_owned(),
-        "isolation" => "auto".to_owned(),
-        "mask" => "none".to_owned(),
-        "-webkit-text-stroke" => {
-            let color = inherited_computed_style_value(runtime, handle, "color", "rgb(0, 0, 0)");
-            format!("0px {color}")
-        }
-        "-webkit-text-stroke-color" => {
-            inherited_computed_style_value(runtime, handle, "color", "rgb(0, 0, 0)")
-        }
-        "-webkit-text-stroke-width" => "0px".to_owned(),
-        "text-decoration-fill" | "text-decoration-stroke" => "match-text".to_owned(),
-        "text-decoration-inset" => "0px".to_owned(),
-        "text-decoration-line" => "none".to_owned(),
-        "text-decoration-skip-ink" => "auto".to_owned(),
-        "text-decoration-skip-spaces" => "start end".to_owned(),
-        "text-decoration-style" => "solid".to_owned(),
-        "text-emphasis-style" => "none".to_owned(),
-        "text-emphasis-color" => {
-            inherited_computed_style_value(runtime, handle, "color", "rgb(0, 0, 0)")
-        }
-        "text-emphasis-position" => "auto".to_owned(),
-        "text-shadow" => "none".to_owned(),
-        "text-transform" => "none".to_owned(),
-        "text-underline-position" => "auto".to_owned(),
-        "text-decoration-thickness" | "text-underline-offset" => "auto".to_owned(),
-        "border" | "border-bottom" | "border-left" | "border-right" | "border-top" => {
-            "medium none currentcolor".to_owned()
-        }
-        "border-radius" => "0px".to_owned(),
-        "-webkit-border-radius" => "0px".to_owned(),
-        "font" => "16px sans-serif".to_owned(),
-        "flex" | "-webkit-flex" => "0 1 auto".to_owned(),
-        "flex-flow" | "-webkit-flex-flow" => "row nowrap".to_owned(),
-        "gap" | "row-gap" | "column-gap" | "place-content" => "normal".to_owned(),
-        "grid-column" | "grid-column-start" | "grid-column-end" => "auto".to_owned(),
-        "list-style" => "disc outside none".to_owned(),
-        "list-style-image" => "none".to_owned(),
-        "list-style-position" => "outside".to_owned(),
-        "list-style-type" => "disc".to_owned(),
-        "outline" => "medium none currentcolor".to_owned(),
-        "outline-style" => "none".to_owned(),
-        "overscroll-behavior"
-        | "overscroll-behavior-block"
-        | "overscroll-behavior-inline"
-        | "overscroll-behavior-x"
-        | "overscroll-behavior-y" => "auto".to_owned(),
-        "print-color-adjust" => {
-            inherited_computed_style_value(runtime, handle, "print-color-adjust", "economy")
-        }
-        "quotes" => inherited_computed_style_value(runtime, handle, "quotes", "auto"),
-        "scrollbar-color" => {
-            inherited_computed_style_value(runtime, handle, "scrollbar-color", "auto")
-        }
-        "scrollbar-width" => "auto".to_owned(),
-        "text-size-adjust" => {
-            inherited_computed_style_value(runtime, handle, "text-size-adjust", "auto")
-        }
-        "left" | "right" | "top" | "bottom" => "auto".to_owned(),
-        "block-size" => "auto".to_owned(),
-        "orphans" | "widows" => "2".to_owned(),
-        "page-break-after" | "page-break-before" | "page-break-inside" => "auto".to_owned(),
-        "table-layout" => "auto".to_owned(),
-        "transition" | "-webkit-transition" => "all".to_owned(),
-        "transition-behavior" => "normal".to_owned(),
-        "transition-delay" | "transition-duration" => "0s".to_owned(),
-        "transition-property" => "all".to_owned(),
-        "transition-timing-function" => "ease".to_owned(),
-        "animation" | "-webkit-animation" => "none".to_owned(),
-        "rotate" | "scale" | "transform" | "-webkit-transform" => "none".to_owned(),
-        "-webkit-mask"
-        | "-webkit-mask-box-image"
-        | "-webkit-mask-box-image-source"
-        | "-webkit-mask-image" => "none".to_owned(),
-        "-webkit-mask-box-image-outset" | "-webkit-mask-box-image-slice" => "0".to_owned(),
-        "-webkit-mask-box-image-repeat" => "stretch".to_owned(),
-        "-webkit-mask-box-image-width" | "-webkit-mask-size" => "auto".to_owned(),
-        "-webkit-mask-clip" | "-webkit-mask-origin" => "border-box".to_owned(),
-        "-webkit-mask-composite" => "source-over".to_owned(),
-        "-webkit-mask-position" => "0% 0%".to_owned(),
-        "-webkit-mask-repeat" => "repeat".to_owned(),
-        "-webkit-perspective" => "none".to_owned(),
-        "user-select" | "-webkit-user-select" => "auto".to_owned(),
-        "white-space" => "normal".to_owned(),
-        _ => String::new(),
-    }
-}
-
 pub(super) fn inherited_computed_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -760,7 +202,7 @@ pub(super) fn inherited_computed_style_value(
     initial: &str,
 ) -> String {
     inherited_style_parent(runtime, handle)
-        .map(|parent| style_property_value(runtime, parent, StyleMode::Computed, property))
+        .map(|parent| ComputedStyleRead::new(runtime, parent).property(property))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| initial.to_owned())
 }
@@ -770,143 +212,4 @@ pub(super) fn inherited_style_parent(
     handle: DomHandle,
 ) -> Option<DomHandle> {
     flat_tree_element_parent(runtime, handle)
-}
-
-pub(crate) fn style_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    property: &str,
-) -> String {
-    if mode == StyleMode::Computed {
-        return ComputedStyleRead::new(runtime, handle).property(property);
-    }
-    style_property_value_with_viewport_width(runtime, handle, mode, property, None)
-}
-
-pub(in crate::native_bridge::element::styles) fn style_property_value_with_viewport_width(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    property: &str,
-    viewport_width: Option<f64>,
-) -> String {
-    if mode == StyleMode::Computed {
-        let Some(property) = canonical_computed_cssom_query_property_name(property) else {
-            return String::new();
-        };
-        let viewport = StyleViewport {
-            width: viewport_width.or_else(|| runtime.style_viewport().width),
-            ..runtime.style_viewport()
-        };
-        return computed_style_property_value_with_context(
-            runtime,
-            handle,
-            &property,
-            StyleComputationContext::new(viewport),
-        );
-    }
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .and_then(|state| state.block.property_value(property))
-        .unwrap_or_default()
-}
-
-pub(super) fn computed_border_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let top = computed_border_side_shorthand_value(runtime, handle, BorderSide::Top, resolution);
-    if top.is_empty() {
-        return computed_style_default_value(runtime, handle, "border");
-    }
-    let sides = [
-        computed_border_side_shorthand_value(runtime, handle, BorderSide::Right, resolution),
-        computed_border_side_shorthand_value(runtime, handle, BorderSide::Bottom, resolution),
-        computed_border_side_shorthand_value(runtime, handle, BorderSide::Left, resolution),
-    ];
-    if sides.iter().all(|side| side == &top) {
-        top
-    } else {
-        String::new()
-    }
-}
-
-pub(super) fn computed_border_side_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    side: BorderSide,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let width = resolution.computed_property(runtime, handle, side.width_property());
-    let style = resolution.computed_property(runtime, handle, side.style_property());
-    let color = resolution.computed_property(runtime, handle, side.color_property());
-    serialize_border_side_components(&width, &style, &color).unwrap_or_default()
-}
-
-fn serialize_border_side_components(width: &str, style: &str, color: &str) -> Option<String> {
-    let css_wide_keywords = [width, style, color]
-        .iter()
-        .map(|value| css_wide_keyword(value))
-        .collect::<Option<Vec<_>>>();
-    if [width, style, color]
-        .iter()
-        .any(|value| css_wide_keyword(value).is_some())
-    {
-        let keywords = css_wide_keywords?;
-        let first = keywords.first()?.clone();
-        return keywords
-            .iter()
-            .all(|keyword| keyword == &first)
-            .then_some(first);
-    }
-    Some(format!("{width} {style} {color}"))
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum BorderSide {
-    Top,
-    Right,
-    Bottom,
-    Left,
-}
-
-impl BorderSide {
-    fn width_property(self) -> &'static str {
-        match self {
-            Self::Top => "border-top-width",
-            Self::Right => "border-right-width",
-            Self::Bottom => "border-bottom-width",
-            Self::Left => "border-left-width",
-        }
-    }
-
-    fn style_property(self) -> &'static str {
-        match self {
-            Self::Top => "border-top-style",
-            Self::Right => "border-right-style",
-            Self::Bottom => "border-bottom-style",
-            Self::Left => "border-left-style",
-        }
-    }
-
-    fn color_property(self) -> &'static str {
-        match self {
-            Self::Top => "border-top-color",
-            Self::Right => "border-right-color",
-            Self::Bottom => "border-bottom-color",
-            Self::Left => "border-left-color",
-        }
-    }
-}
-
-pub(super) fn border_side_shorthand_property(property: &str) -> Option<BorderSide> {
-    Some(match property {
-        "border-top" => BorderSide::Top,
-        "border-right" => BorderSide::Right,
-        "border-bottom" => BorderSide::Bottom,
-        "border-left" => BorderSide::Left,
-        _ => return None,
-    })
 }

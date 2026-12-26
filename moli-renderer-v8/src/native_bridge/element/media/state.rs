@@ -144,6 +144,41 @@ pub(in crate::native_bridge) fn media_volume_setter_function<'s>(
     rv.set_undefined();
 }
 
+pub(in crate::native_bridge) fn media_preserves_pitch_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_getter_receiver(scope, instance.target(), "preservesPitch")
+    else {
+        return;
+    };
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_none_or(Element::media_preserves_pitch);
+    rv.set_bool(value);
+}
+
+pub(in crate::native_bridge) fn media_preserves_pitch_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_setter_receiver(scope, instance.target(), "preservesPitch")
+    else {
+        return;
+    };
+    unsafe { &mut *runtime_ptr }
+        .set_media_preserves_pitch(handle, args.get(0).boolean_value(scope));
+    rv.set_undefined();
+}
+
 pub(in crate::native_bridge) fn media_muted_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

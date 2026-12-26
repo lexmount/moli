@@ -349,9 +349,14 @@ fn marker_content_distinguishes_automatic_and_suppressed_numbering() {
             rule.textContent = 'li::marker { content: ' + content + '; }';
             values.push(marker.getPropertyValue('content'));
         }
+        const before = getComputedStyle(li, "::before");
+        for (const content of ['"normal"', 'normal']) {
+            rule.textContent = 'li::before { content: ' + content + '; }';
+            values.push(before.getPropertyValue('content'));
+        }
         return values.join('|');
     })()"#).unwrap();
-    assert_eq!(result, r#"normal|none|none|"count"|normal"#);
+    assert_eq!(result, r#"normal|none|none|"count"|normal|"normal"|none"#);
 }
 
 #[test]

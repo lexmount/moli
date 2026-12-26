@@ -127,6 +127,96 @@ fn html_preload_scanner_collects_only_exact_eager_image_candidates() {
     assert_eq!(batch.image_requests[1].fetch_priority, None);
 }
 #[test]
+fn html_preload_scanner_preserves_conditional_modulepreload_candidates() {
+    let url = Url::parse("https://example.test/").unwrap();
+    let requests = collect_preloadable_external_script_requests_from_html(
+        &url,
+        r#"
+            <link rel="modulepreload" href="/entry.js" media="print">
+            <link rel="modulepreload" href="/entry.js" media="(width < 500px)">
+            <link rel="modulepreload" href="/entry.js" media="(width < 500px)">
+            <script type="module" src="/entry.js"></script>
+        "#,
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.media.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("print"), Some("(width < 500px)"), None],
+        "before a Document exists only identical candidates can be discarded"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.cache_key() == requests[0].cache_key())
+    );
+}
+
+#[test]
+fn scanned_modulepreloads_use_the_destination_document_viewport() {
+    run_phase_one_large_stack_test("scanned-modulepreload-media", || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(tokio::task::LocalSet::new().run_until(async {
+            for (width, matched, excluded) in [
+                (400, "/narrow.js", "/wide.js"),
+                (1200, "/wide.js", "/narrow.js"),
+            ] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+                let mut preloads = BufferedDocumentPreloadState::default();
+                let loader = ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+                preloads.append_to_main_document_scan(
+                    &url,
+                    r#"
+                        <link rel="modulepreload" href="/narrow.js" media="(max-width: 600px)">
+                        <link rel="modulepreload" href="/wide.js" media="(min-width: 900px)">
+                        <link rel="modulepreload" href="/screen.js" media="print">
+                        <link rel="modulepreload" href="/screen.js" media="screen">
+                        <link rel="modulepreload" href="/print.js" media="print">
+                    "#,
+                    &loader,
+                );
+                assert_eq!(preloads.pending_preload_counts_for_test(), (5, 0));
+
+                let mut page = new_phase_one_page_vm_for_test();
+                page.vm_mut().set_viewport_surface_for_bootstrap(Some(
+                    crate::protocol_types::ViewportSurface {
+                        inner_width: width,
+                        inner_height: 600,
+                        ..Default::default()
+                    },
+                ));
+                admit_pending_preloads(&mut page, &mut preloads, None);
+                // Check rejected requests synchronously, without a timer guessing when
+                // a late extra request might reach the HTTP server.
+                for path in [excluded, "/print.js"] {
+                    let key = crate::module_runtime::ModuleMapKey::java_script(url.join(path).unwrap());
+                    assert!(page.vm().document_runtime.native_module_entry_id(&key).is_none());
+                }
+                let mut paths = Vec::new();
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    for _ in 0..2 {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        paths.push(read_http_request_path(&mut stream).await.unwrap());
+                        stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        ).await.unwrap();
+                    }
+                }).await.expect("both matching module requests must start");
+                let mut expected = [matched, "/screen.js"];
+                expected.sort_unstable();
+                paths.sort_unstable();
+                assert_eq!(paths, expected);
+            }
+        }));
+    });
+}
+
+#[test]
 fn html_preload_scanner_stops_module_preloads_after_import_map() {
     let final_url = Url::parse("https://example.test/docs/page.html").expect("test url");
     let requests = collect_preloadable_external_script_requests_from_html(
@@ -1082,6 +1172,7 @@ fn buffered_script_preload_cache_keeps_spawn_time_source_after_late_document_cha
             source_bytes,
         );
         let request = BufferedScriptPreloadRequest {
+            media: None,
             url: script.url.clone(),
             initiator_url: script.initiator_url.clone(),
             kind_hint: script.kind,
@@ -1141,6 +1232,7 @@ fn buffered_script_preload_cache_keeps_source_when_late_document_charset_is_utf8
             raw_bytes,
         );
         let request = BufferedScriptPreloadRequest {
+            media: None,
             url: script.url.clone(),
             initiator_url: script.initiator_url.clone(),
             kind_hint: script.kind,
@@ -1224,6 +1316,7 @@ fn buffered_script_preload_cache_can_await_pending_source_for_blocking_script() 
             BufferedScriptPreloadEntry {
                 parser_source: None,
                 request: BufferedScriptPreloadRequest {
+                    media: None,
                     url: script.url.clone(),
                     initiator_url: script.initiator_url.clone(),
                     kind_hint: script.kind,

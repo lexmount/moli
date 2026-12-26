@@ -46,8 +46,8 @@ pub(crate) fn delete_editing_host_selection<'s>(
     let bounds = native_range_boundary_handles(scope, range)?;
     let host = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
     let dom = host.dom_host().dom();
-    if dom.contenteditable_editing_host(bounds.start.container) != Some(editing_host)
-        || dom.contenteditable_editing_host(bounds.end.container) != Some(editing_host)
+    if dom.editing_host_including_design_mode(bounds.start.container) != Some(editing_host)
+        || dom.editing_host_including_design_mode(bounds.end.container) != Some(editing_host)
     {
         return None;
     }

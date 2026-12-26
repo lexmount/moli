@@ -12,10 +12,11 @@ pub(crate) fn set_event_default_prevented(
 
 pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = args.this();
+    let event = instance.target();
     if !crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable") {
         return;
     }
@@ -27,24 +28,29 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
 
 pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    if event_initialized(scope, instance.target()).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let default_prevented =
-        crate::context_bootstrap::event_bool_attribute(scope, args.this(), "defaultPrevented");
+    let default_prevented = crate::context_bootstrap::event_bool_attribute(
+        scope,
+        instance.target(),
+        "defaultPrevented",
+    );
     rv.set(v8::Boolean::new(scope, !default_prevented).into());
 }
 
 pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = args.this();
+    let event = instance.target();
     if event_initialized(scope, event).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -60,65 +66,71 @@ pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    if event_initialized(scope, instance.target()).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let stopped = event_internal_bool_flag(scope, args.this(), EVENT_STOP_PROPAGATION_SLOT);
+    let stopped = event_internal_bool_flag(scope, instance.target(), EVENT_STOP_PROPAGATION_SLOT);
     rv.set(v8::Boolean::new(scope, stopped).into());
 }
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    if event_initialized(scope, instance.target()).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
     if !args.get(0).boolean_value(scope) {
         return;
     }
-    set_event_internal_flag(scope, args.this(), EVENT_STOP_PROPAGATION_SLOT, true);
+    set_event_internal_flag(scope, instance.target(), EVENT_STOP_PROPAGATION_SLOT, true);
 }
 
 pub(in crate::context_bootstrap) fn event_stop_propagation_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = args.this();
+    let event = instance.target();
     set_event_internal_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT, true);
 }
 
 pub(in crate::context_bootstrap) fn event_stop_immediate_propagation_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = args.this();
+    let event = instance.target();
     set_event_internal_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT, true);
     set_event_internal_flag(scope, event, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, true);
 }
 
 pub(in crate::context_bootstrap) fn event_composed_path_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = super::base::event_composed_path_value(scope, args.this());
+    let value = super::base::event_composed_path_value(scope, instance.target());
     rv.set(value);
 }
 
 pub(in crate::context_bootstrap) fn event_time_stamp_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let time_stamp = super::base::event_time_stamp(scope, args.this());
+    let time_stamp = super::base::event_time_stamp(scope, instance.target());
     rv.set(v8::Number::new(scope, time_stamp).into());
 }

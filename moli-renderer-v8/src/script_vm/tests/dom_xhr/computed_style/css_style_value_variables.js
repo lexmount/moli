@@ -23,11 +23,16 @@
     equal(list.length, 1, 'var list stays unparsed');
     equal(list[0] instanceof CSSUnparsedValue, true, 'parseAll native type');
   }
-  for (const source of ['env(foo)', 'env(foo, bar)', 'attr(data-x)', 'initial', 'a/**/b']) {
+  for (const source of ['env(foo)', 'env(foo, bar)', 'attr(data-x)', 'initial']) {
     const value = CSSStyleValue.parse('--x', source);
     equal(value instanceof CSSUnparsedValue, true, 'custom tokens');
     equal(value.length, 1, 'raw functions are not variable references');
     equal(String(value), source, 'raw token boundaries');
+  }
+  for (const [source, expected] of [['a/**/b', 'ab'], ['4/*comment*/2', '42'], ['"a/**/b"', '"a/**/b"']]) {
+    const value = CSSStyleValue.parse('--x', source);
+    equal(value[0], expected, 'unparsed text omits comment tokens');
+    equal(String(value), expected, 'serialization follows the reified segment');
   }
   equal(CSSStyleValue.parse('--\uD800', '\uDC00')[0], '\uFFFD', 'USVString conversion');
   equal(String(CSSStyleValue.parse('width', 'v\\61 r(--\\41 )')), 'var(--A)', 'escaped identifiers');

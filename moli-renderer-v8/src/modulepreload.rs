@@ -133,20 +133,6 @@ fn modulepreload_attributes_for_state(state: ModulepreloadAsState) -> Option<Mod
     }
 }
 
-pub(crate) fn modulepreload_media_attribute_matches(media: Option<&str>) -> bool {
-    let Some(media) = media.map(str::trim) else {
-        return true;
-    };
-    if media.is_empty() {
-        return true;
-    }
-    crate::style_engine::media_list::evaluate_media_query_list(
-        media,
-        crate::style_engine::StyloStyleEnvironment::default(),
-        crate::style_engine::StyleViewport::default(),
-    )
-}
-
 fn modulepreload_fetch_metadata_with_import_map_integrity(
     mut fetch_metadata: crate::planning::ScriptFetchMetadata,
     integrity_attribute: Option<&str>,

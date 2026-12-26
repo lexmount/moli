@@ -152,10 +152,10 @@ unrelatedHost.attachShadow({ mode: 'open' }).innerHTML =
         ._context_host
         .borrow()
         .style_world_update_materializations_for_test();
-    let property_reads_before = vm
+    let full_snapshots_before = vm
         ._context_host
         .borrow()
-        .stylo_computed_style_property_reads_for_test();
+        .style_world_full_snapshots_for_test();
 
     let properties = vm
         .computed_style_properties_for_inspector_handle(target)
@@ -167,19 +167,19 @@ unrelatedHost.attachShadow({ mode: 'open' }).innerHTML =
         .borrow()
         .style_world_update_materializations_for_test()
         .saturating_sub(update_materializations_before);
-    let property_reads = vm
+    let full_snapshots = vm
         ._context_host
         .borrow()
-        .stylo_computed_style_property_reads_for_test()
-        .saturating_sub(property_reads_before);
+        .style_world_full_snapshots_for_test()
+        .saturating_sub(full_snapshots_before);
     assert_eq!(
         update_materializations, 1,
         "one inspector bulk read must materialize one style-world update"
     );
     assert!(properties.len() >= 267);
     assert!(
-        property_reads.saturating_mul(4) < properties.len() as u64,
-        "bulk serialization re-entered Stylo {property_reads} times for {} projected properties",
+        full_snapshots <= 1,
+        "bulk serialization took {full_snapshots} full snapshots for {} projected properties",
         properties.len(),
     );
     let properties = properties
@@ -1712,11 +1712,13 @@ fn computed_style_resolves_auto_min_size() {
   const body = document.body || html.appendChild(document.createElement('body'));
   body.innerHTML = `
     <div id="plain"></div>
+    <div id="mixed" style="min-width:25%;min-height:auto"></div>
+    <div id="intrinsic" style="min-width:min-content;min-height:13px"></div>
     <div id="ratio" style="aspect-ratio: 1/1"></div>
     <div style="display:flex"><div id="flexItem"></div></div>
     <div style="display:none"><div id="hiddenRatio" style="aspect-ratio: 1/1"></div></div>
   `;
-  const ids = ['plain', 'ratio', 'flexItem', 'hiddenRatio'];
+  const ids = ['plain', 'mixed', 'intrinsic', 'ratio', 'flexItem', 'hiddenRatio'];
   return ids.map((id) => {
     const style = getComputedStyle(document.getElementById(id));
     return `${style.minWidth}/${style.minHeight}`;
@@ -1726,7 +1728,10 @@ fn computed_style_resolves_auto_min_size() {
         )
         .expect("computed style should resolve auto min sizes");
 
-    assert_eq!(result, "0px/0px|auto/auto|auto/auto|0px/0px");
+    assert_eq!(
+        result,
+        "0px/0px|25%/0px|min-content/13px|auto/auto|auto/auto|0px/0px"
+    );
 }
 
 #[test]
@@ -2125,5 +2130,53 @@ Array.from(document.querySelectorAll('input'), input =>
     assert_eq!(
         result,
         "content-box,136,40|content-box,136,40|border-box,120,36|border-box,120,36"
+    );
+}
+
+#[test]
+fn computed_shorthands_follow_live_longhands_without_synthetic_initial_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        "<!doctype html><li id=item>item</li>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const style = getComputedStyle(item);
+    const read = () => [
+        style.display, style.flex, style.gap, style.borderRadius,
+        style.gridColumn, style.container, style.placeContent,
+        style.getPropertyValue('page-break-inside'), style.borderImage,
+        style.getPropertyValue('-webkit-mask-box-image')
+    ].join('|');
+    const before = read();
+    item.style.cssText = 'border-image:none 30; -webkit-mask-box-image:none 30; flex:1 2 30px; gap:10px 20px; border-radius:3px 4px; grid-column:2 / 4; container:test / size; place-content:center end; break-inside:avoid';
+    return [before, read()].join('/');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "list-item|0 1 auto|normal|0px|auto|none|normal|auto|none|none/list-item|1 2 30px|10px 20px|3px 4px|2 / 4|test / size|center end|avoid|none|none"
+    );
+}
+
+#[test]
+fn computed_logical_borders_compare_only_their_resolved_axis() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        "<!doctype html><div id=t></div>",
+    );
+    let result = vm.eval(r#"(() => {
+        const s = getComputedStyle(t);
+        const before = [s.borderInlineStart, s.columnRule];
+        t.style.cssText = 'writing-mode:vertical-rl; border-inline:2px double blue; border-block-start:3px solid red';
+        return [...before, s.borderInline, s.borderBlock, s.borderBlockStart].join('|');
+    })()"#).unwrap();
+    assert_eq!(
+        result,
+        "0px none rgb(0, 0, 0)|3px rgb(0, 0, 0)|2px double rgb(0, 0, 255)||3px solid rgb(255, 0, 0)"
     );
 }

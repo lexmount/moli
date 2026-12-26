@@ -14,6 +14,22 @@ fn request_url(raw: &str) -> Url {
 }
 
 #[test]
+fn inherited_meta_policy_keeps_worker_src_without_report_uri() {
+    let policy = ContentSecurityPolicy::from_meta("worker-src 'none'; report-uri /ignored".into())
+        .with_self_origin(&protected_url());
+    let violation = content_security_policy_url_violation_with_redirect_status(
+        &[policy],
+        &protected_url(),
+        &request_url("https://app.test/child.js"),
+        ContentSecurityPolicyResourceKind::WorkerConstructor,
+        ContentSecurityPolicyRedirectStatus::NoRedirect,
+    )
+    .unwrap();
+    assert_eq!(violation.effective_directive, "worker-src");
+    assert!(violation.report_uri_endpoints.is_empty());
+}
+
+#[test]
 fn inherited_policy_self_origin_is_independent_of_document_url() {
     let policy =
         ContentSecurityPolicy::from("connect-src 'self'").with_self_origin(&protected_url());

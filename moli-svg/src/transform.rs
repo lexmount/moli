@@ -1,6 +1,6 @@
 use moli_css_parse::{UnitlessAngle, UnitlessLength};
 
-use crate::helpers::number_len;
+use crate::length::number_prefix_len;
 use crate::matrix::{SvgMatrixComponents, serialize_number};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,10 +102,21 @@ impl SvgTransform {
 }
 
 pub fn parse_transform_attribute(raw: &str) -> Option<Vec<SvgTransform>> {
-    parse_transform_attribute_functions(raw)?
-        .into_iter()
-        .map(transform_from_attribute_function)
-        .collect()
+    let mut transforms = Vec::new();
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        let (name, args) = rest.split_once('(')?;
+        let mut args = Arguments(args.trim_start());
+        transforms.push(args.transform(name.trim_end())?);
+        rest = args.0.strip_prefix(')')?.trim_start();
+        if let Some(after_comma) = rest.strip_prefix(',') {
+            rest = after_comma.trim_start();
+            if rest.is_empty() {
+                return None;
+            }
+        }
+    }
+    Some(transforms)
 }
 
 pub fn consolidate_transform_matrices(
@@ -124,267 +135,154 @@ pub fn serialize_transform_list(matrices: &[SvgMatrixComponents]) -> String {
         .join(" ")
 }
 
-struct ParsedTransformFunction {
-    name: String,
-    arguments: String,
-}
+// SVG permits comma-wsp, adjacent signed numbers and a rotation center.
+// Consume the operands directly so the matrix and the DOM metadata always
+// come from the same values, including for rotations about a negative Z axis.
+struct Arguments<'a>(&'a str);
 
-fn parse_transform_attribute_functions(raw: &str) -> Option<Vec<ParsedTransformFunction>> {
-    let mut functions = Vec::new();
-    let mut rest = raw.trim();
-    if rest.is_empty() {
-        return Some(functions);
+impl Arguments<'_> {
+    fn transform(&mut self, name: &str) -> Option<SvgTransform> {
+        use SvgTransform as T;
+
+        Some(cssparser::match_ignore_ascii_case! { name,
+            "matrix" => T::matrix(SvgMatrixComponents {
+                a: self.number()?,
+                b: self.number()?,
+                c: self.number()?,
+                d: self.number()?,
+                e: self.number()?,
+                f: self.number()?,
+            }),
+            "matrix3d" => {
+                let mut values = [0.0; 16];
+                for value in &mut values {
+                    *value = self.number()?;
+                }
+                T::matrix(affine_matrix3d_components(&values)?)
+            },
+            "translate" => {
+                let x = self.length()?;
+                let y = if self.done() { 0.0 } else { self.length()? };
+                T::translate(x, y)
+            },
+            "translatex" => T::translate(self.length()?, 0.0),
+            "translatey" => T::translate(0.0, self.length()?),
+            "translatez" if self.length()? == 0.0 => T::matrix(SvgMatrixComponents::identity()),
+            "translate3d" => {
+                let translation = T::translate(self.length()?, self.length()?);
+                if self.length()? != 0.0 {
+                    return None;
+                }
+                translation
+            },
+            "scale" => {
+                let x = self.number()?;
+                let y = if self.done() { x } else { self.number()? };
+                T::scale(x, y)
+            },
+            "scalex" => T::scale(self.number()?, 1.0),
+            "scaley" => T::scale(1.0, self.number()?),
+            "scalez" if self.number()? == 1.0 => T::matrix(SvgMatrixComponents::identity()),
+            "scale3d" => {
+                let scale = T::scale(self.number()?, self.number()?);
+                if self.number()? != 1.0 {
+                    return None;
+                }
+                scale
+            },
+            "rotate" => {
+                let angle = self.angle()?;
+                let (cx, cy) = if self.done() { (0.0, 0.0) } else { (self.length()?, self.length()?) };
+                T::rotate(angle, cx, cy)
+            },
+            "rotatez" => T::rotate(self.angle()?, 0.0, 0.0),
+            "rotatex" | "rotatey" if self.angle()? == 0.0 => T::matrix(SvgMatrixComponents::identity()),
+            "rotate3d" => {
+                let (x, y, z) = (self.number()?, self.number()?, self.number()?);
+                if x != 0.0 || y != 0.0 || z == 0.0 {
+                    return None;
+                }
+                T::rotate(z.signum() * self.angle()?, 0.0, 0.0)
+            },
+            "skewx" => T::skew_x(self.angle()?),
+            "skewy" => T::skew_y(self.angle()?),
+            _ => return None,
+        })
     }
-    while !rest.is_empty() {
-        let open_index = rest.find('(')?;
-        let name = rest[..open_index].trim().to_ascii_lowercase();
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|ch| ch.is_ascii_alphabetic() || ch.is_ascii_digit())
-        {
+
+    fn done(&self) -> bool {
+        self.0.starts_with(')')
+    }
+
+    fn number(&mut self) -> Option<f64> {
+        let end = number_prefix_len(self.0)?;
+        let value = moli_css_parse::parse_number(&self.0[..end])?;
+        self.advance(end)?;
+        Some(value)
+    }
+
+    fn length(&mut self) -> Option<f64> {
+        self.dimension(|text| moli_css_parse::parse_px_length(text, UnitlessLength::Any))
+    }
+
+    fn angle(&mut self) -> Option<f64> {
+        self.dimension(|text| moli_css_parse::parse_angle_degrees(text, UnitlessAngle::Degrees))
+    }
+
+    fn dimension(&mut self, resolve: fn(&str) -> Option<f64>) -> Option<f64> {
+        let end = if let Some(number) = number_prefix_len(self.0) {
+            let tail = &self.0[number..];
+            let rest = tail.trim_start_matches(|ch: char| ch.is_ascii_alphabetic());
+            if tail.len() == rest.len() {
+                let value = moli_css_parse::parse_number(&self.0[..number])?;
+                self.advance(number)?;
+                return Some(value);
+            }
+            self.0.len() - rest.len()
+        } else {
+            // Only the CSS math operand uses CSS tokenization. Keep SVG names,
+            // separators and unitless doubles out of CSS error recovery.
+            let mut input = cssparser::Parser::new(self.0);
+            let name = input.expect_function().ok()?;
+            if !self.0.starts_with(name.as_ref()) {
+                return None;
+            }
+            let end = input
+                .parse_nested_block(|args| {
+                    while args.next_including_whitespace_and_comments().is_ok() {}
+                    Ok::<_, cssparser::ParseError<()>>(args.position())
+                })
+                .ok()?;
+            if input.slice_from(end) != ")" {
+                return None;
+            }
+            input.position().byte_index()
+        };
+        let value = resolve(&self.0[..end])?;
+        self.advance(end)?;
+        Some(value)
+    }
+
+    fn advance(&mut self, end: usize) -> Option<()> {
+        let tail = &self.0[end..];
+        let next = tail.trim_start();
+        self.0 = if let Some(rest) = next.strip_prefix(',') {
+            let rest = rest.trim_start();
+            if rest.starts_with(')') {
+                return None;
+            }
+            rest
+        } else if next.len() < tail.len() || next.starts_with([')', '+', '-']) {
+            next
+        } else {
             return None;
-        }
-        let function_len = open_index + moli_css_parse::balanced_function_len(&rest[open_index..])?;
-        let close_index = function_len - 1;
-        functions.push(ParsedTransformFunction {
-            name,
-            arguments: rest[open_index + 1..close_index].to_owned(),
-        });
-        rest = rest[function_len..].trim_start();
-        if let Some(next) = rest.strip_prefix(',') {
-            rest = next.trim_start();
-            if rest.is_empty() {
-                return None;
-            }
-        }
+        };
+        Some(())
     }
-    Some(functions)
 }
 
-fn transform_from_attribute_function(function: ParsedTransformFunction) -> Option<SvgTransform> {
-    let arguments = transform_argument_tokens(&function.arguments)?;
-    let matrix = match function.name.as_str() {
-        "matrix" if arguments.len() == 6 => {
-            let numbers = transform_number_arguments(&arguments)?;
-            SvgMatrixComponents {
-                a: numbers[0],
-                b: numbers[1],
-                c: numbers[2],
-                d: numbers[3],
-                e: numbers[4],
-                f: numbers[5],
-            }
-        }
-        "matrix3d" if arguments.len() == 16 => {
-            affine_matrix3d_components(&transform_number_arguments(&arguments)?)?
-        }
-        "translate" if matches!(arguments.len(), 1 | 2) => SvgMatrixComponents::translate(
-            transform_length_argument(&arguments[0])?,
-            arguments
-                .get(1)
-                .map(|argument| transform_length_argument(argument))
-                .unwrap_or(Some(0.0))?,
-        ),
-        "translatex" if arguments.len() == 1 => {
-            SvgMatrixComponents::translate(transform_length_argument(&arguments[0])?, 0.0)
-        }
-        "translatey" if arguments.len() == 1 => {
-            SvgMatrixComponents::translate(0.0, transform_length_argument(&arguments[0])?)
-        }
-        "translatez" if arguments.len() == 1 => {
-            if transform_length_argument(&arguments[0])? != 0.0 {
-                return None;
-            }
-            SvgMatrixComponents::identity()
-        }
-        "translate3d" if arguments.len() == 3 => {
-            let z = transform_length_argument(&arguments[2])?;
-            if z != 0.0 {
-                return None;
-            }
-            SvgMatrixComponents::translate(
-                transform_length_argument(&arguments[0])?,
-                transform_length_argument(&arguments[1])?,
-            )
-        }
-        "scale" if matches!(arguments.len(), 1 | 2) => {
-            let x = transform_number_argument(&arguments[0])?;
-            SvgMatrixComponents::scale(
-                x,
-                arguments
-                    .get(1)
-                    .map(|argument| transform_number_argument(argument))
-                    .unwrap_or(Some(x))?,
-            )
-        }
-        "scalex" if arguments.len() == 1 => {
-            SvgMatrixComponents::scale(transform_number_argument(&arguments[0])?, 1.0)
-        }
-        "scaley" if arguments.len() == 1 => {
-            SvgMatrixComponents::scale(1.0, transform_number_argument(&arguments[0])?)
-        }
-        "scalez" if arguments.len() == 1 => {
-            if transform_number_argument(&arguments[0])? != 1.0 {
-                return None;
-            }
-            SvgMatrixComponents::identity()
-        }
-        "scale3d" if arguments.len() == 3 => {
-            let z = transform_number_argument(&arguments[2])?;
-            if z != 1.0 {
-                return None;
-            }
-            SvgMatrixComponents::scale(
-                transform_number_argument(&arguments[0])?,
-                transform_number_argument(&arguments[1])?,
-            )
-        }
-        "rotate" if matches!(arguments.len(), 1 | 3) => SvgMatrixComponents::rotate_around(
-            transform_angle_degrees_argument(&arguments[0])?,
-            arguments
-                .get(1)
-                .map(|argument| transform_length_argument(argument))
-                .unwrap_or(Some(0.0))?,
-            arguments
-                .get(2)
-                .map(|argument| transform_length_argument(argument))
-                .unwrap_or(Some(0.0))?,
-        ),
-        "rotatez" if arguments.len() == 1 => {
-            SvgMatrixComponents::rotate(transform_angle_degrees_argument(&arguments[0])?)
-        }
-        "rotatex" | "rotatey" if arguments.len() == 1 => {
-            if transform_angle_degrees_argument(&arguments[0])? != 0.0 {
-                return None;
-            }
-            SvgMatrixComponents::identity()
-        }
-        "rotate3d" if arguments.len() == 4 => {
-            let x = transform_number_argument(&arguments[0])?;
-            let y = transform_number_argument(&arguments[1])?;
-            let z = transform_number_argument(&arguments[2])?;
-            if x != 0.0 || y != 0.0 || z == 0.0 {
-                return None;
-            }
-            let angle = transform_angle_degrees_argument(&arguments[3])?;
-            SvgMatrixComponents::rotate(if z < 0.0 { -angle } else { angle })
-        }
-        "skewx" if arguments.len() == 1 => {
-            SvgMatrixComponents::skew_x(transform_angle_degrees_argument(&arguments[0])?)
-        }
-        "skewy" if arguments.len() == 1 => {
-            SvgMatrixComponents::skew_y(transform_angle_degrees_argument(&arguments[0])?)
-        }
-        _ => return None,
-    };
-    let kind = match function.name.as_str() {
-        "matrix" | "matrix3d" | "translatez" | "scalez" | "rotatex" | "rotatey" => {
-            SvgTransformKind::Matrix
-        }
-        "translate" | "translatex" | "translatey" | "translate3d" => SvgTransformKind::Translate,
-        "scale" | "scalex" | "scaley" | "scale3d" => SvgTransformKind::Scale,
-        "rotate" | "rotatez" | "rotate3d" => SvgTransformKind::Rotate,
-        "skewx" => SvgTransformKind::SkewX,
-        "skewy" => SvgTransformKind::SkewY,
-        _ => return None,
-    };
-    let angle = match function.name.as_str() {
-        "rotate" | "rotatez" | "skewx" | "skewy" => {
-            transform_angle_degrees_argument(&arguments[0])?
-        }
-        "rotate3d" => {
-            let angle = transform_angle_degrees_argument(&arguments[3])?;
-            if transform_number_argument(&arguments[2])? < 0.0 {
-                -angle
-            } else {
-                angle
-            }
-        }
-        _ => 0.0,
-    };
-    let rotation_center = if function.name == "rotate" && arguments.len() == 3 {
-        (
-            transform_length_argument(&arguments[1])?,
-            transform_length_argument(&arguments[2])?,
-        )
-    } else {
-        (0.0, 0.0)
-    };
-    Some(SvgTransform {
-        kind,
-        angle,
-        matrix,
-        rotation_center,
-    })
-}
-
-fn transform_argument_tokens(raw: &str) -> Option<Vec<String>> {
-    let mut values = Vec::new();
-    let mut rest = raw.trim_start();
-    while !rest.is_empty() {
-        let token_len = transform_argument_token_len(rest)?;
-        values.push(rest[..token_len].to_owned());
-
-        let after_token = &rest[token_len..];
-        let next = after_token.trim_start();
-        let had_whitespace = next.len() != after_token.len();
-        if next.is_empty() {
-            return Some(values);
-        }
-        if let Some(after_comma) = next.strip_prefix(',') {
-            rest = after_comma.trim_start();
-            if rest.is_empty() || rest.starts_with(',') {
-                return None;
-            }
-            continue;
-        }
-        if had_whitespace || next.starts_with(['+', '-']) {
-            rest = next;
-            continue;
-        }
-        return None;
-    }
-    Some(values)
-}
-
-fn transform_argument_token_len(raw: &str) -> Option<usize> {
-    if moli_css_parse::starts_with_supported_math_function(raw) {
-        return moli_css_parse::balanced_function_len(raw);
-    }
-    let number_len = number_len(raw)?;
-    let mut token_len = number_len;
-    while matches!(
-        raw.as_bytes().get(token_len),
-        Some(b'a'..=b'z' | b'A'..=b'Z' | b'%')
-    ) {
-        token_len += 1;
-    }
-    Some(token_len)
-}
-
-fn transform_number_arguments(arguments: &[String]) -> Option<Vec<f64>> {
-    arguments
-        .iter()
-        .map(|argument| transform_number_argument(argument))
-        .collect()
-}
-
-fn transform_number_argument(raw: &str) -> Option<f64> {
-    moli_css_parse::parse_number(raw)
-}
-
-fn transform_length_argument(raw: &str) -> Option<f64> {
-    moli_css_parse::parse_px_length(raw, UnitlessLength::Any)
-}
-
-fn transform_angle_degrees_argument(raw: &str) -> Option<f64> {
-    moli_css_parse::parse_angle_degrees(raw, UnitlessAngle::Degrees)
-}
-
-fn affine_matrix3d_components(values: &[f64]) -> Option<SvgMatrixComponents> {
-    if values.len() != 16
-        || values[2] != 0.0
+fn affine_matrix3d_components(values: &[f64; 16]) -> Option<SvgMatrixComponents> {
+    if values[2] != 0.0
         || values[3] != 0.0
         || values[6] != 0.0
         || values[7] != 0.0
@@ -408,8 +306,51 @@ fn affine_matrix3d_components(values: &[f64]) -> Option<SvgMatrixComponents> {
 }
 
 #[cfg(test)]
-mod serialization_tests {
+mod tests {
     use super::*;
+    #[test]
+    fn svg_arguments_keep_double_precision_and_css_math_boundaries() {
+        let transforms = parse_transform_attribute(
+            "translate (1.0000000000000002-.5), scale(-1.25e+3) \
+             rotate(calc(0.25turn) max(1px, 3px) -2px)rotate3d(0,0,-1,45deg)",
+        )
+        .unwrap();
+        assert_eq!(
+            transforms,
+            [
+                SvgTransform::translate(1.0000000000000002, -0.5),
+                SvgTransform::scale(-1250.0, -1250.0),
+                SvgTransform::rotate(90.0, 3.0, -2.0),
+                SvgTransform::rotate(-45.0, 0.0, 0.0),
+            ]
+        );
+        assert_eq!(
+            parse_transform_attribute("translate(calc(1px /* ) */ + 2px) 4)").unwrap(),
+            [SvgTransform::translate(3.0, 4.0)]
+        );
+    }
+
+    #[test]
+    fn svg_arguments_require_balanced_functions_and_valid_separators() {
+        for invalid in [
+            "scale(e10)",
+            "scale(1,)",
+            "rotate(90 10)",
+            "translate(1,,2)",
+            "translate(1.2.3)",
+            "translate(1/**/2)",
+            "translate(/**/calc(2px))",
+            "translate(calc(2px)",
+            "translate(1px 2px) ,",
+            "rotate(0)/*x*/scale(2)",
+            r"tr\61nslate(2)",
+            r"translate(2p\78)",
+            "rotate3d(0 1 0 20)",
+        ] {
+            assert!(parse_transform_attribute(invalid).is_none(), "{invalid}");
+        }
+    }
+
     #[test]
     fn svg_transform_serialization_preserves_function_and_rotation_center() {
         for value in [

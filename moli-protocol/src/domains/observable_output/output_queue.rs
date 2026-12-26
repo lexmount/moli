@@ -1,6 +1,5 @@
 #[cfg(test)]
 use moli_core::page::RendererPageDiagnosticsSnapshot;
-use moli_core::page::ScriptObservableOutputItem;
 
 use crate::conn::DevToolsConsoleOutputSessionState;
 use crate::conn::TargetRuntimeSlot;
@@ -13,8 +12,6 @@ use crate::domains::audits_output_state::TargetAuditsOutputCursor;
 use crate::domains::console_output_state::TargetConsoleOutputDomain;
 use crate::domains::log_output_state::{TargetLogOutputCursor, TargetNetworkLogEntry};
 
-#[cfg(test)]
-use super::TargetRuntimeObservableQueueSnapshot;
 use super::emission::{
     ObservableOutputProjectionContext, ObservableOutputProjectionStep, SLOT_AUDITS, SLOT_CONSOLE,
     SLOT_LOG, SLOT_RUNTIME_OBSERVABLE, emit_pending_observable_activity_background_events,
@@ -22,7 +19,6 @@ use super::emission::{
 use super::items::{
     ObservableOutputItem, ObservableRuntimePreparedItems, console_domain_items, log_domain_items,
 };
-use super::runtime_queue::ObservableSourceRecord;
 use super::{ObservableSourceIdentity, TargetRuntimeObservableSourceOutput};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -81,12 +77,12 @@ pub(in crate::domains::observable_output) struct ObservableConsoleLogEmissionCur
     log_cursor: Option<TargetLogOutputCursor>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(in crate::domains::observable_output) struct TargetObservableOutputQueue {
-    observable_output_items: Vec<ObservableSourceRecord>,
-    network_log_entries: Vec<TargetNetworkLogEntry>,
-    #[cfg(test)]
-    runtime_source_output: Option<TargetRuntimeObservableSourceOutput>,
+/// Borrow both stores for the duration of projection. Only the pending
+/// output payload can outlive this borrow.
+pub(super) struct TargetObservableOutputQueue<'a> {
+    identity: ObservableSourceIdentity,
+    pub(super) source: Option<&'a TargetRuntimeObservableSourceOutput>,
+    network: &'a [TargetNetworkLogEntry],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -438,25 +434,6 @@ impl ObservableConsoleLogPreparedRange {
         }
     }
 
-    fn for_domain(
-        domain: ObservableConsoleLogDomain,
-        url: &str,
-        source: ObservableSourceIdentity,
-        input: ConsoleLogPreparedRangeInput<'_>,
-        log_cursor: Option<TargetLogOutputCursor>,
-    ) -> Option<Self> {
-        let items = build_console_log_items(domain, url, &input)?;
-        Some(Self::new(
-            domain,
-            source,
-            items,
-            input.console_end,
-            input.lifecycle_end,
-            input.network_end,
-            log_cursor,
-        ))
-    }
-
     pub(in crate::domains::observable_output) fn domain(&self) -> ObservableConsoleLogDomain {
         self.domain
     }
@@ -592,113 +569,142 @@ impl ObservableConsoleLogEmissionCursor {
     }
 }
 
-impl TargetObservableOutputQueue {
-    #[cfg(test)]
-    pub(in crate::domains::observable_output) fn for_test(
-        observable_output_items: Vec<ScriptObservableOutputItem>,
-    ) -> Self {
-        Self {
-            observable_output_items: observable_output_items
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            network_log_entries: Vec::new(),
-            runtime_source_output: None,
-        }
-    }
+fn pending_log_for_session(
+    conn: &CdpConnection,
+    session_id: Option<&str>,
+) -> Option<ObservableConsoleLogPreparedRange> {
+    let queue = TargetObservableOutputQueue::from_runtime_slot(
+        conn.runtime_session_owner_slot(session_id)?,
+    )?;
+    let document = &conn.target_host_for_session(session_id)?.document;
+    let session = conn.target_devtools_session_state_for_session(session_id)?;
+    queue.log_range(document, &session.console_output_session_state)
+}
 
-    #[cfg(test)]
-    pub(super) fn from_runtime_source_output(
-        runtime_source_output: Option<TargetRuntimeObservableSourceOutput>,
-    ) -> Self {
-        Self::from_runtime_source_output_ref(runtime_source_output.as_ref())
+/// Blink replays Log entries synchronously before replying to Log.enable.
+/// Use the same per-session cursor and output format as live delivery.
+pub(in crate::domains) fn replay_log_for_session(
+    conn: &mut CdpConnection,
+    plan: &mut crate::domains::command_output::CommandOutputPlan,
+    session_id: Option<&str>,
+) {
+    let Some(range) = pending_log_for_session(conn, session_id)
+        .and_then(|range| range.materialize_for_owner(conn, session_id))
+    else {
+        return;
+    };
+    let (items, cursor) = range.into_emission_parts();
+    let base_timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64() * 1_000.0)
+        .unwrap_or_default();
+    for (index, item) in items.into_iter().enumerate() {
+        plan.push_background_event(item.into_background_event(
+            session_id,
+            None,
+            base_timestamp + (index + 1) as f64 * 0.001,
+        ));
     }
+    cursor.mark_emitted_for_owner(conn, session_id);
+}
 
-    pub(super) fn from_runtime_source_output_ref(
-        runtime_source_output: Option<&TargetRuntimeObservableSourceOutput>,
-    ) -> Self {
-        let observable_output_items = runtime_source_output
-            .map(|source| source.observable_records().collect())
-            .unwrap_or_default();
-        Self {
-            observable_output_items,
-            network_log_entries: Vec::new(),
-            #[cfg(test)]
-            runtime_source_output: runtime_source_output.cloned(),
-        }
-    }
-
-    pub(super) fn from_log_storage(runtime_slot: &TargetRuntimeSlot) -> Option<Self> {
-        let observable_output_items = runtime_slot
-            .observable_output_latest_source_tail()
-            .map(|source| source.observable_records().collect())
-            .unwrap_or_default();
+impl<'a> TargetObservableOutputQueue<'a> {
+    pub(super) fn from_runtime_slot(slot: &'a TargetRuntimeSlot) -> Option<Self> {
         Some(Self {
-            observable_output_items,
-            network_log_entries: runtime_slot.network_log_entries()?.to_vec(),
-            #[cfg(test)]
-            runtime_source_output: None,
+            identity: slot.observable_source_identity()?,
+            source: slot.observable_output_latest_source_tail(),
+            network: slot.network_log_entries().unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn console_range(
+        &self,
+        document: &TargetDocumentState,
+        include_console_api_messages: bool,
+    ) -> Option<ObservableConsoleLogPreparedRange> {
+        let source = self.source?;
+        let (console_end, lifecycle_end) = source.console_and_lifecycle_counts();
+        let cursor = document.console_output_state.pending_cursor(
+            TargetConsoleOutputDomain::Console,
+            console_end,
+            lifecycle_end,
+        )?;
+        let console_start = if include_console_api_messages {
+            cursor.console_start()
+        } else {
+            console_end
+        };
+        let items = console_domain_items(
+            source.console_messages_from(console_start),
+            source.lifecycle_errors_from(cursor.lifecycle_start()),
+        );
+        (!items.is_empty()).then(|| {
+            ObservableConsoleLogPreparedRange::new(
+                ObservableConsoleLogDomain::Console,
+                self.identity,
+                items,
+                console_end,
+                lifecycle_end,
+                0,
+                None,
+            )
+        })
+    }
+
+    pub(super) fn log_range(
+        &self,
+        document: &TargetDocumentState,
+        session: &DevToolsConsoleOutputSessionState,
+    ) -> Option<ObservableConsoleLogPreparedRange> {
+        let (console_end, lifecycle_end) = self
+            .source
+            .map(TargetRuntimeObservableSourceOutput::console_and_lifecycle_counts)
+            .unwrap_or_default();
+        let network_end = self.network.len();
+        let cursor =
+            session.pending_log_cursor(document.log_storage_state, lifecycle_end, network_end)?;
+        let items = log_domain_items(
+            self.source
+                .into_iter()
+                .flat_map(|source| source.lifecycle_errors_from(cursor.lifecycle_start())),
+            &self.network[cursor.network_start()..],
+        );
+        (!items.is_empty()).then(|| {
+            ObservableConsoleLogPreparedRange::new(
+                ObservableConsoleLogDomain::Log,
+                self.identity,
+                items,
+                console_end,
+                lifecycle_end,
+                network_end,
+                Some(cursor),
+            )
         })
     }
 
     #[cfg(test)]
-    fn from_runtime_snapshot(
-        snapshot: TargetRuntimeObservableQueueSnapshot,
-        network_log_entries: Vec<TargetNetworkLogEntry>,
-    ) -> Self {
+    pub(super) fn for_test(source: &'a TargetRuntimeObservableSourceOutput) -> Self {
         Self {
-            observable_output_items: snapshot
-                .observable_output_items
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            network_log_entries,
-            runtime_source_output: None,
+            identity: source.identity(),
+            source: Some(source),
+            network: &[],
         }
     }
 
     #[cfg(test)]
-    pub(super) fn from_runtime_slot(runtime_slot: &TargetRuntimeSlot) -> Option<Self> {
-        let snapshot = runtime_slot.observable_output_queue_snapshot()?;
-        let network_log_entries = runtime_slot.network_log_entries()?.to_vec();
-        Some(Self::from_runtime_snapshot(snapshot, network_log_entries))
-    }
-
-    #[cfg(test)]
-    pub(super) fn from_runtime_slot_source_outputs(runtime_slot: &TargetRuntimeSlot) -> Self {
-        Self::from_runtime_source_output(runtime_slot.observable_output_latest_source_tail())
-    }
-
-    #[cfg(test)]
-    pub(in crate::domains::observable_output) fn from_runtime_slot_source_snapshot(
-        runtime_slot: &mut TargetRuntimeSlot,
+    fn from_runtime_slot_source_snapshot(
+        runtime_slot: &'a mut TargetRuntimeSlot,
         url: String,
         snapshot: &RendererPageDiagnosticsSnapshot,
     ) -> Self {
-        Self::from_runtime_source_output(
-            runtime_slot.sync_observable_output_source_from_renderer_snapshot(url, snapshot),
-        )
-    }
-
-    pub(super) fn console_message_count(&self) -> usize {
-        count_console_observable_output_items(&self.observable_output_items)
-    }
-
-    pub(super) fn lifecycle_error_count(&self) -> usize {
-        count_lifecycle_error_observable_output_items(&self.observable_output_items)
-    }
-
-    pub(super) fn network_log_count(&self) -> usize {
-        self.network_log_entries.len()
+        runtime_slot
+            .sync_observable_output_source_from_renderer_snapshot(url, snapshot)
+            .unwrap();
+        Self::from_runtime_slot(runtime_slot).unwrap()
     }
 
     #[cfg(test)]
-    pub(super) fn runtime_source_output(&self) -> Option<TargetRuntimeObservableSourceOutput> {
-        self.runtime_source_output.clone()
-    }
-
-    #[cfg(test)]
-    pub(super) fn runtime_source_prepared_items(
+    fn runtime_source_prepared_items(
         &self,
         runtime_frontend_enabled: bool,
         include_console_api_messages: bool,
@@ -707,286 +713,31 @@ impl TargetObservableOutputQueue {
         if !runtime_frontend_enabled {
             return None;
         }
-        runtime_source_prepared_items(
-            self.runtime_source_output.as_ref()?,
+        self.source?.source_items_prepared_for_state(
+            &document.runtime_observable_state,
             include_console_api_messages,
-            document,
         )
     }
 
-    pub(super) fn console_log_backlog_ranges(
+    #[cfg(test)]
+    pub(super) fn test_ranges(
         &self,
-        url: &str,
-        source: ObservableSourceIdentity,
-        console_enabled: bool,
-        log_enabled: bool,
-        include_console_api_messages: bool,
         document: &TargetDocumentState,
-        log_session_state: &DevToolsConsoleOutputSessionState,
-        log_event_session_id: Option<&str>,
+        state: &DevToolsConsoleOutputSessionState,
+        log_enabled: bool,
+        session_id: Option<&str>,
     ) -> ObservablePreparedOutputs {
         let mut prepared = ObservablePreparedOutputs::default();
-        let console_end = self.console_message_count();
-        let lifecycle_end = self.lifecycle_error_count();
-        let network_end = self.network_log_count();
-        if console_enabled {
-            self.push_prepared_console_log_range(
-                &mut prepared,
-                ObservableConsoleLogDomain::Console,
-                url,
-                source,
-                console_end,
-                lifecycle_end,
-                network_end,
-                include_console_api_messages,
-                document,
-                log_session_state,
-                None,
-            );
+        if state.console_enabled
+            && let Some(range) = self.console_range(document, true)
+        {
+            prepared.push_console(range);
         }
-        if log_enabled {
-            self.push_prepared_console_log_range(
-                &mut prepared,
-                ObservableConsoleLogDomain::Log,
-                url,
-                source,
-                console_end,
-                lifecycle_end,
-                network_end,
-                true,
-                document,
-                log_session_state,
-                log_event_session_id,
-            );
+        if log_enabled && let Some(range) = self.log_range(document, state) {
+            prepared.push_log(session_id, range);
         }
         prepared
     }
-
-    fn push_prepared_console_log_range(
-        &self,
-        prepared: &mut ObservablePreparedOutputs,
-        domain: ObservableConsoleLogDomain,
-        url: &str,
-        source: ObservableSourceIdentity,
-        console_end: usize,
-        lifecycle_end: usize,
-        network_end: usize,
-        include_console_api_messages: bool,
-        document: &TargetDocumentState,
-        log_session_state: &DevToolsConsoleOutputSessionState,
-        log_event_session_id: Option<&str>,
-    ) {
-        let (console_start, lifecycle_start, network_start, log_cursor) = match domain {
-            ObservableConsoleLogDomain::Console => {
-                let Some(cursor) = document.console_output_state.pending_cursor(
-                    TargetConsoleOutputDomain::Console,
-                    console_end,
-                    lifecycle_end,
-                ) else {
-                    return;
-                };
-                (
-                    cursor.console_start(),
-                    cursor.lifecycle_start(),
-                    network_end,
-                    None,
-                )
-            }
-            ObservableConsoleLogDomain::Log => {
-                let Some(cursor) = log_session_state.pending_log_cursor(
-                    document.log_storage_state,
-                    lifecycle_end,
-                    network_end,
-                ) else {
-                    return;
-                };
-                (
-                    console_end,
-                    cursor.lifecycle_start(),
-                    cursor.network_start(),
-                    Some(cursor),
-                )
-            }
-        };
-        let range = ObservableConsoleLogPreparedRange::for_domain(
-            domain,
-            url,
-            source,
-            ConsoleLogPreparedRangeInput {
-                console_start,
-                console_end,
-                lifecycle_start,
-                lifecycle_end,
-                network_start,
-                network_end,
-                include_console_api_messages,
-                observable_output_items: &self.observable_output_items,
-                network_log_entries: &self.network_log_entries,
-            },
-            log_cursor,
-        );
-        match (domain, range) {
-            (ObservableConsoleLogDomain::Console, Some(range)) => prepared.push_console(range),
-            (ObservableConsoleLogDomain::Log, Some(range)) => {
-                prepared.push_log(log_event_session_id, range)
-            }
-            (_, None) => {}
-        }
-    }
-}
-
-#[cfg(test)]
-fn runtime_source_prepared_items(
-    source: &TargetRuntimeObservableSourceOutput,
-    include_console_api_messages: bool,
-    document: &TargetDocumentState,
-) -> Option<ObservableRuntimePreparedItems> {
-    source.source_items_prepared_for_state(
-        &document.runtime_observable_state,
-        include_console_api_messages,
-    )
-}
-
-struct ConsoleLogPreparedRangeInput<'a> {
-    console_start: usize,
-    console_end: usize,
-    lifecycle_start: usize,
-    lifecycle_end: usize,
-    network_start: usize,
-    network_end: usize,
-    include_console_api_messages: bool,
-    observable_output_items: &'a [ObservableSourceRecord],
-    network_log_entries: &'a [TargetNetworkLogEntry],
-}
-
-impl ConsoleLogPreparedRangeInput<'_> {
-    fn is_valid(&self) -> bool {
-        self.console_start <= self.console_end
-            && self.lifecycle_start <= self.lifecycle_end
-            && self.network_start <= self.network_end
-            && self.console_end
-                <= count_console_observable_output_items(self.observable_output_items)
-            && self.lifecycle_end
-                <= count_lifecycle_error_observable_output_items(self.observable_output_items)
-            && self.network_end <= self.network_log_entries.len()
-    }
-}
-
-fn build_console_items(
-    url: &str,
-    input: &ConsoleLogPreparedRangeInput<'_>,
-) -> Option<Vec<ObservableOutputItem>> {
-    if !input.is_valid() {
-        return None;
-    }
-    let items = console_domain_items(
-        console_observable_output_texts(
-            input.observable_output_items,
-            url,
-            input.console_start,
-            input.console_end,
-        )
-        .filter(|_| input.include_console_api_messages),
-        lifecycle_error_observable_output_texts(
-            input.observable_output_items,
-            url,
-            input.lifecycle_start,
-            input.lifecycle_end,
-        ),
-    );
-    (!items.is_empty()).then_some(items)
-}
-
-fn build_console_log_items(
-    domain: ObservableConsoleLogDomain,
-    url: &str,
-    input: &ConsoleLogPreparedRangeInput<'_>,
-) -> Option<Vec<ObservableOutputItem>> {
-    match domain {
-        ObservableConsoleLogDomain::Console => build_console_items(url, input),
-        ObservableConsoleLogDomain::Log => build_log_items(url, input),
-    }
-}
-
-fn build_log_items(
-    url: &str,
-    input: &ConsoleLogPreparedRangeInput<'_>,
-) -> Option<Vec<ObservableOutputItem>> {
-    if !input.is_valid() {
-        return None;
-    }
-    let items = log_domain_items(
-        lifecycle_error_observable_output_texts(
-            input.observable_output_items,
-            url,
-            input.lifecycle_start,
-            input.lifecycle_end,
-        ),
-        input
-            .network_log_entries
-            .iter()
-            .skip(input.network_start)
-            .take(input.network_end.saturating_sub(input.network_start)),
-    );
-    (!items.is_empty()).then_some(items)
-}
-
-fn console_observable_output_texts<'a>(
-    observable_output_items: &'a [ObservableSourceRecord],
-    fallback_url: &'a str,
-    start: usize,
-    end: usize,
-) -> impl Iterator<Item = (&'a str, &'a str)> {
-    observable_output_items
-        .iter()
-        .filter_map(|record| match &record.item {
-            ScriptObservableOutputItem::ConsoleMessage(message) => Some((
-                message.as_str(),
-                record.url.as_deref().unwrap_or(fallback_url),
-            )),
-            ScriptObservableOutputItem::LifecycleError(_)
-            | ScriptObservableOutputItem::InspectorIssue(_) => None,
-        })
-        .skip(start)
-        .take(end.saturating_sub(start))
-}
-
-fn lifecycle_error_observable_output_texts<'a>(
-    observable_output_items: &'a [ObservableSourceRecord],
-    fallback_url: &'a str,
-    start: usize,
-    end: usize,
-) -> impl Iterator<Item = (&'a str, &'a str)> {
-    observable_output_items
-        .iter()
-        .filter_map(|record| match &record.item {
-            ScriptObservableOutputItem::ConsoleMessage(_)
-            | ScriptObservableOutputItem::InspectorIssue(_) => None,
-            ScriptObservableOutputItem::LifecycleError(error) => Some((
-                error.as_str(),
-                record.url.as_deref().unwrap_or(fallback_url),
-            )),
-        })
-        .skip(start)
-        .take(end.saturating_sub(start))
-}
-
-fn count_console_observable_output_items(
-    observable_output_items: &[ObservableSourceRecord],
-) -> usize {
-    observable_output_items
-        .iter()
-        .filter(|item| matches!(item.item, ScriptObservableOutputItem::ConsoleMessage(_)))
-        .count()
-}
-
-fn count_lifecycle_error_observable_output_items(
-    observable_output_items: &[ObservableSourceRecord],
-) -> usize {
-    observable_output_items
-        .iter()
-        .filter(|item| matches!(item.item, ScriptObservableOutputItem::LifecycleError(_)))
-        .count()
 }
 
 #[cfg(test)]
@@ -1000,8 +751,8 @@ mod tests {
     use crate::testing::TestContext;
 
     use super::{
-        super::TargetRuntimeObservableSourceSummary,
         super::items::{ObservableOutputItem, ObservableRuntimePreparedItems},
+        super::{TargetRuntimeObservableSourceOutput, TargetRuntimeObservableSourceSummary},
         ObservableConsoleLogDomain, ObservableConsoleLogPreparedRange, ObservablePreparedOutputs,
         TargetObservableOutputQueue,
     };
@@ -1057,21 +808,17 @@ mod tests {
             &source_snapshot,
         );
         let source = queue
-            .runtime_source_output()
+            .source
             .expect("source queue should expose a runtime observable source output");
+        assert_eq!(source.console_and_lifecycle_counts(), (1, 1));
         assert_eq!(
-            queue
-                .observable_output_items
-                .iter()
-                .map(|record| record.item.clone())
-                .collect::<Vec<_>>(),
-            vec![
-                ScriptObservableOutputItem::ConsoleMessage("log: source output".to_owned()),
-                ScriptObservableOutputItem::LifecycleError("source lifecycle".to_owned()),
-            ],
+            source.console_messages_from(0).collect::<Vec<_>>(),
+            [("log: source output", "http://example.test/source-output")]
         );
-        assert_eq!(queue.console_message_count(), 1);
-        assert_eq!(queue.lifecycle_error_count(), 1);
+        assert_eq!(
+            source.lifecycle_errors_from(0).collect::<Vec<_>>(),
+            [("source lifecycle", "http://example.test/source-output")]
+        );
         assert_eq!(
             source.summary(),
             TargetRuntimeObservableSourceSummary::from_renderer_snapshot(&source_snapshot),
@@ -1371,7 +1118,7 @@ mod tests {
             &source_snapshot,
         );
 
-        let queue = TargetObservableOutputQueue::from_runtime_slot_source_outputs(&runtime_slot);
+        let queue = TargetObservableOutputQueue::from_runtime_slot(&runtime_slot).unwrap();
         let prepared = queue
             .runtime_source_prepared_items(true, true, &bc.active_page_target().document)
             .expect("stored queue source should materialize RuntimeObservable items");
@@ -1598,32 +1345,21 @@ mod tests {
             [moli_page_types::DevToolsSessionKey::Primary]
             .page_session_state
             .log_enabled = true;
-        let queue = TargetObservableOutputQueue {
-            observable_output_items: vec![
+        let source = TargetRuntimeObservableSourceOutput::for_test(
+            page_attachment_id(1).into(),
+            bc.visible_url(),
+            vec![
                 ScriptObservableOutputItem::ConsoleMessage("warn: observable".to_owned()),
                 ScriptObservableOutputItem::LifecycleError("observable failure".to_owned()),
-            ]
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-            network_log_entries: Vec::new(),
-            runtime_source_output: None,
-        };
-
-        let mut prepared = queue.console_log_backlog_ranges(
-            bc.visible_url(),
-            page_attachment_id(1).into(),
-            bc.active_page_target().devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
-                .console_output_session_state
-                .console_enabled,
-            bc.active_page_target().devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
-                .page_session_state
-                .log_enabled,
-            true,
-            &bc.active_page_target().document,
-            &bc.active_page_target().devtools_sessions
-                [moli_page_types::DevToolsSessionKey::Primary]
-                .console_output_session_state,
+            ],
+        );
+        let queue = TargetObservableOutputQueue::for_test(&source);
+        let target = bc.active_page_target();
+        let session = &target.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary];
+        let mut prepared = queue.test_ranges(
+            &target.document,
+            &session.console_output_session_state,
+            session.page_session_state.log_enabled,
             None,
         );
         let console = prepared
@@ -1675,33 +1411,22 @@ mod tests {
             .document
             .console_output_state
             .advance_console_domain_to_current(1, 0);
-        let queue = TargetObservableOutputQueue {
-            observable_output_items: vec![
+        let source = TargetRuntimeObservableSourceOutput::for_test(
+            page_attachment_id(1).into(),
+            bc.visible_url(),
+            vec![
                 ScriptObservableOutputItem::ConsoleMessage("log: old".to_owned()),
                 ScriptObservableOutputItem::LifecycleError("boom".to_owned()),
                 ScriptObservableOutputItem::ConsoleMessage("warn: new".to_owned()),
-            ]
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-            network_log_entries: Vec::new(),
-            runtime_source_output: None,
-        };
-
-        let mut prepared = queue.console_log_backlog_ranges(
-            bc.visible_url(),
-            page_attachment_id(1).into(),
-            bc.active_page_target().devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
-                .console_output_session_state
-                .console_enabled,
-            bc.active_page_target().devtools_sessions[moli_page_types::DevToolsSessionKey::Primary]
-                .page_session_state
-                .log_enabled,
-            true,
-            &bc.active_page_target().document,
-            &bc.active_page_target().devtools_sessions
-                [moli_page_types::DevToolsSessionKey::Primary]
-                .console_output_session_state,
+            ],
+        );
+        let queue = TargetObservableOutputQueue::for_test(&source);
+        let target = bc.active_page_target();
+        let session = &target.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary];
+        let mut prepared = queue.test_ranges(
+            &target.document,
+            &session.console_output_session_state,
+            session.page_session_state.log_enabled,
             None,
         );
         let console = prepared
@@ -1770,13 +1495,7 @@ mod tests {
             "runtime slot DTO should capture loaded-page lifecycle output"
         );
 
-        let queue = TargetObservableOutputQueue::from_runtime_slot(&runtime_slot)
-            .expect("observable queue should be built from the runtime slot snapshot");
-        assert_eq!(
-            queue.console_message_count(),
-            1,
-            "observable queue should consume the runtime slot DTO"
-        );
+        assert_eq!(runtime_slot.observable_output_cursor_end(), Some((1, 0)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

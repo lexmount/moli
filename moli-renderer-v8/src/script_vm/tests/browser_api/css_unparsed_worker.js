@@ -10,8 +10,13 @@
           Array.from(value)[0] !== 'blue' || String(value) !== 'blue suffix')
         throw new Error('worker native values');
       const ref = new CSSVariableReferenceValue('--shade', value);
-      if (ref.fallback !== value || String(new CSSUnparsedValue([ref])) !== 'var(--shade,blue suffix)')
+      const outer = new CSSUnparsedValue([ref]);
+      if (ref.fallback !== value || String(outer) !== 'var(--shade,blue suffix)')
         throw new Error('worker variable reference');
+      value[0] = 'green';
+      if (String(outer) !== 'var(--shade,green suffix)') throw new Error('stale worker fallback');
+      value[0] = ref;
+      if (String(outer) !== '') throw new Error('worker fallback cycle');
       let rejected = false;
       try { new Proxy(value, {}).length; } catch (e) { rejected = e instanceof TypeError; }
       if (!rejected) throw new Error('worker receiver brand');

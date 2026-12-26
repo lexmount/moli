@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use svgtypes::{AspectRatio, PathParser};
+use svgtypes::{Angle, AngleUnit, AspectRatio, PathParser};
 
 use crate::{
     SvgLength, SvgTransform, parse_length, parse_length_list, parse_number, parse_number_list,
@@ -54,6 +54,7 @@ svg_properties! {
     RefY => ("", "refY"),
     MarkerWidth => ("", "markerWidth"),
     MarkerHeight => ("", "markerHeight"),
+    Orient => ("", "orient"),
     PathLength => ("", "pathLength"),
     D => ("", "d"),
     Points => ("", "points"),
@@ -75,6 +76,7 @@ svg_properties! {
 pub enum SvgAttributeGrammar {
     Length,
     LengthList,
+    Orient,
     Number,
     NumberList,
     Points,
@@ -95,7 +97,7 @@ pub enum SvgAnimationKind {
 pub struct SvgAttributeSpec {
     pub property: SvgPropertyId,
     pub grammar: SvgAttributeGrammar,
-    pub initial: Option<&'static str>,
+    pub initial_length: Option<SvgLength>,
     /// Negative lengths are serialized normally but reflect the initial value.
     pub non_negative_length: bool,
     pub animation: SvgAnimationKind,
@@ -105,6 +107,18 @@ pub struct SvgAttributeSpec {
 impl SvgAttributeSpec {
     pub const fn name(self) -> SvgAttributeName {
         self.property.name()
+    }
+
+    pub fn reflected_length(self, state: &SvgAttributeState) -> Option<SvgLength> {
+        let initial = self.initial_length?;
+        Some(match state {
+            SvgAttributeState::Valid(SvgValue::Length(length))
+                if !self.non_negative_length || length.value >= 0.0 =>
+            {
+                *length
+            }
+            _ => initial,
+        })
     }
 
     pub fn parse(self, raw: Option<&str>) -> SvgAttributeState {
@@ -117,6 +131,7 @@ impl SvgAttributeSpec {
             Grammar::LengthList => {
                 parse_length_list(raw).map(|values| SvgValue::LengthList(values.into()))
             }
+            Grammar::Orient => SvgMarkerOrient::parse(raw).map(SvgValue::Orient),
             Grammar::Number => parse_number(raw).map(SvgValue::Number),
             Grammar::NumberList => {
                 parse_number_list(raw).map(|values| SvgValue::NumberList(values.into()))
@@ -127,7 +142,9 @@ impl SvgAttributeSpec {
                 parse_transform_attribute(raw).map(|values| SvgValue::TransformList(values.into()))
             }
             Grammar::ViewBox => SvgViewBox::parse(raw).map(SvgValue::ViewBox),
-            Grammar::PreserveAspectRatio => raw.parse().ok().map(SvgValue::PreserveAspectRatio),
+            Grammar::PreserveAspectRatio => {
+                parse_aspect_ratio(raw).map(SvgValue::PreserveAspectRatio)
+            }
             Grammar::UriReference => Some(SvgValue::UriReference(Arc::from(raw))),
         };
         parsed.map_or(SvgAttributeState::Invalid, SvgAttributeState::Valid)
@@ -145,6 +162,11 @@ impl SvgAttributeSpec {
                 .map(|length| length.serialize())
                 .collect::<Vec<_>>()
                 .join(" "),
+            Orient(SvgMarkerOrient::Auto) => "auto".into(),
+            Orient(SvgMarkerOrient::AutoStartReverse) => "auto-start-reverse".into(),
+            Orient(SvgMarkerOrient::Angle(angle)) if angle.specified.is_finite() => {
+                angle.serialize()
+            }
             Number(value) if value.is_finite() => serialize_number(*value),
             NumberList(values) if values.iter().all(|value| value.is_finite()) => values
                 .iter()
@@ -154,21 +176,30 @@ impl SvgAttributeSpec {
                 .join(" "),
             Points(points) if points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) => points
                 .iter()
-                .map(|(x, y)| format!("{x},{y}"))
+                .flat_map(|&(x, y)| [x, y])
+                .map(serialize_number)
                 .collect::<Vec<_>>()
                 .join(" "),
             Path(path) if valid_path_data(path) => path.to_string(),
-            TransformList(values) => {
-                let serialized = values
+            TransformList(values)
+                if values.iter().all(|value| {
+                    value.angle.is_finite()
+                        && value.rotation_center.0.is_finite()
+                        && value.rotation_center.1.is_finite()
+                        && value
+                            .matrix
+                            .to_affine()
+                            .as_coeffs()
+                            .into_iter()
+                            .all(f64::is_finite)
+                }) =>
+            {
+                values
                     .iter()
                     .copied()
                     .map(SvgTransform::serialize)
                     .collect::<Vec<_>>()
-                    .join(" ");
-                if parse_transform_attribute(&serialized).is_none() {
-                    return Err(SvgValueError::InvalidValue);
-                }
-                serialized
+                    .join(" ")
             }
             // SVGRect fields can be written individually even when the
             // resulting rectangle has an invalid size as a viewBox.
@@ -185,6 +216,30 @@ impl SvgAttributeSpec {
 
 fn valid_path_data(raw: &str) -> bool {
     PathParser::from(raw).all(|segment| segment.is_ok())
+}
+
+fn parse_aspect_ratio(raw: &str) -> Option<AspectRatio> {
+    // svgtypes accepts a prefix of the input. Require complete tokens so
+    // invalid trailing data resets both the reflected value and the viewport.
+    let mut words = raw.split_ascii_whitespace().peekable();
+    let defer = words.next_if_eq(&"defer").is_some();
+    let name = words.next()?;
+    if !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let align = name.parse::<AspectRatio>().ok()?.align;
+    let slice = match words.next() {
+        None | Some("meet") => false,
+        // A parsed "none" alignment ignores the mode. A DOM setter can
+        // still store and reflect a slice mode on the live value.
+        Some("slice") => align != svgtypes::Align::None,
+        _ => return None,
+    };
+    words.next().is_none().then_some(AspectRatio {
+        defer,
+        align,
+        slice,
+    })
 }
 
 fn serialize_aspect_ratio(value: AspectRatio) -> String {
@@ -204,6 +259,74 @@ fn serialize_aspect_ratio(value: AspectRatio) -> String {
     let prefix = if value.defer { "defer " } else { "" };
     let mode = if value.slice { " slice" } else { " meet" };
     format!("{prefix}{align}{mode}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SvgMarkerOrient {
+    Auto,
+    AutoStartReverse,
+    Angle(SvgAngleValue),
+}
+
+impl SvgMarkerOrient {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "auto" => Some(Self::Auto),
+            "auto-start-reverse" => Some(Self::AutoStartReverse),
+            _ => {
+                let raw = raw.trim_ascii();
+                let angle = raw.parse::<Angle>().ok()?;
+                if !(angle.number as f32).is_finite() {
+                    return None;
+                }
+                // svgtypes interprets bare numbers as degrees. SVGAngle exposes
+                // distinct unit codes for a number and an explicit deg suffix.
+                let unit = match angle.unit {
+                    AngleUnit::Degrees if parse_number(raw).is_some() => None,
+                    unit => Some(unit),
+                };
+                Some(Self::Angle(SvgAngleValue {
+                    unit,
+                    specified: angle.number,
+                }))
+            }
+        }
+    }
+
+    pub fn angle(self) -> SvgAngleValue {
+        match self {
+            Self::Angle(angle) => angle,
+            Self::Auto | Self::AutoStartReverse => SvgAngleValue::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgAngleValue {
+    pub unit: Option<AngleUnit>,
+    pub specified: f64,
+}
+
+impl SvgAngleValue {
+    pub fn degrees_per_unit(self) -> f64 {
+        Angle::new(1.0, self.unit.unwrap_or(AngleUnit::Degrees)).to_degrees()
+    }
+
+    pub fn degrees(self) -> f64 {
+        self.specified * self.degrees_per_unit()
+    }
+
+    pub fn serialize(self) -> String {
+        let mut text = moli_css_parse::format_css_numeric_literal(self.specified);
+        text.push_str(match self.unit {
+            Some(AngleUnit::Degrees) => "deg",
+            Some(AngleUnit::Radians) => "rad",
+            Some(AngleUnit::Gradians) => "grad",
+            Some(AngleUnit::Turns) => "turn",
+            None => "",
+        });
+        text
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -242,6 +365,7 @@ impl SvgViewBox {
 pub enum SvgValue {
     Length(SvgLength),
     LengthList(Arc<[SvgLength]>),
+    Orient(SvgMarkerOrient),
     Number(f64),
     NumberList(Arc<[f64]>),
     Points(Arc<[(f64, f64)]>),
@@ -258,6 +382,7 @@ impl SvgValue {
         match self {
             Self::Length(_) => Grammar::Length,
             Self::LengthList(_) => Grammar::LengthList,
+            Self::Orient(_) => Grammar::Orient,
             Self::Number(_) => Grammar::Number,
             Self::NumberList(_) => Grammar::NumberList,
             Self::Points(_) => Grammar::Points,

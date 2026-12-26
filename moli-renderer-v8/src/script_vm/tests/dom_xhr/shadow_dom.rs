@@ -1,5 +1,10 @@
+#[path = "shadow_dom/split30_cached_registry_serialization.rs"]
+mod split30_cached_registry_serialization;
+
 #[path = "shadow_dom/split30_gethtml_derived_options.rs"]
 mod split30_gethtml_derived_options;
+#[path = "shadow_dom/split30_shadow_related_target.rs"]
+mod split30_shadow_related_target;
 #[path = "shadow_dom/split30_slot_derived_options.rs"]
 mod split30_slot_derived_options;
 
@@ -2847,7 +2852,7 @@ start.focus();
 }
 
 #[test]
-fn caret_position_get_client_rect_declared_prototype_method() {
+fn caret_position_get_client_rect_requires_a_caret_position() {
     let mut vm = new_storage_test_vm("https://caret-position-prototype.test/");
 
     let result = vm
@@ -2856,7 +2861,15 @@ fn caret_position_get_client_rect_declared_prototype_method() {
 (() => {
   const descriptor = Object.getOwnPropertyDescriptor(CaretPosition.prototype, "getClientRect");
   const value = descriptor && descriptor.value;
-  const rect = value.call({});
+  for (const receiver of [null, undefined, {}, document, CaretPosition.prototype,
+                          Object.create(CaretPosition.prototype)]) {
+    try {
+      value.call(receiver);
+      return "accepted an invalid receiver";
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
   return [
     typeof value,
     value && value.name,
@@ -2864,22 +2877,14 @@ fn caret_position_get_client_rect_declared_prototype_method() {
     descriptor && descriptor.enumerable,
     descriptor && descriptor.configurable,
     descriptor && descriptor.writable,
-    /\[native code\]/.test(String(value)),
-    rect instanceof DOMRect,
-    Number.isNaN(rect.x),
-    Number.isNaN(rect.y),
-    Number.isNaN(rect.width),
-    Number.isNaN(rect.height)
+    /\[native code\]/.test(String(value))
   ].join("|");
 })()
 "#,
         )
         .expect("CaretPosition prototype method shape should evaluate");
 
-    assert_eq!(
-        result,
-        "function|getClientRect|0|true|true|true|true|true|true|true|true|true"
-    );
+    assert_eq!(result, "function|getClientRect|0|true|true|true|true");
 }
 
 #[test]
@@ -3182,6 +3187,15 @@ fn child_document_caret_position_uses_srcdoc_geometry() {
   const h1 = frameDoc.querySelector('h1');
   const rect = h1.getBoundingClientRect();
   const pos = frameDoc.caretPositionFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  const childRect = pos.getClientRect();
+  const Rect = window.DOMRect;
+  window.DOMRect = class { constructor() { throw new Error("unexpected global lookup"); } };
+  const borrowedRect = CaretPosition.prototype.getClientRect.call(pos);
+  const secondRect = CaretPosition.prototype.getClientRect.call(pos);
+  if (!(childRect instanceof frame.contentWindow.DOMRect) || !(borrowedRect instanceof Rect) ||
+      borrowedRect === secondRect || borrowedRect.x !== childRect.x ||
+      borrowedRect.y !== childRect.y || borrowedRect.width !== childRect.width ||
+      borrowedRect.height !== childRect.height) return "wrong caret rectangle";
   return [
     rect.width > 0,
     rect.height > 0,
@@ -4259,6 +4273,39 @@ fn declarative_shadow_adopted_stylesheet_placeholder_survives_later_css_module_f
     assert_eq!(after, "1|0");
 }
 #[test]
+fn attach_internals_is_an_html_element_method() {
+    let mut vm = new_parsed_test_vm(
+        "https://attach-internals.test/",
+        "<!doctype html><body><iframe></iframe><svg></svg><math></math>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  for (const realm of [window, child]) {
+    const descriptor = Object.getOwnPropertyDescriptor(realm.HTMLElement.prototype, "attachInternals");
+    if (!descriptor?.enumerable || !descriptor.writable || !descriptor.configurable)
+      return "wrong descriptor";
+    const attach = descriptor.value;
+    if (attach.length !== 0 || attach.name !== "attachInternals") return "wrong method";
+    for (const receiver of [realm.Element.prototype, document.querySelector("svg"), document.querySelector("math")]) {
+      if ("attachInternals" in receiver) return "exposed on non-HTML element";
+      try { attach.call(receiver); return "accepted non-HTML receiver"; }
+      catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+    }
+    try { attach.call(document.body); return "accepted ordinary HTML element"; }
+    catch (error) { if (error.name !== "NotSupportedError") throw error; }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("attachInternals must distinguish non-HTML receivers from unsupported elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn declarative_shadow_root_slot_assignment_reflects_template_attribute() {
     let mut vm = new_storage_test_vm("https://shadow-root-slot-assignment.test/");
 
@@ -4313,8 +4360,8 @@ fn declarative_shadow_root_slot_assignment_reflects_template_attribute() {
     defaultHost.shadowRoot.slotAssignment,
     invalidHost.shadowRoot.slotAssignment,
     closedHost.shadowRoot === null,
-    typeof Element.prototype.attachInternals,
-    Element.prototype.attachInternals.length
+    typeof HTMLElement.prototype.attachInternals,
+    HTMLElement.prototype.attachInternals.length
   ].join('|');
 })()
 "#,

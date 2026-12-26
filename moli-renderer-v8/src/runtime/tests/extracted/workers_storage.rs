@@ -91,7 +91,7 @@ async fn dedicated_worker_script_load_failure_does_not_dispatch_window_error() {
     assert_eq!(
         renderer_json_value(events),
         Some(serde_json::json!(
-            "[\"worker:error:true:false:false:false:true:false\"]"
+            "[\"worker:error:true:false:true:false:true:false\"]"
         )),
         "worker script load failure must not bubble to window.onerror"
     );

@@ -156,10 +156,9 @@ pub(crate) fn dispatch_worker_error_event_with_kind<'s>(
     colno: u32,
     event_kind: WorkerParentErrorEventKind,
 ) -> Option<bool> {
-    let event = crate::context_bootstrap::construct_worker_error_event(
-        scope, message, filename, lineno, colno, event_kind,
+    let event = crate::context_bootstrap::events::construct_worker_parent_error_event(
+        scope, event_kind, message, filename, lineno, colno,
     )?;
-    crate::context_bootstrap::mark_event_trusted(scope, event);
     Some(
         crate::context_bootstrap::dispatch_simple_event_target_event_with_checkpoint(
             scope,

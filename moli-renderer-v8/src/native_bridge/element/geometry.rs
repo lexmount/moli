@@ -36,18 +36,19 @@ pub(crate) use mock::{
     compute_mock_client_rect, compute_mock_intersection_client_rect,
     compute_mock_intersection_scrollport_client_rect,
 };
+pub(in crate::native_bridge) use provider::committed_transform;
 #[cfg(feature = "devtools")]
 pub(crate) use provider::observable_geometry_query;
-pub(in crate::native_bridge) use provider::resolve_interpolated_transform;
 pub(in crate::native_bridge) use provider::{
     element_for_hit_source, live_interaction_target, live_point_target,
 };
 pub(crate) use provider::{
-    observable_bounding_client_rects, observable_caret_position, observable_document_metrics,
-    observable_event_relative_position, observable_geometry_batch, observable_hit_test,
-    observable_hit_test_all, observable_sources_with_fragments, observable_used_grid_tracks,
-    published_geometry_batch, read_bounding_client_rect, read_client_rects, read_element_metrics,
+    observable_caret_position, observable_document_metrics, observable_event_relative_position,
+    observable_geometry_batch, observable_hit_test, observable_hit_test_all,
+    observable_sources_with_fragments, observable_used_grid_tracks, published_geometry_batch,
+    read_bounding_client_rect, read_client_rects, read_element_metrics,
 };
+pub(super) use provider::{resolved_transform_matrix, transform_reference_box};
 pub(in crate::native_bridge) use rects::{
     node_get_bounding_client_rect_callback, node_get_client_rects_callback,
 };

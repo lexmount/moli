@@ -46,6 +46,10 @@ pub fn build_highlight_runtime_state<'s>(
     };
     let initialize_identity = v8::Function::new(scope, initialize_highlight_identity_callback)
         .ok_or_else(|| anyhow!("failed to create Highlight identity initializer"))?;
+    let check_range = v8::Function::new(scope, check_highlight_range)
+        .ok_or_else(|| anyhow!("failed to create Highlight range validator"))?;
+    let check_highlight = v8::Function::new(scope, check_registry_highlight)
+        .ok_or_else(|| anyhow!("failed to create HighlightRegistry value validator"))?;
     let Some(value) = initializer.call(
         scope,
         v8::undefined(scope).into(),
@@ -54,6 +58,8 @@ pub fn build_highlight_runtime_state<'s>(
             call_callback.into(),
             callback_is_callable.into(),
             initialize_identity.into(),
+            check_range.into(),
+            check_highlight.into(),
         ],
     ) else {
         return Err(anyhow!("failed to initialize Highlight runtime"));
@@ -80,6 +86,30 @@ fn initialize_highlight_identity_callback<'s>(
     };
     if let Err(error) = web_api_interfaces::Highlight::DESCRIPTOR.initialize(scope, object) {
         throw_type_error(scope, &error.to_string());
+    }
+}
+
+fn check_highlight_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !v8::Local::<v8::Object>::try_from(args.get(0))
+        .is_ok_and(|object| web_api_interfaces::AbstractRange::is_instance(scope, object))
+    {
+        throw_type_error(scope, "Expected a value of type AbstractRange object");
+    }
+}
+
+fn check_registry_highlight<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !v8::Local::<v8::Object>::try_from(args.get(0))
+        .is_ok_and(|object| web_api_interfaces::Highlight::is_instance(scope, object))
+    {
+        throw_type_error(scope, "Expected a value of type Highlight object");
     }
 }
 
@@ -112,7 +142,7 @@ fn highlight_registry_constructor<'s>(
 }
 
 const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
-((createIterator, callCallback, callbackIsCallable, initializeIdentity) => {
+((createIterator, callCallback, callbackIsCallable, initializeIdentity, checkRange, checkHighlight) => {
   // Generated maplike/setlike forEach performs an ordinary Call. The caller
   // supplies the Reflect.apply intrinsic captured during Window bootstrap;
   // reading callback.call would instead invoke a page-observable property.
@@ -128,6 +158,13 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     return count;
   }
 
+  function addRange(highlight, range) {
+    checkRange(range);
+    if (!highlightRecord(highlight, range)) {
+      highlight[rangeSlot].push({ range, deleted: false });
+    }
+  }
+
   function highlightRecord(highlight, range) {
     const records = highlight && highlight[rangeSlot];
     if (!records) return null;
@@ -141,7 +178,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
   }
 
   function registryRecord(name) {
-    const key = String(name);
+    const key = `${name}`;
     return registryEntries.find(record => !record.deleted && record.name === key) || null;
   }
 
@@ -155,7 +192,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
       this[rangeSlot] = [];
       this[typeSlot] = 'highlight';
       this.priority = 0;
-      this.add(...ranges);
+      for (const range of ranges) addRange(this, range);
     }
     get size() {
       return activeCount(this[rangeSlot]);
@@ -169,12 +206,8 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
         this[typeSlot] = next;
       }
     }
-    add(...ranges) {
-      for (const range of ranges) {
-        if (!highlightRecord(this, range)) {
-          this[rangeSlot].push({ range, deleted: false });
-        }
-      }
+    add(range) {
+      addRange(this, range);
       return this;
     }
     clear() {
@@ -183,12 +216,14 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
       }
     }
     delete(range) {
+      checkRange(range);
       const record = highlightRecord(this, range);
       if (!record) return false;
       record.deleted = true;
       return true;
     }
     has(range) {
+      checkRange(range);
       return !!highlightRecord(this, range);
     }
     entries() {
@@ -208,16 +243,22 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
         callCallback(callback, thisArg, [range, range, this]);
       }
     }
-    [Symbol.iterator]() {
-      return this.values();
-    }
   }
+  for (const key of ['type', 'size', 'add', 'clear', 'delete', 'entries', 'forEach', 'has', 'keys', 'values']) {
+    Object.defineProperty(Highlight.prototype, key, { enumerable: true });
+  }
+  Object.defineProperties(Highlight.prototype, {
+    [Symbol.iterator]: { value: Highlight.prototype.values, writable: true, configurable: true },
+    [Symbol.toStringTag]: { value: 'Highlight', configurable: true }
+  });
 
   function HighlightRegistry() {
     throw new TypeError('Illegal constructor');
   }
 
+  Object.defineProperty(HighlightRegistry, 'prototype', { writable: false });
   Object.defineProperties(HighlightRegistry.prototype, {
+    [Symbol.toStringTag]: { value: 'HighlightRegistry', configurable: true },
     size: {
       configurable: true,
       enumerable: true,
@@ -227,9 +268,12 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     set: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name, highlight) {
-        const key = String(name);
+        if (arguments.length < 2) throw new TypeError('HighlightRegistry.set requires a name and highlight');
+        const key = `${name}`;
+        checkHighlight(highlight);
         const existing = registryRecord(key);
         if (existing) {
           existing.highlight = highlight;
@@ -246,23 +290,29 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     get: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name) {
+        if (!arguments.length) throw new TypeError('A highlight name is required');
         const record = registryRecord(name);
         return record ? record.highlight : undefined;
       }
     },
     has: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name) {
+        if (!arguments.length) throw new TypeError('A highlight name is required');
         return !!registryRecord(name);
       }
     },
     delete: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(name) {
+        if (!arguments.length) throw new TypeError('A highlight name is required');
         const record = registryRecord(name);
         if (!record) return false;
         record.deleted = true;
@@ -271,6 +321,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     clear: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         for (const record of registryEntries) {
@@ -280,6 +331,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     entries: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         return liveIterator(1, registryEntries, record => [record.name, record.highlight]);
@@ -287,6 +339,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     keys: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         return liveIterator(1, registryEntries, record => record.name);
@@ -294,6 +347,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     values: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value() {
         return liveIterator(1, registryEntries, record => record.highlight);
@@ -301,6 +355,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     },
     forEach: {
       configurable: true,
+      enumerable: true,
       writable: true,
       value(callback, thisArg = undefined) {
         if (!callbackIsCallable(callback)) {
@@ -312,7 +367,9 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
       }
     }
   });
-  HighlightRegistry.prototype[Symbol.iterator] = HighlightRegistry.prototype.entries;
+  Object.defineProperty(HighlightRegistry.prototype, Symbol.iterator, {
+    value: HighlightRegistry.prototype.entries, writable: true, configurable: true
+  });
 
   function isShadowRoot(value) {
     return !!value && value.nodeType === 11 && typeof value.host === 'object';
@@ -422,6 +479,7 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
   Object.defineProperty(HighlightRegistry.prototype, 'highlightsFromPoint', {
     configurable: true,
     writable: true,
+    enumerable: true,
     value(x, y, options = {}) {
       if (arguments.length < 2) {
         throw new TypeError('highlightsFromPoint requires x and y coordinates');

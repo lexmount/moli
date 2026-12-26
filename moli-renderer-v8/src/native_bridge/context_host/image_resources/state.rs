@@ -34,6 +34,9 @@ pub(in crate::native_bridge::context_host) struct ImageResourceStore {
 
 struct ImageResourceSlot {
     identity: ImageResourceRequestIdentity,
+    // Changing sizes=auto can change the presentation of the same bytes.
+    // Keep the fetch/decode identity and the available-image index immutable.
+    density: f64,
     state: ImageResourceState,
     scanned_preload: Option<SharedScannedImagePreloadLoad>,
 }
@@ -112,10 +115,7 @@ impl ImageResourceSlot {
         };
         Some(LayoutImage {
             source: resource.render_source().cloned(),
-            size: LayoutImageSize::from_descriptor(
-                &resource.descriptor,
-                self.identity.request_key.density(),
-            ),
+            size: LayoutImageSize::from_descriptor(&resource.descriptor, self.density),
         })
     }
 }
@@ -329,6 +329,7 @@ impl ImageResourceStore {
         self.slots.insert(
             element,
             ImageResourceSlot {
+                density: identity.request_key.density(),
                 identity,
                 state,
                 scanned_preload: None,
@@ -357,6 +358,24 @@ impl ImageResourceStore {
 
     pub(super) fn identity(&self, element: DomHandle) -> Option<&ImageResourceRequestIdentity> {
         Some(&self.slots.get(&element)?.identity)
+    }
+
+    pub(super) fn selection(
+        &self,
+        element: DomHandle,
+    ) -> Option<(&ImageResourceRequestIdentity, f64)> {
+        let slot = self.slots.get(&element)?;
+        Some((&slot.identity, slot.density))
+    }
+
+    pub(super) fn set_density(&mut self, element: DomHandle, density: f64) {
+        let Some(slot) = self.slots.get_mut(&element) else {
+            return;
+        };
+        slot.density = density;
+        if matches!(slot.state, ImageResourceState::Ready(_)) {
+            self.update_binding(element);
+        }
     }
 
     pub(super) fn claim_scanned_preload(
@@ -640,7 +659,7 @@ impl ImageResourceStore {
                     || (descriptor.readable_from_request_origin && origin.same_origin_url(&url))
             }
         };
-        let density = slot.identity.request_key.density();
+        let density = slot.density;
         let density = if density > 0.0 { density } else { 1.0 };
         Some(CanvasImageSource {
             source: match &resource.source {
@@ -702,10 +721,7 @@ impl ImageResourceStore {
         else {
             return None;
         };
-        Some(LayoutImageSize::from_descriptor(
-            descriptor,
-            slot.identity.request_key.density(),
-        ))
+        Some(LayoutImageSize::from_descriptor(descriptor, slot.density))
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
@@ -717,7 +733,7 @@ impl ImageResourceStore {
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        let density = slot.identity.request_key.density();
+        let density = slot.density;
         let (width, height) = match resource.descriptor.decode_metadata {
             super::ImageDecodeMetadata::Raster(_) => {
                 intrinsic_dimensions(&resource.descriptor, density)

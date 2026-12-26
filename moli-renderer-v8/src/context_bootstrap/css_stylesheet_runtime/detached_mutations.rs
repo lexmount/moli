@@ -49,8 +49,8 @@ pub(crate) fn apply_detached_nested_rule_insert_mutation<'s>(
     rule_text: &str,
     index: u32,
     selector_context: &CssomSelectorNamespaceContext,
-    style_rule_context: StyleRuleSelectorContext,
-    containing_rule_type_bits: u32,
+    parse_relative_rule_type: Option<CssRuleType>,
+    containing_rule_types: CssRuleTypes,
 ) -> Result<(), CssRuleInsertError> {
     record_detached_rule_mutation();
     let binding =
@@ -63,8 +63,8 @@ pub(crate) fn apply_detached_nested_rule_insert_mutation<'s>(
         &contents,
         rule_text,
         index as usize,
-        CssRuleTypes::from_bits(containing_rule_type_bits),
-        stylo_parse_relative_rule_type(style_rule_context),
+        containing_rule_types,
+        parse_relative_rule_type,
     )?;
     parent.insert_child(lock, index as usize, NativeStylesheetRule::Css(rule))?;
     insert_css_rule_list_unmaterialized_rule(scope, rules, index);
@@ -150,18 +150,16 @@ pub(super) fn replace_isolated_css_rule_text<'s>(
         let index = parent
             .child_index(&binding)
             .ok_or(CssRuleInsertError::InvalidState)?;
-        let containing_rule_types =
-            stylo_containing_rule_type_bits_for_parent_rule(scope, parent_rule)
+        let (containing_rule_types, parse_relative_rule_type) =
+            rule_nesting_for_parent(scope, parent_rule)
                 .ok_or(CssRuleInsertError::HierarchyRequest)?;
-        let selector_context =
-            css_style_rule_selector_context_for_parent_rule(scope, Some(parent_rule));
         NativeStylesheetRule::Css(parent.native_rule().parse_nested_rule(
             lock,
             &contents,
             text,
             index,
-            CssRuleTypes::from_bits(containing_rule_types),
-            stylo_parse_relative_rule_type(selector_context),
+            containing_rule_types,
+            parse_relative_rule_type,
         )?)
     } else {
         let loader = moli_css_parse::StylesheetImportPlaceholderLoader;

@@ -1,60 +1,15 @@
-pub(crate) fn css_supports_condition_text(condition: &str) -> bool {
-    let trimmed = condition.trim();
-    if trimmed.is_empty() {
+use cssparser::Parser;
+use style::{
+    moli_declaration_block::with_detached_style_context,
+    stylesheets::supports_rule::parse_condition_or_declaration,
+};
+
+pub(super) fn css_supports_condition_text(input: &str) -> bool {
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let Ok(condition) = Parser::new(input).parse_entirely(parse_condition_or_declaration) else {
         return false;
-    }
-    if super::stylo_supports_condition_text(trimmed).is_some_and(|supported| supported) {
-        return true;
-    }
-    if let Some(result) = css_supports_at_rule_condition(trimmed) {
-        return result;
-    }
-    false
-}
-
-pub(super) fn css_supports_at_rule_condition(condition: &str) -> Option<bool> {
-    let input = condition;
-    let mut parser = cssparser::Parser::new(input);
-    let function = parser.expect_function().ok()?.clone();
-    if !function.eq_ignore_ascii_case("at-rule") {
-        return None;
-    }
-    let result = parser.parse_nested_block(|nested| {
-        let token = nested.next()?;
-        let cssparser::Token::AtKeyword(name) = token else {
-            return Ok::<_, cssparser::ParseError<()>>(false);
-        };
-        let name = name.to_ascii_lowercase();
-        if nested.expect_exhausted().is_err() {
-            return Ok(false);
-        }
-        Ok(supports_at_rule_keyword(&name))
-    });
-    if parser.expect_exhausted().is_err() {
-        return Some(false);
-    }
-    Some(result.unwrap_or(false))
-}
-
-fn supports_at_rule_keyword(keyword: &str) -> bool {
-    matches!(
-        keyword,
-        "container"
-            | "counter-style"
-            | "font-face"
-            | "font-feature-values"
-            | "function"
-            | "import"
-            | "keyframes"
-            | "-webkit-keyframes"
-            | "media"
-            | "namespace"
-            | "page"
-            | "property"
-            | "starting-style"
-            | "supports"
-            | "swash"
-    )
+    };
+    with_detached_style_context(|context| condition.eval(context))
 }
 
 #[cfg(test)]
@@ -116,10 +71,6 @@ mod tests {
 
     #[test]
     fn css_supports_at_rule_function_names_are_ascii_case_insensitive() {
-        assert_eq!(
-            css_supports_at_rule_condition("At-Rule(@supports)"),
-            Some(true)
-        );
         for function in ["at-rule", "AT-RULE", "At-Rule", "at-\\72 ule"] {
             assert!(css_supports_condition_text(&format!(
                 "{function}(@SUPPORTS)"
@@ -135,6 +86,17 @@ mod tests {
             "AT-RULE(@media) and (color: red)"
         ));
         assert!(css_supports_condition_text("not AT-RULE(@unknown)"));
+    }
+
+    #[test]
+    fn css_supports_at_rule_uses_decoded_keywords_in_conditions() {
+        assert!(css_supports_condition_text(
+            r"at-rule(@\53 WASH) and (at-rule(@\6d edia) or at-rule(@unknown))"
+        ));
+        assert!(!css_supports_condition_text(
+            r"at-rule(@\53 WASH extra) or at-rule(@unknown)"
+        ));
+        assert!(!css_supports_condition_text("at-rule(@media) trailing"));
     }
 
     #[test]

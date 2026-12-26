@@ -209,7 +209,7 @@ impl ScriptVm {
                     {
                         return false;
                     }
-                    queue_revealed_lazy_image_load(scope, host_ptr, handle);
+                    queue_revealed_lazy_image_load(scope, host_ptr, document, handle);
                 }
                 true
             });

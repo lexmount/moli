@@ -314,6 +314,131 @@ fn retained_svg_lengths_do_not_undo_list_attribute_replacement() {
 }
 
 #[test]
+fn retained_svg_transform_lists_follow_attribute_replacements() {
+    let mut vm = new_storage_html_test_vm("https://svg-transform-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const [tag, attr] of [['g', 'transform'], ['clipPath', 'transform'], ['linearGradient', 'gradientTransform'],
+                                      ['pattern', 'patternTransform']]) {
+            const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            const {baseVal: list, animVal: anim} = node[attr];
+            for (const next of ['translate(1 2)', 'translate(4 5) scale(2 2)']) {
+              node.setAttribute(attr, 'translate(1 2)');
+              const old = list.getItem(0);
+              node.setAttribute(attr, next);
+              old.setScale(7, 8);
+              if (node.getAttribute(attr) !== next) return 'stale ' + attr;
+              const count = next.includes('scale') ? 2 : 1;
+              if (list.length !== count || anim.length !== count) return 'length ' + attr;
+              const current = list.getItem(0);
+              current.setTranslate(9, 10);
+              if (anim.getItem(0).matrix.e !== 9) return 'animation ' + attr;
+              current.matrix.e = {valueOf() { node.setAttribute(attr, 'scale(3 3)'); return 22; }};
+              if (node.getAttribute(attr) !== 'scale(3 3)' || list.getItem(0).matrix.a !== 3)
+                return 'reentry ' + attr;
+            }
+          }
+          return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn retained_svg_numbers_do_not_undo_list_attribute_replacement() {
+    let mut vm = new_storage_html_test_vm("https://svg-number-list-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          for (const [replacement, first, second] of [['40 50', 40, 50], ['10 20', 10, 20]]) {
+            text.setAttribute('rotate', '10 20');
+            const list = text.rotate.baseVal;
+            const old = list.getItem(0);
+            text.setAttribute('rotate', replacement);
+            old.value = 60;
+            if (old.value !== 60 || text.getAttribute('rotate') !== replacement)
+              return 'stale write ' + replacement;
+            const current = list.getItem(0);
+            if (current === old || current.value !== first) return 'stale item ' + replacement;
+            current.value = 70;
+            if (text.getAttribute('rotate') !== '70 ' + second) return 'live write';
+          }
+          const item = text.rotate.baseVal.getItem(0);
+          item.value = { valueOf() { text.setAttribute('rotate', '12'); return 3; } };
+          return text.getAttribute('rotate') === '12' && item.value === 3 ? 'ok' : 'reentry';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn writable_svg_lists_clone_detached_animated_items() {
+    let mut vm = new_storage_html_test_vm("https://svg-animated-list-copy.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name);
+          const text = svg('text');
+          const polygon = svg('polygon');
+          for (const [node, attr, base, anim, field, initial, changed, tail] of [
+            [text, 'x', text.x.baseVal, text.x.animVal, 'value', '10 20', '30 40', '44'],
+            [text, 'rotate', text.rotate.baseVal, text.rotate.animVal, 'value', '10 20', '30 40', '44'],
+            [polygon, 'points', polygon.points, polygon.animatedPoints, 'x', '1 2 3 4', '5 6 7 8', '44 2'],
+          ]) {
+            for (const next of [initial, changed]) {
+              node.setAttribute(attr, initial);
+              const old = anim.getItem(0);
+              node.setAttribute(attr, next);
+              const copy = base.appendItem(old);
+              if (copy === old) return 'reused ' + attr;
+              copy[field] = 44;
+              if (node.getAttribute(attr) !== next + ' ' + tail) return 'write ' + attr;
+              try { old[field] = 55; return 'writable ' + attr; }
+              catch (e) { if (e.name !== 'NoModificationAllowedError') throw e; }
+            }
+          }
+          return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_point_lists_reject_regular_dom_points_before_mutation() {
+    let mut vm = new_storage_html_test_vm("https://svg-point-list-brand.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+          polygon.setAttribute('points', '3 4');
+          const points = polygon.points;
+          for (const point of [new DOMPoint(1, 2), new DOMPoint(NaN, 2)]) {
+            try { points.appendItem(point); return 'accepted'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+            if (points.length !== 1 || points[0].x !== 3 || points[0].y !== 4 || polygon.getAttribute('points') !== '3 4')
+              return 'mutated';
+          }
+          return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_lengths_reflect_their_initial_value_for_out_of_range_writes() {
     let mut vm = new_parsed_test_vm(
         "https://svg-length-range.test/",
@@ -582,7 +707,17 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
               assert(gradientTransform.call(linear) === linear.gradientTransform, "gradientTransform getter identity");
 
               assert(rect.x.baseVal.value === 13, "rect x reflects attribute");
-              assert(path.pathLength.baseVal === 7, "pathLength reflects attribute");
+              const liveLength = path.pathLength;
+              assert(liveLength.baseVal === 7, "pathLength reflects attribute");
+              liveLength.baseVal = 12.5;
+              assert(path.getAttribute("pathLength") === "12.5" && liveLength.animVal === 12.5,
+                "pathLength writes update both attribute and live number");
+              path.setAttribute("pathLength", "0.123456789");
+              assert(liveLength.baseVal === Math.fround(0.123456789), "pathLength rounds to float");
+              path.setAttribute("pathLength", "1e100");
+              assert(liveLength.animVal === 0, "overflowing pathLength uses the initial value");
+              path.removeAttribute("pathLength");
+              assert(liveLength.baseVal === 0, "removed pathLength resets the live value");
               assert(text.x.baseVal.numberOfItems === 2, "text x reflects list");
               assert(pattern.patternTransform.baseVal.numberOfItems === 1, "pattern transform reflects list");
               assert(linear.gradientTransform.baseVal.numberOfItems === 1, "linear gradient transform reflects list");
@@ -602,7 +737,7 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
-fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
+fn borrowed_svg_list_getters_keep_items_in_the_owner_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-point-list-getters-keep-items-in-the-owner-realm.test/",
     );
@@ -610,6 +745,14 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
         (() => {
           document.body.innerHTML = '<iframe></iframe>';
           const w = document.querySelector('iframe').contentWindow;
+          const text = w.document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          for (const [key, proto, ctor] of [['x', SVGLengthList.prototype, w.SVGLength],
+                                           ['rotate', SVGNumberList.prototype, w.SVGNumber]]) {
+            const list = text[key].baseVal;
+            text.setAttribute(key, '3 7');
+            const item = proto.getItem.call(list, 1);
+            if (!(item instanceof ctor) || item.value !== 7 || item !== list.getItem(1)) return false;
+          }
           for (const [tag, iface] of [['polygon', SVGPolygonElement], ['polyline', SVGPolylineElement]]) {
             for (const key of ['points', 'animatedPoints']) {
               const shape = w.document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -619,8 +762,9 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
               if (shape[key] !== list || !(list instanceof w.SVGPointList) ||
                   !(list.getItem(0) instanceof w.DOMPoint)) return false;
               shape.setAttribute('points', '5,6 7,8');
-              if (list !== get.call(shape) || !(list.getItem(1) instanceof w.DOMPoint) ||
-                  list.getItem(1).x !== 7) return false;
+              const second = SVGPointList.prototype.getItem.call(list, 1);
+              if (!(second instanceof w.DOMPoint) || second.x !== 7 ||
+                  list !== get.call(shape) || list.getItem(1) !== second) return false;
             }
           }
           return true;
@@ -691,6 +835,63 @@ fn svg_value_list_insertions_copy_attached_items_and_preserve_units() {
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn svg_length_copies_preserve_native_units_and_webidl_precision() {
+    let mut vm = new_storage_html_test_vm("https://svg-length-units.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const create = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+          const rect = create("rect"), text = create("text");
+          const source = rect.x.baseVal;
+          const list = text.x.baseVal;
+          for (const suffix of ["ch", "rem", "lh", "rlh", "cap", "ic", "q", "vw", "vh", "vmin", "vmax"]) {
+            source.valueAsString = "0.125" + suffix;
+            const copy = list.initialize(source);
+            if (source.unitType !== SVGLength.SVG_LENGTHTYPE_UNKNOWN ||
+                rect.getAttribute("x") !== "0.125" + suffix ||
+                copy === source || copy.valueAsString !== source.valueAsString ||
+                copy.unitType !== SVGLength.SVG_LENGTHTYPE_UNKNOWN)
+              return "copy " + suffix;
+            copy.valueInSpecifiedUnits = 0.1;
+            if (text.getAttribute("x") !== "0.1" + suffix ||
+                text.x.animVal.getItem(0).valueAsString !== "0.1" + suffix)
+              return "reflect " + suffix;
+          }
+          for (const code of [0, 11, 20]) {
+            try { source.newValueSpecifiedUnits(code, 3); return "accepted " + code; }
+            catch (e) { if (e.name !== "NotSupportedError") throw e; }
+          }
+          source.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX, 0.1);
+          if (rect.getAttribute("x") !== "0.1px" || source.valueAsString !== "0.1px")
+            return "float reflection";
+
+          // Parsing the shortest float text 0.03in as a double before
+          // multiplying by 96 would round the user value one ULP higher.
+          const expected = Math.fround(Math.fround(0.03) * 96);
+          const unit = SVGLength.SVG_LENGTHTYPE_IN;
+          for (const el of [rect, text]) el.setAttribute("x", "0.03in");
+          const item = list.getItem(0);
+          const animated = text.x.animVal;
+          source.newValueSpecifiedUnits(unit, 0.03);
+          item.newValueSpecifiedUnits(unit, 0.03);
+          const copy = text.y.baseVal.appendItem(item);
+          for (const length of [source, rect.x.animVal, item, animated.getItem(0), copy, text.y.animVal.getItem(0)]) {
+            if (length.value !== expected || length.valueAsString !== "0.03in" || length.unitType !== unit)
+              return "numeric precision " + length.value;
+          }
+          if (text.getAttribute("y") !== "0.03in") return "copy reflection";
+          rect.setAttribute("x", "12ch");
+          if (source.valueAsString !== "12ch" || rect.x.animVal.valueAsString !== "12ch")
+            return "attribute replacement";
+          rect.removeAttribute("x");
+          if (source.valueAsString !== "0") return "restore descriptor default";
+          item.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
+          return copy.valueAsString === "0.03in" ? "ok" : "aliased";
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -909,6 +1110,9 @@ fn borrowed_transform_list_methods_create_values_in_the_list_realm() {
             g.setAttribute('transform', 'translate(3 5) scale(2)');
             const list = g.transform.baseVal;
             const proto = caller.SVGTransformList.prototype;
+            const first = proto.getItem.call(list, 0);
+            if (!(first instanceof owner.SVGTransform) || !(first.matrix instanceof owner.SVGMatrix) ||
+                first.matrix.e !== 3 || first !== list.getItem(0)) return false;
             const svg = caller.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             const matrix = svg.createSVGMatrix();
             matrix.e = 7;
@@ -2672,11 +2876,36 @@ fn svg_fit_to_view_box_attributes_are_live_and_reflected() {
                 "animated aspect ratio align is read-only");
               throws(() => { animAspectRatio.meetOrSlice = 1; },
                 "NoModificationAllowedError", "animated aspect ratio meetOrSlice is read-only");
-              svg.setAttribute("preserveAspectRatio", "invalid");
-              assert(baseAspectRatio.align ===
-                SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID &&
-                animAspectRatio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_MEET,
-                "invalid preserveAspectRatio uses the initial value");
+              const alignments = [
+                "none", "xMinYMin", "xMidYMin", "xMaxYMin", "xMinYMid", "xMidYMid",
+                "xMaxYMid", "xMinYMax", "xMidYMax", "xMaxYMax",
+              ];
+              for (const [index, align] of alignments.entries()) {
+                svg.setAttribute("preserveAspectRatio", `${align} slice`);
+                const mode = align === "none" ? 1 : 2;
+                assert(baseAspectRatio.align === index + 1 && animAspectRatio.meetOrSlice === mode,
+                  `read alignment ${align}`);
+                baseAspectRatio.align = 6;
+                baseAspectRatio.meetOrSlice = 2;
+                baseAspectRatio.align = index + 1;
+                assert(svg.getAttribute("preserveAspectRatio") === `${align} slice` &&
+                  animAspectRatio.align === index + 1, `write alignment ${align}`);
+              }
+              svg.setAttribute("preserveAspectRatio", "none slice");
+              assert(baseAspectRatio.meetOrSlice === 1, "none ignores an authored slice mode");
+              baseAspectRatio.meetOrSlice = 2;
+              assert(svg.getAttribute("preserveAspectRatio") === "none slice" &&
+                baseAspectRatio.meetOrSlice === 2 && animAspectRatio.meetOrSlice === 2,
+                "a live slice mode survives identical reflected text");
+              svg.setAttribute("preserveAspectRatio", "none slice");
+              assert(baseAspectRatio.meetOrSlice === 1, "same-text attribute writes reparse the mode");
+              for (const invalid of ["invalid", "xMinYMin slice extra", "none,"]) {
+                svg.setAttribute("preserveAspectRatio", invalid);
+                assert(baseAspectRatio.align ===
+                  SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID &&
+                  animAspectRatio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_MEET,
+                  `invalid preserveAspectRatio uses the initial value for ${invalid}`);
+              }
               svg.removeAttribute("preserveAspectRatio");
               assert(baseAspectRatio.align ===
                 SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID,

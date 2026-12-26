@@ -5,72 +5,97 @@ use svgtypes::{
 
 use crate::matrix::serialize_number;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SvgLengthUnit {
-    Number,
-    Percentage,
-    Ems,
-    Exs,
-    Ch,
-    Rem,
-    Lh,
-    Rlh,
-    Cap,
-    Ic,
-    Px,
-    Cm,
-    Mm,
-    Q,
-    In,
-    Pt,
-    Pc,
-    Vw,
-    Vh,
-    Vmin,
-    Vmax,
+// Keep the private numeric tags used by native bindings in sync with the
+// unit enum. These are independent of the legacy SVGLength.unitType codes.
+macro_rules! length_units {
+    ($($unit:ident => $suffix:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum SvgLengthUnit {
+            $($unit),+
+        }
+
+        impl SvgLengthUnit {
+            pub fn suffix(self) -> &'static str {
+                match self {
+                    $(Self::$unit => $suffix),+
+                }
+            }
+
+            pub fn from_tag(tag: u32) -> Option<Self> {
+                const UNITS: &[SvgLengthUnit] = &[$(SvgLengthUnit::$unit),+];
+                UNITS.get(tag as usize).copied()
+            }
+        }
+    };
 }
 
-impl SvgLengthUnit {
-    pub fn suffix(self) -> &'static str {
-        match self {
-            Self::Number => "",
-            Self::Percentage => "%",
-            Self::Ems => "em",
-            Self::Exs => "ex",
-            Self::Ch => "ch",
-            Self::Rem => "rem",
-            Self::Lh => "lh",
-            Self::Rlh => "rlh",
-            Self::Cap => "cap",
-            Self::Ic => "ic",
-            Self::Px => "px",
-            Self::Cm => "cm",
-            Self::Mm => "mm",
-            Self::Q => "q",
-            Self::In => "in",
-            Self::Pt => "pt",
-            Self::Pc => "pc",
-            Self::Vw => "vw",
-            Self::Vh => "vh",
-            Self::Vmin => "vmin",
-            Self::Vmax => "vmax",
-        }
-    }
+length_units! {
+    Number => "",
+    Percentage => "%",
+    Ems => "em",
+    Exs => "ex",
+    Ch => "ch",
+    Rem => "rem",
+    Lh => "lh",
+    Rlh => "rlh",
+    Cap => "cap",
+    Ic => "ic",
+    Px => "px",
+    Cm => "cm",
+    Mm => "mm",
+    Q => "q",
+    In => "in",
+    Pt => "pt",
+    Pc => "pc",
+    Vw => "vw",
+    Vh => "vh",
+    Vmin => "vmin",
+    Vmax => "vmax",
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvgLength {
     pub value: f64,
     pub unit: SvgLengthUnit,
+    /// DOM numeric setters expose a float even when unit conversion requires
+    /// a double internally. Preserve this when copying or reflecting a value.
+    pub webidl_float: bool,
+}
+
+impl Default for SvgLength {
+    fn default() -> Self {
+        Self::new(0.0, SvgLengthUnit::Number)
+    }
 }
 
 impl SvgLength {
-    pub fn new(value: f64, unit: SvgLengthUnit) -> Self {
-        Self { value, unit }
+    pub const fn new(value: f64, unit: SvgLengthUnit) -> Self {
+        Self {
+            value,
+            unit,
+            webidl_float: false,
+        }
+    }
+
+    pub fn from_webidl(value: f64, unit: SvgLengthUnit) -> Self {
+        Self {
+            value,
+            unit,
+            webidl_float: true,
+        }
     }
 
     pub fn serialize(self) -> String {
-        let mut serialized = serialize_number(self.value);
+        // After conversion a specified value may overflow a float or lose a
+        // nonzero subnormal. Keep double formatting in either case.
+        let float = self.value as f32;
+        let mut serialized =
+            if self.webidl_float && float.is_finite() && (float != 0.0 || self.value == 0.0) {
+                float.to_string()
+            } else {
+                serialize_number(self.value)
+            };
         serialized.push_str(self.unit.suffix());
         serialized
     }
@@ -116,9 +141,9 @@ pub fn parse_point_list(raw: &str) -> Option<Vec<(f64, f64)>> {
 }
 
 fn svg_length(length: SvgTypesLength) -> SvgLength {
-    SvgLength {
-        value: length.number,
-        unit: match length.unit {
+    SvgLength::new(
+        length.number,
+        match length.unit {
             SvgTypesLengthUnit::None => SvgLengthUnit::Number,
             SvgTypesLengthUnit::Em => SvgLengthUnit::Ems,
             SvgTypesLengthUnit::Ex => SvgLengthUnit::Exs,
@@ -130,7 +155,7 @@ fn svg_length(length: SvgTypesLength) -> SvgLength {
             SvgTypesLengthUnit::Pc => SvgLengthUnit::Pc,
             SvgTypesLengthUnit::Percent => SvgLengthUnit::Percentage,
         },
-    }
+    )
 }
 
 fn parse_extended_length(raw: &str) -> Option<SvgLength> {
@@ -209,7 +234,7 @@ fn skip_ascii_whitespace(bytes: &[u8], index: &mut usize) {
     }
 }
 
-fn number_prefix_len(raw: &str) -> Option<usize> {
+pub(crate) fn number_prefix_len(raw: &str) -> Option<usize> {
     let bytes = raw.as_bytes();
     let mut index = 0;
     if matches!(bytes.get(index), Some(b'+' | b'-')) {

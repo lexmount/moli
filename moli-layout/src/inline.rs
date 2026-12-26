@@ -39,6 +39,7 @@ use crate::{
 
 mod line_clamp;
 mod numeric_reuse;
+mod tabs;
 use line_clamp::InlineLineClamp;
 pub(crate) use numeric_reuse::{
     ComparisonLengths, InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse,
@@ -532,6 +533,15 @@ pub(crate) struct InlineRepaint {
 }
 
 impl InlineFormattingContext {
+    /// Distance from the center of the editor's line to the start of this
+    /// line when the two share a baseline.
+    pub(crate) fn offset_from_editor_center(&self) -> Option<f32> {
+        let strut = self.parent_strut?;
+        Some(
+            (strut.line_ascent - strut.line_descent) * 0.5 - self.line_placements.first()?.baseline,
+        )
+    }
+
     pub(crate) fn visible_lines(&self, total: usize) -> usize {
         self.line_clamp
             .as_ref()
@@ -2093,10 +2103,10 @@ fn resolve_inline_lines(
                     // An empty closing fragment has no font box only when
                     // its whole quirks line has no resolved vertical metrics.
                     // Content with zero height still retains the font box.
-                    let (top, height) = if context.uses_quirks_line_height
+                    let is_empty_quirks_line = context.uses_quirks_line_height
                         && !state.has_strut_content
-                        && root_bounds.is_none()
-                    {
+                        && root_bounds.is_none();
+                    let (top, height) = if phantom || is_empty_quirks_line {
                         (baseline, 0.0)
                     } else {
                         (
@@ -2699,6 +2709,10 @@ pub(crate) fn prepare_inline_contexts_for_boxes<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
+    // A settled block-only tree has no inline roles to restore or reset.
+    if world.ordinary_blocks {
+        return 0;
+    }
     let profile_started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
     let mut collection_elapsed = std::time::Duration::ZERO;
     let mut role_update_elapsed = std::time::Duration::ZERO;
@@ -2849,6 +2863,21 @@ struct InlineStyleTable {
 }
 
 impl InlineStyleTable {
+    fn push_runs(
+        &self,
+        builder: &mut parley::StyleRunBuilder<'_, TextBrush>,
+        runs: &[(Range<usize>, usize)],
+    ) {
+        let indices = self
+            .styles
+            .iter()
+            .map(|style| builder.push_style(style.clone()))
+            .collect::<Vec<_>>();
+        for (range, slot) in runs {
+            builder.push_style_run(indices[*slot], range.clone());
+        }
+    }
+
     fn intern(
         &mut self,
         style: TextStyle<'static, 'static, TextBrush>,
@@ -2940,7 +2969,28 @@ impl InlineBuildInput {
                     color: world.boxes[self.root_style].style.caret_color(),
                 })
         });
-        let mut root_text_style = world.boxes[self.root_style].style.parley_text_style();
+        // The anonymous editor and its placeholder always use white-space: pre.
+        // Apply it to the root and all runs without changing the host style.
+        let single_line = world.boxes[self.root_style].is_text_field_content();
+        let text_style = |id: LayoutBoxId| {
+            let mut style = world.boxes[id].style.parley_text_style();
+            if single_line {
+                style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+                style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+                style.overflow_wrap = parley::OverflowWrap::Normal;
+            }
+            style
+        };
+        // The editor sets the baseline even when ::placeholder has its own
+        // font. Keep the pseudo's style for the actual glyph runs below.
+        let root = &world.boxes[self.root_style];
+        let strut =
+            if root.anonymous_reason == Some(crate::LayoutAnonymousReason::TextFieldPlaceholder) {
+                root.parent.unwrap_or(self.root_style)
+            } else {
+                self.root_style
+            };
+        let mut root_text_style = text_style(strut);
         parley.resolve_font_families(&mut root_text_style, None);
         let quantize = true;
         let mut style_table = InlineStyleTable::default();
@@ -2962,7 +3012,7 @@ impl InlineBuildInput {
                     .expect("style chunks are nonempty")
                     .output_range
                     .end;
-            let mut base_style = world.boxes[unit.style_box].style.parley_text_style();
+            let mut base_style = text_style(unit.style_box);
             // `vertical-align` belongs to the structural inline box, not to
             // each descendant glyph. Keep glyphs baseline-aligned within their
             // direct box state; closing that state moves the complete subtree.
@@ -2990,32 +3040,34 @@ impl InlineBuildInput {
                 append_resolved_inline_run(&mut resolved_runs, start..end, style_slot);
             }
         }
-        drop(style_table.slots_by_parent);
+        let root_style = &world.boxes[self.root_style].style;
+        if single_line && self.text.contains('\t') {
+            tabs::resolve_single_line_tabs(
+                &mut self.text,
+                root_style,
+                &mut style_table,
+                &mut resolved_runs,
+                parley,
+            );
+        }
         let mut builder = parley.layout_context.style_run_builder(
             &mut parley.font_context,
             &self.text,
             1.0,
             quantize,
         );
-        let root_style = &world.boxes[self.root_style].style;
         builder.set_base_direction(match (root_style.unicode_bidi(), root_style.direction()) {
             (InlineUnicodeBidi::Plaintext, _) => parley::BaseDirection::Auto,
             (_, InlineDirection::Ltr) => parley::BaseDirection::Ltr,
             (_, InlineDirection::Rtl) => parley::BaseDirection::Rtl,
         });
-        let style_indices = style_table
-            .styles
-            .iter()
-            .map(|style| builder.push_style(style.clone()))
-            .collect::<Vec<_>>();
         if resolved_runs.is_empty() {
             let style_index = builder.push_style(root_text_style.clone());
             builder.push_style_run(style_index, 0..0);
         } else {
-            for (range, style_slot) in &resolved_runs {
-                builder.push_style_run(style_indices[*style_slot], range.clone());
-            }
+            style_table.push_runs(&mut builder, &resolved_runs);
         }
+        drop(style_table.slots_by_parent);
         let object_anchors = self.projected_object_anchors();
         for (object_id, (_, object, kind)) in self.objects.iter().enumerate() {
             builder.push_inline_box_with_bidi(
@@ -3297,7 +3349,11 @@ fn collect_box<N>(
         normalizer.push_text(
             id,
             &text,
-            world.boxes[id].style.white_space_collapse(),
+            if world.boxes[owner].is_text_field_content() {
+                InlineWhiteSpaceCollapse::Preserve
+            } else {
+                world.boxes[id].style.white_space_collapse()
+            },
             world.boxes[id].style.text_transform(),
             ancestors,
         );

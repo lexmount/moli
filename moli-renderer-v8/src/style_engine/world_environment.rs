@@ -249,6 +249,13 @@ impl StyloStyleEnvironment {
         }
     }
 
+    pub(crate) fn page_uses_dark_scheme(self) -> bool {
+        let schemes = self.stylo_page_color_schemes();
+        schemes.contains(ColorSchemeFlags::DARK)
+            && (!schemes.contains(ColorSchemeFlags::LIGHT)
+                || self.color_scheme == StyloStyleColorScheme::Dark)
+    }
+
     pub(super) fn stylo_page_color_schemes(self) -> ColorSchemeFlags {
         ColorSchemeFlags::from_bits_retain(self.page_color_scheme_bits)
     }

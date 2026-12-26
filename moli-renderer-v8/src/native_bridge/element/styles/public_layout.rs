@@ -5,10 +5,7 @@ use super::declaration::{
     ComputedStyleRead, StyleComputationContext, style_property_value_for_pseudo_with_context,
     style_property_value_with_context,
 };
-use super::{
-    DomHandle, PageScriptHost, StyleMode, style_object_computation_context,
-    style_object_pseudo_element,
-};
+use super::{DomHandle, PageScriptHost, StyleMode, style_object_computation_context};
 use crate::{css_style::canonical_style_property_name, util::v8_string};
 
 pub(super) enum StyleReadTarget<'a> {
@@ -24,11 +21,9 @@ pub(super) enum StyleReadTarget<'a> {
 pub(super) fn prepare_public_style_read(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    mode: StyleMode,
     target: StyleReadTarget<'_>,
 ) -> Result<(), LayoutError> {
-    if mode == StyleMode::Computed
-        && runtime.layout_policy().is_realtime()
+    if runtime.layout_policy().is_realtime()
         && let Some(document) = runtime.layout_document_for_source(handle)
         && style_read_needs_layout(runtime, handle, document, || match target {
             StyleReadTarget::Names | StyleReadTarget::Computed => false,
@@ -86,7 +81,6 @@ fn property_may_observe_used_geometry(property: &str) -> bool {
             | "top"
             | "bottom"
             | "transform"
-            | "-webkit-transform"
             | "transform-origin"
             | "perspective-origin"
     ) || ["min-", "max-", "margin", "padding", "inset", "grid", "flex"]
@@ -129,7 +123,11 @@ pub(super) fn live_style_read_context<'s>(
     mode: StyleMode,
     target: StyleReadTarget<'_>,
 ) -> Option<StyleComputationContext> {
-    if let Err(error) = prepare_public_style_read(runtime, handle, mode, target) {
+    // Inline values and enumeration only need the declaration block.
+    if mode == StyleMode::Inline {
+        return Some(StyleComputationContext::default());
+    }
+    if let Err(error) = prepare_public_style_read(runtime, handle, target) {
         if let Some(message) = v8_string(scope, &format!("Layout failed: {error}")) {
             let exception = v8::Exception::error(scope, message);
             scope.throw_exception(exception);
@@ -138,7 +136,7 @@ pub(super) fn live_style_read_context<'s>(
     }
     // A screen layout pass can update the viewport of a child document.
     Some(style_object_computation_context(
-        scope, style, runtime, handle, mode,
+        scope, style, runtime, handle,
     ))
 }
 
@@ -148,6 +146,7 @@ pub(super) fn read_live_style_property<'s>(
     runtime: &PageScriptHost,
     handle: DomHandle,
     mode: StyleMode,
+    pseudo: Option<&style::selector_parser::PseudoElement>,
     property: &str,
 ) -> Option<String> {
     let context = live_style_read_context(
@@ -158,10 +157,10 @@ pub(super) fn read_live_style_property<'s>(
         mode,
         StyleReadTarget::Property(property),
     )?;
-    Some(match style_object_pseudo_element(scope, style, mode) {
-        Some(pseudo) => style_property_value_for_pseudo_with_context(
-            runtime, handle, &pseudo, property, context,
-        ),
+    Some(match pseudo {
+        Some(pseudo) => {
+            style_property_value_for_pseudo_with_context(runtime, handle, pseudo, property, context)
+        }
         None => style_property_value_with_context(runtime, handle, mode, property, context),
     })
 }

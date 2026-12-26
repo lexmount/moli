@@ -1,6 +1,7 @@
 mod open_url_encoding;
 use super::*;
 
+mod attribute_namespaces;
 mod blob_mime;
 mod computed_style;
 mod cors_preflight;

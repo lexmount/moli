@@ -112,6 +112,48 @@ fn assert_node_private_state_is_backing_only(vm: &mut StandaloneScriptVmHarness)
 }
 
 #[test]
+fn event_core_attributes_and_dispatch_flags_share_registered_native_state() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new Event('start', {bubbles: true, cancelable: true})];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const proto = Event.prototype;
+  assertAlias(read(Event, 'type') === 'start' && read(Event, 'bubbles'), 'initial');
+  assertAlias(read(Event, 'timeStamp') === target.timeStamp, 'time');
+  proto.preventDefault.call(alias);
+  assertAlias(target.defaultPrevented && !read(Event, 'returnValue'), 'cancel');
+  proto.stopPropagation.call(alias);
+  assertAlias(target.cancelBubble && read(Event, 'cancelBubble'), 'stop');
+  proto.initEvent.call(alias, 'next', false, true);
+  assertAlias(target.type === 'next' && !target.bubbles && !target.defaultPrevented, 'reset');
+  write(Event, 'returnValue', false);
+  assertAlias(target.defaultPrevented, 'legacy cancellation');
+  reject(() => proto.stopPropagation.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_attr_arguments_share_their_native_state_when_attached_and_removed() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -225,6 +267,44 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
 }
 
 #[test]
+fn pointer_event_sequence_accessors_copy_registered_target_samples() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const point = new PointerEvent('pointermove', {pointerId: 8, clientX: 11});
+        const event = new PointerEvent('pointermove', {coalescedEvents: [point], predictedEvents: [point]});
+        globalThis.nodeAliasTargets = [event, point];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['getPredictedEvents', 'getCoalescedEvents']) {
+    const get = PointerEvent.prototype[key];
+    const first = get.call(alias);
+    assertAlias(first.length === 1 && first[0] === nodeAliasTargets[1], key);
+    first.pop();
+    const second = get.call(alias);
+    assertAlias(second.length === 1 && second[0] === target[key]()[0], 'snapshot ' + key);
+    reject(() => get.call(new MouseEvent('move')));
+    reject(() => get.call(revokedNodeAlias));
+  }
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_memory_info_accessors_read_the_original_heap_sample() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -301,6 +381,47 @@ fn detached_node_alias_arguments_preserve_native_identity() {
 }
 
 #[test]
+fn media_session_aliases_update_the_original_window_owned_session() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [navigator.mediaSession];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const proto = MediaSession.prototype;
+  assertAlias(read(MediaSession, 'playbackState') === 'none', 'initial');
+  write(MediaSession, 'playbackState', 'playing');
+  assertAlias(target.playbackState === 'playing', 'write');
+  target.playbackState = 'paused';
+  assertAlias(read(MediaSession, 'playbackState') === 'paused', 'read');
+  proto.setActionHandler.call(alias, 'play', () => {});
+  proto.setActionHandler.call(alias, 'play', null);
+  proto.setPositionState.call(alias, {duration: 12, position: 1});
+  reject(() => proto.setPositionState.call(alias, {duration: 1, position: 5}));
+  reject(() => proto.setPositionState.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn ice_candidate_aliases_preserve_parsed_fields_and_signal_only_original_values() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -372,6 +493,50 @@ fn detached_node_alias_setters_update_backing() {
 }
 
 #[test]
+fn declared_event_payloads_retain_object_identity_and_subclass_checks() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const data = {value: 7};
+        globalThis.nodeAliasTargets = [
+          new MessageEvent('message', {data, origin: 'https://source.test', lastEventId: '42'}),
+          new ErrorEvent('error', {message: 'failed', lineno: 9, error: data}),
+          new StorageEvent('storage', {key: 'key', oldValue: 'previous'}),
+          new PopStateEvent('popstate', {state: data}),
+          new KeyboardEvent('keydown', {key: 'A', code: 'KeyA'}),
+        ];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(MessageEvent, 'data') === target.data, 'data');
+  assertAlias(read(MessageEvent, 'lastEventId') === '42', 'id');
+  assertAlias(read(ErrorEvent, 'error', nodeAliases[1]) === target.data, 'error');
+  assertAlias(read(ErrorEvent, 'lineno', nodeAliases[1]) === 9, 'line');
+  assertAlias(read(StorageEvent, 'oldValue', nodeAliases[2]) === 'previous', 'old value');
+  assertAlias(read(PopStateEvent, 'state', nodeAliases[3]) === target.data, 'state');
+  assertAlias(read(KeyboardEvent, 'code', nodeAliases[4]) === 'KeyA', 'key');
+  reject(() => read(InputEvent, 'data', alias));
+  reject(() => read(MessageEvent, 'origin', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn clipboard_item_aliases_retain_presentation_and_type_list_identity() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -401,6 +566,38 @@ fn clipboard_item_aliases_retain_presentation_and_type_list_identity() {
     "#,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn legacy_ui_initializers_preserve_detail_coordinates_and_composition_payloads() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new UIEvent('a'), new MouseEvent('b'),
+          new CompositionEvent('c'), new KeyboardEvent('d')];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  UIEvent.prototype.initUIEvent.call(alias, 'view', true, false, window, 7);
+  assertAlias(target.type === 'view' && target.detail === 7 && target.view === window, 'ui');
+  MouseEvent.prototype.initMouseEvent.call(nodeAliases[1], 'click', true, true, window, 1, 0, 0, 12, 9);
+  assertAlias(nodeAliasTargets[1].clientX === 12 && nodeAliasTargets[1].clientY === 9, 'mouse');
+  CompositionEvent.prototype.initCompositionEvent.call(nodeAliases[2], 'compositionend', false, false, window, 'abc');
+  assertAlias(nodeAliasTargets[2].data === 'abc', 'composition');
+  KeyboardEvent.prototype.initKeyboardEvent.call(nodeAliases[3], 'keydown', true, true, window, 'x', 0);
+  assertAlias(nodeAliasTargets[3].type === 'keydown' && nodeAliasTargets[3].bubbles, 'keyboard');
+  reject(() => UIEvent.prototype.initUIEvent.call(revokedNodeAlias, 'rejected'));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -447,6 +644,47 @@ fn detached_node_alias_clone_and_root_preserve_detached_semantics() {
     "#,
     )
     .unwrap();
+}
+
+#[test]
+fn clipboard_event_aliases_preserve_transfer_and_change_payload_identity() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const store = new DataTransfer();
+        store.setData('text/plain', 'note');
+        globalThis.nodeAliasTargets = [
+          new ClipboardEvent('copy', {clipboardData: store}),
+          new ClipboardChangeEvent('clipboardchange', {types: ['text/plain'], changeId: 42n})
+        ];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const data = read(ClipboardEvent, 'clipboardData');
+  assertAlias(data === target.clipboardData && data.getData('text/plain') === 'note', 'transfer');
+  const change = nodeAliases[1];
+  const types = read(ClipboardChangeEvent, 'types', change);
+  assertAlias(types === nodeAliasTargets[1].types && Object.isFrozen(types), 'types');
+  assertAlias(read(ClipboardChangeEvent, 'changeId', change) === 42n, 'change');
+  reject(() => read(ClipboardChangeEvent, 'types', alias));
+  reject(() => read(ClipboardEvent, 'clipboardData', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -520,6 +758,38 @@ fn detached_node_aliases_follow_adoption_through_dom_methods() {
 }
 
 #[test]
+fn notification_display_fields_and_data_share_the_native_record() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new Notification('Calendar', {
+          body: 'Meeting', data: {n: 2}, lang: 'zh', silent: true, requireInteraction: true
+        })];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['title', 'body', 'lang', 'silent', 'timestamp', 'data', 'requireInteraction', 'actions', 'vibrate']) {
+    assertAlias(read(Notification, key) === target[key], key);
+  }
+  assertAlias(read(Notification, 'data').n === 2 && read(Notification, 'body') === 'Meeting', 'payload');
+  reject(() => read(Notification, 'body', {}));
+  reject(() => read(Notification, 'title', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn devicechange_handler_aliases_use_the_native_media_devices_listener_list() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -549,6 +819,40 @@ fn devicechange_handler_aliases_use_the_native_media_devices_listener_list() {
   target.dispatchEvent(new Event('devicechange'));
   assertAlias(target.ondevicechange === null && seen.join() === 'replacement', 'delivery');
   reject(() => read(MediaDevices, key, new Proxy(target, {})));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn lazy_performance_subobjects_preserve_cached_identity_through_native_aliases() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [performance];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  for (const key of ['timing', 'navigation', 'eventCounts']) {
+    const first = read(Performance, key);
+    assertAlias(first === target[key] && first === read(Performance, key, alias), key);
+    assertAlias(typeof first === 'object' && first !== null, 'value ' + key);
+  }
+  reject(() => read(Performance, 'timing', revokedNodeAlias));
   assertAlias(aliasTraps === 0, 'unexpected proxy trap');
   return 'ok';
 })()
@@ -596,6 +900,38 @@ fn native_node_alias_caches_preserve_canonical_attribute_identity() {
         assertAlias(aliasTraps === 0, 'cache lookup ran traps');
     "#).unwrap();
     assert_node_private_state_is_backing_only(&mut vm);
+}
+
+#[test]
+fn user_timing_detail_retains_entry_identity_through_native_wrappers() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [
+          new PerformanceMark('start', {detail: {label: 'first'}}),
+          performance.measure('end', {start: 0, detail: {label: 'second'}})
+        ];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(PerformanceMark, 'detail') === target.detail && target.detail.label === 'first', 'mark');
+  const measure = read(PerformanceMeasure, 'detail', nodeAliases[1]);
+  assertAlias(measure === nodeAliasTargets[1].detail && measure.label === 'second', 'measure');
+  reject(() => read(PerformanceMeasure, 'detail', alias));
+  reject(() => read(PerformanceMark, 'detail', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -658,6 +994,52 @@ fn native_node_alias_observers_report_canonical_targets() {
     )
     .unwrap();
     assert_node_private_state_is_backing_only(&mut vm);
+}
+
+#[test]
+fn select_options_mutations_follow_the_registered_collection_target() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const select = document.createElement('select');
+        select.innerHTML = '<option>A</option><option>B</option>';
+        globalThis.nodeAliasTargets = [select.options, select];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const write = (type, key, value, receiver = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).set.call(receiver, value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const Type = HTMLOptionsCollection;
+  const select = nodeAliasTargets[1];
+  write(Type, 'selectedIndex', 1);
+  assertAlias(read(Type, 'selectedIndex') === 1 && select.value === 'B', 'select B');
+  Type.prototype.remove.call(alias, 0);
+  assertAlias(select.selectedIndex === 0 && target.length === 1, 'remove A');
+  const c = document.createElement('option');
+  Type.prototype.add.call(alias, c);
+  assertAlias(select.options[1] === c, 'add C');
+  write(Type, 'length', 1);
+  assertAlias(!c.parentNode && target.length === 1, 'truncate');
+  let calls = 0;
+  reject(() => write(Type, 'selectedIndex', {valueOf(){ calls++; return 0; }}, revokedNodeAlias));
+  assertAlias(calls === 0, 'unexpected conversion');
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -732,6 +1114,45 @@ fn native_node_alias_results_use_the_canonical_receivers_realm() {
 }
 
 #[test]
+fn peer_connection_close_updates_the_registered_target_and_guards_channel_creation() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        globalThis.nodeAliasTargets = [new RTCPeerConnection()];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const Type = RTCPeerConnection;
+  const proto = Type.prototype;
+  assertAlias(read(Type, 'signalingState') === 'stable', 'initial');
+  assertAlias(read(Type, 'localDescription') === null, 'description');
+  proto.close.call(alias);
+  assertAlias(target.signalingState === 'closed', 'target');
+  assertAlias(read(Type, 'connectionState') === 'closed', 'wrapper');
+  let result;
+  try { proto.createDataChannel.call(alias, 'late'); } catch (e) { result = e.name; }
+  assertAlias(result === 'InvalidStateError', 'late channel ' + result);
+  reject(() => read(Type, 'signalingState', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_text_encoder_aliases_keep_the_encoding_label_and_utf8_operations() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -803,6 +1224,43 @@ fn node_alias_dom_calls_reject_author_and_revoked_proxies_without_traps() {
 }
 
 #[test]
+fn input_event_target_range_snapshots_survive_borrowed_native_calls() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const node = document.createTextNode('abc');
+        const range = new StaticRange({startContainer: node, startOffset: 1, endContainer: node, endOffset: 3});
+        globalThis.nodeAliasTargets = [new InputEvent('beforeinput', {targetRanges: [range]}), node];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const ranges = InputEvent.prototype.getTargetRanges;
+  const first = ranges.call(alias);
+  const second = ranges.call(alias);
+  assertAlias(first !== second && first.length === 1, 'fresh list');
+  assertAlias(second[0].startContainer === nodeAliasTargets[1], 'same node');
+  assertAlias(second[0].startOffset === 1 && second[0].endOffset === 3, 'offsets');
+  first.pop();
+  assertAlias(target.getTargetRanges().length === 1, 'retained list');
+  reject(() => ranges.call(revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn session_description_aliases_share_native_fields_and_create_independent_snapshots() {
     let mut vm = native_node_alias_test_vm(
         r#"
@@ -835,6 +1293,37 @@ fn session_description_aliases_share_native_fields_and_create_independent_snapsh
     "#,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn interaction_event_sources_retain_their_node_through_native_aliases() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const button = document.createElement('button');
+        globalThis.nodeAliasTargets = [new CommandEvent('command', {source: button}),
+          new ToggleEvent('toggle', {source: button}), new ToggleEvent('toggle'), button];
+    "#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  assertAlias(read(CommandEvent, 'source') === target.source && target.source === nodeAliasTargets[3], 'command');
+  assertAlias(read(ToggleEvent, 'source', nodeAliases[1]) === target.source, 'toggle');
+  assertAlias(read(ToggleEvent, 'source', nodeAliases[2]) === null, 'missing');
+  reject(() => read(ToggleEvent, 'source', alias));
+  reject(() => read(CommandEvent, 'source', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -977,6 +1466,47 @@ fn native_node_aliases_resolve_backing_without_running_author_traps() {
     })
     .unwrap();
     assert_eq!(vm.eval("aliasTraps").unwrap(), "0");
+}
+
+#[test]
+fn collection_index_and_length_share_live_and_snapshot_targets() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const parent = document.createElement('section');
+        parent.innerHTML = '<i></i>';
+        globalThis.nodeAliasTargets = [parent.children, parent.childNodes, parent.querySelectorAll('i')];
+    "#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [target] = nodeAliasTargets;
+  const [alias] = nodeAliases;
+  const read = (type, key, value = alias) =>
+    Object.getOwnPropertyDescriptor(type.prototype, key).get.call(value);
+  const reject = f => {
+    try { f(); } catch (e) { if (e instanceof TypeError) return; throw e; }
+    throw Error('expected TypeError');
+  };
+  const parent = target[0].parentNode;
+  parent.append('tail');
+  parent.appendChild(document.createElement('b'));
+  for (const [i, kind, length] of [[0, HTMLCollection, 2], [1, NodeList, 3], [2, NodeList, 1]]) {
+    const list = nodeAliases[i];
+    assertAlias(read(kind, 'length', list) === length, 'length ' + i);
+    assertAlias(kind.prototype.item.call(list, 0) === parent.firstChild, 'item ' + i);
+    assertAlias(kind.prototype.item.call(list, length) === null, 'past end ' + i);
+  }
+  reject(() => NodeList.prototype.item.call(alias, 0));
+  reject(() => read(HTMLCollection, 'length', revokedNodeAlias));
+  assertAlias(aliasTraps === 0, 'unexpected proxy trap');
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

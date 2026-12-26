@@ -12,13 +12,8 @@ use style::{
     context::QuirksMode,
     selector_parser::{HorizontalDirection, NonTSPseudoClass, SelectorImpl},
 };
-use url::Url;
 
-use crate::{
-    cssom_selector::dom_api_selector_list_uses_defined_pseudo_class,
-    selector::SelectorError,
-    stylo::{ParsedDomApiSelectorList, parse_dom_api_selector_list_for_url},
-};
+use crate::{SelectorError, stylo::parse_dom_api_selector_list};
 
 const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
 
@@ -59,10 +54,6 @@ pub trait DetachedStyloSelectorHost {
         None
     }
 
-    fn document_url(&mut self, _root: Self::Node) -> Option<Url> {
-        None
-    }
-
     fn quirks_mode(&mut self, _root: Self::Node) -> QuirksMode {
         QuirksMode::NoQuirks
     }
@@ -92,18 +83,23 @@ pub fn detached_stylo_selector_query_all<Host>(
 where
     Host: DetachedStyloSelectorHost,
 {
-    let selector_list = match parse_detached_dom_api_selector_list(host, root, selector)? {
-        ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(Vec::new()),
-        ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+    let Some(selector_list) = parse_dom_api_selector_list(selector)? else {
+        return Ok(Vec::new());
     };
     let tree = DetachedStyloTree::new(host, root);
     let scope_element = (tree.node_type(root) == Some(1)).then(|| tree.element(root));
+    let mut caches = SelectorCaches::default();
+    let mut context = tree.matching_context(scope_element, &mut caches);
     let mut queue = detached_stylo_query_roots(&tree, root);
     queue.reverse();
     let mut found = Vec::new();
     while let Some(node) = queue.pop() {
         if tree.node_type(node) == Some(1)
-            && detached_stylo_element_matches(&tree.element(node), &selector_list, scope_element)
+            && selectors::matching::matches_selector_list(
+                &selector_list,
+                &tree.element(node),
+                &mut context,
+            )
         {
             found.push(node);
             if !find_all {
@@ -125,73 +121,22 @@ pub fn detached_stylo_selector_matches<Host>(
 where
     Host: DetachedStyloSelectorHost,
 {
-    let root = detached_selector_root_for_node(host, node);
-    let selector_list = match parse_detached_dom_api_selector_list(host, root, selector)? {
-        ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(false),
-        ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+    let Some(selector_list) = parse_dom_api_selector_list(selector)? else {
+        return Ok(false);
     };
+    let root = detached_selector_root_for_node(host, node);
     let tree = DetachedStyloTree::new(host, root);
     if tree.node_type(node) != Some(1) {
         return Ok(false);
     }
     let element = tree.element(node);
-    Ok(detached_stylo_element_matches(
-        &element,
+    let mut caches = SelectorCaches::default();
+    let mut context = tree.matching_context(Some(element), &mut caches);
+    Ok(selectors::matching::matches_selector_list(
         &selector_list,
-        Some(element),
+        &element,
+        &mut context,
     ))
-}
-
-pub fn detached_stylo_selector_matches_if_uses_defined_pseudo<Host>(
-    host: &mut Host,
-    node: Host::Node,
-    selector: &str,
-) -> Result<Option<bool>, SelectorError>
-where
-    Host: DetachedStyloSelectorHost,
-{
-    if !dom_api_selector_list_uses_defined_pseudo_class(selector) {
-        return Ok(None);
-    }
-    detached_stylo_selector_matches(host, node, selector).map(Some)
-}
-
-fn parse_detached_dom_api_selector_list<Host>(
-    host: &mut Host,
-    root: Host::Node,
-    selector: &str,
-) -> Result<ParsedDomApiSelectorList, SelectorError>
-where
-    Host: DetachedStyloSelectorHost,
-{
-    let url = host
-        .document_url(root)
-        .unwrap_or_else(|| Url::parse("about:blank").expect("about:blank is valid"));
-    parse_dom_api_selector_list_for_url(selector, url)
-}
-
-fn detached_stylo_element_matches<Host>(
-    element: &DetachedStyloElement<'_, Host>,
-    selector_list: &selectors::parser::SelectorList<SelectorImpl>,
-    scope_element: Option<DetachedStyloElement<'_, Host>>,
-) -> bool
-where
-    Host: DetachedStyloSelectorHost,
-{
-    let mut selector_caches = SelectorCaches::default();
-    let mut context = MatchingContext::new(
-        MatchingMode::Normal,
-        None,
-        &mut selector_caches,
-        element.tree.quirks_mode(),
-        NeedsSelectorFlags::No,
-        MatchingForInvalidation::No,
-    );
-    context.scope_element = scope_element.map(|element| element.opaque());
-    context.current_host = scope_element
-        .and_then(|element| element.containing_shadow_host())
-        .map(|host| host.opaque());
-    selectors::matching::matches_selector_list(selector_list, element, &mut context)
 }
 
 struct DetachedStyloTree<'a, Host>
@@ -250,8 +195,24 @@ where
         self.with_host(|host| host.same_node(a, b))
     }
 
-    fn quirks_mode(&self) -> QuirksMode {
-        self.with_host(|host| host.quirks_mode(self.root))
+    fn matching_context<'c>(
+        &self,
+        scope: Option<DetachedStyloElement<'_, Host>>,
+        caches: &'c mut SelectorCaches,
+    ) -> MatchingContext<'c, SelectorImpl> {
+        let mut context = MatchingContext::new(
+            MatchingMode::Normal,
+            None,
+            caches,
+            self.with_host(|host| host.quirks_mode(self.root)),
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        context.scope_element = scope.map(|element| element.opaque());
+        context.current_host = scope
+            .and_then(|element| element.containing_shadow_host())
+            .map(|host| host.opaque());
+        context
     }
 
     fn opaque(&self, node: Host::Node) -> OpaqueElement {
@@ -557,10 +518,7 @@ where
         case_sensitivity: CaseSensitivity,
     ) -> bool {
         self.attribute_value("id")
-            .is_some_and(|actual| match case_sensitivity {
-                CaseSensitivity::CaseSensitive => actual == AsRef::<str>::as_ref(&id.0),
-                CaseSensitivity::AsciiCaseInsensitive => actual.eq_ignore_ascii_case(id),
-            })
+            .is_some_and(|actual| case_sensitivity.eq(actual.as_bytes(), id.as_bytes()))
     }
 
     fn has_class(
@@ -571,10 +529,7 @@ where
         self.attribute_value("class").is_some_and(|classes| {
             classes
                 .split_ascii_whitespace()
-                .any(|class| match case_sensitivity {
-                    CaseSensitivity::CaseSensitive => class == &**name,
-                    CaseSensitivity::AsciiCaseInsensitive => class.eq_ignore_ascii_case(name),
-                })
+                .any(|class| case_sensitivity.eq(class.as_bytes(), name.as_bytes()))
         })
     }
 
@@ -645,7 +600,7 @@ mod tests {
 
     use super::{
         DetachedStyloSelectorHost, detached_stylo_selector_matches,
-        detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,
+        detached_stylo_selector_query_all,
     };
 
     #[derive(Clone, Debug)]
@@ -691,6 +646,7 @@ mod tests {
     #[derive(Default)]
     struct TestHost {
         nodes: Vec<TestNode>,
+        quirks_reads: usize,
     }
 
     impl TestHost {
@@ -751,6 +707,11 @@ mod tests {
                 .and_then(|node| node.local_name.clone())
         }
 
+        fn quirks_mode(&mut self, _: Self::Node) -> super::QuirksMode {
+            self.quirks_reads += 1;
+            super::QuirksMode::NoQuirks
+        }
+
         fn matches_target_pseudo(&mut self, node: Self::Node, tree_root: Self::Node) -> bool {
             assert_eq!(
                 self.nodes.get(tree_root).map(|node| node.node_type),
@@ -762,6 +723,39 @@ mod tests {
         fn matches_defined_pseudo(&mut self, node: Self::Node) -> bool {
             self.nodes.get(node).is_some_and(|node| node.defined)
         }
+    }
+
+    #[test]
+    fn detached_queries_share_context_only_within_one_traversal() {
+        let mut host = TestHost::default();
+        let document = host.push(None, TestNode::document());
+        let root = host.push(Some(document), TestNode::element("section"));
+        let first = host.push(Some(root), TestNode::element("a"));
+        let second = host.push(Some(root), TestNode::element("a"));
+        host.set_attr(first, "href", "#fragment");
+        host.set_attr(second, "href", "#fragment");
+        let selector = ":scope > a:target:not(:visited), ::before";
+        for (n, target) in [first, second].into_iter().enumerate() {
+            host.nodes[first].target = first == target;
+            host.nodes[second].target = second == target;
+            assert_eq!(
+                detached_stylo_selector_query_all(&mut host, root, selector, true).unwrap(),
+                vec![target]
+            );
+            assert_eq!(host.quirks_reads, n + 1);
+        }
+    }
+
+    #[test]
+    fn detached_queries_compare_each_class_and_the_whole_id() {
+        let mut host = TestHost::default();
+        let node = host.push(None, TestNode::element("div"));
+        host.set_attr(node, "id", "Exact");
+        host.set_attr(node, "class", "first\x0cSecond\tthird");
+        assert!(detached_stylo_selector_matches(&mut host, node, "#Exact.Second").unwrap());
+        assert!(
+            !detached_stylo_selector_matches(&mut host, node, "#exact, .second, .Sec").unwrap()
+        );
     }
 
     #[test]
@@ -868,27 +862,31 @@ mod tests {
     }
 
     #[test]
-    fn detached_defined_pseudo_routing_probe_stays_in_selector_crate() {
+    fn detached_defined_checks_use_the_runtime_state_inside_selector_lists() {
         let mut host = TestHost::default();
         let document = host.push(None, TestNode::document());
-        let html = host.push(Some(document), TestNode::element("html"));
-        let body = host.push(Some(html), TestNode::element("body"));
-        let unresolved = host.push(Some(body), TestNode::element("x-late"));
-        host.nodes[unresolved].defined = false;
-
-        assert_eq!(
-            detached_stylo_selector_matches_if_uses_defined_pseudo(
-                &mut host, unresolved, "x-late",
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            detached_stylo_selector_matches_if_uses_defined_pseudo(
-                &mut host, unresolved, ":defined",
-            )
-            .unwrap(),
-            Some(false)
-        );
+        let unresolved = host.push(Some(document), TestNode::element("x-late"));
+        for defined in [false, true] {
+            host.nodes[unresolved].defined = defined;
+            for selector in ["x-late:Defined", ":is(:DEFINED, .other)", r":\64 efined"] {
+                assert_eq!(
+                    detached_stylo_selector_matches(&mut host, unresolved, selector).unwrap(),
+                    defined,
+                    "{selector}"
+                );
+            }
+        }
+        for selector in [".defined", "[data-x=':defined']"] {
+            assert!(
+                !detached_stylo_selector_matches(&mut host, unresolved, selector).unwrap(),
+                "{selector}"
+            );
+        }
+        for selector in ["div:definedish", "div::defined"] {
+            assert!(
+                detached_stylo_selector_matches(&mut host, unresolved, selector).is_err(),
+                "{selector}"
+            );
+        }
     }
 }

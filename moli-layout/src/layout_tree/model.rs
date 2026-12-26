@@ -113,6 +113,15 @@ pub struct LayoutUsedSize {
     pub block_size: f32,
 }
 
+/// Physical insets of a positioned margin box in unzoomed CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutUsedInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 /// Frozen resolved track list for one axis of a CSS Grid formatting context.
 ///
 /// Track sizes are retained in layout CSS pixels at Blink-compatible 1/64-pixel
@@ -528,6 +537,15 @@ pub struct LayoutBoxGeometry {
     pub establishes_fixed_containing_block: bool,
     pub visible: bool,
     pub pointer_events: bool,
+}
+
+impl LayoutBoxGeometry {
+    /// Publish the pair together so inherited visibility cannot leave
+    /// hit testing on a different style generation from paint.
+    pub(crate) fn set_hit_test_state(&mut self, visible: bool, pointer_events: bool) {
+        self.visible = visible;
+        self.pointer_events = pointer_events;
+    }
 }
 
 /// Physical boxes retained for one box fragment in that fragment's local

@@ -1,67 +1,52 @@
 use super::*;
+use std::fmt::Write;
+use style::properties::{LonghandId, PropertyId};
+use style::values::resolved::{Context, ToResolvedValue};
+use style_traits::ToCss;
 
-/// CSSOM serializes the coordinated background layers, including initial
-/// components. Specified-value shorthand serialization would omit those parts.
-pub(super) fn computed_shorthand(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let [
-        Some(images),
-        Some(repeats),
-        Some(attachments),
-        Some(positions_x),
-        Some(positions_y),
-        Some(sizes),
-        Some(origins),
-        Some(clips),
-    ] = [
-        "background-image",
-        "background-repeat",
-        "background-attachment",
-        "background-position-x",
-        "background-position-y",
-        "background-size",
-        "background-origin",
-        "background-clip",
-    ]
-    .map(|property| {
-        top_level_comma_separated_component_values(
-            &resolution.computed_property(runtime, handle, property),
-        )
-        .filter(|values| !values.is_empty())
-    })
-    else {
-        return String::new();
+/// CSSOM includes initial components and puts the color on the final layer.
+/// The specified shorthand serializer intentionally elides these components.
+pub(super) fn computed_shorthand(style: &ComputedValues) -> String {
+    let background = style.get_background();
+    let resolved = |id| Context {
+        style,
+        for_property: PropertyId::NonCustom(ShorthandId::Background.into()),
+        current_longhand: Some(id),
     };
-    let color = resolution.computed_property(runtime, handle, "background-color");
-    images
-        .iter()
-        .enumerate()
-        .map(|(index, image)| {
-            // The image list controls the layer count. Other lists repeat or
-            // truncate to that count, and only the final layer carries color.
-            let color = if index + 1 == images.len() {
-                format!("{color} ")
-            } else {
-                String::new()
-            };
-            format!(
-                "{color}{image} {} {} {} {} / {} {} {}",
-                layer_value(&repeats, index),
-                layer_value(&attachments, index),
-                layer_value(&positions_x, index),
-                layer_value(&positions_y, index),
-                layer_value(&sizes, index),
-                layer_value(&origins, index),
-                layer_value(&clips, index),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn layer_value(values: &[String], index: usize) -> &str {
-    &values[index % values.len()]
+    let mut result = String::new();
+    let mut out = style_traits::CssWriter::new(&mut result);
+    for index in 0..background.background_image.0.len() {
+        if index > 0 {
+            out.write_str(", ").unwrap();
+        }
+        if index + 1 == background.background_image.0.len() {
+            style
+                .clone_background_color()
+                .to_resolved_value(&resolved(LonghandId::BackgroundColor))
+                .to_css(&mut out)
+                .unwrap();
+            out.write_str(" ").unwrap();
+        }
+        // Repeat shorter component lists to the image count.
+        macro_rules! item {
+            ($separator:literal, $method:ident, $id:ident) => {{
+                out.write_str($separator).unwrap();
+                let list = &background.$method.0;
+                list[index % list.len()]
+                    .clone()
+                    .to_resolved_value(&resolved(LonghandId::$id))
+                    .to_css(&mut out)
+                    .unwrap();
+            }};
+        }
+        item!("", background_image, BackgroundImage);
+        item!(" ", background_repeat, BackgroundRepeat);
+        item!(" ", background_attachment, BackgroundAttachment);
+        item!(" ", background_position_x, BackgroundPositionX);
+        item!(" ", background_position_y, BackgroundPositionY);
+        item!(" / ", background_size, BackgroundSize);
+        item!(" ", background_origin, BackgroundOrigin);
+        item!(" ", background_clip, BackgroundClip);
+    }
+    result
 }

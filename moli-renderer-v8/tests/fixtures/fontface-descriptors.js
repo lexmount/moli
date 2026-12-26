@@ -55,6 +55,12 @@ async function fontFaceDescriptorsProbe(realm = globalThis) {
     // CSS Font Loading clears the descriptor that failed to parse.
     check(bad[name] === '', name + ' invalid constructor descriptor');
   }
+  const partial = make({style: 'bad', weight: 'bad', stretch: 'condensed'});
+  await partial.loaded.catch(() => {});
+  partial.style = 'italic';
+  check(partial.style === 'italic' && partial.weight === '' &&
+        partial.stretch === 'condensed' && partial.display === 'auto' &&
+        partial.status === 'error', 'setting one descriptor only clears its own parse failure');
   const valid = [
     ['style', 'ITALIC', 'italic'], ['style', 'oblique 20deg 30deg', 'oblique 20deg 30deg'],
     ['weight', '0700', '700'], ['weight', '100 900', '100 900'], ['weight', 'calc(500 + 200)', 'calc(700)'],

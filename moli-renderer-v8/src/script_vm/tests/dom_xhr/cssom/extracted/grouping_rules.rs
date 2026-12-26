@@ -680,3 +680,147 @@ fn css_grouping_rule_insert_rule_rejects_invalid_or_disallowed_rules() {
         "SyntaxError|HierarchyRequestError|HierarchyRequestError|0|2|true"
     );
 }
+
+#[test]
+fn supports_matches_keeps_the_stylesheet_namespace_after_detachment() {
+    let mut vm = new_storage_html_test_vm("https://supports-namespace.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.createElement('style');
+        style.textContent = `
+            @namespace svg url(http://www.w3.org/2000/svg);
+            @supports selector(svg|a) { body { --hit: yes; } }
+        `;
+        document.head.append(style);
+        const sheet = style.sheet;
+        const rule = sheet.cssRules[1];
+        const hit = () => getComputedStyle(document.body).getPropertyValue('--hit');
+        const reads = [CSS.supports(rule.conditionText), rule.matches, hit()];
+        sheet.deleteRule(1);
+        reads.push(rule.parentStyleSheet === null, rule.matches, hit());
+        reads.join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,true,yes,true,true,");
+}
+
+#[test]
+fn supports_at_rule_queries_agree_with_the_rule_and_its_cascade() {
+    let mut vm = new_storage_html_test_vm("https://supports-at-rule.test/");
+    let result = vm
+        .eval(
+            r#"
+        const names = ['layer', 'swash', 'scope', 'unknown'];
+        const style = document.createElement('style');
+        style.textContent = names.map(name =>
+            `@supports at-rule(@${name}) { body { --${name}: yes; } }`
+        ).join('');
+        document.head.append(style);
+        const computed = getComputedStyle(document.body);
+        names.map((name, index) => [
+            CSS.supports(`at-rule(@${name})`),
+            style.sheet.cssRules[index].matches,
+            computed.getPropertyValue('--' + name) === 'yes',
+        ].join()).join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "true,true,true|true,true,true|true,true,true|false,false,false"
+    );
+}
+
+#[test]
+fn media_query_matches_use_native_values_after_mutation_and_detachment() {
+    let mut vm = new_storage_html_test_vm("https://media-native-values.test/");
+    let result = vm
+        .eval(
+            r#"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('@media screen and (width > 0px) { div {} }');
+        const rule = sheet.cssRules[0], query = matchMedia(rule.conditionText);
+        const media = query.media;
+        Object.defineProperty(query, 'media', {get() { throw new Error('author getter'); }});
+        const reads = [query.matches, rule.matches];
+        rule.media.mediaText = 'print';
+        reads.push(rule.matches, query.matches);
+        sheet.deleteRule(0);
+        rule.media.mediaText = media;
+        reads.push(rule.matches, query.matches, rule.conditionText === media);
+        reads.join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true,true,false,true,true,true,true");
+}
+
+#[test]
+fn media_list_indexes_read_the_current_native_list_and_do_not_accept_overrides() {
+    let mut vm = new_storage_html_test_vm("https://media-list-native.test/");
+    let result = vm
+        .eval(
+            r#"
+        const sheet = new CSSStyleSheet({media: 'screen, print, screen'});
+        const list = sheet.media;
+        const descriptor = Object.getOwnPropertyDescriptor(list, '0');
+        const keys = Object.keys(list).join();
+        Reflect.set(list, 0, 'speech');
+        Reflect.deleteProperty(list, 1);
+        const copy = new CSSStyleSheet({media: list});
+        list.deleteMedium('screen');
+        list.appendMedium('speech');
+        sheet.replaceSync('@media print {}');
+        const rule = sheet.cssRules[0], linked = rule.media;
+        linked.appendMedium('screen');
+        sheet.deleteRule(0);
+        linked.deleteMedium('print');
+        [descriptor.value, descriptor.writable, descriptor.enumerable, keys,
+         copy.media.mediaText, list.mediaText, list.item(1), list[2] === undefined,
+         rule.conditionText, Array.from(linked).join(), rule.media === linked].join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "screen|false|true|0,1,2|screen, print, screen|print, speech|speech|true|screen|screen|true"
+    );
+}
+
+#[test]
+fn media_list_serialized_outputs_follow_mutations_and_owner_changes() {
+    let mut vm = new_storage_html_test_vm("https://live-media-list.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.createElement('style');
+        style.media = 'print';
+        style.textContent = '@media screen, print { div {} }';
+        document.head.append(style);
+        const sheet = style.sheet, rule = sheet.cssRules[0];
+        const outer = sheet.media, inner = rule.media;
+        const sample = list => [list.mediaText, list.item(0), list[1]].join('/');
+        const log = [sample(outer), sample(inner)];
+        style.media = 'screen';
+        log.push(sample(outer));
+        inner.deleteMedium('screen');
+        log.push(sample(inner), inner.item(1) === null, inner[1] === undefined);
+        rule.cssText = '@media screen, speech { div {} }';
+        log.push(sample(inner));
+        sheet.deleteRule(0);
+        inner.mediaText = 'speech, screen';
+        log.push(sample(inner));
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "print/print/|screen, print/screen/print|screen/screen/|print/print/|true|true|",
+            "screen, speech/screen/speech|speech, screen/speech/screen"
+        )
+    );
+}

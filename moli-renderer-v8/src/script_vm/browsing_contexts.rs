@@ -317,18 +317,6 @@ impl ScriptVm {
         })
     }
 
-    pub(crate) fn restore_top_level_location_runtime_state(&mut self, url: &Url) {
-        let href = url.as_str().to_owned();
-        self.sync_top_level_location_runtime_state(&href);
-        if let Some((previous_target, next_target)) =
-            self.document_runtime.set_document_url(url.clone())
-        {
-            self._context_host
-                .borrow_mut()
-                .note_target_style_activity(previous_target, next_target);
-        }
-    }
-
     pub(super) fn same_document_fragment_url(current: &Url, candidate: &Url) -> bool {
         let mut current_without_fragment = current.clone();
         current_without_fragment.set_fragment(None);

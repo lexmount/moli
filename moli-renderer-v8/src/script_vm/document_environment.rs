@@ -277,7 +277,7 @@ impl ScriptVm {
         .map(|_| ())
     }
 
-    pub(crate) fn stylesheet_preload_media_matches(&self, media: Option<&str>) -> bool {
+    pub(crate) fn preload_media_matches(&self, media: Option<&str>) -> bool {
         let Some(media) = media.map(str::trim).filter(|media| !media.is_empty()) else {
             return true;
         };

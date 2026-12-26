@@ -302,11 +302,7 @@ pub(crate) fn transition_endpoint(
     style: &ComputedValues,
 ) -> Option<AnimationValue> {
     if let PropertyDeclarationId::Custom(name) = property {
-        let custom = style.custom_properties();
-        custom
-            .inherited
-            .get(name)
-            .or_else(|| custom.non_inherited.get(name))?;
+        style.custom_properties().get_for_cssom(name)?;
     }
     AnimationValue::from_computed_values(property, style)
 }
@@ -393,6 +389,8 @@ impl MoliStyleEngine {
             }
             world.document_state.with_retained_style_system(|retained| {
                 let _thread = moli_selector::StyloLayoutThreadGuard::enter();
+                // Function calls in keyframes are resolved when sampling their values.
+                adapter.use_shadow_cascades(&retained.shadow_cascade_data);
                 let stylist = &retained.stylist;
                 let device = inputs.device.unwrap_or_else(|| stylist.device());
                 let parent = adapter.element(host, handle).and_then(|e| {

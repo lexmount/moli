@@ -199,7 +199,7 @@ impl ObservableActivityEmissionPlan {
             if output.duplicates_existing_background_event(out) {
                 continue;
             }
-            out.push(output.emit_background_event(
+            out.push(output.into_background_event(
                 session_id,
                 target_id.as_ref(),
                 base_timestamp + (output_index as f64 * 0.000_001),
@@ -409,36 +409,22 @@ mod tests {
             .log_enabled = true;
         ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
 
-        let queue = TargetObservableOutputQueue::for_test(vec![
-            ScriptObservableOutputItem::ConsoleMessage("warn: planned".to_owned()),
-            ScriptObservableOutputItem::LifecycleError("planned failure".to_owned()),
-        ]);
         let prepared_outputs = ctx.with_fixture(|conn| {
-            let bc = {
-                conn.browser_context
-                    .as_ref()
-                    .expect("browser context should be loaded")
-            };
-
-            queue.console_log_backlog_ranges(
+            let bc = conn.browser_context.as_ref().unwrap();
+            let target = bc.active_page_target();
+            let source = super::super::TargetRuntimeObservableSourceOutput::for_test(
+                target.runtime_slot().observable_source_identity().unwrap(),
                 bc.visible_url(),
-                bc.active_page_target()
-                    .runtime_slot()
-                    .observable_source_identity()
-                    .expect("loaded Page must have a source identity"),
-                bc.active_page_target().devtools_sessions
-                    [moli_page_types::DevToolsSessionKey::Primary]
-                    .console_output_session_state
-                    .console_enabled,
-                bc.active_page_target().devtools_sessions
-                    [moli_page_types::DevToolsSessionKey::Primary]
-                    .page_session_state
-                    .log_enabled,
-                true,
-                &bc.active_page_target().document,
-                &bc.active_page_target().devtools_sessions
-                    [moli_page_types::DevToolsSessionKey::Primary]
-                    .console_output_session_state,
+                vec![
+                    ScriptObservableOutputItem::ConsoleMessage("warn: planned".to_owned()),
+                    ScriptObservableOutputItem::LifecycleError("planned failure".to_owned()),
+                ],
+            );
+            let state = &target.devtools_sessions[moli_page_types::DevToolsSessionKey::Primary];
+            TargetObservableOutputQueue::for_test(&source).test_ranges(
+                &target.document,
+                &state.console_output_session_state,
+                state.page_session_state.log_enabled,
                 Some("SID-1"),
             )
         });

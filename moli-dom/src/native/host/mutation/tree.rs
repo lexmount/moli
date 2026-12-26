@@ -467,14 +467,30 @@ impl DomHost {
             if let Some((old_parent, removed, ..)) = &removal_record {
                 self.record_svg_id_subtree_change(*old_parent, removed);
             }
-            self.record_mutation(
-                MutationScope::QueryState,
-                [parent].into_iter().chain(previous_parent),
-            );
-            // Insertion can change inherited inputs even when the inserted
-            // node's nearest principal box stays the same.
-            for &root in &inserted_roots {
-                self.note_tracked_layout_subtree(root);
+            if removal_record
+                .as_ref()
+                .is_some_and(|(old_parent, _, _, next)| {
+                    *old_parent == parent && *next == reference_child
+                })
+                && self.can_reinsert_plain_child_at(parent, child, reference_child)
+            {
+                // A same-position insertion still performs DOM removal and
+                // insertion steps. Only the structural layout input is unchanged.
+                self.record_mutation_with_layout_input(
+                    MutationScope::QueryState,
+                    [child],
+                    LayoutInputChange::Style,
+                );
+            } else {
+                self.record_mutation(
+                    MutationScope::QueryState,
+                    [parent].into_iter().chain(previous_parent),
+                );
+                // Insertion can change inherited inputs even when the inserted
+                // node's nearest principal box stays the same.
+                for &root in &inserted_roots {
+                    self.note_tracked_layout_subtree(root);
+                }
             }
             if let Some(document) = old_owner_document {
                 self.update_document_target_from_url(document);
@@ -1005,6 +1021,36 @@ impl DomHost {
             effects.mark_script_prepare_trigger(parent, ScriptPrepareTriggerKind::ChildInsertion);
         }
         effects
+    }
+
+    /// Check whether a single child is an ordinary container already at the
+    /// insertion point. Controls, resources, custom elements and shadow hosts
+    /// can have observable removal steps even when their position is stable.
+    pub fn can_reinsert_plain_child_at(
+        &self,
+        parent: DomHandle,
+        child: DomHandle,
+        reference_child: Option<DomHandle>,
+    ) -> bool {
+        if !self.node(child).is_some_and(|node| {
+            node.parent_node() == Some(parent)
+                && node.next_sibling() == reference_child
+                && node.is_element()
+        }) || self.shadow_root_handle(parent).is_some()
+        {
+            return false;
+        }
+        self.dom.light_subtree_handles(child, true).all(|handle| {
+            self.node(handle).is_some_and(|node| {
+                node.is_text()
+                    || node.as_element().is_some_and(|element| {
+                        (element.is_html_element("div") || element.is_html_element("span"))
+                            && element.custom_element_is_name().is_none()
+                            && !element.popover_open()
+                            && self.shadow_root_handle(handle).is_none()
+                    })
+            })
+        })
     }
 
     fn subtree_can_contain_connected_scripts(&self, root: DomHandle) -> bool {

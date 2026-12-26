@@ -1,29 +1,23 @@
-use super::super::object_string_property;
 use super::shared::{
     ADOPTED_STYLE_SHEETS_SLOT, FONT_FACE_SET_CONNECTED_FACES_SLOT,
     FONT_FACE_SET_CONNECTED_OWNER_FACES_SLOT, FONTS_SLOT,
 };
+use crate::context_bootstrap::font_face_matches_descriptor;
 use crate::{
-    context_bootstrap::css_stylesheet_runtime::{
-        private_string, private_u64, set_private_string, set_private_u64,
-    },
+    context_bootstrap::css_stylesheet_runtime::{private_u64, set_private_u64},
     document_runtime::DomHandle,
     native_bridge::PageScriptHost,
     style_engine::{
         StylesheetFontFaceDescriptor, StylesheetFontFaceProjection,
         StylesheetFontFaceRuleProjection,
     },
-    util::{
-        get_private_object, get_private_value, serialize_v8_iter_array, set_private_value,
-        v8_string,
-    },
+    util::{get_private_object, get_private_value, serialize_v8_iter_array, set_private_value},
 };
 use std::convert::TryFrom;
 use std::rc::Rc;
 
 const CSS_STYLE_SHEET_FONT_FACE_WRAPPERS_SLOT: &str = "__moliCssStyleSheetFontFaceWrappers";
 const FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT: &str = "__moliFontFaceStylesheetRuleIdentity";
-const FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT: &str = "__moliFontFaceStylesheetRuleFingerprint";
 const FONT_FACE_STYLESHEET_ID_SLOT: &str = "__moliFontFaceStylesheetId";
 
 #[cfg(test)]
@@ -75,61 +69,6 @@ pub(super) fn owner_font_face_projection(
         .map(OwnerFontFaceProjection::Descriptors)
 }
 
-fn construct_font_face_from_parts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    family: &str,
-    source: &str,
-    rule_css: Option<&str>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let ctor =
-        crate::context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_constructor(
-            scope, "FontFace",
-        )
-        .ok()?;
-    let family = v8_string(scope, family)?;
-    let source = v8_string(scope, source)?;
-    let descriptors = v8::Object::new(scope);
-    descriptors
-        .set_prototype(scope, v8::null(scope).into())?
-        .then_some(())?;
-    if let Some(rule) = rule_css.and_then(moli_css_parse::parse_font_face_rule_view_with_stylo) {
-        for entry in moli_css_parse::parse_declaration_list(
-            &rule.style_text,
-            moli_css_parse::DeclarationParseOptions {
-                canonicalize_property_name: true,
-                unescape_value_semicolons: false,
-                preserve_empty_values: false,
-            },
-        ) {
-            let name = match entry.name.as_str() {
-                "font-style" => "style",
-                "font-weight" => "weight",
-                "font-stretch" => "stretch",
-                "font-variant" => "variant",
-                "font-feature-settings" => "featureSettings",
-                "font-variation-settings" => "variationSettings",
-                "font-display" => "display",
-                "unicode-range" => "unicodeRange",
-                _ => continue,
-            };
-            let value = v8_string(scope, &entry.value)?;
-            // Define data properties rather than invoking author Object.prototype setters.
-            descriptors
-                .create_data_property(scope, crate::util::v8str(scope, name).into(), value.into())?
-                .then_some(())?;
-        }
-    }
-    ctor.new_instance(scope, &[family.into(), source.into(), descriptors.into()])
-        .map(Into::into)
-}
-
-fn construct_font_face<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    descriptor: &StylesheetFontFaceDescriptor,
-) -> Option<v8::Local<'s, v8::Value>> {
-    construct_font_face_from_parts(scope, descriptor.family(), descriptor.source(), None)
-}
-
 fn collect_font_face_objects<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Array>,
@@ -147,15 +86,6 @@ fn collect_font_face_objects<'s>(
     values
 }
 
-fn font_face_matches_descriptor(
-    scope: &mut v8::PinScope<'_, '_>,
-    face: v8::Local<'_, v8::Object>,
-    descriptor: &StylesheetFontFaceDescriptor,
-) -> bool {
-    object_string_property(scope, face, "family").as_deref() == Some(descriptor.family())
-        && object_string_property(scope, face, "source").as_deref() == Some(descriptor.source())
-}
-
 fn font_face_matches_rule_projection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
@@ -165,8 +95,6 @@ fn font_face_matches_rule_projection<'s>(
     private_u64(scope, face, FONT_FACE_STYLESHEET_ID_SLOT) == Some(stylesheet_id.get())
         && private_u64(scope, face, FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT)
             == Some(projection.rule_identity)
-        && private_string(scope, face, FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT)
-            == projection.rule_fingerprint
 }
 
 pub(super) fn sync_document_fonts<'s>(
@@ -243,7 +171,7 @@ fn set_owner_font_face_contribution<'s>(
     let faces = match projection {
         OwnerFontFaceProjection::Descriptors(descriptors) => {
             let mut used = vec![false; existing.len()];
-            let mut faces = Vec::with_capacity(descriptors.len());
+            let mut faces: Vec<v8::Local<v8::Value>> = Vec::with_capacity(descriptors.len());
             for descriptor in descriptors.iter() {
                 let mut face = None;
                 for (existing_index, existing_face) in existing.iter().enumerate() {
@@ -256,7 +184,14 @@ fn set_owner_font_face_contribution<'s>(
                     face = Some((*existing_face).into());
                     break;
                 }
-                if let Some(face) = face.or_else(|| construct_font_face(scope, descriptor)) {
+                if let Some(face) = face.or_else(|| {
+                    crate::context_bootstrap::new_stylesheet_font_face(
+                        scope,
+                        descriptor.clone(),
+                        None,
+                    )
+                    .map(Into::into)
+                }) {
                     faces.push(face);
                 }
             }
@@ -312,14 +247,26 @@ fn sync_stylesheet_font_face_wrappers<'s>(
             face = Some(*existing_face);
             break;
         }
-        let face = face.or_else(|| {
-            let face = construct_font_face_from_parts(
+        let load = rule
+            .resource
+            .as_ref()
+            .and_then(|resource| resource.web_font())
+            .map(|font| host.observe_document_font_face(document, font));
+        let face = if let Some(face) = face {
+            if let Some(load) = load
+                && !crate::context_bootstrap::bind_stylesheet_font_face(scope, face, load)
+            {
+                continue;
+            }
+            face
+        } else {
+            let Some(face) = crate::context_bootstrap::new_stylesheet_font_face(
                 scope,
-                &rule.descriptor.family,
-                &rule.descriptor.source,
-                Some(&rule.rule_fingerprint),
-            )?;
-            let face = v8::Local::<v8::Object>::try_from(face).ok()?;
+                rule.descriptors.clone(),
+                load,
+            ) else {
+                continue;
+            };
             set_private_u64(
                 scope,
                 face,
@@ -332,29 +279,9 @@ fn sync_stylesheet_font_face_wrappers<'s>(
                 FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT,
                 rule.rule_identity,
             );
-            set_private_string(
-                scope,
-                face,
-                FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT,
-                &rule.rule_fingerprint,
-            );
-            Some(face)
-        });
-        if let Some(face) = face {
-            if let Some(font) = rule
-                .resource
-                .as_ref()
-                .and_then(|resource| resource.web_font())
-            {
-                // The resource metadata retains the stylesheet parser's URLs
-                // and the same slot used by CSS resource admission.
-                let load = host.observe_document_font_face(document, font);
-                if !crate::context_bootstrap::bind_stylesheet_font_face(scope, face, load) {
-                    continue;
-                }
-            }
-            all_faces.push((rule.rule_identity, face));
-        }
+            face
+        };
+        all_faces.push((rule.rule_identity, face));
     }
     all_faces
 }

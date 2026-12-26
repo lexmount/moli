@@ -7,22 +7,11 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 pub(crate) use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_FONT_SLOT, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
-    CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-    CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT, CANVAS_CONTEXT_LINE_CAP_SLOT,
-    CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT, CANVAS_CONTEXT_LINE_JOIN_SLOT,
-    CANVAS_CONTEXT_LINE_WIDTH_SLOT, CANVAS_CONTEXT_MITER_LIMIT_SLOT, DEFAULT_GLOBAL_ALPHA,
-    DEFAULT_GLOBAL_COMPOSITE_OPERATION, DEFAULT_LINE_CAP, DEFAULT_LINE_DASH_OFFSET,
-    DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH, DEFAULT_MITER_LIMIT, OFFSCREEN_CANVAS_HEIGHT_SLOT,
-    OFFSCREEN_CANVAS_WIDTH_SLOT, build_canvas_rendering_context_2d_object,
-    build_offscreen_canvas_object, offscreen_canvas_constructor_callback,
+    CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
+    OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT,
+    build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
+    offscreen_canvas_constructor_callback,
 };
-
-/// Composite operations accepted by the 2D context. Unrecognized or
-/// differently capitalized keywords leave the current value unchanged.
-pub(crate) fn canvas_composite_operation_canonical(value: &str) -> Option<&'static str> {
-    moli_canvas::CompositeOperation::parse(value).map(moli_canvas::CompositeOperation::as_str)
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLCanvasElement)]
@@ -140,6 +129,20 @@ struct WebGlCanvasDeclaration {
 struct WebGl2CanvasDeclaration {
     #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
     canvas: (),
+}
+
+#[cfg(feature = "webgpu")]
+pub(super) fn present_offscreen_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<Vec<u8>> {
+    // Presenting to the placeholder completes the WebGL frame and honors
+    // preserveDrawingBuffer. Ordinary canvas reads must only take a snapshot.
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = webgl::for_canvas(scope, canvas) {
+        return gl.display();
+    }
+    Some(backing_store::canvas_like_pixels(scope, canvas)?.pixels_copy())
 }
 
 pub(crate) fn native_webgl_enabled() -> bool {

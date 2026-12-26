@@ -15,6 +15,8 @@ mod svg_filter;
 mod svg_image;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "molio")]
+mod text_shadow;
 
 #[cfg(feature = "molio")]
 use crate::geometry::to_backend_rect;
@@ -295,9 +297,29 @@ impl RasterCache {
         // alignment so edges take the same coverage path as a full viewport.
         let start = start / TILE_HEIGHT * TILE_HEIGHT;
         let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
+        let full = (start == 0 && end == layout.height) || filter_depth > 0;
+        if full {
+            self.text_shadows.begin_frame(snapshot, layout);
+        }
         let mut resources = self.resources(layout.byte_len);
-        let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
-            render_snapshot_with_resources(snapshot, layout, filter_depth, pixels, &mut resources)?;
+        let target = if full {
+            resources.viewport = true;
+            match render_snapshot_with_resources(
+                snapshot,
+                layout,
+                filter_depth,
+                pixels,
+                &mut resources,
+            ) {
+                Err(PaintError::ImageBudget | PaintError::TransientRasterBudgetExceeded { .. })
+                    if self.text_shadows.used_bitmap() =>
+                {
+                    // Converted bitmaps also count against the job's budget. A
+                    // cold paint can fit even if the retained images did not.
+                    render_snapshot(snapshot, layout, filter_depth, pixels)?;
+                }
+                result => result?,
+            }
             pixels
         } else {
             render_bands(
@@ -420,6 +442,14 @@ fn render_snapshot(
     render_snapshot_with_resources(snapshot, dimensions, filter_depth, pixels, &mut resources)
 }
 
+// Vello keeps its glyph outlines, hinting instances and scratch allocations
+// across resets. Keep just one matching viewport on the raster worker.
+#[cfg(feature = "molio")]
+struct ViewportRenderer {
+    layout: RasterBufferLayout,
+    backend: Box<VelloCpuImageRenderer>,
+}
+
 fn render_snapshot_with_resources(
     snapshot: &PaintSnapshot,
     dimensions: RasterBufferLayout,
@@ -429,6 +459,23 @@ fn render_snapshot_with_resources(
 ) -> Result<(), PaintError> {
     let remaining = resources.remaining_bytes;
     let mut result = Ok(());
+    #[cfg(feature = "molio")]
+    let previous = resources
+        .cache
+        .as_deref_mut()
+        .filter(|_| resources.viewport)
+        .and_then(|cache| cache.viewport.take())
+        .filter(|previous| previous.layout == dimensions);
+    #[cfg(feature = "molio")]
+    let mut renderer = previous
+        .map(|previous| previous.backend)
+        .unwrap_or_else(|| {
+            Box::new(VelloCpuImageRenderer::new(
+                dimensions.width,
+                dimensions.height,
+            ))
+        });
+    #[cfg(not(feature = "molio"))]
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
@@ -455,6 +502,20 @@ fn render_snapshot_with_resources(
             smaller,
             resources,
         );
+    }
+    #[cfg(feature = "molio")]
+    if result.is_ok()
+        && resources.viewport
+        && let Some(cache) = resources.cache.as_deref_mut()
+    {
+        // Full-screen canvas images have new blob identities on every frame.
+        // Discard their conversions and all recorded drawing commands now.
+        renderer.reset();
+        renderer.clear_image_cache();
+        cache.viewport = Some(ViewportRenderer {
+            layout: dimensions,
+            backend: renderer,
+        });
     }
     result
 }
@@ -497,6 +558,18 @@ fn unpremultiply<const BGRA: bool>(rgba: &mut [u8]) {
                 }
             }
         } else {
+            convert_sparse_pixels::<BGRA>(block);
+        }
+    }
+    convert_sparse_pixels::<BGRA>(tail);
+}
+
+fn convert_sparse_pixels<const BGRA: bool>(pixels: &mut [[u8; 4]]) {
+    // A thin stroke leaves most of its bounding box untouched. Only skip
+    // transparent black: zero alpha with nonzero RGB still needs clearing.
+    let (blocks, tail) = pixels.as_chunks_mut::<8>();
+    for block in blocks {
+        if *block != [[0; 4]; 8] {
             convert_pixels::<BGRA>(block);
         }
     }
@@ -592,6 +665,11 @@ fn validate_dimensions(surface: PaintCaptureSurface) -> Result<RasterBufferLayou
 }
 
 fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: Rect) {
+    // Vello clears the target to transparent before drawing. A transparent
+    // source-over fill would add a blend operation to every tile.
+    if canvas_color.alpha == 0.0 {
+        return;
+    }
     scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
@@ -603,7 +681,9 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 }
 
 pub(crate) struct RasterPaintResources<'a> {
-    pub(crate) svg_images: Option<&'a mut RasterCache>,
+    pub(crate) cache: Option<&'a mut RasterCache>,
+    #[cfg(feature = "molio")]
+    viewport: bool,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
@@ -620,7 +700,9 @@ fn remaining_raster_bytes(remaining: usize, bytes: usize) -> Result<usize, Paint
 impl RasterPaintResources<'_> {
     fn new(surface_bytes: usize) -> Self {
         Self {
-            svg_images: None,
+            cache: None,
+            #[cfg(feature = "molio")]
+            viewport: false,
             fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }
@@ -665,7 +747,7 @@ pub(crate) fn paint_svg_image(
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
     let rasterized = resources
-        .svg_images
+        .cache
         .as_mut()
         .is_some_and(|cache| cache.paint(scene, snapshot, image, scale, input));
     if !rasterized && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {

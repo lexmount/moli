@@ -2,7 +2,7 @@
 //! remain specified CSS, so em/var()/currentColor still resolve at sample time.
 use super::Easing;
 use moli_animation::KeyframeValue;
-use std::rc::Rc;
+use std::{cmp::Reverse, rc::Rc};
 use style::{
     context::QuirksMode,
     properties::{
@@ -26,6 +26,28 @@ pub(crate) struct SpecifiedSample {
     pub(crate) progress: f64,
 }
 
+// Keep unrecognized names through Web IDL conversion and offset distribution.
+// Indexed input can share the same parsed property across all its frames.
+#[derive(Clone)]
+pub(crate) struct KeyframeProperty {
+    id: Option<PropertyId>,
+    order: (Reverse<usize>, String),
+}
+
+impl From<&str> for KeyframeProperty {
+    fn from(input: &str) -> Self {
+        let (name, id) = moli_css_parse::parse_style_property_identifier(input);
+        let count = id
+            .as_ref()
+            .and_then(|id| id.as_shorthand().ok())
+            .map_or(0, |id| id.longhands().count());
+        Self {
+            id,
+            order: (Reverse(count), name),
+        }
+    }
+}
+
 // Retain pending shorthand substitutions as parsed declarations. Their CSSOM
 // longhand serialization is empty and cannot serve as an internal value.
 pub(crate) struct KeyframeDeclarations(Vec<PropertyDeclaration>);
@@ -36,32 +58,27 @@ impl KeyframeDeclarations {
     }
 
     pub(crate) fn from_script(
-        mut properties: Vec<(String, String)>,
-        base_url: Option<&url::Url>,
+        mut properties: Vec<(KeyframeProperty, String)>,
+        base_url: Option<&UrlExtraData>,
     ) -> Self {
-        use std::cmp::Reverse;
         // JS keyframes give longhands precedence over shorthands, independent
         // of object enumeration order. CSS declarations keep their own order.
-        properties.sort_by_cached_key(|(name, _)| {
-            let count = PropertyId::parse_enabled_for_all_content(name)
-                .ok()
-                .and_then(|id| id.as_shorthand().ok())
-                .map_or(0, |id| id.longhands().count());
-            (Reverse(count), name.clone())
-        });
+        properties.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order));
         Self::parse(properties, base_url)
     }
 
-    fn parse(properties: Vec<(String, String)>, base_url: Option<&url::Url>) -> Self {
-        let url_data = UrlExtraData::from(
-            base_url
-                .cloned()
-                .unwrap_or_else(|| url::Url::parse("about:blank").unwrap()),
-        );
+    fn parse(properties: Vec<(KeyframeProperty, String)>, base_url: Option<&UrlExtraData>) -> Self {
+        let url_data = base_url.unwrap_or_else(|| {
+            style::moli_declaration_block::detached_rule_context(
+                CssRuleType::Style,
+                QuirksMode::NoQuirks,
+            )
+            .url_data
+        });
         let mut block = PropertyDeclarationBlock::new();
         let mut declarations = SourcePropertyDeclaration::default();
         for (name, value) in properties {
-            let Ok(property) = PropertyId::parse_enabled_for_all_content(&name) else {
+            let Some(property) = name.id else {
                 continue;
             };
             if parse_one_declaration_into(
@@ -69,7 +86,7 @@ impl KeyframeDeclarations {
                 property,
                 &value,
                 Origin::Author,
-                &url_data,
+                url_data,
                 None,
                 ParsingMode::DEFAULT,
                 QuirksMode::NoQuirks,
@@ -146,10 +163,33 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    #[test]
+    fn keyframe_aliases_retain_the_canonical_sort_key_and_native_property() {
+        for name in [
+            "WebkitTransition",
+            "webkitMaskSize",
+            "WebKitPerspective",
+            "colorAdjust",
+            "cssFloat",
+            "--Theme",
+            "fontWidth",
+            "notARealProperty",
+        ] {
+            let property = KeyframeProperty::from(name);
+            let expected = moli_css_parse::canonical_style_property_identifier(name);
+            assert_eq!(property.order.1, expected);
+            assert_eq!(
+                property.id,
+                PropertyId::parse_enabled_for_all_content(&expected).ok(),
+                "{name}"
+            );
+        }
+    }
+
     fn declarations(css: bool, entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         let entries = entries
             .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .map(|(name, value)| (KeyframeProperty::from(*name), value.to_string()))
             .collect();
         (if css {
             KeyframeDeclarations::parse(entries, None)
@@ -168,6 +208,17 @@ mod tests {
     #[test]
     fn script_longhands_win_in_both_property_orders_while_css_keeps_declaration_order() {
         let entries = [("margin-left", "20px"), ("margin", "0px")];
+        assert_eq!(
+            declarations(
+                false,
+                &[
+                    ("marginLeft", "20px"),
+                    ("margin", "0px"),
+                    ("unknown", "3px")
+                ]
+            ),
+            declarations(false, &entries)
+        );
         assert_eq!(declarations(false, &entries)["margin-left"], "20px");
         assert_eq!(
             declarations(false, &[entries[1], entries[0]])["margin-left"],

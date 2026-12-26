@@ -32,8 +32,8 @@ impl QueryAtomCache {
     }
 
     #[cfg(test)]
-    fn local_name_len(&self) -> usize {
-        self.local_names.borrow().len()
+    pub(super) fn contains_local_name(&self, name: &str) -> bool {
+        self.local_names.borrow().contains_key(name)
     }
 }
 
@@ -46,9 +46,12 @@ where
     F: FnOnce(&str) -> T,
 {
     let mut guard = cache.borrow_mut();
-    let entry = guard
-        .entry(value.to_owned())
-        .or_insert_with(|| Box::new(make(value)));
+    let entry = match guard.get(value) {
+        Some(entry) => entry,
+        None => guard
+            .entry(value.to_owned())
+            .or_insert_with(|| Box::new(make(value))),
+    };
     let ptr = &**entry as *const T;
     drop(guard);
 
@@ -66,11 +69,12 @@ mod tests {
     #[test]
     fn query_atom_cache_reuses_entries_without_global_interning() {
         let cache = QueryAtomCache::default();
-        cache.local_name("custom-one");
-        cache.local_name("custom-one");
-        assert_eq!(cache.local_name_len(), 1);
-
-        cache.local_name("custom-two");
-        assert_eq!(cache.local_name_len(), 2);
+        let first = cache.local_name("custom-one");
+        assert!(std::ptr::eq(first, cache.local_name("custom-one")));
+        for i in 0..128 {
+            cache.local_name(&format!("custom-{i}"));
+        }
+        assert!(std::ptr::eq(first, cache.local_name("custom-one")));
+        assert_eq!(cache.local_names.borrow().len(), 129);
     }
 }

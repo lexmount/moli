@@ -349,3 +349,30 @@ fn unicode_font_family_queries_and_layout_use_the_same_matching_key() {
         );
     }
 }
+
+#[test]
+fn stylesheet_and_js_font_faces_share_descriptors_without_reparsing_the_rule() {
+    let mut vm = new_storage_html_test_vm("https://font-face-descriptors.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const style = document.createElement("style");
+            document.head.appendChild(style);
+            style.sheet.insertRule('@font-face { font-family: Native; src: local("A;B"); font-weight: 200 700; font-stretch: condensed; unicode-range: U+41-5A; size-adjust: 80%; ascent-override: 95%; }');
+            const face = [...document.fonts].find(f => f.family === "Native");
+            if (!(face instanceof FontFace)) return "brand";
+            const js = new FontFace("Native", 'local("A;B")', {weight:"200 700", stretch:"condensed", unicodeRange:"U+41-5A", sizeAdjust:"80%", ascentOverride:"95%"});
+            for (const name of ["weight","stretch","style","unicodeRange","sizeAdjust","ascentOverride","descentOverride","lineGapOverride","variant","display"]) {
+                if (face[name] !== js[name]) return name + "=" + face[name] + "/" + js[name];
+            }
+            for (const f of [js, face]) {
+                f.style = "italic";
+                f.weight = "500";
+                try { f.weight = "normal; color: red"; return "accepted invalid"; }
+                catch (e) { if (e.name !== "SyntaxError") return e.name; }
+                if (f.weight !== "500" || f.style !== "italic" || f.stretch !== "condensed" || f.sizeAdjust !== "80%") return "lost descriptor";
+            }
+            return style.sheet.cssRules[0].style.getPropertyValue("font-weight");
+        })()
+    "#).unwrap();
+    assert_eq!(result, "200 700");
+}

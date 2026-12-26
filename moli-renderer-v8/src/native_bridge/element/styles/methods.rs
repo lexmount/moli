@@ -1,4 +1,4 @@
-use super::StyleMapValue;
+use super::{StyleMapEntries, StyleMapValue};
 use crate::{
     css_style::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
@@ -17,7 +17,7 @@ use super::declaration::{
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
-use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
+use super::{style_object_lists_empty_computed_names, style_object_read_target};
 
 pub(crate) fn style_set_property_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -94,10 +94,10 @@ pub(crate) fn style_get_property_value_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    if style_object_forces_empty_computed(scope, args.this(), mode) {
+    let Ok(pseudo) = style_object_read_target(scope, args.this(), mode) else {
         rv.set_empty_string();
         return;
-    }
+    };
     let runtime = unsafe { &*runtime_ptr };
     let Some(value) = read_live_style_property(
         scope,
@@ -105,6 +105,7 @@ pub(crate) fn style_get_property_value_callback<'s>(
         runtime,
         handle,
         mode,
+        pseudo.as_ref(),
         cssom_property_name_for_stylo(&parsed.property),
     ) else {
         return;
@@ -121,31 +122,22 @@ fn with_computed_style_map<'s, R: Default>(
     style: v8::Local<'s, v8::Object>,
     project: impl FnOnce(&super::ComputedStyleRead<'_>) -> R,
 ) -> Option<R> {
-    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
-    if mode != StyleMode::Computed {
-        return None;
-    }
-    if style_object_forces_empty_computed(scope, style, mode) {
-        return Some(R::default());
-    }
-    let runtime = unsafe { &*runtime_ptr };
-    let context = live_style_read_context(
+    with_computed_target(
         scope,
         style,
-        runtime,
-        handle,
-        mode,
         StyleReadTarget::Computed,
-    )?;
-    Some(project(&super::ComputedStyleRead::new_with_context(
-        runtime, handle, context,
-    )))
+        |_, runtime, handle, context| {
+            project(&super::ComputedStyleRead::new_with_context(
+                runtime, handle, context,
+            ))
+        },
+    )
 }
 
 pub(crate) fn computed_style_map_values_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    property: &str,
+    property: &crate::style_engine::StyleMapProperty,
     selection: super::MapValueSelection,
 ) -> Option<Vec<StyleMapValue>> {
     with_computed_style_map(scope, style, |read| {
@@ -156,7 +148,7 @@ pub(crate) fn computed_style_map_values_from_object<'s>(
 pub(crate) fn computed_style_map_has_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    property: &str,
+    property: &crate::style_engine::StyleMapProperty,
 ) -> Option<bool> {
     with_computed_style_map(scope, style, |read| read.typed_om_has(property))
 }
@@ -164,29 +156,66 @@ pub(crate) fn computed_style_map_has_from_object<'s>(
 pub(crate) fn computed_style_map_entries_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-) -> Option<Vec<(String, Vec<StyleMapValue>)>> {
+) -> Option<StyleMapEntries> {
     with_computed_style_map(scope, style, |read| read.typed_om_entries())
+}
+
+fn with_computed_target<'s, R: Default>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    target: StyleReadTarget<'_>,
+    project: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        &PageScriptHost,
+        DomHandle,
+        super::StyleComputationContext,
+    ) -> R,
+) -> Option<R> {
+    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
+    if mode != StyleMode::Computed {
+        return None;
+    }
+    if style_object_read_target(scope, style, mode).is_err() {
+        return Some(R::default());
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    let context = live_style_read_context(scope, style, runtime, handle, mode, target)?;
+    Some(project(scope, runtime, handle, context))
+}
+
+pub(crate) fn computed_style_map_size_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> Option<usize> {
+    with_computed_target(
+        scope,
+        style,
+        StyleReadTarget::Names,
+        |scope, runtime, handle, context| {
+            super::style_object_property_count_with_context(
+                scope,
+                style,
+                runtime,
+                handle,
+                StyleMode::Computed,
+                context,
+            )
+        },
+    )
 }
 
 pub(crate) fn computed_style_property_names_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<String>> {
-    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
-        return None;
-    };
-    if mode != StyleMode::Computed {
-        return None;
-    }
-    if style_object_forces_empty_computed(scope, style, mode) {
-        return Some(Vec::new());
-    }
-    let runtime = unsafe { &*runtime_ptr };
-    let context =
-        live_style_read_context(scope, style, runtime, handle, mode, StyleReadTarget::Names)?;
-    Some(style_property_names_with_context(
-        runtime, handle, mode, context,
-    ))
+    with_computed_target(
+        scope,
+        style,
+        StyleReadTarget::Names,
+        |_, runtime, handle, context| {
+            style_property_names_with_context(runtime, handle, StyleMode::Computed, context)
+        },
+    )
 }
 
 pub(crate) fn style_remove_property_callback<'s>(
@@ -240,7 +269,7 @@ pub(crate) fn style_get_property_priority_callback<'s>(
         rv.set(v8::String::empty(scope).into());
         return;
     };
-    if style_object_forces_empty_computed(scope, args.this(), mode) {
+    if style_object_read_target(scope, args.this(), mode).is_err() {
         rv.set(v8::String::empty(scope).into());
         return;
     }
@@ -277,8 +306,8 @@ pub(crate) fn style_item_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.this(), mode) {
-        if style_object_lists_empty_computed_names(scope, runtime, args.this(), mode, handle)
+    if let Err(reason) = style_object_read_target(scope, args.this(), mode) {
+        if style_object_lists_empty_computed_names(runtime, handle, reason)
             && let Some(name) =
                 crate::style_engine::computed_longhand_name_at(parsed.index as usize)
             && let Some(name) = v8_string(scope, name)

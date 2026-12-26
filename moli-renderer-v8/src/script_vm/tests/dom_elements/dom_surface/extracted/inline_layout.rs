@@ -1447,6 +1447,59 @@ fn empty_inline_alignment_resolves_placement_separately_from_line_contribution()
     }
 }
 
+fn empty_inline_vm(markup: &str) -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-inline.test/",
+        &format!("<!doctype html><style>body{{margin:0;font:20px/20px MoliAhem}}</style>{markup}"),
+    );
+    vm._context_host.borrow().register_layout_test_font(
+        "MoliAhem",
+        include_bytes!("../../../../../../../moli-layout/tests/fixtures/moli-ahem.ttf").to_vec(),
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm
+}
+
+// The boxes of WPT css/css-inline/empty-span-size-001 and -002.
+#[test]
+fn an_empty_inline_element_has_height_only_on_a_line_with_height() {
+    let query = "JSON.stringify([empty.getBoundingClientRect().top,\
+                 empty.getBoundingClientRect().height,line.offsetHeight])";
+
+    for markup in [
+        "<span id=empty></span>",
+        "<span><b id=empty></b></span>",
+        "<ruby id=empty></ruby>",
+    ] {
+        let mut vm = empty_inline_vm(&format!("<div id=line>{markup}</div>"));
+        assert_eq!(vm.eval(query).unwrap(), "[0,0,0]", "{markup}");
+
+        vm.eval("line.insertAdjacentHTML('beforeend', '<i style=\"border-left:1px solid\"></i>')")
+            .unwrap();
+        assert_eq!(vm.eval(query).unwrap(), "[0,20,20]", "{markup}");
+
+        vm.eval("line.lastChild.remove()").unwrap();
+        assert_eq!(vm.eval(query).unwrap(), "[0,0,0]", "{markup}");
+    }
+}
+
+#[test]
+fn an_empty_inline_element_does_not_extend_the_scrollable_overflow() {
+    let mut vm = empty_inline_vm(
+        "<div id=scroller style='width:100px;height:60px;overflow:hidden'>\
+         <div style='height:60px'></div><span id=empty></span></div>",
+    );
+
+    for (text, scroll_height) in [("", "60"), ("x", "80"), ("", "60")] {
+        vm.eval(&format!("empty.textContent='{text}'")).unwrap();
+        assert_eq!(
+            vm.eval("String(scroller.scrollHeight)").unwrap(),
+            scroll_height,
+            "{text:?}"
+        );
+    }
+}
+
 #[test]
 fn forced_breaks_restore_ancestor_bidi_before_closing_inner_inline_boxes() {
     for (doctype, quirks) in [

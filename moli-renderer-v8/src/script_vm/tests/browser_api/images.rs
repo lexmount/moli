@@ -1580,6 +1580,46 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
 }
 
 #[test]
+fn srcset_auto_uses_cascaded_dimensions_and_ignores_element_ids() {
+    use crate::native_bridge::element::image_selected_source;
+
+    let mut vm = new_parsed_test_vm(
+        "https://sizes.test/",
+        r#"
+        <style>
+          #narrow-div { width: 480px }
+          .photo { --gap: 20px; width: calc(50% - var(--gap)) !important }
+        </style>
+        <div id="narrow-div"><picture>
+          <img id="photo" class="photo" width="40" loading="lazy" sizes="auto"
+               srcset="small.png 100w, medium.png 180w, large.png 300w">
+        </picture></div>
+    "#,
+    );
+    let photo = vm.element_handle_by_id_for_test("photo").unwrap();
+    let selected = || image_selected_source(&vm._context_host.borrow(), photo).unwrap();
+    assert_eq!(selected(), "large.png");
+    vm.eval("document.querySelector('#narrow-div').style.width = '300px'")
+        .unwrap();
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), photo).as_deref(),
+        Some("medium.png")
+    );
+    vm.eval("document.querySelector('#photo').style.maxWidth = '80px'")
+        .unwrap();
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), photo).as_deref(),
+        Some("small.png")
+    );
+    vm.eval(r#"document.querySelector('#photo').className = '';
+        document.querySelector('#photo').style.cssText = 'width:auto; height:80px; aspect-ratio:2 / 1'"#).unwrap();
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), photo).as_deref(),
+        Some("medium.png")
+    );
+}
+
+#[test]
 fn image_request_keys_use_content_attributes_and_svg_href_uses_xlink_namespace() {
     use crate::native_bridge::element::{image_selected_request_key, image_selected_source};
     use crate::types::{ImageRequestCorsMode, ImageRequestKey};
@@ -3101,4 +3141,127 @@ async fn image_attribute_updates_preserve_an_in_flight_selected_request() {
             "{assignment}: no duplicate request after completion"
         );
     }
+}
+
+#[tokio::test]
+async fn srcset_auto_selects_from_published_content_width_and_updates_density_once() {
+    use crate::native_bridge::element::image_selected_source;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://auto-width.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.eval(r#"
+        globalThis.photo = document.createElement('img');
+        globalThis.events = [];
+        photo.id = 'photo';
+        photo.loading = 'lazy';
+        photo.sizes = 'auto';
+        photo.style.cssText = 'flex:0 0 120px;min-width:0;height:60px;box-sizing:border-box;padding:20px;transform:scale(2)';
+        photo.onload = () => events.push(photo.currentSrc.split('#').pop());
+        document.body.style.cssText = 'display:flex;width:600px';
+        document.body.append(photo);
+        photo.srcset = [100,300,600].map(w => 'data:image/svg+xml,' +
+            encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="10"/>') +
+            '#' + w + ' ' + w + 'w').join(', ');
+    "#).unwrap();
+    let viewport = moli_layout::LayoutViewport::new(800, 600, 1.0);
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    run_next_image_event_task(&mut vm, &loader, "first published width").await;
+    assert_eq!(
+        vm.eval("events + '|' + photo.naturalWidth").unwrap(),
+        "100|80"
+    );
+    let handle = vm.element_handle_by_id_for_test("photo").unwrap();
+    let builds = vm.layout_pass_observability_for_test().1;
+    for _ in 0..3 {
+        assert!(
+            image_selected_source(&vm._context_host.borrow(), handle)
+                .unwrap()
+                .ends_with("#100")
+        );
+    }
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+    vm.eval("photo.style.flexBasis = '140px'").unwrap();
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    assert_eq!(
+        vm.eval("events + '|' + photo.naturalWidth").unwrap(),
+        "100|100"
+    );
+    assert!(
+        !vm.has_ready_dom_manipulation_family_for_test(
+            PageDomManipulationTestFamily::ImageLoadEvent
+        )
+    );
+    vm.eval("photo.style.marginTop = '6000px'; photo.style.flexBasis = '520px'")
+        .unwrap();
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    assert_eq!(
+        vm.eval("events + '|' + photo.currentSrc.split('#').pop()")
+            .unwrap(),
+        "100|100"
+    );
+    vm.eval("photo.style.marginTop = '0px'").unwrap();
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    run_next_image_event_task(&mut vm, &loader, "changed URL").await;
+    assert_eq!(
+        vm.eval("events + '|' + photo.naturalWidth").unwrap(),
+        "100,600|480"
+    );
+}
+
+#[tokio::test]
+async fn auto_size_density_change_keeps_an_in_flight_decode() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://auto-width.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Image,
+        ),
+    );
+    vm.eval(
+        r#"
+        globalThis.photo = new Image();
+        photo.loading = 'lazy';
+        photo.sizes = 'auto';
+        photo.style.cssText = 'width:60px;height:20px';
+        photo.srcset = '/small.gif 100w, /large.gif 600w';
+        document.body.append(photo);
+    "#,
+    )
+    .unwrap();
+    let viewport = moli_layout::LayoutViewport::new(800, 600, 1.0);
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    let pending = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(pending.len(), 1);
+    vm.eval(
+        r#"
+        globalThis.outcome = 'pending';
+        photo.decode().then(() => outcome = 'decoded', error => outcome = error.name);
+        photo.style.width = '90px';
+    "#,
+    )
+    .unwrap();
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+    vm.eval("photo.style.marginTop = '6000px'; photo.style.width = '80px'")
+        .unwrap();
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+    vm.fulfill_pending_subresource_fetch(
+        pending[0].internal_id,
+        200,
+        vec![("Content-Type".to_owned(), b"image/gif".to_vec())],
+        one_by_one_gif_response_body(),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "resized image load").await;
+    finish_image_decodes(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("outcome + '|' + photo.currentSrc").unwrap(),
+        "decoded|https://auto-width.test/small.gif"
+    );
 }

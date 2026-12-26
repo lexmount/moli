@@ -26,7 +26,7 @@ pub use rect::{
     clear_transformed_rect, css_named_color_rgb, normalize_rect, paint_rect, serialize_srgb_color,
 };
 pub use text::{
-    TextBaseline, draw_text, draw_text_composited, draw_text_with_baseline,
+    BitmapFont, TextBaseline, draw_text, draw_text_composited, draw_text_with_baseline,
     measure_text_vertical_bounds, measure_text_width, visit_text_rects,
 };
 pub use types::{
@@ -345,8 +345,8 @@ mod tests {
 
     #[test]
     fn measure_text_scales_with_font_size_and_draw_text_changes_pixels() {
-        let small = measure_text_width("Hi", "10px sans-serif");
-        let large = measure_text_width("Hi", "24px sans-serif");
+        let small = measure_text_width("Hi", BitmapFont::from_size_px(10.));
+        let large = measure_text_width("Hi", BitmapFont::from_size_px(24.));
         assert!(large > small);
 
         let mut pixels = vec![0; byte_len(96, 48).expect("buffer len")];
@@ -357,7 +357,7 @@ mod tests {
             "Moli",
             4.0,
             24.0,
-            "16px sans-serif",
+            BitmapFont::from_size_px(16.),
             [255, 0, 0, 255],
         );
         assert!(pixels.iter().any(|&value| value != 0));

@@ -349,6 +349,104 @@ async fn inline_svg_luminance_mask_uses_the_composited_resource_scene() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn html_inside_an_svg_resource_has_no_layout() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let html = |attribute: &str| {
+            format!(
+                r#"<foreignObject width="200" height="100">
+                     <div style="height:100px;background:white">
+                       <svg width="200" height="100" style="display:block">
+                         <path d="M0 0H200V100H0Z" fill="white" {attribute}/>
+                       </svg>
+                     </div>
+                   </foreignObject>"#
+            )
+        };
+        let black: [u8; 4] = [0, 0, 0, 255];
+        let lime: [u8; 4] = [0, 255, 0, 255];
+        let mask = r##"mask="url(#a)""##;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            for (case, resources, attribute, expected) in [
+                (
+                    "mask that uses itself",
+                    format!(r#"<mask id="a">{}</mask>"#, html(mask)),
+                    mask,
+                    [black, black],
+                ),
+                (
+                    "two masks that use each other",
+                    format!(
+                        r#"<mask id="a"><g>{}</g></mask><mask id="b">{}</mask>"#,
+                        html(r##"mask="url(#b)""##),
+                        html(mask)
+                    ),
+                    mask,
+                    [black, black],
+                ),
+                (
+                    "pattern that uses itself",
+                    format!(
+                        r#"<pattern id="a" width="1" height="1">{}</pattern>"#,
+                        html(r##"stroke="url(#a)""##)
+                    ),
+                    r##"style="fill:url(#a)""##,
+                    [black, black],
+                ),
+                (
+                    "marker that uses itself",
+                    format!(
+                        r#"<marker id="a">{}</marker>"#,
+                        html(r##"marker-mid="url(#a)""##)
+                    ),
+                    r##"marker-mid="url(#a)""##,
+                    [lime, lime],
+                ),
+                (
+                    "mask without a cycle",
+                    format!(
+                        r#"<mask id="a"><rect width="60" height="100" fill="white"/>{}</mask>"#,
+                        html("")
+                    ),
+                    mask,
+                    [lime, black],
+                ),
+            ] {
+                let mut page = test_page_vm_with_loader_and_document_url(
+                    &loader,
+                    Vec::new(),
+                    Url::parse("https://example.com/svg-resource-html.html")?,
+                );
+                page.vm_mut().set_layout_policy(policy);
+                page.vm_mut().eval(&format!(
+                    r#"document.body.style.cssText = "margin:0;background:black";
+                       document.body.innerHTML = `<svg width="200" height="100" style="display:block">
+                           {resources}
+                           <path d="M20 20H120V80H20Z" fill="lime" {attribute}/>
+                       </svg>`;"#
+                ))?;
+
+                let snapshot = page
+                    .vm_mut()
+                    .screenshot_layout_snapshot(moli_layout::PaintViewport::new(200, 100, 1.0))?
+                    .expect("resource paint");
+                let image = moli_paint::raster_snapshot(&snapshot)?;
+                let pixel = |x: usize| {
+                    let at = (50 * image.width as usize + x) * 4;
+                    <[u8; 4]>::try_from(&image.rgba[at..at + 4]).expect("RGBA pixel")
+                };
+
+                assert_eq!([pixel(40), pixel(100)], expected, "{policy:?} {case}");
+            }
+        }
+
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("HTML in SVG resources should have no layout");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1092,7 +1190,7 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
         let mut page_vm = test_page_vm_with_loader_and_document_url(
             &loader, Vec::new(), Url::parse("https://example.com/svg-definition-removal.html")?,
         );
-        let viewport = PaintViewport::new(108, 32, 1.0);
+        let viewport = PaintViewport::new(144, 32, 1.0);
         page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
             inner_width: viewport.css_width,
             inner_height: viewport.css_height,
@@ -1123,6 +1221,13 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
                 <svg id="unrelated" width="32" height="24" style="position:absolute;left:72px;top:0">
                     <rect width="32" height="24" fill="lime"/>
                 </svg>
+                <svg width="32" height="24" style="position:absolute;left:108px;top:0">
+                    <defs><pattern id="tile" width="16" height="24" patternUnits="userSpaceOnUse">
+                        <rect width="16" height="24" fill="url(#gradient) blue"/>
+                    </pattern></defs>
+                    <g><rect width="16" height="24" fill="url(#tile)"/></g>
+                    <g transform="translate(16 0)"><rect width="16" height="24" fill="url(#tile)"/></g>
+                </svg>
                 <p id="note">before</p>
                 <div id="shadow-host"></div>`;
             const byId = id => document.getElementById(id);
@@ -1145,11 +1250,13 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
             let row = 8 * image.width as usize;
             let pixels = image.rgba.as_chunks::<4>().0;
             assert_eq!(pixels[row + 76], [0, 255, 0, 255]);
-            Ok([pixels[row + 8], pixels[row + 44]])
+            // Both branches need the gradient dependency, including the one
+            // that reused the first branch's projected pattern tile.
+            Ok([8, 44, 116, 132].map(|x| pixels[row + x]))
         };
         const RED: [u8; 4] = [255, 0, 0, 255];
         const BLUE: [u8; 4] = [0, 0, 255, 255];
-        assert_eq!(capture(vm)?, [RED; 2]);
+        assert_eq!(capture(vm)?, [RED; 4]);
         assert_eq!(vm.eval("byId('nested-shape').getBoundingClientRect().width")?, "32");
         let unrelated = vm.retained_inline_svg_for_test("unrelated").expect("unrelated SVG");
         for (mutation, expected) in [
@@ -1161,15 +1268,15 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
             ("byId('resources').append(definitions)", RED),
         ] {
             vm.eval(mutation)?;
-            assert_eq!(capture(vm)?, [expected; 2], "{mutation}");
+            assert_eq!(capture(vm)?, [expected; 4], "{mutation}");
             let current = vm.retained_inline_svg_for_test("unrelated").unwrap();
             assert!(std::sync::Arc::ptr_eq(&unrelated, &current), "{mutation}");
         }
         vm.eval("shadow.querySelector('defs').append(gradient)")?;
-        assert_eq!(capture(vm)?, [BLUE; 2]);
+        assert_eq!(capture(vm)?, [BLUE; 4]);
         let missing = vm.retained_inline_svg_for_test("consumer").expect("SVG with a missing ID");
         vm.eval("byId('note').textContent = 'unrelated HTML change'")?;
-        assert_eq!(capture(vm)?, [BLUE; 2]);
+        assert_eq!(capture(vm)?, [BLUE; 4]);
         assert!(std::sync::Arc::ptr_eq(&missing, &vm.retained_inline_svg_for_test("consumer").unwrap()));
         Ok::<_, anyhow::Error>(())
     }).await.expect("retained SVG paint follows definitions leaving the reference scope");

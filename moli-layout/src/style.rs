@@ -11,7 +11,7 @@ use style::{
     computed_values::{
         _servo_top_layer::T as StyloTopLayer, content_visibility::T as StyloContentVisibility,
         isolation::T as StyloIsolation, mix_blend_mode::T as StyloMixBlendMode,
-        writing_mode::T as StyloWritingMode,
+        visibility::T as StyloVisibility, writing_mode::T as StyloWritingMode,
     },
     properties::ComputedValues,
     properties::generated::longhands::position::computed_value::T as StyloPosition,
@@ -502,7 +502,9 @@ pub struct ResolvedLayoutStyle {
     order: i32,
     intrinsic_sizing_deferred: bool,
     grid_template_mode_deferred: bool,
-    explicit_z_index: Option<i32>,
+    // Stack level if z-index applies to this box. A will-change hint with
+    // z-index: auto contributes zero only where z-index can take effect.
+    z_index_level: Option<i32>,
     opacity: f32,
     blend_mode: PaintBlendMode,
     has_filter_effect: bool,
@@ -562,7 +564,7 @@ impl std::fmt::Debug for ResolvedLayoutStyle {
                 "grid_template_mode_deferred",
                 &self.grid_template_mode_deferred,
             )
-            .field("explicit_z_index", &self.explicit_z_index)
+            .field("z_index_level", &self.z_index_level)
             .field("opacity", &self.opacity)
             .field("blend_mode", &self.blend_mode)
             .field("has_filter_effect", &self.has_filter_effect)
@@ -713,8 +715,6 @@ impl ResolvedLayoutStyle {
             stylo_position,
             StyloPosition::Static | StyloPosition::Relative | StyloPosition::Sticky
         ) || computed.clone_float() != Float::None;
-        let z_index = computed.clone_z_index();
-        let explicit_z_index = (!z_index.is_auto()).then(|| z_index.integer_or(0));
         let opacity = computed.clone_opacity().clamp(0.0, 1.0);
         let blend_mode = stylo_blend_mode(computed.clone_mix_blend_mode());
         let effects = computed.get_effects();
@@ -748,13 +748,15 @@ impl ResolvedLayoutStyle {
         // included by Blink's HasNonInitialFilter* queries.
         let establishes_filter_containing_block =
             has_filter_effect || will_change.contains(WillChangeBits::FIXPOS_CB_NON_SVG);
+        let z_index = computed.clone_z_index();
+        let z_index_level = (!z_index.is_auto() || will_change.contains(WillChangeBits::Z_INDEX))
+            .then(|| z_index.integer_or(0));
         let will_change_stacking_context = will_change.intersects(
             WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
                 | WillChangeBits::TRANSFORM
                 | WillChangeBits::CONTAIN
                 | WillChangeBits::OPACITY
                 | WillChangeBits::PERSPECTIVE
-                | WillChangeBits::Z_INDEX
                 | WillChangeBits::POSITION
                 | WillChangeBits::VIEW_TRANSITION_NAME,
         );
@@ -780,7 +782,7 @@ impl ResolvedLayoutStyle {
         let establishes_transform_containing_block =
             computed.get_box().has_transform_or_perspective()
                 || will_change.intersects(WillChangeBits::TRANSFORM | WillChangeBits::PERSPECTIVE);
-        let visible = computed.clone_visibility() == style::computed_values::visibility::T::Visible;
+        let visible = computed.clone_visibility() == StyloVisibility::Visible;
         let pointer_events =
             computed.clone_pointer_events() != style::computed_values::pointer_events::T::None;
         let legacy_box_orient = (computed.clone_display().inside() == DisplayInside::WebkitBox)
@@ -842,7 +844,7 @@ impl ResolvedLayoutStyle {
             order,
             intrinsic_sizing_deferred,
             grid_template_mode_deferred,
-            explicit_z_index,
+            z_index_level,
             opacity,
             blend_mode,
             has_filter_effect,
@@ -918,7 +920,7 @@ impl ResolvedLayoutStyle {
             order: 0,
             intrinsic_sizing_deferred: false,
             grid_template_mode_deferred: false,
-            explicit_z_index: None,
+            z_index_level: None,
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             has_filter_effect: false,
@@ -1070,7 +1072,7 @@ impl ResolvedLayoutStyle {
 
     /// Applies a non-auto z-index in DOM-free stacking tests.
     pub fn with_z_index(mut self, z_index: i32) -> Self {
-        self.explicit_z_index = Some(z_index);
+        self.z_index_level = Some(z_index);
         self
     }
 
@@ -1390,10 +1392,6 @@ impl ResolvedLayoutStyle {
         self.order
     }
 
-    pub(crate) const fn explicit_z_index(&self) -> Option<i32> {
-        self.explicit_z_index
-    }
-
     pub(crate) const fn opacity(&self) -> f32 {
         self.opacity
     }
@@ -1409,15 +1407,23 @@ impl ResolvedLayoutStyle {
         })
     }
 
-    pub(crate) fn creates_stacking_context(
+    /// `None` lets descendant contexts participate in the enclosing context.
+    /// `Some(0)` creates a distinct context at stack level zero.
+    pub(crate) fn stacking_context_level(
         &self,
         is_root: bool,
         is_flex_or_grid_item: bool,
         containment_eligible: bool,
-    ) -> bool {
-        if is_root
-            || self.is_in_top_layer()
-            || self.opacity < 1.0
+    ) -> Option<i32> {
+        if is_root || self.is_in_top_layer() {
+            return Some(0);
+        }
+        if (self.position.is_positioned() || is_flex_or_grid_item)
+            && let Some(level) = self.z_index_level
+        {
+            return Some(level);
+        }
+        (self.opacity < 1.0
             || self.blend_mode != PaintBlendMode::Normal
             || self.establishes_transform_containing_block
             || self.has_filter_effect
@@ -1426,14 +1432,11 @@ impl ResolvedLayoutStyle {
             || self.isolation
             || self.will_change_stacking_context
             || (containment_eligible && (self.layout_containment || self.paint_containment))
-        {
-            return true;
-        }
-        match self.position {
-            LayoutPosition::Fixed | LayoutPosition::Sticky => true,
-            LayoutPosition::Relative | LayoutPosition::Absolute => self.explicit_z_index.is_some(),
-            LayoutPosition::Static => is_flex_or_grid_item && self.explicit_z_index.is_some(),
-        }
+            || matches!(
+                self.position,
+                LayoutPosition::Fixed | LayoutPosition::Sticky
+            ))
+        .then_some(0)
     }
 
     pub(crate) fn list_marker_type(&self) -> &LayoutListMarkerType {
@@ -1550,7 +1553,7 @@ impl ResolvedLayoutStyle {
         placeholder.will_change_stacking_context = false;
         placeholder.visible = false;
         placeholder.pointer_events = false;
-        placeholder.explicit_z_index = None;
+        placeholder.z_index_level = None;
         placeholder
     }
 
@@ -1651,7 +1654,8 @@ impl ResolvedLayoutStyle {
             && self.display == next.display
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
-            && self.visible == next.visible
+            && (old.clone_visibility() == StyloVisibility::Collapse)
+                == (new.clone_visibility() == StyloVisibility::Collapse)
             && self.scrollbar_width == next.scrollbar_width
             && self.scrollbar_colors == next.scrollbar_colors
             && self.scroll_chaining_axes() == next.scroll_chaining_axes()
@@ -2015,7 +2019,7 @@ impl ResolvedLayoutStyle {
             order: 0,
             intrinsic_sizing_deferred: false,
             grid_template_mode_deferred: false,
-            explicit_z_index: None,
+            z_index_level: None,
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             has_filter_effect: false,
@@ -2080,7 +2084,7 @@ impl ResolvedLayoutStyle {
             order: 0,
             intrinsic_sizing_deferred: false,
             grid_template_mode_deferred: false,
-            explicit_z_index: None,
+            z_index_level: None,
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             has_filter_effect: false,

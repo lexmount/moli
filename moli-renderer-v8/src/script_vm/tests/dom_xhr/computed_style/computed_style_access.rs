@@ -884,6 +884,24 @@ fn computed_style_custom_property_names_use_iframe_viewport() {
 }
 
 #[test]
+fn computed_font_family_preserves_list_boundaries_and_literal_generics() {
+    let mut vm = new_storage_html_test_vm("https://computed-family-list.test/");
+    let result = vm
+        .eval(
+            r##"(() => {
+        const element = document.body.appendChild(document.createElement('span'));
+        element.style.fontFamily = '"New Century Schoolbook", "serif", "x,y", "34J", "--custom", "Foo -1", "-Valid 日本語", monospace';
+        return getComputedStyle(element).fontFamily;
+    })()"##,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"New Century Schoolbook, "serif", "x,y", "34J", "--custom", "Foo -1", -Valid 日本語, monospace"#
+    );
+}
+
+#[test]
 fn computed_font_family_preserves_reserved_leading_identifiers() {
     let mut vm = new_storage_html_test_vm("https://computed-family-keywords.test/");
     let result = vm.eval(r##"
@@ -2087,29 +2105,145 @@ fn computed_absolute_auto_insets_resolve_against_containing_block() {
 }
 
 #[test]
-fn computed_absolute_grid_inset_left_defaults_to_zero() {
-    let mut vm = new_storage_test_vm("https://computed-absolute-grid-inset.test/");
+fn computed_absolute_grid_insets_use_the_assigned_area() {
+    let mut vm = new_rendered_test_vm(
+        "https://computed-absolute-grid-inset.test/",
+        r#"<!doctype html><style>
+        span { display:grid; grid-template-columns:100px 100px; position:absolute; grid-column:2 }
+        </style><span>abc<span id="target">def</span></span>"#,
+    );
+    assert_eq!(
+        vm.eval("getComputedStyle(document.getElementById('target')).left")
+            .unwrap(),
+        "0px"
+    );
+}
 
+#[test]
+fn computed_absolute_insets_use_published_local_geometry() {
+    use moli_page_types::LayoutPolicy;
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = new_parsed_test_vm(
+            "https://computed-inset-geometry.test/",
+            r#"<!doctype html><style>
+            html, body { margin:0; padding:0 }
+            .box { position:relative; width:240px; height:100px }
+            .child { position:absolute; width:40px; height:20px }
+            .move { margin-left:64px; margin-top:27px }
+            .grid { display:grid }
+            .edge { right:12px; top:0 }
+            .pad { padding:10px; border:5px solid }
+            .scaled { transform:scale(2); transform-origin:0 0 }
+            .percent { top:50%; left:50% }
+            .text { position:relative; font:20px/1 monospace }
+            </style>
+            <div class="box"><div class="child"></div></div>
+            <div class="box move"><div class="child"></div></div>
+            <div class="box grid"><div class="child edge"></div></div>
+            <div class="box pad"><div class="child percent"></div></div>
+            <div class="box scaled"><div class="child percent"></div></div>
+            <div><span class="text">Hi<span class="child edge"></span></span></div>"#,
+        );
+        vm.set_layout_policy(policy);
+        if policy == LayoutPolicy::Lazy {
+            publish_layout_for_test(&mut vm);
+        }
+        let result = vm
+            .eval(
+                r#"
+            Array.from(document.querySelectorAll('.child'), el => {
+                const cs = getComputedStyle(el);
+                const values = [cs.left, cs.top, cs.right, cs.bottom];
+                if (el.parentElement.className === 'text') {
+                    const r = el.getBoundingClientRect();
+                    const p = el.parentElement.getBoundingClientRect();
+                    const left = parseFloat(values[0]);
+                    return [left < 0 && Math.abs(left - (r.left - p.left)) < 0.03,
+                            values[1], values[2],
+                            Math.abs(parseFloat(values[3]) - (p.height - r.height)) < 0.03];
+                }
+                return values;
+            }).join('|')
+        "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            "0px,0px,200px,80px|0px,0px,200px,80px|188px,0px,12px,80px|130px,60px,90px,40px|120px,50px,80px,30px|true,0px,12px,true",
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn computed_positioned_insets_preserve_margins_and_physical_axes() {
+    let mut vm = new_rendered_test_vm(
+        "https://computed-inset-axes.test/",
+        r#"<!doctype html><style>
+        section { position:relative; width:240px; height:100px }
+        b { position:absolute; width:40px; height:20px }
+        .logical { inset-inline-start:12px; inset-block-start:6px }
+        </style>
+        <section dir="rtl"><b class="logical"></b></section>
+        <section style="writing-mode:vertical-rl"><b class="logical"></b></section>
+        <section><b style="left:50%; top:25%; margin:3px 7px 12px 13px"></b></section>
+        <section><b style="left:10px; top:15px; right:20px; bottom:25px"></b></section>
+        <section style="zoom:2"><b style="right:12px; bottom:7px"></b></section>
+        <section style="transform:scale(2)"><b style="position:fixed; right:12px; top:0"></b></section>
+        <section style="overflow:auto; padding:10px"><div style="width:150px; height:50px">
+          <b style="position:sticky; left:50%; top:25%"></b></div></section>
+        <section><b style="position:relative; left:50%; top:3px">Hi</b></section>"#,
+    );
     let result = vm
         .eval(
             r#"
-(() => {
-  if (!document.documentElement) document.appendChild(document.createElement('html'));
-  if (!document.head) document.documentElement.appendChild(document.createElement('head'));
-  if (!document.body) document.documentElement.appendChild(document.createElement('body'));
-  const style = document.createElement('style');
-  style.textContent = `
-    span { display: grid; grid-template-columns: 100px 100px; }
-    span { position: absolute; grid-column: 2; }`;
-  document.head.appendChild(style);
-  document.body.innerHTML = '<span>abc<span id="target">def</span></span>';
-  return getComputedStyle(document.getElementById('target')).left;
-})()
-"#,
+        Array.from(document.querySelectorAll('b'), el => {
+            const cs = getComputedStyle(el);
+            return [cs.left, cs.top, cs.right, cs.bottom];
+        }).join('|')
+    "#,
         )
-        .expect("absolute grid item computed left should resolve to zero");
+        .unwrap();
+    assert_eq!(
+        result,
+        "188px,6px,12px,74px|194px,12px,6px,68px|120px,25px,60px,40px|10px,15px,20px,25px|188px,73px,12px,7px|188px,0px,12px,80px|120px,25px,auto,auto|50%,3px,auto,-3px"
+    );
+}
 
-    assert_eq!(result, "0px");
+#[test]
+fn computed_absolute_insets_follow_layout_publication_and_skip_mock_geometry() {
+    use moli_page_types::LayoutPolicy;
+    let mut vm = new_parsed_test_vm(
+        "https://computed-inset-publication.test/",
+        r#"<!doctype html><section style="position:relative; width:240px; height:100px">
+        <div style="position:absolute; left:50%; top:12px; width:40px; height:20px"></div>
+        </section>"#,
+    );
+    vm.set_layout_policy(LayoutPolicy::Lazy);
+    let reads = vm.layout_pass_observability_for_test().1;
+    vm.eval(
+        r#"
+        const item = document.querySelector('div');
+        const cs = getComputedStyle(item);
+        const edges = () => [cs.left, cs.top, cs.right, cs.bottom].join(',');
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("edges()").unwrap(), "50%,12px,auto,auto");
+    assert_eq!(vm.layout_pass_observability_for_test().1, reads);
+    publish_layout_for_test(&mut vm);
+    assert_eq!(vm.eval("edges()").unwrap(), "120px,12px,80px,68px");
+    vm.eval("item.parentElement.style.width = '320px'; item.style.left = '25%'")
+        .unwrap();
+    assert_eq!(vm.eval("edges()").unwrap(), "120px,12px,80px,68px");
+    publish_layout_for_test(&mut vm);
+    assert_eq!(vm.eval("edges()").unwrap(), "80px,12px,200px,68px");
+    vm.set_layout_policy(LayoutPolicy::Mock);
+    assert_eq!(vm.eval("edges()").unwrap(), "25%,12px,auto,auto");
+    vm.set_layout_policy(LayoutPolicy::Lazy);
+    vm.eval("item.style.display = 'none'").unwrap();
+    publish_layout_for_test(&mut vm);
+    assert_eq!(vm.eval("edges()").unwrap(), "25%,12px,auto,auto");
 }
 
 #[test]
@@ -2144,42 +2278,35 @@ fn computed_grid_column_auto_and_unset_resolve_to_auto() {
 
 #[test]
 fn computed_absolute_logical_inline_insets_resolve_physical_sides() {
-    let mut vm = new_storage_test_vm("https://computed-logical-inline-inset.test/");
-
-    let result = vm
-        .eval(
-            r#"
-(() => {
-  if (!document.documentElement) document.appendChild(document.createElement('html'));
-  if (!document.head) document.documentElement.appendChild(document.createElement('head'));
-  if (!document.body) document.documentElement.appendChild(document.createElement('body'));
-  const style = document.createElement('style');
-  style.textContent = `
-    .ifc { position: relative; font: 20px/1 Ahem; }
-    .relpos { position: relative; }
-    .target { position: absolute; width: 5em; height: 1em; top: 1em; }
-    .fix-start { inset-inline-start: 0; }
-    .fix-end { inset-inline-end: 0; }`;
-  document.head.appendChild(style);
-  document.body.innerHTML = `
-    <div class="ifc">
-      Lorem
-      <span class="relpos">
-        ipsum dolor
-        <div class="target fix-start" id="start"></div>
-        <div class="target fix-end" id="end"></div>
-      </span>
-      sit amet
-    </div>`;
-  const start = getComputedStyle(document.getElementById('start'));
-  const end = getComputedStyle(document.getElementById('end'));
-  return `${start.left}|${start.right}|${end.left}|${end.right}`;
-})()
-"#,
-        )
-        .expect("logical inline insets should resolve physical left and right");
-
-    assert_eq!(result, "0px|140px|140px|0px");
+    let mut vm = new_rendered_test_vm(
+        "https://computed-logical-inline-inset.test/",
+        r#"<!doctype html><style>
+        .ifc { position:relative; font:20px/1 Ahem }
+        .relpos { position:relative }
+        .target { position:absolute; width:5em; height:1em; top:1em }
+        .fix-start { inset-inline-start:0 }
+        .fix-end { inset-inline-end:0 }
+        </style>
+        <div class="ifc">
+          Lorem
+          <span class="relpos">
+            ipsum dolor
+            <div class="target fix-start" id="start"></div>
+            <div class="target fix-end" id="end"></div>
+          </span>
+          sit amet
+        </div>"#,
+    );
+    let result = vm.eval(r#"
+        const a = document.getElementById('start');
+        const b = document.getElementById('end');
+        const start = getComputedStyle(a);
+        const end = getComputedStyle(b);
+        const free = a.parentElement.getBoundingClientRect().width - a.getBoundingClientRect().width;
+        [start.left, Math.abs(parseFloat(start.right) - free) < 0.03,
+         Math.abs(parseFloat(end.left) - free) < 0.03, end.right].join('|')
+    "#).unwrap();
+    assert_eq!(result, "0px|true|true|0px");
 }
 
 #[test]
@@ -2449,4 +2576,84 @@ fn computed_map_keeps_shadow_layers_together_and_resolves_the_sampled_color() {
         "#).unwrap(),
         "rgb(255, 0, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1|rgb(0, 255, 0) 1px 2px 0px|rgb(0, 255, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1px 2px"
     );
+}
+
+#[test]
+fn computed_style_uses_resolved_colors_and_shadow_layers_from_the_same_sample() {
+    let mut vm = new_parsed_test_vm("https://cssom-colors.test/", "<!doctype html><body>");
+    assert_eq!(vm.eval(r#"(() => {
+ const el=document.body;
+ el.style.cssText = 'color: #123; background-color: #1234; border: solid currentColor; outline-color: rebeccapurple; box-shadow: 1px 2px currentcolor, 2px 3px LinkText; text-shadow: 1px 1px MenuText; font-size: 13.5px; line-height:1.25';
+ const cs = getComputedStyle(el);
+ const out = ['color','backgroundColor','borderTopColor','outlineColor','boxShadow','textShadow','lineHeight'].map(k=>cs[k]);
+ el.style.color='rgb(90,60,30)';
+ out.push(cs.boxShadow);
+ el.style.textShadow='1px 1px NotMenuText';
+ out.push(cs.textShadow);
+ el.style.textShadow='1px 1px color-mix(in srgb, rgb(0,0,0), white)';
+ out.push(cs.textShadow);
+ return out.join("|");
+})()"#).unwrap(),
+        concat!(
+            "rgb(17, 34, 51)|rgba(17, 34, 51, 0.267)|rgb(17, 34, 51)|rgb(102, 51, 153)|",
+            "rgb(17, 34, 51) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|16.875px|",
+            "rgb(90, 60, 30) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|color(srgb 0.5 0.5 0.5) 1px 1px 0px"
+        ));
+}
+
+#[test]
+fn computed_style_box_lengths_use_the_winning_declaration_and_update_the_basis() {
+    let mut vm = new_parsed_test_vm("https://cssom-box-values.test/", "<!doctype html><body>");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    assert_eq!(vm.eval(r#"
+(() => {
+    const sheet = document.createElement('style');
+    sheet.textContent = `
+        #parent { width: 400px; height: 200px }
+        #child {
+           position: relative; font-size: 12px;
+           width: 50% !important; height: 25% !important;
+           margin-left: calc(10% + 2px) !important; right: 1.5em !important;
+        }
+    `;
+    document.head.appendChild(sheet);
+    const parent = document.createElement('div'), child = document.createElement('div');
+    parent.id = 'parent'; child.id = 'child';
+    child.style.cssText = 'width: 10%; height: 70%; margin-left: 20%; right: 9px';
+    parent.appendChild(child);
+    document.body.appendChild(parent);
+    const style = getComputedStyle(child);
+    const read = () => [style.width, style.height, style.marginLeft, style.left, style.right].join(',');
+    const first = read();
+    parent.style.width = '500px';
+    parent.style.height = '320px';
+    return first + '|' + read();
+})()
+"#).unwrap(), "200px,50px,42px,-18px,18px|250px,80px,52px,-18px,18px");
+}
+
+#[test]
+fn custom_function_definitions_follow_owner_replacement_and_media_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        r#"<!doctype html><style>@function --f() { result: first; }</style>
+        <style id=owner>@function --f() { result: second; }</style>
+        <div id=target style="--v: --f()"></div>"#,
+    );
+    assert_eq!(vm.eval(r#"
+        const map = target.computedStyleMap(), style = getComputedStyle(target);
+        const read = () => [String(map.get('--v')).trim(), style.getPropertyValue('--v').trim()].join('/');
+        const values = [read()];
+        owner.sheet.insertRule('div { color: green }');
+        values.push(read());
+        owner.sheet.media.mediaText = 'print';
+        values.push(read());
+        owner.textContent = '@function --f() { result: replacement; }';
+        values.push(read());
+        owner.remove();
+        values.push(read());
+        values.join(',');
+    "#).unwrap(), "second/second,second/second,first/first,replacement/replacement,first/first");
 }

@@ -1,54 +1,41 @@
-use super::*;
 use crate::detached_css_style::css_style_declaration_exposes_property_name;
+use moli_css_parse::{ParsedCssomProperty, canonical_style_property_name};
+use style::moli_declaration_block::with_detached_style_context;
 
-pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property_value(
-    property: &str,
-    value: &str,
-) -> bool {
-    if value.is_empty()
-        || moli_css_parse::split_important_priority(value).1
-        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value)
-    {
+pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
+    // A CSSOM setter treats an empty string as removal, not a declaration.
+    if value.is_empty() {
         return false;
     }
 
-    if property.starts_with("--") {
-        return super::stylo_supports_property_value(property, value);
-    }
+    let canonical;
+    let name = if property.starts_with("--") {
+        property
+    } else {
+        if property.is_empty()
+            || property.contains(char::is_whitespace)
+            || property.contains(':')
+            || property.contains('\\')
+        {
+            return false;
+        }
+        canonical = canonical_style_property_name(property);
+        if !css_style_declaration_exposes_property_name(&canonical) {
+            return false;
+        }
+        &canonical
+    };
 
-    if property.is_empty()
-        || property.contains(char::is_whitespace)
-        || property.contains(':')
-        || property.contains('\\')
-    {
-        return false;
-    }
-    let canonical_property = moli_css_parse::canonical_style_property_name(property);
-    if !css_style_declaration_exposes_property_name(&canonical_property) {
-        return false;
-    }
-
-    if super::stylo_supports_property_value(&canonical_property, value) {
-        return true;
-    }
-
-    let value_lower = value
-        .trim_matches([' ', '\n', '\r', '\t', '\x0c'])
-        .to_ascii_lowercase();
-    if values::is_css_wide_keyword(&value_lower) {
-        return true;
-    }
-
-    legacy_css_supports_property_value(&property.to_ascii_lowercase(), &value_lower)
-}
-
-fn legacy_css_supports_property_value(property: &str, value: &str) -> bool {
-    property == "background-image" && values::is_legacy_webkit_background_image_like(value)
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    with_detached_style_context(|context| {
+        ParsedCssomProperty::parse(name, value, false, context).is_some()
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::css_supports_condition_text;
+    use super::css_supports_property_value;
 
     #[test]
     fn css_supports_matches_chromium_for_former_gecko_property_gates() {
@@ -87,6 +74,43 @@ mod tests {
         assert!(css_supports_property_value("--feature name", "green"));
         assert!(css_supports_property_value("link-parameters", "param(--a"));
         assert!(!css_supports_property_value("--", "initial"));
+    }
+
+    #[test]
+    fn css_supports_checks_substitutions_and_delimiters_in_the_property_parser() {
+        for value in ["[a;b]", "{a;b}", "a/* ; */b", r"a\;b", r"hello\!important"] {
+            assert!(css_supports_property_value("--feature", value), "{value}");
+        }
+        for value in ["", "a;b", "a ! /**/ important", "a !important"] {
+            assert!(!css_supports_property_value("--feature", value), "{value}");
+        }
+        for property in ["top", "--feature"] {
+            for value in [
+                "env(test 0 1, green)",
+                "env(test, env(other, 2px))",
+                r"\65 nv(viewport-segment-width 1 0)",
+                "var(--size, 1px)",
+            ] {
+                assert!(
+                    css_supports_property_value(property, value),
+                    "{property} {value}"
+                );
+            }
+            for value in [
+                "env()",
+                "env(test1 test2, green)",
+                "env(test 0.1, green)",
+                "env(test -1, green)",
+                "env(test, env(bad -2))",
+                r"\65 nv(1)",
+                r"v\61 r(bad)",
+            ] {
+                assert!(
+                    !css_supports_property_value(property, value),
+                    "{property} {value}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -131,14 +155,10 @@ mod tests {
     }
 
     #[test]
-    fn css_supports_background_image_basic_values_do_not_need_legacy_helper() {
+    fn css_supports_background_image_basic_values() {
         assert!(css_supports_property_value("background-image", "none"));
         assert!(css_supports_property_value(
             "background-image",
-            r#"url("/plain.png")"#
-        ));
-        assert!(!values::is_legacy_webkit_background_image_like("none"));
-        assert!(!values::is_legacy_webkit_background_image_like(
             r#"url("/plain.png")"#
         ));
     }
@@ -284,23 +304,39 @@ mod tests {
     }
 
     #[test]
-    fn css_supports_accepts_legacy_webkit_gradient_background_images() {
-        assert!(css_supports_property_value(
-            "background-image",
-            "-webkit-radial-gradient(1px 2px, 3% 4%, red, blue)"
-        ));
-        assert!(!css_supports_property_value(
-            "background-image",
-            "-webkit-radial-gradient(1px 2px, 3% 4% red, blue)"
-        ));
-        assert!(!css_supports_property_value(
-            "background-image",
-            "-webkit-radial-gradient(1px 2px, -3% 4%, red, blue)"
-        ));
-        assert!(css_supports_property_value(
-            "background-image",
-            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.001 * sign(1em - 1px)), blue))"
-        ));
+    fn css_supports_uses_the_declaration_grammar_for_webkit_gradients() {
+        for value in [
+            "-webkit-radial-gradient(1px 2px, 3% 4%, red, blue)",
+            "-webkit-radial-gradient(1px 2px, 0% 4%, red, blue)",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.001 * sign(1em - 1px)), blue))",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(50% + 0.001% * sign(1em - 1px)), rebeccapurple))",
+        ] {
+            assert!(
+                css_supports_property_value("background-image", value),
+                "{value}"
+            );
+            assert!(
+                css_supports_condition_text(&format!("(background-image: {value})")),
+                "{value}"
+            );
+        }
+        for value in [
+            "-webkit-radial-gradient(1px 2px, 3% 4% red, blue)",
+            "-webkit-radial-gradient(1px 2px, -3% 4%, red, blue)",
+            "-webkit-radial-gradient(nonsense, 3% 4%, red, blue)",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(bad), blue))",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(1em), blue))",
+            "-webkit-gradient(linear, left top, left bottom, color-stop(calc(0.5 + 0.001 * sign(1em - 1px)), #xyz))",
+        ] {
+            assert!(
+                !css_supports_property_value("background-image", value),
+                "{value}"
+            );
+            assert!(
+                !css_supports_condition_text(&format!("(background-image: {value})")),
+                "{value}"
+            );
+        }
     }
 
     #[test]

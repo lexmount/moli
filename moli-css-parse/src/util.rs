@@ -1,4 +1,4 @@
-use cssparser::serialize_identifier;
+use style::properties::PropertyId;
 
 /// Map a CSSOM property spelling that the underlying property parser does not
 /// yet recognize. Keep custom properties and the caller's whitespace intact.
@@ -11,6 +11,10 @@ pub fn cssom_property_name_for_stylo(property: &str) -> &str {
 }
 
 pub fn canonical_style_property_name(property: &str) -> String {
+    canonical_name(property_spelling(property))
+}
+
+fn property_spelling(property: &str) -> String {
     let property = property.trim();
     if property.starts_with("--") {
         return property.to_owned();
@@ -18,77 +22,79 @@ pub fn canonical_style_property_name(property: &str) -> String {
     if property == "cssFloat" {
         return "float".to_owned();
     }
+    css_spelling(property)
+}
+
+/// Typed OM takes CSS spelling, with no IDL conversion or whitespace trimming.
+pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> {
+    if property.starts_with("--") {
+        let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+        return Some((property.to_owned(), id));
+    }
+    if property.is_empty() || property.trim() != property {
+        return None;
+    }
+    let (name, id) = resolve_property(css_spelling(property));
+    Some((name, id?))
+}
+
+fn css_spelling(property: &str) -> String {
     let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
+    // Stylo models these prefixed grammars as shorthands, while CSSOM
+    // accessors have historically addressed the longhand.
     match lowered.as_str() {
-        "color-adjust" => "print-color-adjust".to_owned(),
-        "-webkit-align-content" => "align-content".to_owned(),
-        "-webkit-align-items" => "align-items".to_owned(),
-        "-webkit-align-self" => "align-self".to_owned(),
-        "-webkit-animation" => "animation".to_owned(),
-        "-webkit-animation-delay" => "animation-delay".to_owned(),
-        "-webkit-animation-direction" => "animation-direction".to_owned(),
-        "-webkit-animation-duration" => "animation-duration".to_owned(),
-        "-webkit-animation-fill-mode" => "animation-fill-mode".to_owned(),
-        "-webkit-animation-iteration-count" => "animation-iteration-count".to_owned(),
-        "-webkit-animation-name" => "animation-name".to_owned(),
-        "-webkit-animation-play-state" => "animation-play-state".to_owned(),
-        "-webkit-animation-timing-function" => "animation-timing-function".to_owned(),
-        "-webkit-appearance" => "appearance".to_owned(),
-        "-webkit-backface-visibility" => "backface-visibility".to_owned(),
-        "-webkit-background-clip" => "background-clip".to_owned(),
-        "-webkit-background-origin" => "background-origin".to_owned(),
-        "-webkit-background-size" => "background-size".to_owned(),
-        "-webkit-box-shadow" => "box-shadow".to_owned(),
-        "-webkit-border-radius" => "border-radius".to_owned(),
-        "-webkit-border-top-left-radius" => "border-top-left-radius".to_owned(),
-        "-webkit-border-top-right-radius" => "border-top-right-radius".to_owned(),
-        "-webkit-border-bottom-right-radius" => "border-bottom-right-radius".to_owned(),
-        "-webkit-border-bottom-left-radius" => "border-bottom-left-radius".to_owned(),
-        "-webkit-box-sizing" => "box-sizing".to_owned(),
-        "-webkit-flex" => "flex".to_owned(),
-        "-webkit-flex-basis" => "flex-basis".to_owned(),
-        "-webkit-flex-direction" => "flex-direction".to_owned(),
-        "-webkit-flex-flow" => "flex-flow".to_owned(),
-        "-webkit-flex-grow" => "flex-grow".to_owned(),
-        "-webkit-flex-shrink" => "flex-shrink".to_owned(),
-        "-webkit-flex-wrap" => "flex-wrap".to_owned(),
-        "-webkit-filter" => "filter".to_owned(),
-        "-webkit-justify-content" => "justify-content".to_owned(),
-        "-webkit-order" => "order".to_owned(),
-        "-webkit-perspective" => "perspective".to_owned(),
-        "-webkit-perspective-origin" => "perspective-origin".to_owned(),
-        "-webkit-transform" => "transform".to_owned(),
-        "-webkit-transform-style" => "transform-style".to_owned(),
-        "-webkit-transition" => "transition".to_owned(),
-        "-webkit-transition-delay" => "transition-delay".to_owned(),
-        "-webkit-transition-duration" => "transition-duration".to_owned(),
-        "-webkit-transition-property" => "transition-property".to_owned(),
-        "-webkit-transition-timing-function" => "transition-timing-function".to_owned(),
-        "-webkit-user-select" => "user-select".to_owned(),
+        "-webkit-transform" => "transform".into(),
+        "-webkit-perspective" => "perspective".into(),
         _ => lowered,
     }
+}
+
+fn may_have_cssom_alias(name: &str) -> bool {
+    // The mask family includes distinct legacy grammar and public names.
+    name == "color-adjust" || (name.starts_with("-webkit-") && !name.starts_with("-webkit-mask"))
+}
+
+fn canonical_name(name: String) -> String {
+    if may_have_cssom_alias(&name) {
+        resolve_property(name).0
+    } else {
+        name
+    }
+}
+
+fn resolve_property(name: String) -> (String, Option<PropertyId>) {
+    let id = PropertyId::parse_enabled_for_all_content(&name).ok();
+    if let Some(PropertyId::NonCustom(id)) = id
+        && id.as_alias().is_some()
+        && may_have_cssom_alias(&name)
+    {
+        let canonical = id.unaliased();
+        return (
+            canonical.name().to_owned(),
+            Some(canonical.to_property_id()),
+        );
+    }
+    (name, id)
 }
 
 pub fn is_cssom_custom_property_name(property: &str) -> bool {
     style::custom_properties::parse_name(property).is_ok()
 }
 
-pub fn serialize_style_property_name(property: &str) -> String {
-    if !property.starts_with("--") {
-        return property.to_owned();
-    }
-    let mut output = String::new();
-    serialize_identifier(property, &mut output).unwrap_or(());
-    output
+pub fn canonical_style_property_identifier(property: &str) -> String {
+    canonical_name(identifier_spelling(property))
 }
 
-pub fn canonical_style_property_identifier(property: &str) -> String {
+/// Return the sort key even for unrecognized animation properties. Web IDL
+/// conversion and keyframe offset distribution still need those entries.
+pub fn parse_style_property_identifier(property: &str) -> (String, Option<PropertyId>) {
+    resolve_property(identifier_spelling(property))
+}
+
+fn identifier_spelling(property: &str) -> String {
     let property = property.trim();
-    if property.starts_with("--") {
-        return property.to_owned();
-    }
-    if property == "cssFloat" {
-        return "float".to_owned();
+    if property.starts_with("--") || property == "cssFloat" {
+        return property_spelling(property);
     }
     for prefix in ["WebKit", "Webkit", "webkit"] {
         if let Some(rest) = property.strip_prefix(prefix)
@@ -98,15 +104,14 @@ pub fn canonical_style_property_identifier(property: &str) -> String {
                 .is_some_and(|ch| ch.is_ascii_uppercase())
         {
             let property = format!("-webkit-{}", camel_to_kebab(&decapitalize_ascii_head(rest)));
-            return canonical_style_property_name(&property);
+            return property_spelling(&property);
         }
     }
-    let lowered = if property.contains('-') {
-        property.to_ascii_lowercase()
+    if property.contains('-') {
+        property_spelling(property)
     } else {
-        camel_to_kebab(property).to_ascii_lowercase()
-    };
-    canonical_style_property_name(&lowered)
+        property_spelling(&camel_to_kebab(property))
+    }
 }
 
 pub fn camel_case_style_property_name(name: &str) -> Option<String> {
@@ -159,119 +164,14 @@ pub fn camel_to_kebab(property: &str) -> String {
     out
 }
 
-pub fn split_important_priority(value: &str) -> (String, bool) {
-    let trimmed = value.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let Some(important_start) = lower.rfind("important") else {
-        return (trimmed.to_owned(), false);
-    };
-    if important_start + "important".len() != lower.len() {
-        return (trimmed.to_owned(), false);
-    }
-    let before_important = &trimmed[..important_start];
-    let before_important_trimmed = before_important.trim_end();
-    if let Some(without_bang) = before_important_trimmed.strip_suffix('!') {
-        return (without_bang.trim_end().to_owned(), true);
-    }
-    (trimmed.to_owned(), false)
-}
-
 pub fn unquote_css_string(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.len() >= 2 {
-        let bytes = trimmed.as_bytes();
-        if (bytes[0] == b'"' && bytes[trimmed.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[trimmed.len() - 1] == b'\'')
-        {
-            return trimmed[1..trimmed.len() - 1].to_owned();
-        }
+    let mut parser = cssparser::Parser::new(value);
+    if let Ok(name) = parser.expect_string_cloned()
+        && parser.is_exhausted()
+    {
+        return name.to_string();
     }
-    trimmed.to_owned()
-}
-
-pub fn escape_top_level_semicolons(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    for ch in value.chars() {
-        if escaped {
-            output.push(ch);
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => {
-                output.push(ch);
-                escaped = true;
-            }
-            '"' | '\'' => {
-                if quote == Some(ch) {
-                    quote = None;
-                } else if quote.is_none() {
-                    quote = Some(ch);
-                }
-                output.push(ch);
-            }
-            '(' if quote.is_none() => {
-                depth += 1;
-                output.push(ch);
-            }
-            ')' if quote.is_none() => {
-                depth = depth.saturating_sub(1);
-                output.push(ch);
-            }
-            ';' if quote.is_none() && depth == 0 => {
-                output.push('\\');
-                output.push(ch);
-            }
-            _ => output.push(ch),
-        }
-    }
-    output
-}
-
-pub fn unescape_top_level_semicolons(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    while let Some(ch) = chars.next() {
-        if escaped {
-            output.push(ch);
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if quote.is_none() && depth == 0 && chars.peek() == Some(&';') => {
-                let _ = chars.next();
-                output.push(';');
-            }
-            '\\' => {
-                output.push(ch);
-                escaped = true;
-            }
-            '"' | '\'' => {
-                if quote == Some(ch) {
-                    quote = None;
-                } else if quote.is_none() {
-                    quote = Some(ch);
-                }
-                output.push(ch);
-            }
-            '(' if quote.is_none() => {
-                depth += 1;
-                output.push(ch);
-            }
-            ')' if quote.is_none() => {
-                depth = depth.saturating_sub(1);
-                output.push(ch);
-            }
-            _ => output.push(ch),
-        }
-    }
-    output
+    value.trim().to_owned()
 }
 
 pub fn style_sheet_text_end_position(text: &str) -> (u32, u32) {
@@ -284,29 +184,12 @@ pub fn style_sheet_text_end_position(text: &str) -> (u32, u32) {
     (end_line, end_column)
 }
 
-pub fn functional_pseudo_name<'a>(pseudo_element: &'a str, function_name: &str) -> Option<&'a str> {
-    pseudo_element
-        .strip_prefix(function_name)?
-        .strip_prefix('(')?
-        .strip_suffix(')')
-        .filter(|name| !name.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
-        decapitalize_ascii_head, escape_top_level_semicolons, is_cssom_custom_property_name,
-        serialize_style_property_name, unescape_top_level_semicolons,
+        decapitalize_ascii_head, is_cssom_custom_property_name,
     };
-
-    #[test]
-    fn semicolon_round_trip() {
-        let escaped = escape_top_level_semicolons("Hello; world!");
-        assert_eq!(escaped, "Hello\\; world!");
-        let back = unescape_top_level_semicolons(&escaped);
-        assert_eq!(back, "Hello; world!");
-    }
 
     #[test]
     fn style_property_identifier_matches_renderer_surface() {
@@ -454,14 +337,6 @@ mod tests {
         assert_eq!(camel_to_kebab("WebkitTransition"), "webkit-transition");
         assert_eq!(decapitalize_ascii_head("Transition"), "transition");
         assert_eq!(decapitalize_ascii_head(""), "");
-    }
-
-    #[test]
-    fn custom_property_names_serialize_as_css_identifiers() {
-        assert_eq!(serialize_style_property_name("color"), "color");
-        assert_eq!(serialize_style_property_name("--a;b"), r#"--a\;b"#);
-        assert_eq!(serialize_style_property_name(r#"--\"#), r#"--\\"#);
-        assert_eq!(serialize_style_property_name("--ab"), "--ab");
     }
 
     #[test]

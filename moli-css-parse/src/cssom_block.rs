@@ -1,15 +1,13 @@
 use cssparser::Parser;
 use style::{
     moli_declaration_block::{
-        CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
-        declaration_block_css_text, declaration_entry, parse_declarations, property_value_by_id,
-        with_detached_style_context,
+        CssRemoveResult, CssSetResult, ParsedCssomProperty, declaration_block_css_text,
+        parse_declarations, property_value_by_id,
     },
     parser::ParserContext,
     properties::{
-        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
-        SourcePropertyDeclarationUpdate, parse_cssom_declaration_list,
-        parse_property_declaration_list,
+        PropertyDeclarationBlock, PropertyId, SourcePropertyDeclarationUpdate,
+        parse_cssom_declaration_list, parse_property_declaration_list,
     },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
@@ -117,15 +115,6 @@ impl CssDeclarationBlock {
         self.with_declarations(|block| block.cssom_item(index).map(std::borrow::Cow::into_owned))
     }
 
-    pub fn entries(&self) -> Vec<CssDeclarationEntry> {
-        self.with_declarations(|block| {
-            block
-                .declaration_importance_iter()
-                .filter_map(|(declaration, importance)| declaration_entry(declaration, importance))
-                .collect()
-        })
-    }
-
     pub fn property_value(&self, name: &str) -> Option<String> {
         let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
         Some(self.with_declarations(|block| property_value_by_id(block, &property)))
@@ -143,61 +132,6 @@ impl CssDeclarationBlock {
             return false;
         };
         self.with_declarations(|block| block.first_declaration_to_remove(&property).is_some())
-    }
-
-    /// Check for pending variable substitution, including shorthand components.
-    pub fn property_has_unparsed_value(&self, name: &str) -> bool {
-        let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
-            return false;
-        };
-        self.with_declarations(|block| {
-            let is_unparsed = |id| {
-                block.get(id).is_some_and(|(declaration, _)| {
-                    matches!(declaration, PropertyDeclaration::WithVariables(..))
-                })
-            };
-            match property.as_shorthand() {
-                Ok(shorthand) => shorthand
-                    .longhands()
-                    .map(PropertyDeclarationId::Longhand)
-                    .any(is_unparsed),
-                Err(id) => is_unparsed(id),
-            }
-        })
-    }
-
-    /// Copy declarations in the requested order, preserving native values.
-    /// A missing property or a shorthand makes the entire selection fail.
-    pub fn select_properties<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
-        self.with_declarations(|source| {
-            let mut selected = PropertyDeclarationBlock::new();
-            for name in names {
-                let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
-                let id = property.as_shorthand().err()?;
-                let (declaration, importance) = source.get(id)?;
-                selected.push(declaration.clone(), importance);
-            }
-            Some(Self::new(selected))
-        })
-    }
-
-    pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {
-        with_detached_style_context(|context| {
-            self.set_property_in_context(name, value, priority, context)
-        })
-    }
-
-    pub fn set_property_in_context(
-        &mut self,
-        name: &str,
-        value: &str,
-        priority: bool,
-        context: &ParserContext<'_>,
-    ) -> CssSetResult {
-        let Some(parsed) = ParsedCssomProperty::parse(name, value, priority, context) else {
-            return CssSetResult::ParseError;
-        };
-        self.set_parsed_property(parsed)
     }
 
     pub fn set_parsed_property(&mut self, mut parsed: ParsedCssomProperty) -> CssSetResult {
@@ -256,48 +190,265 @@ pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use style::moli_declaration_block::with_detached_style_context;
 
-    #[test]
-    fn selected_declarations_preserve_priority_order_and_pending_substitution() {
-        let mut source = parse_declaration_block(
-            "color: red; margin: var(--gap) !important; --gap: 4px; display: block;",
-        );
-        let snapshot = source.publish();
-        let mut selected = source
-            .select_properties(["--gap", "margin-left", "color"])
-            .unwrap();
-        assert_eq!(selected.len(), 3);
-        assert_eq!(selected.item(0).as_deref(), Some("--gap"));
-        assert_eq!(selected.item(1).as_deref(), Some("margin-left"));
-        assert!(selected.property_priority("margin-left"));
-        assert!(selected.property_has_unparsed_value("margin-left"));
-        assert!(source.property_has_unparsed_value("margin"));
-        assert!(!selected.property_has_unparsed_value("color"));
-        assert!(!selected.property_is_declared("display"));
-        selected.set_property("color", "blue", false);
-        assert_eq!(source.property_value("color").as_deref(), Some("red"));
-        assert_eq!(selected.property_value("color").as_deref(), Some("blue"));
-        assert!(Arc::ptr_eq(&snapshot, &source.publish()));
+    fn parse_property(name: &str, value: &str, important: bool) -> ParsedCssomProperty {
+        with_detached_style_context(|context| {
+            ParsedCssomProperty::parse(name, value, important, context).unwrap()
+        })
+    }
+
+    fn parse_css_text(text: &str) -> CssDeclarationBlock {
+        crate::ensure_stylo_browser_compat_prefs();
+        with_detached_style_context(|context| CssDeclarationBlock::parse_css_text(text, context))
     }
 
     #[test]
-    fn declaration_selection_requires_every_requested_longhand() {
-        let block = parse_declaration_block("margin: 1px; color: red;");
-        for invalid in ["margin", "font-size", "--missing", "unknown-name"] {
-            assert!(
-                block.select_properties(["color", invalid]).is_none(),
-                "{invalid}"
+    fn escaped_custom_property_names_and_values_round_trip_through_css_text() {
+        let mut block = parse_css_text("");
+        with_detached_style_context(|context| {
+            assert!(ParsedCssomProperty::parse("--x", "Hello; world!", false, context).is_none());
+            assert!(ParsedCssomProperty::parse("cont", "unknown", false, context).is_none());
+        });
+        for (name, value) in [(r"--a;b", r"Hello\; world\!"), (r"--\", "other")] {
+            assert_eq!(
+                block.set_parsed_property(parse_property(name, value, false)),
+                CssSetResult::ChangedPropertySet
             );
         }
-        assert!(block.select_properties([]).unwrap().is_empty());
+        let text = block.css_text();
+        assert_eq!(text, r"--a\;b: Hello\; world\!; --\\: other;");
+        let parsed = parse_css_text(&text);
+        assert_eq!(parsed.len(), 2);
         assert_eq!(
-            block
-                .select_properties(["margin-left"])
-                .unwrap()
-                .property_value("margin-left")
-                .as_deref(),
+            parsed.property_value("--a;b").as_deref(),
+            Some(r"Hello\; world\!")
+        );
+        assert_eq!(parsed.property_value(r"--\").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn specified_values_use_the_property_grammar_for_numbers_and_keywords() {
+        for (input, expected) in [
+            (
+                "width: 0; height: 0; top: -0; left: 0; color: 0;",
+                "width: 0px; height: 0px; top: 0px; left: 0px;",
+            ),
+            ("flex-basis: 0;", "flex-basis: 0px;"),
+            (
+                "flex: initial; flex-basis: 0px; flex-shrink: 2;",
+                "flex-grow: initial; flex-basis: 0px; flex-shrink: 2;",
+            ),
+            (
+                "flex: initial; flex-basis: initial; flex-shrink: initial;",
+                "flex: initial;",
+            ),
+            (
+                r"width: \69 nherit/**/; height: unset auto;",
+                "width: inherit;",
+            ),
+        ] {
+            assert_eq!(parse_css_text(input).css_text(), expected, "{input}");
+        }
+        let flex = parse_css_text("flex: 0;");
+        assert_eq!(flex.property_value("flex-grow").as_deref(), Some("0"));
+        assert_eq!(flex.property_value("flex-basis").as_deref(), Some("0%"));
+    }
+
+    #[test]
+    fn pending_shorthand_components_survive_partial_overrides() {
+        for (input, expected) in [
+            (
+                "margin: var(--prop); margin-top: 10px;",
+                "margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;",
+            ),
+            (
+                "border-width: var(--width); border-left-width: 3px;",
+                "border-top-width: ; border-right-width: ; border-bottom-width: ; border-left-width: 3px;",
+            ),
+        ] {
+            assert_eq!(parse_css_text(input).css_text(), expected, "{input}");
+        }
+        let border = parse_css_text("border: var(--edge); border-top: 1px;");
+        for property in ["border-right-width", "border-image-source"] {
+            assert!(border.property_is_declared(property));
+            assert_eq!(border.property_value(property).as_deref(), Some(""));
+        }
+        assert_eq!(
+            border.property_value("border-top-width").as_deref(),
             Some("1px")
         );
+    }
+
+    #[test]
+    fn shorthand_components_follow_the_complete_property_grammar() {
+        for (source, property, expected) in [
+            (
+                "background: url(bg.png) no-repeat green;",
+                "background-color",
+                "green",
+            ),
+            (
+                "background: linear-gradient(red, blue) #0f0;",
+                "background-color",
+                "rgb(0, 255, 0)",
+            ),
+            (
+                "background: left / cover rgb(1, 2, 3);",
+                "background-color",
+                "rgb(1, 2, 3)",
+            ),
+            ("border: solid thick red;", "border-top-width", "thick"),
+            ("border: 5px DOTTED red;", "border-left-style", "dotted"),
+            (
+                "border: solid rgb(1, 2, 3);",
+                "border-right-color",
+                "rgb(1, 2, 3)",
+            ),
+        ] {
+            assert_eq!(
+                parse_css_text(source).property_value(property).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+        }
+        let border = parse_css_text(r"border: 2px s\6flid color-mix(in srgb, red, blue);");
+        assert_eq!(
+            border.property_value("border-top-width").as_deref(),
+            Some("2px")
+        );
+        assert_eq!(
+            border.property_value("border-top-style").as_deref(),
+            Some("solid")
+        );
+        assert!(
+            border
+                .property_value("border-top-color")
+                .unwrap()
+                .starts_with("color-mix(")
+        );
+        for invalid in ["border: 4deg solid red;", "border: dotted solid;"] {
+            assert!(parse_css_text(invalid).is_empty(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn shorthands_preserve_nested_component_boundaries() {
+        for (property, value) in [
+            ("margin", "calc(10px + 5px) var(--gap, 1px 2px)"),
+            (
+                "box-shadow",
+                "1px 1px menutext, 2px 2px linktext, inset var(--shadow, 1px, 2px)",
+            ),
+            ("font", "var(--font, 16px/2) / var(--line, 1.5) Ahem"),
+        ] {
+            let mut block = parse_css_text("");
+            assert_eq!(
+                block.set_parsed_property(parse_property(property, value, false)),
+                CssSetResult::ChangedPropertySet
+            );
+            assert_eq!(
+                block.property_value(property).as_deref(),
+                Some(value),
+                "{property}"
+            );
+        }
+        let font = parse_css_text(r#"font: italic small-caps bold 16px /2 "A,B", serif;"#);
+        assert_eq!(font.property_value("font-size").as_deref(), Some("16px"));
+        assert_eq!(font.property_value("line-height").as_deref(), Some("2"));
+        assert_eq!(
+            font.property_value("font-family").as_deref(),
+            Some(r#""A,B", serif"#)
+        );
+        assert!(parse_css_text("box-shadow: 1px 1px,;").is_empty());
+    }
+
+    #[test]
+    fn css_text_respects_logical_margin_group_boundaries() {
+        let separated = parse_css_text(
+            "margin: 10px; margin-inline: 10px; margin-block: 10px; margin-inline-end: 10px; margin-bottom: 10px;",
+        );
+        assert_eq!(
+            separated.css_text(),
+            "margin-top: 10px; margin-right: 10px; margin-left: 10px; margin-inline-start: 10px; margin-block: 10px; margin-inline-end: 10px; margin-bottom: 10px;"
+        );
+        let grouped = parse_css_text(
+            "margin-top: 10px; margin-left: 10px; margin-right: 10px; margin-bottom: 10px; margin-inline-start: 10px; margin-inline-end: 10px; margin-block-start: 10px; margin-block-end: 10px;",
+        );
+        assert_eq!(
+            grouped.css_text(),
+            "margin: 10px; margin-inline: 10px; margin-block: 10px;"
+        );
+    }
+
+    #[test]
+    fn css_text_combines_longhands_into_shorthands() {
+        let block = parse_css_text(
+            "outline-width: 2px; outline-style: dotted; outline-color: blue; \
+             list-style-type: circle; list-style-position: inside; list-style-image: none; \
+             overscroll-behavior-x: contain; overscroll-behavior-y: contain; \
+             padding-top: 1px; padding-right: 2px; padding-bottom: 3px; padding-left: 4px;",
+        );
+        assert_eq!(
+            block.css_text(),
+            "outline: blue dotted 2px; list-style: inside circle; overscroll-behavior: contain; padding: 1px 2px 3px 4px;"
+        );
+    }
+
+    #[test]
+    fn css_text_canonicalizes_border_shorthands() {
+        let cases = [
+            ("border: 1px; border-top: 1px;", "border: 1px;"),
+            (
+                "border-top: 1px; border-right: 1px; border-bottom: 1px; border-left: 1px; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-top: 1px; border-right: 2px; border-bottom: 3px; border-left: 4px;",
+                "border-width: 1px 2px 3px 4px; border-style: none; border-color: currentcolor;",
+            ),
+            (
+                "border-top-width: 1px; border-top-style: none; border-top-color: currentcolor; border-right-width: 1px; border-right-style: none; border-right-color: currentcolor; border-bottom-width: 1px; border-bottom-style: none; border-bottom-color: currentcolor; border-left-width: 1px; border-left-style: none; border-left-color: currentcolor; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-top-width: 1px; border-right-width: 1px; border-bottom-width: 1px; border-left-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor;",
+                "border-width: 1px; border-style: none; border-color: currentcolor;",
+            ),
+            (
+                "border: 1px; border-top: 2px;",
+                "border-width: 2px 1px 1px; border-style: none; border-color: currentcolor; border-image: none;",
+            ),
+            (
+                "border-top-width: 1px; border-top-style: none; border-top-color: red; border-right-width: 1px; border-right-style: none; border-right-color: currentcolor; border-bottom-width: 1px; border-bottom-style: none; border-bottom-color: currentcolor; border-left-width: 1px; border-left-style: none; border-left-color: currentcolor;",
+                "border-width: 1px; border-style: none; border-color: red currentcolor currentcolor;",
+            ),
+            (
+                "border-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: red; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor;",
+                "border-width: 1px; border-style: none; border-color: red currentcolor currentcolor;",
+            ),
+            (
+                "border: 1px; border-top: 1px !important;",
+                "border-right: 1px; border-bottom: 1px; border-left: 1px; border-image: none; border-top: 1px !important;",
+            ),
+            (
+                "border: 1px; border-top-color: red;",
+                "border-width: 1px; border-style: none; border-color: red currentcolor currentcolor; border-image: none;",
+            ),
+            ("border: solid; border-style: dotted;", "border: dotted;"),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(parse_css_text(input).css_text(), expected, "{input}");
+        }
     }
 
     #[test]
@@ -307,11 +458,14 @@ mod tests {
         assert!(Arc::ptr_eq(&published, &block.publish()));
         assert_eq!(block.property_value("width").as_deref(), Some("10px"));
         assert_eq!(
-            block.set_property("margin", "", false),
+            block.set_parsed_property(parse_property("margin", "", false)),
             CssSetResult::Unchanged
         );
         assert!(Arc::ptr_eq(&published, &block.publish()));
-        assert!(block.set_property("width", "30px", false) != CssSetResult::ParseError);
+        assert_eq!(
+            block.set_parsed_property(parse_property("width", "30px", false)),
+            CssSetResult::ModifiedExisting
+        );
         let next = block.publish();
         assert!(!Arc::ptr_eq(&published, &next));
         let lock = SharedRwLock::new();
@@ -332,10 +486,10 @@ mod tests {
         let published = source.publish();
         let mut copy = source.clone();
         assert!(Arc::ptr_eq(&published, &copy.publish()));
-        copy.set_property("width", "30px", true);
+        copy.set_parsed_property(parse_property("width", "30px", true));
         assert!(matches!(copy.0, BlockStorage::Owned(_)));
         copy.remove_property("height");
-        copy.set_property("color", "blue", false);
+        copy.set_parsed_property(parse_property("color", "blue", false));
         assert!(copy.property_priority("width"));
         assert!(!copy.property_is_declared("height"));
         assert_eq!(copy.property_value("color").as_deref(), Some("blue"));
@@ -345,7 +499,14 @@ mod tests {
 
     #[test]
     fn edits_preserve_pending_sources_and_separate_values_from_priority() {
-        let mut block = parse_declaration_block("margin: var(--gap) !important; color: red;");
+        let mut block =
+            parse_declaration_block("--gap: 4px; color: red; margin: var(--gap) !important;");
+        assert_eq!(block.item(0).as_deref(), Some("--gap"));
+        assert_eq!(block.item(2).as_deref(), Some("margin-top"));
+        assert_eq!(block.item(5).as_deref(), Some("margin-left"));
+        for name in ["font-size", "--missing", "unknown-name"] {
+            assert!(!block.property_is_declared(name), "{name}");
+        }
         assert_eq!(
             block.property_value("margin").as_deref(),
             Some("var(--gap)")
@@ -354,7 +515,7 @@ mod tests {
         assert!(block.property_priority("margin-top"));
         assert!(block.property_is_declared("margin-top"));
         block.publish();
-        block.set_property("overflow", "overlay", false);
+        block.set_parsed_property(parse_property("overflow", "overlay", false));
         assert_eq!(
             block.property_value("margin").as_deref(),
             Some("var(--gap)")
@@ -365,13 +526,13 @@ mod tests {
             Some("var(--gap)")
         );
         assert!(round_trip.property_priority("margin"));
-        block.set_property("margin-left", "2px", true);
+        block.set_parsed_property(parse_property("margin-left", "2px", true));
         assert_eq!(block.property_value("margin").as_deref(), Some(""));
         assert!(block.property_priority("margin"));
         block.remove_property("margin-right");
         assert!(!block.property_priority("margin"));
         assert!(!block.property_is_declared("margin-right"));
-        block.set_property("margin", "var(--gap)", true);
+        block.set_parsed_property(parse_property("margin", "var(--gap)", true));
         assert_eq!(
             block.property_value("margin").as_deref(),
             Some("var(--gap)")
@@ -388,17 +549,15 @@ mod tests {
             );
             assert_eq!(block.css_text(), "width: 10px; color: red !important;");
             assert_eq!(
-                block.set_property("color", "blue", false),
+                block.set_parsed_property(parse_property("color", "blue", false)),
                 CssSetResult::ModifiedExisting
             );
             assert_eq!(block.css_text(), "width: 10px; color: blue;");
-            assert_eq!(
-                block.set_property("--test", "x; color: red", false),
-                CssSetResult::ParseError
+            assert!(
+                ParsedCssomProperty::parse("--test", "x; color: red", false, context).is_none()
             );
-            assert_eq!(
-                block.set_property("color", "red !important", false),
-                CssSetResult::ParseError
+            assert!(
+                ParsedCssomProperty::parse("color", "red !important", false, context).is_none()
             );
         });
     }
@@ -431,7 +590,7 @@ mod tests {
         with_detached_style_context(|context| {
             let families = r#""math", "ui-serif", "ui-rounded", serif"#;
             let mut block = CssDeclarationBlock::default();
-            block.set_property("font-family", families, false);
+            block.set_parsed_property(parse_property("font-family", families, false));
             let parsed = CssDeclarationBlock::parse(&block.css_text(), context);
             assert_eq!(
                 parsed.property_value("font-family").as_deref(),
@@ -451,9 +610,9 @@ mod tests {
             assert_eq!(css_text.item(0).as_deref(), Some("all"));
             assert_eq!(css_text.property_value("color").as_deref(), Some("initial"));
             assert!(!css_text.property_priority("color"));
-            css_text.set_property("color", "red", false);
+            css_text.set_parsed_property(parse_property("color", "red", false));
             assert_eq!(css_text.property_value("all").as_deref(), Some(""));
-            css_text.set_property("all", "inherit", true);
+            css_text.set_parsed_property(parse_property("all", "inherit", true));
             assert_eq!(
                 css_text.css_text(),
                 "all: inherit !important; --Token: mask-position-x; direction: rtl;"
@@ -504,7 +663,9 @@ mod tests {
             CssDeclarationBlock::parse_css_text("opacity: .2 !important; color: red", &keyframe);
         assert!(!block.property_is_declared("opacity"));
         assert_eq!(
-            block.set_property_in_context("opacity", ".5", true, &keyframe),
+            block.set_parsed_property(
+                ParsedCssomProperty::parse("opacity", ".5", true, &keyframe).unwrap()
+            ),
             CssSetResult::ChangedPropertySet
         );
         assert!(block.property_priority("opacity"));

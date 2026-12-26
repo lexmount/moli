@@ -274,6 +274,7 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
 fn reset_box_geometry<N>(layout_box: &mut crate::LayoutBox<N>, preserve_unrounded: bool) {
     if !preserve_unrounded {
         layout_box.unrounded_layout = Layout::with_order(0);
+        layout_box.positioning_area.set(None);
     }
     layout_box.final_layout = Layout::with_order(0);
 }
@@ -1056,9 +1057,7 @@ where
             tree.outside_list_markers
                 .push(world.boxes.id_at(parent_index));
         }
-        if item.anonymous_reason == Some(crate::LayoutAnonymousReason::FormControlContent)
-            && item.kind == LayoutBoxKind::AnonymousBlock
-        {
+        if item.is_form_control_content() && item.kind == LayoutBoxKind::AnonymousBlock {
             tree.control_contents.push(world.boxes.id_at(parent_index));
         }
         order_numeric_children(world, tree, world.boxes.id_at(parent_index));
@@ -1288,12 +1287,14 @@ where
         };
         let control_layout = world.boxes[control].unrounded_layout;
         let parent_writing_mode = world.boxes[control].style.writing_mode();
-        let x = control_layout.border.left + control_layout.padding.left;
-        let label_width = (control_layout.size.width
-            - x
-            - control_layout.border.right
-            - control_layout.padding.right)
-            .max(0.0);
+        let left = control_layout.border.left + control_layout.padding.left;
+        let top = control_layout.border.top + control_layout.padding.top;
+        let width = control_layout.content_box_width().max(0.0);
+        let height = control_layout.content_box_height().max(0.0);
+        // Shape a single line in inline coordinates. A vertical field
+        // maps the same line to its physical inline axis in project_box.
+        let vertical = world.boxes[content].is_vertical_text_field_content();
+        let label_width = if vertical { height } else { width };
         let inputs = LayoutInput {
             known_dimensions: Size::NONE,
             known_dimensions_are_definite: Size {
@@ -1318,11 +1319,34 @@ where
             vertical_margins_are_collapsible: Line::FALSE,
         };
         let output = world.compute_child_layout(content.to_taffy(), inputs);
-        let y = ((control_layout.size.height - output.size.height) * 0.5)
-            .max(control_layout.border.top + control_layout.padding.top);
+        let location = if world.boxes[content].is_text_field_content() {
+            let offset = world.boxes[content]
+                .inline_layout
+                .as_ref()
+                .and_then(|context| context.offset_from_editor_center())
+                .unwrap_or(-output.size.height * 0.5);
+            if vertical {
+                Point {
+                    x: left + width * 0.5 - offset,
+                    y: top,
+                }
+            } else {
+                Point {
+                    x: left,
+                    y: top + height * 0.5 + offset,
+                }
+            }
+        } else {
+            let y = if world.boxes[control].is_text_area() {
+                top
+            } else {
+                ((control_layout.size.height - output.size.height) * 0.5).max(top)
+            };
+            Point { x: left, y }
+        };
         world.set_inline_child_layout(
             content,
-            Point { x, y },
+            location,
             &output,
             world.boxes.index_of(content),
             Some(label_width),

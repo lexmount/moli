@@ -941,6 +941,36 @@ fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
 }
 
 #[test]
+fn input_incremental_follows_presence_and_survives_type_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-incremental-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.createElement('input');
+  if (input.incremental !== false || 'incremental' in document.createElement('textarea')) return 'default';
+  input.setAttribute('incremental', 'false');
+  input.type = 'search';
+  if (!input.incremental || !input.cloneNode().incremental) return 'presence';
+  input.incremental = 0;
+  if (input.hasAttribute('incremental')) return 'remove';
+  input.incremental = 'false';
+  if (input.getAttribute('incremental') !== '') return 'reflect';
+  input.removeAttribute('incremental');
+  const {get} = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'incremental');
+  try { get.call(document.body); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return get.call(input) === false ? 'ok' : 'removed';
+})()
+"##,
+        )
+        .expect("reflect incremental across input type changes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn pattern_applicability_tracks_input_type_and_multiple_email_values_across_documents() {
     let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattyp.test/");
     let result = vm
@@ -1431,6 +1461,38 @@ fn option_click_default_action_respects_disabled_optgroup_and_select() {
         result,
         "c|false,false,true|d|true,false|single:input:c,single:change:c"
     );
+}
+
+#[test]
+fn borrowed_form_data_collections_keep_foreign_file_identity_and_owner_arrays() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const data = new w.FormData();
+  const file = new File(['demo'], 'note.txt');
+  data.append('item', 'one');
+  data.append('item', file);
+  const p = FormData.prototype;
+  const snapshot = p.getAll.call(data, 'item');
+  if (!(snapshot instanceof w.Array) || snapshot.length !== 2 || snapshot[1] !== file) return 'snapshot';
+  const pairs = p.entries.call(data);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(data.entries())) return 'prototype';
+  const first = pairs.next().value;
+  if (!(first instanceof w.Array) || first.join() !== 'item,one') return 'entry';
+  data.append('item', 'late');
+  if (pairs.next().value[1] !== file || pairs.next().value[1] !== 'late') return 'cursor';
+  return snapshot.length === 2 && pairs.next().done ? 'ok' : 'mutation';
+})()
+"##,
+        )
+        .expect("keep FormData snapshots and iterators in the form data realm");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -4503,7 +4565,7 @@ fn anchor_click_queues_pending_top_level_location_navigation() {
 }
 
 #[test]
-fn taking_protocol_handoff_location_navigation_restores_source_location() {
+fn taking_protocol_handoff_location_navigation_keeps_source_location() {
     let mut vm = new_storage_test_vm("https://anchor-click-navigation.test/path/index.html");
 
     let assigned_path = vm
@@ -4516,7 +4578,7 @@ fn taking_protocol_handoff_location_navigation_restores_source_location() {
 "#,
         )
         .expect("location assignment should evaluate");
-    assert_eq!(assigned_path, "/download");
+    assert_eq!(assigned_path, "/path/index.html");
 
     let pending_url = vm
         .take_pending_document_location_navigation()
@@ -4527,10 +4589,10 @@ fn taking_protocol_handoff_location_navigation_restores_source_location() {
         "https://anchor-click-navigation.test/download"
     );
 
-    let restored_path = vm
+    let source_path = vm
         .eval("location.pathname")
-        .expect("restored location should evaluate");
-    assert_eq!(restored_path, "/path/index.html");
+        .expect("source location should evaluate");
+    assert_eq!(source_path, "/path/index.html");
 }
 
 #[test]

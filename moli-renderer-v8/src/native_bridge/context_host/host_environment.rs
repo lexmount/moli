@@ -1,5 +1,7 @@
 use crate::SharedWebStorageStore;
 use crate::content_security_policy::ContentSecurityPolicy;
+use crate::style_engine::media_list::{DocumentMedia, media_list_matches};
+use std::rc::Rc;
 
 #[cfg(feature = "devtools")]
 use std::collections::HashSet;
@@ -17,9 +19,9 @@ use crate::{
     network::context::DocumentResourceLoader,
     style_engine::{
         AdoptedStyleSheetInstallation, AncestorQueries, CssCustomPropertyRegistration,
-        FullStyleWorldSnapshot, OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate,
-        StyleMutationEffect, StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot,
-        StyloStyleEnvironment, StyloStylesheetSource,
+        OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
+        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
+        StyloStylesheetSource,
     },
     {
         RendererWebStorageHandles,
@@ -85,21 +87,63 @@ impl PageScriptHost {
             .for_document(self.dom_host(), Some(document))
     }
 
+    pub(in crate::native_bridge) fn document_media(
+        &self,
+        document: DomHandle,
+    ) -> Rc<DocumentMedia> {
+        // A retained node may outlive its window. Never recreate a retired style world.
+        if self.page_context_resources_closed
+            || (document != self.document_handle()
+                && self
+                    .owner_dispatch_scope_for_node(document)
+                    .and_then(|owner| self.window_document_handle_for_dispatch_scope(owner))
+                    != Some(document))
+        {
+            return Rc::default();
+        }
+        self.style_engine.document_media(document)
+    }
+
+    pub(super) fn media_device_for_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<Rc<style::device::Device>> {
+        let mode = self.dom_host().node(document)?.as_document()?.quirks_mode();
+        Some(self.document_media(document).device(
+            crate::native_bridge::element::style_viewport_for_document(self, document),
+            self.style_environment_for_document(document),
+            mode,
+        ))
+    }
+
     pub(crate) fn media_query_matches_for_document(
         &self,
         document: DomHandle,
         media: &str,
     ) -> bool {
-        let Some(document_node) = self.dom_host().node(document).and_then(Node::as_document) else {
+        let Some(node) = self.dom_host().node(document).and_then(Node::as_document) else {
             return false;
         };
-        crate::style_engine::media_list::evaluate_media_query_list_with_context(
-            media,
-            self.style_environment_for_document(document),
+        if media.is_empty() {
+            return true;
+        }
+        let state = self.document_media(document);
+        let device = state.device(
             crate::native_bridge::element::style_viewport_for_document(self, document),
-            document_node.base_url(),
-            document_node.quirks_mode(),
-        )
+            self.style_environment_for_document(document),
+            node.quirks_mode(),
+        );
+        let queries = state.media_attribute(media, node.base_url(), device.quirks_mode());
+        media_list_matches(&queries, &device)
+    }
+
+    pub(crate) fn parsed_media_matches_for_document(
+        &self,
+        document: DomHandle,
+        media: &style::media_queries::MediaList,
+    ) -> bool {
+        self.media_device_for_document(document)
+            .is_some_and(|device| media_list_matches(media, &device))
     }
 
     pub(in crate::native_bridge) fn has_animated_ancestor(
@@ -1505,41 +1549,6 @@ impl PageScriptHost {
             .script_css_custom_property_registration_records_for_document(document)
     }
 
-    /// Runs a compatibility-only provenance probe against an isolated style
-    /// engine. The probe must never replace or flush the page's retained
-    /// Document style world.
-    pub(crate) fn computed_style_property_value_from_ephemeral_stylo(
-        &self,
-        handle: DomHandle,
-        property: &str,
-        inputs: &FullStyleWorldSnapshot,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<String> {
-        #[cfg(test)]
-        self.stylo_computed_style_property_reads.set(
-            self.stylo_computed_style_property_reads
-                .get()
-                .saturating_add(1),
-        );
-        let document_context = self.style_source_document_context_for_read_document(read_document);
-        let inputs = inputs.independent_style_engine_projection();
-        crate::style_engine::MoliStyleEngine::new_with_author_styles_disabled(
-            self.style_engine.author_styles_disabled(),
-        )
-        .computed_style_property_value_with_document_context(
-            self.dom_host(),
-            &self.document_url_for_handle(read_document),
-            handle,
-            property,
-            None,
-            &inputs,
-            document_context.as_ref(),
-            read_document,
-            viewport,
-        )
-    }
-
     fn style_source_document_context(&self) -> OwnedStyleSourceDocumentContext {
         OwnedStyleSourceDocumentContext::new(self.document_handle()).with_child_documents(
             self.child_browsing_context_document_handles
@@ -1649,14 +1658,6 @@ impl PageScriptHost {
     ) -> Option<StylesheetResourceSnapshot> {
         self.style_engine
             .stylesheet_resource_snapshot_for_document(document)
-    }
-
-    pub(crate) fn retained_stylesheet_query_snapshot_for_document(
-        &self,
-        document: DomHandle,
-    ) -> Option<std::rc::Rc<FullStyleWorldSnapshot>> {
-        self.style_engine
-            .retained_stylesheet_query_snapshot_for_document(document)
     }
 
     #[cfg(test)]
@@ -1952,7 +1953,7 @@ impl PageScriptHost {
     pub(crate) fn computed_pseudo_style_snapshot_from_current_observation(
         &self,
         handle: DomHandle,
-        pseudo_element: &str,
+        pseudo_element: &style::selector_parser::PseudoElement,
         read_document: DomHandle,
     ) -> Option<crate::style_engine::StyloComputedStyleSnapshot> {
         let document_context = self.style_source_document_context_for_read_document(read_document);
@@ -1998,6 +1999,21 @@ impl PageScriptHost {
             .animation_device_for_root_style(document, root)
     }
 
+    fn sampled_container_sizes(
+        &self,
+        document: DomHandle,
+    ) -> Option<std::rc::Rc<moli_selector::QueryContainerSizes>> {
+        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
+            && !self.layout_pass_active.get()
+        {
+            self.document_layout_state
+                .borrow()
+                .frozen_container_sizes(document)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn project_animation_values(
         &self,
         document: DomHandle,
@@ -2006,14 +2022,7 @@ impl PageScriptHost {
         values: &[crate::animation_model::EffectSample],
         mut style_context: crate::style_engine::AnimationStyleContext<'_>,
     ) -> style::servo_arc::Arc<style::properties::ComputedValues> {
-        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
-            && !self.layout_pass_active.get()
-        {
-            style_context.container_sizes = self
-                .document_layout_state
-                .borrow()
-                .frozen_container_sizes(document);
-        }
+        style_context.container_sizes = self.sampled_container_sizes(document);
         self.style_engine.project_animation_values(
             self.dom_host(),
             document,
@@ -2022,11 +2031,6 @@ impl PageScriptHost {
             values,
             style_context,
         )
-    }
-
-    #[cfg(all(test, feature = "devtools"))]
-    pub(crate) fn stylo_computed_style_property_reads_for_test(&self) -> u64 {
-        self.stylo_computed_style_property_reads.get()
     }
 
     #[cfg(test)]

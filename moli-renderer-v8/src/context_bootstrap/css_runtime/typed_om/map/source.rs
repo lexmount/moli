@@ -1,6 +1,6 @@
 use super::*;
 use crate::context_bootstrap::css_stylesheet_runtime as rules;
-use crate::native_bridge::element::{self, StyleMapValue};
+use crate::native_bridge::element::{self, StyleMapEntries, StyleMapValue};
 use moli_css_parse::CssDeclarationBlock;
 use std::ops::ControlFlow;
 use style::{moli_declaration_block::CssomDeclaration, properties::PropertyId};
@@ -37,26 +37,24 @@ impl<'s> MapSource<'s> {
     pub(super) fn values(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-        name: &str,
+        property: &StyleMapProperty,
         selection: MapValueSelection,
     ) -> Option<Vec<StyleMapValue>> {
         match self {
             Self::Computed(style) => {
-                computed_style_map_values_from_object(scope, style, name, selection)
+                computed_style_map_values_from_object(scope, style, property, selection)
             }
             Self::Declared(owner) => owner.read(scope, |block| {
-                let Ok(id) = PropertyId::parse_enabled_for_all_content(name) else {
-                    return vec![];
-                };
+                let id = &property.id;
                 if let Some(values) = block.with_declarations(|decls| {
                     decls
-                        .cssom_declaration(&id)
+                        .cssom_declaration(id)
                         .map(|decl| snapshot(decls, decl, selection))
                 }) {
                     return values;
                 }
                 // A shorthand has no independent declaration after expansion.
-                shorthand(block, &id)
+                shorthand(block, id)
                     .map(StyleMapValue::Opaque)
                     .into_iter()
                     .collect()
@@ -64,15 +62,24 @@ impl<'s> MapSource<'s> {
         }
     }
 
-    pub(super) fn has(self, scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<bool> {
+    pub(super) fn has(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        property: &StyleMapProperty,
+    ) -> Option<bool> {
         match self {
-            Self::Computed(style) => computed_style_map_has_from_object(scope, style, name),
+            Self::Computed(style) => computed_style_map_has_from_object(scope, style, property),
             Self::Declared(owner) => owner.read(scope, |block| {
-                PropertyId::parse_enabled_for_all_content(name).is_ok_and(|id| {
-                    block.with_declarations(|decls| decls.cssom_declaration(&id).is_some())
-                        || shorthand(block, &id).is_some()
-                })
+                block.with_declarations(|decls| decls.cssom_declaration(&property.id).is_some())
+                    || shorthand(block, &property.id).is_some()
             }),
+        }
+    }
+
+    pub(super) fn size(self, scope: &mut v8::PinScope<'s, '_>) -> Option<usize> {
+        match self {
+            Self::Computed(style) => element::computed_style_map_size_from_object(scope, style),
+            Self::Declared(owner) => owner.read(scope, CssDeclarationBlock::len),
         }
     }
 
@@ -89,22 +96,14 @@ impl<'s> MapSource<'s> {
         }
     }
 
-    pub(super) fn entries(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> Option<Vec<(String, Vec<StyleMapValue>)>> {
+    pub(super) fn entries(self, scope: &mut v8::PinScope<'s, '_>) -> Option<StyleMapEntries> {
         match self {
             Self::Computed(style) => computed_style_map_entries_from_object(scope, style),
             Self::Declared(owner) => owner.read(scope, |block| {
                 block.with_declarations(|decls| {
                     (0..decls.cssom_len())
                         .filter_map(|i| decls.cssom_declaration_at(i))
-                        .map(|decl| {
-                            (
-                                decl.name().into_owned(),
-                                snapshot(decls, decl, MapValueSelection::All),
-                            )
-                        })
+                        .map(|decl| (decl.name(), snapshot(decls, decl, MapValueSelection::All)))
                         .collect()
                 })
             }),

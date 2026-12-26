@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn form_controls_named_item_checks_its_own_receiver_before_converting_the_name() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-collection-receiver.test/",
+        "<!doctype html><body><iframe></iframe><form><input name=namedItem></form>",
+    );
+    assert_eq!(
+        vm.eval(r#"(() => {
+          const w = document.querySelector('iframe').contentWindow;
+          const proto = w.HTMLFormControlsCollection.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'namedItem');
+          if (!desc?.enumerable || !desc.configurable || !desc.writable) return 'descriptor';
+          const get = desc.value;
+          if (get.length !== 1 || get.name !== 'namedItem' ||
+              get === w.HTMLCollection.prototype.namedItem) return 'operation';
+          const form = document.forms[0], controls = form.elements;
+          let conversions = 0;
+          const key = { toString() { ++conversions; return 'namedItem'; } };
+          for (const other of [document.forms, form.children, form.childNodes,
+              document.createElement('fieldset').elements, document.createElement('select').options,
+              Object.create(proto), new Proxy(controls, {})]) {
+            try { get.call(other, key); return 'accepted receiver'; }
+            catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+          }
+          if (conversions !== 0) return 'premature conversion';
+          for (const args of [[], [Symbol()]]) {
+            try { get.apply(controls, args); return 'accepted arguments'; }
+            catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+          }
+          if (get.call(controls, key) !== controls[0] || conversions !== 1 ||
+              controls.namedItem !== HTMLFormControlsCollection.prototype.namedItem) return 'collision';
+          return 'ok';
+        })()"#).expect("borrow the form collection operation from another realm"),
+        "ok"
+    );
+}
+
+#[test]
 fn form_named_lookup_checks_only_index_candidates_and_existence_stops_early() {
     use crate::native_bridge::element::take_form_lookup_work_for_test;
     let mut vm = new_parsed_test_vm(

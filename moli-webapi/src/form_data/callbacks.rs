@@ -194,6 +194,10 @@ pub(super) fn form_data_get_all_callback<'s>(
         .into_iter()
         .filter_map(|(key, value)| (key == parsed.name).then(|| v8::Local::new(scope, &value)))
         .collect::<Vec<_>>();
+    let Some(context) = object.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let array = serialize_v8_iter_array(scope, values).unwrap_or_else(|| v8::Array::new(scope, 0));
     rv.set(array.into());
 }

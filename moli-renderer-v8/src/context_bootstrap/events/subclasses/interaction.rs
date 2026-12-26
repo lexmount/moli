@@ -48,15 +48,16 @@ fn retargeted_source<'s>(
 
 pub(in crate::context_bootstrap) fn interaction_event_source_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     // Generated WebIDL bindings validate the receiver. Always retarget the
     // retained original source against native currentTarget at access time.
-    let Some(value) = retargeted_source(scope, args.this()) else {
+    let Some(value) = retargeted_source(scope, instance.target()) else {
         return;
     };
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     if let Some(value) =

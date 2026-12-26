@@ -3966,20 +3966,25 @@ async fn navigator_service_worker_register_validates_urls_before_scheduling_jobs
                     ].join("|");
                   }
                 };
-                const encodedSlash = await rejection("worker%2f.js", { scope: "./scope/" });
-                const dataScript = await rejection("data:text/javascript,", { scope: "./scope/" });
-                const dataScope = await rejection("worker.js", { scope: "data:text/html," });
+                for (const [script, scope] of [
+                  ["worker%2f.js", "./scope/"],
+                  ["worker%5C.js", "./scope/"],
+                  ["data:text/javascript,", "./scope/"],
+                  ["ftp://localhost/worker.js", "./scope/"],
+                  ["worker.js", "data:text/html,"],
+                  ["worker.js", "./scope%2F/"],
+                  ["worker.js", "./scope%5c/"],
+                ]) {
+                  const result = await rejection(script, {scope});
+                  if (result !== "TypeError|true|false") {
+                    throw new Error(`${script} ${scope} rejected with ${result}`);
+                  }
+                }
 
                 const newest = registration =>
                   registration.installing || registration.waiting || registration.active;
                 const first = await sw.register("././worker.js", { scope: "./scope/" });
-                const firstScriptURL = newest(first) && newest(first).scriptURL;
-                globalThis.__serviceWorkerRegistrationUrlProbe = JSON.stringify({
-                  encodedSlash,
-                  dataScript,
-                  dataScope,
-                  firstScriptURL
-                });
+                globalThis.__serviceWorkerRegistrationUrlProbe = newest(first).scriptURL;
               })().catch((error) => {
                 globalThis.__serviceWorkerRegistrationUrlProbe =
                   "error:" + String(error && error.message);
@@ -3989,9 +3994,7 @@ async fn navigator_service_worker_register_validates_urls_before_scheduling_jobs
     )
     .expect("service worker registration URL probe should evaluate");
 
-    let expected = format!(
-        r#"{{"encodedSlash":"TypeError|true|false","dataScript":"TypeError|true|false","dataScope":"TypeError|true|false","firstScriptURL":"{base_url}/app/worker.js"}}"#
-    );
+    let expected = format!("{base_url}/app/worker.js");
     drain_service_worker_test_until_eval_equals(
         &mut vm,
         &browser_context_runtime,

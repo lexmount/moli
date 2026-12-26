@@ -63,7 +63,7 @@ pub(super) fn commit_animation_effect_styles<'s>(
         scope.throw_exception(error);
         return;
     };
-    crate::native_bridge::element::commit_animation_style_values(scope, runtime, handle, &values);
+    crate::native_bridge::element::commit_animation_style_values(scope, runtime, handle, values);
 }
 
 pub(super) fn set_animation_effect_value<'s>(

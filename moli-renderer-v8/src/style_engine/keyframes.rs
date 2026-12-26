@@ -4,7 +4,7 @@
 //! resolved when sampled, rather than frozen during normalization.
 use super::MoliStyleEngine;
 use crate::{animation_model::CssTiming, document_runtime::DomHandle, dom::native::DomHost};
-use moli_animation::{CssTime, FillMode};
+use moli_animation::{CssTime, FillMode, PlaybackDirection};
 use style::{
     dom::TElement,
     properties::{
@@ -14,7 +14,6 @@ use style::{
     stylesheets::keyframes_rule::KeyframesStepValue,
     values::computed::{AnimationName, TimingFunction},
 };
-use style_traits::ToCss;
 
 pub(crate) struct CssAnimationDeclaration {
     pub(crate) name: AnimationName,
@@ -32,7 +31,9 @@ pub(crate) enum CssAnimationTimeline {
 pub(crate) fn css_animation_declarations(
     values: &style::properties::ComputedValues,
 ) -> Vec<CssAnimationDeclaration> {
-    use style::values::computed::{AnimationFillMode, AnimationPlayState, AnimationTimeline};
+    use style::values::computed::{
+        AnimationDirection, AnimationFillMode, AnimationPlayState, AnimationTimeline,
+    };
     let ui = values.get_ui();
     ui.animation_name_iter()
         .enumerate()
@@ -66,7 +67,12 @@ pub(crate) fn css_animation_declarations(
                         AnimationFillMode::Both => FillMode::Both,
                     },
                     easing: ui.animation_timing_function_mod(index),
-                    direction: ui.animation_direction_mod(index).to_css_string(),
+                    direction: match ui.animation_direction_mod(index) {
+                        AnimationDirection::Normal => PlaybackDirection::Normal,
+                        AnimationDirection::Reverse => PlaybackDirection::Reverse,
+                        AnimationDirection::Alternate => PlaybackDirection::Alternate,
+                        AnimationDirection::AlternateReverse => PlaybackDirection::AlternateReverse,
+                    },
                 },
             })
         })

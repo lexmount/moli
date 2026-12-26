@@ -178,7 +178,7 @@ impl RendererOutputProjection {
                         conn,
                         &owner,
                         cursor.stream().residence(),
-                        &observation,
+                        observation,
                     )
                 };
                 (owner, outputs)

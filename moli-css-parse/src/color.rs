@@ -4,16 +4,13 @@ use crate::device::with_initial_css_context;
 use cssparser::Parser;
 use style::{
     color::{AbsoluteColor, ColorSpace},
-    context::QuirksMode,
-    custom_properties::AttrTaint,
-    parser::{Parse, ParserContext},
-    stylesheets::{CssRuleType, Origin, UrlExtraData},
+    moli_declaration_block::with_detached_style_context,
+    parser::Parse,
     values::{
         computed::Color as ComputedColor,
-        specified::color::{Color, ColorScheme, ColorSchemeFlags, SystemColor},
+        specified::color::{Color, ColorScheme, ColorSchemeFlags},
     },
 };
-use style_traits::ParsingMode;
 
 /// Parse a CSS color and serialize its opaque sRGB channels as lowercase
 /// `#rrggbb`.
@@ -47,13 +44,6 @@ fn compute_color_with_initial_values(color: &Color) -> Result<ComputedColor, ()>
     with_initial_css_context(|context| color.to_computed_color(Some(context)))
 }
 
-/// Parse a context-independent CSS color and retain its color space and alpha.
-/// Colors requiring an owner foreground or theme cannot be computed here.
-pub fn parse_absolute_css_color(value: &str) -> Option<AbsoluteColor> {
-    let color = parse_specified_color(value)?.to_computed_color(None).ok()?;
-    color.as_absolute().copied()
-}
-
 /// Resolve a canvas paint color at assignment time. Absolute colors do not
 /// need an element style lookup. A canvas without a foreground uses black.
 pub fn parse_canvas_color(
@@ -67,46 +57,17 @@ pub fn parse_canvas_color(
     Some(color.resolve_to_absolute(&foreground().unwrap_or(AbsoluteColor::BLACK)))
 }
 
-/// Check whether the entire value is a CSS system-color keyword.
-pub fn is_css_system_color_keyword(value: &str) -> bool {
-    parse_system_color(value).is_some()
-}
-
-/// Resolve a CSS system-color keyword through the headless Servo light
-/// palette.
-pub fn css_system_color_srgb(value: &str) -> Option<(u8, u8, u8)> {
-    let color = Color::System(parse_system_color(value)?);
-    let computed = compute_color_with_initial_values(&color).ok()?;
-    let [red, green, blue, _alpha] = absolute_srgb_bytes(*computed.as_absolute()?);
-    Some((red, green, blue))
-}
-
-fn parse_system_color(value: &str) -> Option<SystemColor> {
-    Parser::new(value).parse_entirely(SystemColor::parse).ok()
-}
-
 /// Parse the CSS `color-scheme` grammar and return its known-scheme flags.
 ///
 /// A successful value with no flags is the valid `normal` keyword. Custom
 /// schemes are preserved by Stylo's validation but do not set a known flag.
 pub fn parse_css_color_scheme_flags(value: &str) -> Option<ColorSchemeFlags> {
-    let url_data = UrlExtraData::from(url::Url::parse("about:blank").ok()?);
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Style),
-        ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
-        Default::default(),
-        None,
-        None,
-        AttrTaint::default(),
-    );
-    let input = value;
-    Parser::new(input)
-        .parse_entirely(|input| ColorScheme::parse(&context, input))
-        .ok()
-        .map(|scheme| scheme.bits)
+    with_detached_style_context(|context| {
+        Parser::new(value)
+            .parse_entirely(|input| ColorScheme::parse(context, input))
+            .ok()
+    })
+    .map(|scheme| scheme.bits)
 }
 
 /// Check a complete CSS color without requiring an element to resolve currentColor.
@@ -115,22 +76,11 @@ pub fn is_valid_css_color(value: &str) -> bool {
 }
 
 fn parse_specified_color(value: &str) -> Option<Color> {
-    let url_data = UrlExtraData::from(url::Url::parse("about:blank").ok()?);
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Style),
-        ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
-        Default::default(),
-        None,
-        None,
-        AttrTaint::default(),
-    );
-    let input = value;
-    Parser::new(input)
-        .parse_entirely(|input| Color::parse(&context, input))
-        .ok()
+    with_detached_style_context(|context| {
+        Parser::new(value)
+            .parse_entirely(|input| Color::parse(context, input))
+            .ok()
+    })
 }
 
 fn absolute_srgb_bytes(color: AbsoluteColor) -> [u8; 4] {
@@ -147,15 +97,14 @@ mod tests {
 
     #[test]
     fn absolute_colors_preserve_space_and_alpha_without_an_owner() {
-        let p3 = parse_absolute_css_color("color(display-p3 1 0 0 / 0.1234567)").unwrap();
+        let no_foreground = || panic!("unexpected foreground lookup");
+        let p3 = parse_canvas_color("color(display-p3 1 0 0 / 0.1234567)", no_foreground).unwrap();
         assert_eq!(p3.color_space, ColorSpace::DisplayP3);
         assert_eq!(*p3.raw_components(), [1.0, 0.0, 0.0, 0.1234567]);
-        let mix = parse_absolute_css_color("color-mix(in srgb, red 50%, blue 50%)").unwrap();
+        let mix =
+            parse_canvas_color("color-mix(in srgb, red 50%, blue 50%)", no_foreground).unwrap();
         assert_eq!(absolute_srgb_bytes(mix), [128, 0, 128, 255]);
         for value in [
-            "currentcolor",
-            "\\63 urrentcolor",
-            "color-mix(in srgb, currentcolor 50%, red 50%)",
             "CanvasText",
             "light-dark(red, blue)",
             "oklch(invalid)",
@@ -163,8 +112,27 @@ mod tests {
             "rgb(50%, 0, 0)",
             "#💚",
         ] {
-            assert_eq!(parse_absolute_css_color(value), None, "{value}");
+            assert_eq!(parse_canvas_color(value, no_foreground), None, "{value}");
         }
+    }
+
+    #[test]
+    fn canvas_currentcolor_uses_the_foreground_or_defaults_to_black() {
+        for (value, expected) in [
+            ("currentcolor", [255, 255, 255, 255]),
+            (r"\63 urrentcolor", [255, 255, 255, 255]),
+            (
+                "color-mix(in srgb, currentcolor 50%, red 50%)",
+                [255, 128, 128, 255],
+            ),
+        ] {
+            let color = parse_canvas_color(value, || Some(AbsoluteColor::WHITE)).unwrap();
+            assert_eq!(absolute_srgb_bytes(color), expected, "{value}");
+        }
+        assert_eq!(
+            parse_canvas_color("currentColor", || None),
+            Some(AbsoluteColor::BLACK)
+        );
     }
 
     #[test]
@@ -228,20 +196,34 @@ mod tests {
     #[test]
     fn system_color_keyword_parsing_matches_palette_lookup() {
         for (value, expected) in [
-            ("MenuText", (0, 0, 0)),
-            (r"active\42 order", (169, 169, 169)),
+            ("MenuText", [0, 0, 0, 255]),
+            (r"active\42 order", [169, 169, 169, 255]),
         ] {
-            assert!(is_css_system_color_keyword(value), "{value}");
-            assert_eq!(css_system_color_srgb(value), Some(expected), "{value}");
+            assert!(
+                matches!(parse_specified_color(value), Some(Color::System(_))),
+                "{value}"
+            );
+            assert_eq!(
+                parse_css_color_to_srgb_bytes(value),
+                Some(expected),
+                "{value}"
+            );
         }
+        assert!(matches!(
+            parse_specified_color("visitedtext"),
+            Some(Color::System(_))
+        ));
+        assert_eq!(parse_css_color_to_srgb_bytes("NotMenuText"), None);
         for value in [
             "red",
             "currentcolor",
             "light-dark(CanvasText, red)",
             "CanvasText red",
         ] {
-            assert!(!is_css_system_color_keyword(value), "{value}");
-            assert_eq!(css_system_color_srgb(value), None, "{value}");
+            assert!(
+                !matches!(parse_specified_color(value), Some(Color::System(_))),
+                "{value}"
+            );
         }
     }
 

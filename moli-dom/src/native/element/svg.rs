@@ -2,31 +2,41 @@ use moli_svg::{
     SvgAttributeState, SvgCapabilities, SvgElementDescriptor, SvgPropertyId, SvgValue,
     SvgValueError, XLINK_NAMESPACE, svg_descriptor,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use thin_vec::ThinVec;
 
 use super::Element;
-use crate::native::{DomHost, DomMutationEffects, NativeDom, NativeNodeId};
+use crate::native::{
+    DomAttributeMutationOutcome, DomHost, DomMutationEffects, NativeDom, NativeNodeId,
+};
 
 /// SVG properties materialized by a live API. The authored attributes stay on
 /// Element, and the attribute mutation path invalidates the corresponding entry.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SvgDomState {
-    properties: ThinVec<(SvgPropertyId, SvgAttributeState)>,
+    properties: ThinVec<(SvgPropertyId, SvgAttributeState, u64)>,
 }
 
 impl SvgDomState {
-    pub(super) fn get(&self, property: SvgPropertyId) -> Option<&SvgAttributeState> {
+    fn get(&self, property: SvgPropertyId) -> Option<(&SvgAttributeState, u64)> {
         self.properties
             .iter()
-            .find_map(|(id, value)| (*id == property).then_some(value))
+            .find_map(|(id, value, revision)| (*id == property).then_some((value, *revision)))
     }
 
-    pub(super) fn insert(&mut self, property: SvgPropertyId, value: SvgAttributeState) {
-        self.properties.push((property, value));
+    fn insert(&mut self, property: SvgPropertyId, value: SvgAttributeState) -> u64 {
+        // A new materialization is distinct even if a numeric setter produced
+        // exactly the attribute text that was there before. Snapshots share
+        // the old revision until the matching attribute is invalidated.
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+        let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+        debug_assert!(self.get(property).is_none());
+        self.properties.push((property, value, revision));
+        revision
     }
 
     pub(super) fn attribute_index(&self, namespace: &str, local_name: &str) -> Option<usize> {
-        self.properties.iter().position(|(id, _)| {
+        self.properties.iter().position(|(id, ..)| {
             let name = id.name();
             name.namespace == namespace && name.local_name == local_name
         })
@@ -88,7 +98,71 @@ impl<'a> SvgElementRef<'a> {
     }
 
     fn cached_value(self, property: SvgPropertyId) -> Option<&'a SvgAttributeState> {
-        self.element.rare_data.svg_state()?.get(property)
+        self.element
+            .rare_data
+            .svg_state()?
+            .get(property)
+            .map(|(state, _)| state)
+    }
+
+    pub fn prepare_base_value<'v>(
+        self,
+        property: SvgPropertyId,
+        value: &'v SvgValue,
+    ) -> Result<SvgBaseValueWrite<'v>, SvgValueError> {
+        Ok(SvgBaseValueWrite {
+            handle: self.handle,
+            property,
+            value,
+            serialized: self.serialize_base_value(property, value)?,
+        })
+    }
+}
+
+/// Keep the validated native value and its serialization together through
+/// the ordinary attribute mutation, including observer and style effects.
+pub struct SvgBaseValueWrite<'a> {
+    handle: NativeNodeId,
+    property: SvgPropertyId,
+    value: &'a SvgValue,
+    serialized: String,
+}
+
+impl SvgBaseValueWrite<'_> {
+    pub fn serialized(&self) -> &str {
+        &self.serialized
+    }
+
+    pub fn apply(&self, host: &mut DomHost) -> DomAttributeMutationOutcome {
+        let name = self.property.name();
+        let outcome = host.set_attribute_ns_mutation_outcome(
+            self.handle,
+            (!name.namespace.is_empty()).then_some(name.namespace),
+            (name.namespace == XLINK_NAMESPACE).then_some("xlink"),
+            name.local_name,
+            &self.serialized,
+        );
+        // Reflected text may omit precision or lose a live value such as
+        // a slice mode set on an SVGPreserveAspectRatio aligned to none.
+        // Publish the new value before the caller dispatches mutation callbacks.
+        if matches!(
+            self.value,
+            SvgValue::Length(_)
+                | SvgValue::LengthList(_)
+                | SvgValue::Orient(_)
+                | SvgValue::Number(_)
+                | SvgValue::NumberList(_)
+                | SvgValue::PreserveAspectRatio(_)
+                | SvgValue::Points(_)
+                | SvgValue::TransformList(_)
+        ) {
+            let _ = host.retain_svg_base_value(
+                self.handle,
+                self.property,
+                SvgAttributeState::Valid(self.value.clone()),
+            );
+        }
+        outcome
     }
 }
 
@@ -162,18 +236,43 @@ impl DomHost {
         handle: NativeNodeId,
         property: SvgPropertyId,
     ) -> Option<SvgAttributeState> {
+        self.materialize_svg_base_value_with_revision(handle, property)
+            .map(|(value, _)| value)
+    }
+
+    /// Live lists use the revision to retain item identity until replacement.
+    pub fn materialize_svg_base_value_with_revision(
+        &mut self,
+        handle: NativeNodeId,
+        property: SvgPropertyId,
+    ) -> Option<(SvgAttributeState, u64)> {
         let element = self.svg_element(handle)?;
-        if let Some(value) = element.cached_value(property) {
-            return Some(value.clone());
+        if let Some((value, revision)) = element
+            .element
+            .rare_data
+            .svg_state()
+            .and_then(|s| s.get(property))
+        {
+            return Some((value.clone(), revision));
         }
         let value = element.base_value(property)?;
-        self.node_mut(handle)?
+        let revision = self.retain_svg_base_value(handle, property, value.clone())?;
+        Some((value, revision))
+    }
+
+    fn retain_svg_base_value(
+        &mut self,
+        handle: NativeNodeId,
+        property: SvgPropertyId,
+        value: SvgAttributeState,
+    ) -> Option<u64> {
+        let state = self
+            .node_mut(handle)?
             .data_mut()
             .as_element_mut()?
             .rare_data
-            .svg_state_mut()
-            .insert(property, value.clone());
-        Some(value)
+            .svg_state_mut();
+        Some(state.insert(property, value))
     }
 
     pub fn set_svg_base_value(
@@ -182,22 +281,11 @@ impl DomHost {
         property: SvgPropertyId,
         value: &SvgValue,
     ) -> Result<DomMutationEffects, SvgValueError> {
-        let serialized = self
+        let write = self
             .svg_element(handle)
             .ok_or(SvgValueError::UnsupportedProperty)?
-            .serialize_base_value(property, value)?;
-        let name = property.name();
-        let namespace = (!name.namespace.is_empty()).then_some(name.namespace);
-        let prefix = (name.namespace == XLINK_NAMESPACE).then_some("xlink");
-        Ok(self
-            .set_attribute_ns_mutation_outcome(
-                handle,
-                namespace,
-                prefix,
-                name.local_name,
-                &serialized,
-            )
-            .into_effects())
+            .prepare_base_value(property, value)?;
+        Ok(write.apply(self).into_effects())
     }
 }
 
@@ -323,6 +411,27 @@ mod tests {
                 .unwrap_err(),
             SvgValueError::WrongGrammar
         );
+    }
+
+    #[test]
+    fn svg_numeric_values_survive_reflection_until_an_attribute_write() {
+        let mut host = DomHost::from_dom(NativeDom::new_html("https://svg.test/".parse().unwrap()));
+        let rect = host.create_element_ns(Some(SVG_NAMESPACE), "rect").unwrap();
+        assert!(host.set_attribute(rect, "x", "0.03in"));
+        let (authored, before) = host
+            .materialize_svg_base_value_with_revision(rect, X)
+            .unwrap();
+        let length = SvgLength::from_webidl(f64::from(0.03_f32), SvgLengthUnit::In);
+        let numeric = SvgValue::Length(length);
+        let _ = host.set_svg_base_value(rect, X, &numeric).unwrap();
+        let (state, after) = host
+            .materialize_svg_base_value_with_revision(rect, X)
+            .unwrap();
+        assert_eq!(state, Valid(numeric));
+        assert_ne!(before, after);
+        assert_eq!(host.get_attribute(rect, "x").as_deref(), Some("0.03in"));
+        assert!(!host.set_attribute(rect, "x", "0.03in"));
+        assert_eq!(host.materialize_svg_base_value(rect, X), Some(authored));
     }
 
     #[test]

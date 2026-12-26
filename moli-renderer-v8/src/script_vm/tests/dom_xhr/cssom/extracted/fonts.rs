@@ -280,6 +280,42 @@ fn registered_font_feature_rules_share_family_changes_and_named_maps() {
 }
 
 #[test]
+fn detached_rule_fields_and_feature_maps_keep_native_values() {
+    let mut vm = new_storage_test_vm("https://css-native-rule-fields.test/");
+    let result = vm.eval(r#"(() => {
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync(String.raw`
+                    @namespace an "urn:example";
+                    @property --tone { syntax: "*"; inherits: false }
+                    @font-feature-values demo {
+                        @annotation { item: 1 }
+                        @ornaments { item: 2 }
+                        @stylistic { item: 3 }
+                        @swash { item: 4 }
+                        @character-variant { single: 5; pair: 6 7 }
+                        @styleset { \69 tem: 8 9 10 }
+                    }
+                `);
+                const [ns, prop, features] = Array.from(sheet.cssRules);
+                const map = features.styleset;
+                features.fontFamily = 'changed';
+                sheet.replaceSync('');
+                return JSON.stringify([
+                    ns.prefix, ns.namespaceURI, prop.name, prop.syntax, prop.inherits, prop.initialValue,
+                    features.fontFamily, features.styleset === map,
+                    features.annotation.get('item'), features.ornaments.get('item'),
+                    features.stylistic.get('item'), features.swash.get('item'),
+                    features.characterVariant.get('single'), features.characterVariant.get('pair'),
+                    map.get('item')
+                ]);
+            })()"#).unwrap();
+    assert_eq!(
+        result,
+        r#"["an","urn:example","--tone","*",false,null,"changed",true,[1],[2],[3],[4],[5],[6,7],[8,9,10]]"#
+    );
+}
+
+#[test]
 fn css_font_feature_values_rule_exposes_feature_maps() {
     let mut vm = new_storage_test_vm("https://css-font-feature-values-rule.test/");
 
@@ -948,5 +984,31 @@ fn live_inline_font_family_getter_normalizes_quoted_family_names() {
     assert_eq!(
         result,
         r#"[["\"Twisty Tie\"","\"Twisty Tie\""],["Veronica","Veronica"],["\"34J\"","\"34J\""],["\"serif\"","\"serif\""]]"#
+    );
+}
+
+#[test]
+fn css_font_face_descriptors_keep_owner_indices_and_priority_after_detachment() {
+    let mut vm = new_storage_test_vm("https://css-font-face-owner.test/");
+    let result = vm.eval(r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@font-face { font-family: Foo; src: local(Foo); }');
+  const rule = sheet.cssRules[0], style = rule.style;
+  style.cssText = 'font-family: Bar !important; font-family: Bad !bad; color: red; src: local(Bar);';
+  const log = [style.parentRule === rule, style.length, style[0], style.item(1),
+               style.fontFamily, style.getPropertyPriority('font-family')];
+  sheet.deleteRule(0);
+  log.push(style.removeProperty('font-family'), style.getPropertyPriority('font-family'),
+           style[0], style[1] === undefined);
+  style.setProperty('font-width', 'expanded');
+  log.push(style.getPropertyValue('font-stretch'), Array.from(style).includes('font-stretch'),
+           rule.cssText.includes('font-stretch: expanded;'), sheet.cssRules.length);
+  return log.join('|');
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        "true|2|font-family|src|Bar|important|Bar||src|true|expanded|true|true|0"
     );
 }

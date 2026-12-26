@@ -6,24 +6,15 @@ use std::{
     },
 };
 
-use style_traits::ToCss;
+use style::{context::QuirksMode, media_queries::MediaList};
 
-use super::super::{
-    source_id::{StyleSourceId, StyleSourceKind},
-    source_key::StyleSourceKey,
-};
+use super::super::{source_id::StyleSourceId, source_key::StyleSourceKey};
 use super::shared_cache::{SharedStyleSourceContents, shared_style_source_contents};
-use crate::{
-    document_runtime::DomHandle,
-    style_engine::{StyleViewport, StyloStyleEnvironment},
-};
+use crate::document_runtime::DomHandle;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct StylesheetFontFaceDescriptor {
-    family: StdArc<str>,
-    source: StdArc<str>,
-}
+pub(crate) type StylesheetFontFaceDescriptor = StdArc<style::font_face::Descriptors>;
 
+static EMPTY_MEDIA: LazyLock<StdArc<MediaList>> = LazyLock::new(|| StdArc::new(MediaList::empty()));
 static EMPTY_STYLESHEET_FONT_FACES: LazyLock<StdArc<[StylesheetFontFaceDescriptor]>> =
     LazyLock::new(|| StdArc::from([]));
 static NEXT_TEXT_FONT_SOURCE_ID: AtomicU64 = AtomicU64::new(1);
@@ -43,9 +34,8 @@ pub(crate) struct StyloStylesheetSource {
     /// Top-level media list attached by the stylesheet owner.
     ///
     /// Live stylesheets carry the same list in Stylo's `Stylesheet::media`.
-    /// Keeping the serialized value on the source also preserves it when a
-    /// live sheet is projected into an independently parsed test/query world.
-    media_text: StdArc<str>,
+    /// The retained source uses this snapshot for owner media matching.
+    media: StdArc<MediaList>,
 }
 
 #[derive(Clone, Debug)]
@@ -99,7 +89,7 @@ impl StyloStylesheetSource {
             cache_key,
             source_id: None,
             adopted_client_id: None,
-            media_text: StdArc::from(""),
+            media: EMPTY_MEDIA.clone(),
         }
     }
 
@@ -108,9 +98,14 @@ impl StyloStylesheetSource {
     ) -> Self {
         let base_url = stylesheet.base_url().clone();
         let parsed_stylesheet = stylesheet.stylesheet();
-        let media_text = {
+        let media = {
             let guard = parsed_stylesheet.shared_lock.read();
-            parsed_stylesheet.media.read_with(&guard).to_css_string()
+            let media = parsed_stylesheet.media.read_with(&guard);
+            if media.is_empty() {
+                EMPTY_MEDIA.clone()
+            } else {
+                StdArc::new(media.clone())
+            }
         };
         Self {
             font_face_identity: stylesheet.id().get(),
@@ -132,7 +127,7 @@ impl StyloStylesheetSource {
             ),
             source_id: None,
             adopted_client_id: None,
-            media_text: StdArc::from(media_text),
+            media,
         }
     }
 
@@ -160,15 +155,18 @@ impl StyloStylesheetSource {
     ///
     /// A live stylesheet is already authoritative for CSSOM media mutations,
     /// so owner projection must not overwrite the list captured from it.
-    pub(crate) fn with_owner_media_text(mut self, media_text: &str) -> Self {
+    pub(crate) fn with_owner_media_text(mut self, media_text: &str, quirks: QuirksMode) -> Self {
         if matches!(&self.contents, StyloStylesheetSourceContents::Text { .. }) {
-            self.media_text = StdArc::from(media_text);
+            self.media = if media_text.is_empty() {
+                EMPTY_MEDIA.clone()
+            } else {
+                StdArc::new(moli_css_parse::parse_media_query_list_with_context(
+                    media_text,
+                    &self.base_url,
+                    quirks,
+                ))
+            };
         }
-        self
-    }
-
-    fn with_media_text(mut self, media_text: StdArc<str>) -> Self {
-        self.media_text = media_text;
         self
     }
 
@@ -205,43 +203,6 @@ impl StyloStylesheetSource {
                 super::super::stylesheet::stylesheet_may_have_css_lifecycle(stylesheet)
             }),
         }
-    }
-
-    /// Whether this installed source's top-level media list is effective for
-    /// compatibility paths that inspect serialized CSS outside Stylo.
-    pub(crate) fn media_matches(
-        &self,
-        environment: StyloStyleEnvironment,
-        viewport: StyleViewport,
-    ) -> bool {
-        crate::style_engine::source_owner::stylesheet_source_media_matches(
-            &self.media_text,
-            environment,
-            viewport,
-        )
-    }
-
-    /// Projects this source into an independently parsed text source.
-    ///
-    /// A live stylesheet is owned by the `SharedRwLock` of the retained style
-    /// world that parsed it. Passing that object to another `MoliStyleEngine`
-    /// would pair it with an unrelated guard. Compatibility probes that use an
-    /// isolated engine therefore serialize live sources at that boundary and
-    /// let the isolated engine parse its own stylesheet object.
-    pub(crate) fn independent_text_projection(&self) -> Self {
-        let StyloStylesheetSourceContents::Live { .. } = &self.contents else {
-            return self.clone();
-        };
-        let mut projection = Self::new(
-            self.serialized_css_text().to_string(),
-            self.base_url.as_ref().clone(),
-        )
-        .with_source_id(self.source_id.clone())
-        .with_origin_clean(self.origin_clean)
-        .with_sheet_url(self.sheet_url.as_ref().clone())
-        .with_media_text(StdArc::clone(&self.media_text));
-        projection.adopted_client_id = self.adopted_client_id;
-        projection
     }
 
     fn processing_contents(&self) -> Option<&SharedStyleSourceContents> {
@@ -413,22 +374,12 @@ impl StyloStylesheetSource {
         self.source_id.as_ref()
     }
 
-    pub(crate) fn owner_style_sheet_owner(&self) -> Option<DomHandle> {
-        self.source_id.as_ref().and_then(|source_id| {
-            if let StyleSourceKind::OwnerStyleSheet { owner } = source_id.kind {
-                Some(owner)
-            } else {
-                None
-            }
-        })
-    }
-
     pub(crate) fn adopted_client_id(&self) -> Option<u64> {
         self.adopted_client_id
     }
 
-    pub(in crate::style_engine) fn media_text(&self) -> &str {
-        self.media_text.as_ref()
+    pub(in crate::style_engine) fn media(&self) -> &MediaList {
+        &self.media
     }
 
     pub(in crate::style_engine) fn has_same_installation_identity(&self, other: &Self) -> bool {
@@ -449,7 +400,7 @@ impl StyloStylesheetSource {
             && self.sheet_url == other.sheet_url
             && self.origin_clean == other.origin_clean
             && self.cache_key == other.cache_key
-            && self.media_text == other.media_text
+            && self.media.media_queries == other.media.media_queries
             && match (&self.contents, &other.contents) {
                 (
                     StyloStylesheetSourceContents::Text { shared: left },
@@ -498,7 +449,7 @@ impl PartialEq for StyloStylesheetSource {
             && self.cache_key == other.cache_key
             && self.source_id == other.source_id
             && self.adopted_client_id == other.adopted_client_id
-            && self.media_text == other.media_text
+            && self.media.media_queries == other.media.media_queries
             && match (&self.contents, &other.contents) {
                 (
                     StyloStylesheetSourceContents::Text { shared: left },
@@ -523,7 +474,9 @@ impl Hash for StyloStylesheetSource {
         self.cache_key.hash(state);
         self.source_id.hash(state);
         self.adopted_client_id.hash(state);
-        self.media_text.hash(state);
+        // MediaQuery supports equality but has no Hash implementation.
+        // The source key already includes the live sheet's cascade generation.
+        self.media.media_queries.len().hash(state);
         match &self.contents {
             StyloStylesheetSourceContents::Text { shared } => {
                 0_u8.hash(state);
@@ -531,23 +484,6 @@ impl Hash for StyloStylesheetSource {
             }
             StyloStylesheetSourceContents::Live { .. } => 1_u8.hash(state),
         }
-    }
-}
-
-impl StylesheetFontFaceDescriptor {
-    pub(super) fn new(family: String, source: String) -> Self {
-        Self {
-            family: StdArc::from(family),
-            source: StdArc::from(source),
-        }
-    }
-
-    pub(crate) fn family(&self) -> &str {
-        self.family.as_ref()
-    }
-
-    pub(crate) fn source(&self) -> &str {
-        self.source.as_ref()
     }
 }
 
@@ -578,7 +514,7 @@ impl OwnerStyleSheetSource {
         self.source.base_url()
     }
 
-    pub(in crate::style_engine) fn source(&self) -> &StyloStylesheetSource {
+    pub(crate) fn source(&self) -> &StyloStylesheetSource {
         &self.source
     }
 
@@ -606,6 +542,38 @@ mod tests {
     use crate::live_stylesheet::{
         LIVE_STYLESHEET_CASCADE_MUTATION_JOURNAL_CAPACITY, LiveStylesheetRegistry,
     };
+
+    #[test]
+    fn owner_media_snapshot_tracks_revisions_without_following_future_mutations() {
+        let sheet = LiveStylesheetRegistry::default().create(
+            "div {}",
+            url::Url::parse("https://media.test/").unwrap(),
+            QuirksMode::NoQuirks,
+            AllowImportRules::Yes,
+            SharedRwLock::new(),
+        );
+        sheet.set_media_text("print");
+        let print = StyloStylesheetSource::from_live_stylesheet(&sheet);
+        sheet.set_media_text("screen");
+        let screen = StyloStylesheetSource::from_live_stylesheet(&sheet);
+        assert_ne!(print, screen);
+        let matches = |s: &StyloStylesheetSource| {
+            crate::style_engine::media_list::evaluate_parsed_media_list(
+                &s.media,
+                Default::default(),
+                Default::default(),
+                QuirksMode::NoQuirks,
+            )
+        };
+        assert!(!matches(&print));
+        assert!(matches(&screen));
+        let text = StyloStylesheetSource::new("div {}".into(), sheet.base_url().clone());
+        let blocked = text
+            .clone()
+            .with_owner_media_text("print", QuirksMode::NoQuirks);
+        assert!(!matches(&blocked));
+        assert!(!blocked.has_same_stylesheet_revision(&text));
+    }
 
     #[test]
     fn live_cascade_mutation_journal_is_bounded_with_safe_full_fallback() {

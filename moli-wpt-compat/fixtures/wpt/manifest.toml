@@ -17096,18 +17096,18 @@ notes = "Imported upstream WPT Worker constructor URL argument conversion covera
 id = "upstream-workers-constructors-worker-same-origin"
 upstream = "web-platform-tests/workers/constructors/Worker/same-origin.html"
 upstream_commit = "59c8d70847593453e2e611b184d6e9072a527ba0"
-local_path = "upstream/workers/constructors/Worker/same-origin.html"
+local_path = "ported/worker/worker-constructor-same-origin.html"
 type = "testharness"
 global = "window"
 status = "pass"
 wait_until = "load"
 timeout_ms = 5000
 suite = "broad"
-source = "upstream-wpt"
+source = "manual"
 source_path = "workers/constructors/Worker/same-origin.html"
 source_commit = "59c8d70847593453e2e611b184d6e9072a527ba0"
 tags = ["worker", "constructor", "url"]
-notes = "Imported upstream WPT Worker constructor same-origin, data URL, unsupported scheme, and invalid URL rejection coverage."
+notes = "Local port of the pinned constructor test. Cross-origin HTTP(S) URLs throw SecurityError during construction in Chromium. The upstream copy expects an asynchronous event. Preserve the other URL cases and test classic and module workers."
 
 [[test]]
 id = "upstream-workers-constructors-worker-terminate"
