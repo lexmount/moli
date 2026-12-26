@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use moli_core::RendererDocumentLifecycleIdentity;
-use moli_core::page::{
-    PageObservableOutputUpdate, RuntimeConsoleMessageSnapshot, ScriptObservableOutputItem,
-};
 #[cfg(test)]
 use moli_core::page::{
     RendererPageDiagnosticsSnapshot,
     RendererRuntimeObservableSourceItem as CoreRendererRuntimeObservableSourceItem,
-    RendererRuntimeObservableSourceSummary,
+    RendererRuntimeObservableSourceSummary, ScriptObservableOutputItem,
 };
+use moli_core::page::{RuntimeConsoleMessageSnapshot, ScriptExecutionReport};
 
 use crate::conn::TargetPageAttachmentId;
 
@@ -58,32 +56,63 @@ impl From<TargetPageAttachmentId> for ObservableSourceIdentity {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ObservableSourceRecord {
-    pub(super) item: ScriptObservableOutputItem,
-    pub(super) url: Option<String>,
-}
-
-#[cfg(test)]
-impl From<ScriptObservableOutputItem> for ObservableSourceRecord {
-    fn from(item: ScriptObservableOutputItem) -> Self {
-        Self { item, url: None }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TargetRuntimeObservableSourceOutput {
-    url: String,
     identity: ObservableSourceIdentity,
+    #[cfg(test)]
     source_item_start_index: usize,
-    source_item_end_index: usize,
     start_summary: TargetRuntimeObservableSourceSummary,
     summary: TargetRuntimeObservableSourceSummary,
     source_items: Vec<TargetRuntimeObservableSourceItem>,
 }
 
 impl TargetRuntimeObservableSourceOutput {
+    fn new(identity: ObservableSourceIdentity) -> Self {
+        Self {
+            identity,
+            #[cfg(test)]
+            source_item_start_index: 0,
+            start_summary: TargetRuntimeObservableSourceSummary::default(),
+            summary: TargetRuntimeObservableSourceSummary::default(),
+            source_items: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        identity: ObservableSourceIdentity,
+        url: &str,
+        items: Vec<ScriptObservableOutputItem>,
+    ) -> Self {
+        let mut queue = TargetRuntimeObservableQueueState::default();
+        queue
+            .source_mut(identity)
+            .summary
+            .default_execution_context_id = Some(1);
+        for item in items {
+            match item {
+                ScriptObservableOutputItem::ConsoleMessage(message) => {
+                    queue.append_renderer_console_message(
+                        url.into(),
+                        identity,
+                        RuntimeConsoleMessageSnapshot {
+                            execution_context_id: 1,
+                            message,
+                            args: Vec::new(),
+                            stack: None,
+                        },
+                    );
+                }
+                ScriptObservableOutputItem::LifecycleError(text) => {
+                    queue.append_renderer_lifecycle_error(url.into(), identity, text, Some(1));
+                }
+                ScriptObservableOutputItem::InspectorIssue(_) => {}
+            }
+        }
+        queue.source_tails_by_identity.remove(&identity).unwrap()
+    }
+
+    #[cfg(test)]
     fn from_delta(
-        url: String,
         identity: ObservableSourceIdentity,
         source_item_start_index: usize,
         source_item_end_index: usize,
@@ -98,23 +127,22 @@ impl TargetRuntimeObservableSourceOutput {
         let derived_summary = start_summary
             .advance_with_items(summary.default_execution_context_id(), &source_items)?;
         (derived_summary == summary).then_some(Self {
-            url,
             identity,
             source_item_start_index,
-            source_item_end_index,
             start_summary,
             summary,
             source_items,
         })
     }
 
+    #[cfg(test)]
     fn is_followed_by(&self, next: &Self) -> bool {
-        self.identity == next.identity && self.source_item_end_index == next.source_item_start_index
+        self.identity == next.identity
+            && self.source_item_end_index() == next.source_item_start_index
     }
 
+    #[cfg(test)]
     fn append(&mut self, next: Self) {
-        self.url = next.url;
-        self.source_item_end_index = next.source_item_end_index;
         self.summary = next.summary;
         self.source_items.extend(next.source_items);
     }
@@ -132,10 +160,15 @@ impl TargetRuntimeObservableSourceOutput {
         Some(combined)
     }
 
+    #[cfg(test)]
     pub(crate) fn url(&self) -> &str {
-        &self.url
+        match self.source_items.last().expect("nonempty source") {
+            TargetRuntimeObservableSourceItem::ConsoleMessage { url, .. }
+            | TargetRuntimeObservableSourceItem::LifecycleError { url, .. } => url,
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn identity(&self) -> ObservableSourceIdentity {
         self.identity
     }
@@ -147,7 +180,7 @@ impl TargetRuntimeObservableSourceOutput {
 
     #[cfg(test)]
     pub(crate) fn source_item_end_index(&self) -> usize {
-        self.source_item_end_index
+        self.source_item_start_index + self.source_items.len()
     }
 
     pub(crate) fn start_summary(&self) -> &TargetRuntimeObservableSourceSummary {
@@ -170,18 +203,36 @@ impl TargetRuntimeObservableSourceOutput {
         include_console_api_messages: bool,
     ) -> Option<ObservableRuntimePreparedItems> {
         let summary = &self.summary;
-        if !owner_state.has_unemitted_source(summary) {
-            return None;
-        }
-
         let exception_start = owner_state.source_exception_start(self.start_summary(), summary)?;
         let exception_end = owner_state.source_exception_end(summary);
-        if !include_console_api_messages && exception_end == exception_start {
+        if exception_end == exception_start
+            && (!include_console_api_messages || !owner_state.has_unemitted_source(summary))
+        {
             return None;
         }
 
+        // Context cursors can advance independently. Count the outstanding
+        // records, then walk backwards only as far as the oldest one.
+        let pending_console = if include_console_api_messages {
+            summary
+                .console_messages_by_context
+                .iter()
+                .map(|(&id, &count)| {
+                    count.saturating_sub(owner_state.emitted_console_entries_for_context(
+                        id,
+                        summary.default_execution_context_id(),
+                    ))
+                })
+                .sum::<usize>()
+        } else {
+            0
+        };
+        let mut remaining = pending_console + (exception_end - exception_start);
         let mut items = Vec::new();
-        for item in &self.source_items {
+        for item in self.source_items.iter().rev() {
+            if remaining == 0 {
+                break;
+            }
             match item {
                 TargetRuntimeObservableSourceItem::ConsoleMessage {
                     message,
@@ -196,6 +247,7 @@ impl TargetRuntimeObservableSourceOutput {
                         summary.default_execution_context_id(),
                     );
                     if *context_count_end > emitted {
+                        remaining -= 1;
                         items.push(ObservableRuntimePreparedItem::output(
                             runtime_console_api_called_item(message),
                         ));
@@ -207,13 +259,15 @@ impl TargetRuntimeObservableSourceOutput {
                     exception_index,
                     url,
                 } => {
-                    if *exception_index >= exception_start
-                        && let Some(execution_context_id) = execution_context_id
-                    {
+                    if *exception_index < exception_start {
+                        continue;
+                    }
+                    remaining -= 1;
+                    if let Some(execution_context_id) = execution_context_id {
                         items.push(ObservableRuntimePreparedItem::output(
                             runtime_exception_thrown_item(
                                 text.clone(),
-                                url.as_deref().unwrap_or_else(|| self.url()),
+                                url,
                                 *execution_context_id,
                                 *exception_index,
                             ),
@@ -225,6 +279,7 @@ impl TargetRuntimeObservableSourceOutput {
         if items.is_empty() && exception_end == exception_start {
             return None;
         }
+        items.reverse();
         Some(ObservableRuntimePreparedItems::from_runtime_source_items(
             self.identity,
             items,
@@ -234,55 +289,63 @@ impl TargetRuntimeObservableSourceOutput {
         ))
     }
 
-    pub(super) fn observable_records(&self) -> impl Iterator<Item = ObservableSourceRecord> + '_ {
-        self.source_items.iter().filter_map(|item| match item {
+    pub(crate) fn console_and_lifecycle_counts(&self) -> (usize, usize) {
+        let console = self
+            .summary
+            .default_execution_context_id
+            .and_then(|id| self.summary.console_messages_by_context.get(&id))
+            .copied()
+            .unwrap_or_default();
+        (console, self.summary.lifecycle_errors)
+    }
+
+    // Each kind already carries its own ordinal. Locate the first pending
+    // record from the tail so live delivery only touches the new suffix.
+    fn pending_suffix(
+        &self,
+        start: usize,
+        end: usize,
+        first: impl Fn(&TargetRuntimeObservableSourceItem) -> bool,
+    ) -> &[TargetRuntimeObservableSourceItem] {
+        if start >= end {
+            return &[];
+        }
+        self.source_items
+            .iter()
+            .rposition(first)
+            .map_or(&[], |index| &self.source_items[index..])
+    }
+
+    pub(super) fn console_messages_from(&self, start: usize) -> impl Iterator<Item = (&str, &str)> {
+        let context = self.summary.default_execution_context_id;
+        let items = self.pending_suffix(start, self.console_and_lifecycle_counts().0, |item| {
+            matches!(item, TargetRuntimeObservableSourceItem::ConsoleMessage { message, context_count_end, .. }
+                if Some(message.execution_context_id) == context && *context_count_end == start + 1)
+        });
+        items.iter().filter_map(move |item| match item {
             TargetRuntimeObservableSourceItem::ConsoleMessage { message, url, .. }
-                if Some(message.execution_context_id)
-                    == self.summary.default_execution_context_id =>
+                if Some(message.execution_context_id) == context =>
             {
-                Some(ObservableSourceRecord {
-                    item: ScriptObservableOutputItem::ConsoleMessage(message.message.clone()),
-                    url: Some(url.as_deref().unwrap_or_else(|| self.url()).to_owned()),
-                })
+                Some((message.message.as_str(), url.as_str()))
             }
-            TargetRuntimeObservableSourceItem::ConsoleMessage { .. } => None,
-            TargetRuntimeObservableSourceItem::LifecycleError { text, url, .. } => {
-                Some(ObservableSourceRecord {
-                    item: ScriptObservableOutputItem::LifecycleError(text.clone()),
-                    url: Some(url.as_deref().unwrap_or_else(|| self.url()).to_owned()),
-                })
-            }
+            _ => None,
         })
     }
 
-    pub(crate) fn lifecycle_error_records(&self) -> Vec<(String, String)> {
-        self.source_items
-            .iter()
-            .filter_map(|item| match item {
-                TargetRuntimeObservableSourceItem::ConsoleMessage { .. } => None,
-                TargetRuntimeObservableSourceItem::LifecycleError { text, url, .. } => Some((
-                    text.clone(),
-                    url.as_deref().unwrap_or_else(|| self.url()).to_owned(),
-                )),
-            })
-            .collect()
-    }
-
-    pub(crate) fn console_and_lifecycle_counts(&self) -> (usize, usize) {
-        self.source_items
-            .iter()
-            .fold((0, 0), |(console, lifecycle), item| match item {
-                TargetRuntimeObservableSourceItem::ConsoleMessage { message, .. }
-                    if Some(message.execution_context_id)
-                        == self.summary.default_execution_context_id =>
-                {
-                    (console + 1, lifecycle)
-                }
-                TargetRuntimeObservableSourceItem::ConsoleMessage { .. } => (console, lifecycle),
-                TargetRuntimeObservableSourceItem::LifecycleError { .. } => {
-                    (console, lifecycle + 1)
-                }
-            })
+    pub(in crate::domains) fn lifecycle_errors_from(
+        &self,
+        start: usize,
+    ) -> impl Iterator<Item = (&str, &str)> {
+        let items = self.pending_suffix(start, self.summary.lifecycle_errors, |item| {
+            matches!(item, TargetRuntimeObservableSourceItem::LifecycleError { exception_index, .. }
+                if *exception_index == start)
+        });
+        items.iter().filter_map(|item| match item {
+            TargetRuntimeObservableSourceItem::LifecycleError { text, url, .. } => {
+                Some((text.as_str(), url.as_str()))
+            }
+            _ => None,
+        })
     }
 
     pub(in crate::domains::observable_output) fn cursor_end(
@@ -341,39 +404,14 @@ pub(crate) enum TargetRuntimeObservableSourceItem {
     ConsoleMessage {
         message: RuntimeConsoleMessageSnapshot,
         context_count_end: usize,
-        url: Option<String>,
+        url: String,
     },
     LifecycleError {
         text: String,
         execution_context_id: Option<i64>,
         exception_index: usize,
-        url: Option<String>,
+        url: String,
     },
-}
-
-impl TargetRuntimeObservableSourceItem {
-    #[cfg(test)]
-    fn console_message(message: RuntimeConsoleMessageSnapshot, context_count_end: usize) -> Self {
-        Self::ConsoleMessage {
-            message,
-            context_count_end,
-            url: None,
-        }
-    }
-
-    #[cfg(test)]
-    fn lifecycle_error(
-        text: String,
-        execution_context_id: Option<i64>,
-        exception_index: usize,
-    ) -> Self {
-        Self::LifecycleError {
-            text,
-            execution_context_id,
-            exception_index,
-            url: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -399,6 +437,7 @@ impl TargetRuntimeObservableSourceSummary {
         }
     }
 
+    #[cfg(test)]
     fn zero_with_default_execution_context(default_execution_context_id: Option<i64>) -> Self {
         Self {
             default_execution_context_id,
@@ -411,7 +450,7 @@ impl TargetRuntimeObservableSourceSummary {
     #[cfg(test)]
     pub(crate) fn from_renderer_snapshot(snapshot: &RendererPageDiagnosticsSnapshot) -> Self {
         if let Some(source) = snapshot.runtime_observable_source() {
-            let source_items = source_items_from_renderer_runtime_source(source);
+            let source_items = source_items_from_renderer_runtime_source(source, "");
             return Self::from_source_items(source.default_execution_context_id(), &source_items)
                 .expect("renderer runtime observable source snapshot should have valid cursors");
         }
@@ -438,6 +477,7 @@ impl TargetRuntimeObservableSourceSummary {
             .advance_with_items(default_execution_context_id, source_items)
     }
 
+    #[cfg(test)]
     fn advance_with_items(
         &self,
         default_execution_context_id: Option<i64>,
@@ -498,6 +538,7 @@ impl TargetRuntimeObservableSourceSummary {
         self.lifecycle_errors
     }
 
+    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.console_messages_with_context == 0 && self.lifecycle_errors == 0
     }
@@ -506,6 +547,7 @@ impl TargetRuntimeObservableSourceSummary {
 #[cfg(test)]
 fn source_items_from_renderer_runtime_source(
     source: &RendererRuntimeObservableSourceSummary,
+    url: &str,
 ) -> Vec<TargetRuntimeObservableSourceItem> {
     source
         .source_items()
@@ -515,16 +557,21 @@ fn source_items_from_renderer_runtime_source(
             CoreRendererRuntimeObservableSourceItem::ConsoleMessage {
                 message,
                 context_count_end,
-            } => TargetRuntimeObservableSourceItem::console_message(message, context_count_end),
+            } => TargetRuntimeObservableSourceItem::ConsoleMessage {
+                message,
+                context_count_end,
+                url: url.to_owned(),
+            },
             CoreRendererRuntimeObservableSourceItem::LifecycleError {
                 text,
                 execution_context_id,
                 exception_index,
-            } => TargetRuntimeObservableSourceItem::lifecycle_error(
+            } => TargetRuntimeObservableSourceItem::LifecycleError {
                 text,
                 execution_context_id,
                 exception_index,
-            ),
+                url: url.to_owned(),
+            },
         })
         .collect()
 }
@@ -577,6 +624,8 @@ impl RuntimeObservableEmissionSnapshot {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TargetRuntimeObservableQueueState {
+    page_cursor_end: Option<(usize, usize)>,
+    #[cfg(test)]
     observable_output_items: Vec<ScriptObservableOutputItem>,
     source_tails_by_identity:
         HashMap<ObservableSourceIdentity, TargetRuntimeObservableSourceOutput>,
@@ -586,67 +635,26 @@ pub(crate) struct TargetRuntimeObservableQueueState {
 
 impl TargetRuntimeObservableQueueState {
     pub(crate) fn reset(&mut self) {
-        self.observable_output_items.clear();
-        self.source_tails_by_identity.clear();
-        #[cfg(test)]
-        self.source_outputs.clear();
+        *self = Self::default();
     }
 
     pub(crate) fn reset_output_queue(&mut self) {
         self.reset();
     }
 
-    pub(crate) fn ingest_page_output_update(&mut self, output: PageObservableOutputUpdate<'_>) {
-        self.apply_page_output_update(output);
-    }
-
-    fn apply_page_output_update(&mut self, output: PageObservableOutputUpdate<'_>) {
-        self.append_from_page_output_items(output.observable_output_items());
-    }
-
-    fn recover_from_page_output_items(&mut self, items: &[ScriptObservableOutputItem]) {
-        self.clear_observable_output_items();
-        self.append_from_page_output_items(items);
-    }
-
-    fn append_from_page_output_items(&mut self, items: &[ScriptObservableOutputItem]) {
-        if self.observable_output_items.len() > items.len()
-            || self
-                .observable_output_items
-                .iter()
-                .zip(items.iter())
-                .any(|(previous, next)| previous != next)
+    // The Page owns its report. Only the fallback cursor is used when the
+    // renderer has not published a concrete source for this document.
+    pub(crate) fn ingest_page_report(&mut self, report: &ScriptExecutionReport) {
+        self.page_cursor_end = (!report.observable_output_items().is_empty()).then(|| {
+            (
+                report.console_messages().len(),
+                report.lifecycle_errors().len(),
+            )
+        });
+        #[cfg(test)]
         {
-            self.recover_from_page_output_items(items);
-            return;
+            self.observable_output_items = report.observable_output_items().to_vec();
         }
-
-        let start_item_index = self.observable_output_items.len();
-        for item in items.iter().skip(start_item_index) {
-            self.append_observable_output_item(item);
-        }
-    }
-
-    fn clear_observable_output_items(&mut self) {
-        self.observable_output_items.clear();
-    }
-
-    fn append_observable_output_item(&mut self, item: &ScriptObservableOutputItem) {
-        self.observable_output_items.push(item.clone());
-    }
-
-    fn console_event_count(&self) -> usize {
-        self.observable_output_items
-            .iter()
-            .filter(|item| matches!(item, ScriptObservableOutputItem::ConsoleMessage(_)))
-            .count()
-    }
-
-    fn lifecycle_error_event_count(&self) -> usize {
-        self.observable_output_items
-            .iter()
-            .filter(|item| matches!(item, ScriptObservableOutputItem::LifecycleError(_)))
-            .count()
     }
 
     #[cfg(test)]
@@ -667,7 +675,7 @@ impl TargetRuntimeObservableQueueState {
         identity: ObservableSourceIdentity,
         renderer_source: &RendererRuntimeObservableSourceSummary,
     ) -> Option<TargetRuntimeObservableSourceOutput> {
-        let source_items = source_items_from_renderer_runtime_source(renderer_source);
+        let source_items = source_items_from_renderer_runtime_source(renderer_source, &url);
         let summary = TargetRuntimeObservableSourceSummary::from_source_items(
             renderer_source.default_execution_context_id(),
             &source_items,
@@ -678,7 +686,6 @@ impl TargetRuntimeObservableQueueState {
         let source_item_count = source_items.len();
         let Some(cursor) = self.source_tail_for_identity(identity).cloned() else {
             self.append_source_output(
-                url,
                 identity,
                 0,
                 source_item_count,
@@ -694,141 +701,89 @@ impl TargetRuntimeObservableQueueState {
         if cursor_summary == summary {
             return self.source_tail_for_identity(identity).cloned();
         }
-        if source_item_count < cursor.source_item_end_index {
-            self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
+        if source_item_count < cursor.source_item_end_index() {
+            self.rebuild_source_outputs_from_renderer_source(identity, summary, source_items);
             return self.source_tail_for_identity(identity).cloned();
         }
-        let delta_items = source_items[cursor.source_item_end_index..].to_vec();
+        let delta_items = source_items[cursor.source_item_end_index()..].to_vec();
         if delta_items.is_empty() {
-            self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
+            self.rebuild_source_outputs_from_renderer_source(identity, summary, source_items);
             return self.source_tail_for_identity(identity).cloned();
         }
         let Some(delta_summary) =
             cursor_summary.advance_with_items(summary.default_execution_context_id(), &delta_items)
         else {
-            self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
+            self.rebuild_source_outputs_from_renderer_source(identity, summary, source_items);
             return self.source_tail_for_identity(identity).cloned();
         };
         if delta_summary != summary {
-            self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
+            self.rebuild_source_outputs_from_renderer_source(identity, summary, source_items);
             return self.source_tail_for_identity(identity).cloned();
         }
         if !self.append_source_output(
-            url.clone(),
             identity,
-            cursor.source_item_end_index,
+            cursor.source_item_end_index(),
             source_item_count,
             cursor_summary,
             delta_summary,
             delta_items,
         ) {
-            self.rebuild_source_outputs_from_renderer_source(url, identity, summary, source_items);
+            self.rebuild_source_outputs_from_renderer_source(identity, summary, source_items);
         }
         self.source_tail_for_identity(identity).cloned()
     }
 
-    /// Appends one concrete console fact already ordered by the renderer
-    /// output stream.
-    ///
-    /// Unlike the legacy renderer summary path, this never rebuilds or diffs
-    /// a source snapshot. Protocol owns the durable per-attachment cursor and
-    /// advances it exactly once for the admitted record.
+    fn source_mut(
+        &mut self,
+        identity: ObservableSourceIdentity,
+    ) -> &mut TargetRuntimeObservableSourceOutput {
+        self.source_tails_by_identity
+            .entry(identity)
+            .or_insert_with(|| TargetRuntimeObservableSourceOutput::new(identity))
+    }
+
     pub(crate) fn append_renderer_console_message(
         &mut self,
         url: String,
         identity: ObservableSourceIdentity,
         message: RuntimeConsoleMessageSnapshot,
-    ) -> Option<&TargetRuntimeObservableSourceOutput> {
-        let (source_item_start_index, start_summary) = self
-            .source_tails_by_identity
-            .get(&identity)
-            .map(|tail| (tail.source_item_end_index, tail.summary.clone()))
-            .unwrap_or_else(|| {
-                (
-                    0,
-                    TargetRuntimeObservableSourceSummary::zero_with_default_execution_context(None),
-                )
-            });
-        let context_count_end = start_summary
+    ) -> &TargetRuntimeObservableSourceOutput {
+        let source = self.source_mut(identity);
+        let count = source
+            .summary
             .console_messages_by_context
-            .get(&message.execution_context_id)
-            .copied()
-            .unwrap_or_default()
-            .checked_add(1)
-            .expect("Runtime console source context count overflow");
-        let source_items = vec![TargetRuntimeObservableSourceItem::ConsoleMessage {
-            message,
-            context_count_end,
-            url: Some(url.clone()),
-        }];
-        let summary = start_summary
-            .advance_with_items(start_summary.default_execution_context_id(), &source_items)
-            .expect("one concrete Runtime console record must advance its source cursor");
-        let source_item_end_index = source_item_start_index
-            .checked_add(1)
-            .expect("Runtime console source item index overflow");
-        assert!(
-            self.append_source_output(
-                url.clone(),
-                identity,
-                source_item_start_index,
-                source_item_end_index,
-                start_summary,
-                summary,
-                source_items,
-            ),
-            "one concrete Runtime console record must form a valid source delta"
-        );
-        self.source_tail_for_identity(identity)
+            .entry(message.execution_context_id)
+            .or_default();
+        *count += 1;
+        source.summary.console_messages_with_context += 1;
+        source
+            .source_items
+            .push(TargetRuntimeObservableSourceItem::ConsoleMessage {
+                message,
+                context_count_end: *count,
+                url,
+            });
+        source
     }
 
-    /// Appends one concrete renderer lifecycle error in stream order.
-    ///
-    /// `exception_index` is protocol-owned cursor state. The renderer freezes
-    /// the error text and source realm at production time; it does not need to
-    /// copy the cumulative diagnostic queue's index into the protocol record.
     pub(crate) fn append_renderer_lifecycle_error(
         &mut self,
         url: String,
         identity: ObservableSourceIdentity,
         text: String,
         execution_context_id: Option<i64>,
-    ) -> Option<&TargetRuntimeObservableSourceOutput> {
-        let (source_item_start_index, start_summary) = self
-            .source_tails_by_identity
-            .get(&identity)
-            .map(|tail| (tail.source_item_end_index, tail.summary.clone()))
-            .unwrap_or_else(|| {
-                (
-                    0,
-                    TargetRuntimeObservableSourceSummary::zero_with_default_execution_context(None),
-                )
+    ) -> &TargetRuntimeObservableSourceOutput {
+        let source = self.source_mut(identity);
+        source
+            .source_items
+            .push(TargetRuntimeObservableSourceItem::LifecycleError {
+                text,
+                execution_context_id,
+                exception_index: source.summary.lifecycle_errors,
+                url,
             });
-        let source_items = vec![TargetRuntimeObservableSourceItem::LifecycleError {
-            text,
-            execution_context_id,
-            exception_index: start_summary.lifecycle_errors(),
-            url: Some(url.clone()),
-        }];
-        let summary = start_summary
-            .advance_with_items(start_summary.default_execution_context_id(), &source_items)
-            .expect("one concrete Runtime lifecycle error must advance its source cursor");
-        let source_item_end_index = source_item_start_index
-            .checked_add(1)
-            .expect("Runtime lifecycle error source item index overflow");
-        assert!(
-            self.append_source_output(
-                url.clone(),
-                identity,
-                source_item_start_index,
-                source_item_end_index,
-                start_summary,
-                summary,
-                source_items,
-            ),
-            "one concrete Runtime lifecycle error must form a valid source delta"
-        );
-        self.source_tail_for_identity(identity)
+        source.summary.lifecycle_errors += 1;
+        source
     }
 
     pub(crate) fn source_tail_for_identity(
@@ -850,12 +805,7 @@ impl TargetRuntimeObservableQueueState {
     }
 
     pub(crate) fn observable_output_cursor_end(&self) -> Option<(usize, usize)> {
-        (!self.observable_output_items.is_empty()).then(|| {
-            (
-                self.console_event_count(),
-                self.lifecycle_error_event_count(),
-            )
-        })
+        self.page_cursor_end
     }
 
     #[cfg(test)]
@@ -874,9 +824,9 @@ impl TargetRuntimeObservableQueueState {
         }
     }
 
+    #[cfg(test)]
     fn append_source_output(
         &mut self,
-        url: String,
         identity: ObservableSourceIdentity,
         source_item_start_index: usize,
         source_item_end_index: usize,
@@ -885,7 +835,6 @@ impl TargetRuntimeObservableQueueState {
         source_items: Vec<TargetRuntimeObservableSourceItem>,
     ) -> bool {
         let Some(output) = TargetRuntimeObservableSourceOutput::from_delta(
-            url,
             identity,
             source_item_start_index,
             source_item_end_index,
@@ -896,7 +845,6 @@ impl TargetRuntimeObservableQueueState {
             return false;
         };
 
-        #[cfg(test)]
         self.source_outputs.push(output.clone());
 
         match self.source_tails_by_identity.get_mut(&identity) {
@@ -911,7 +859,6 @@ impl TargetRuntimeObservableQueueState {
     #[cfg(test)]
     fn rebuild_source_outputs_from_renderer_source(
         &mut self,
-        url: String,
         identity: ObservableSourceIdentity,
         summary: TargetRuntimeObservableSourceSummary,
         source_items: Vec<TargetRuntimeObservableSourceItem>,
@@ -920,7 +867,6 @@ impl TargetRuntimeObservableQueueState {
         self.source_outputs.clear();
         self.source_tails_by_identity.clear();
         self.append_source_output(
-            url,
             identity,
             0,
             source_item_count,
@@ -938,9 +884,10 @@ mod tests {
     use std::collections::HashMap;
 
     use moli_core::page::{
-        PageObservableOutputUpdate, RendererActivityDiagnostics, RendererPageDiagnosticsSnapshot,
+        RendererActivityDiagnostics, RendererPageDiagnosticsSnapshot,
         RendererRuntimeObservableSourceItem, RendererRuntimeObservableSourceSummary,
-        RuntimeConsoleMessageSnapshot, ScriptObservableOutputItem,
+        RuntimeConsoleMessageSnapshot, ScriptExecutionReport, ScriptObservableOutput,
+        ScriptObservableOutputItem,
     };
 
     use super::{
@@ -972,30 +919,31 @@ mod tests {
         let mut queue = TargetRuntimeObservableQueueState::default();
         let first_url = "https://example.test/initial";
         let second_url = "https://example.test/next";
-        queue
-            .append_renderer_lifecycle_error(first_url.into(), source, "first".into(), Some(7))
-            .unwrap();
-        let tail = queue
-            .append_renderer_lifecycle_error(second_url.into(), source, "second".into(), Some(7))
-            .unwrap();
+        queue.append_renderer_lifecycle_error(first_url.into(), source, "first".into(), Some(7));
+        let tail = queue.append_renderer_lifecycle_error(
+            second_url.into(),
+            source,
+            "second".into(),
+            Some(7),
+        );
         assert_eq!(tail.source_item_end_index(), 2);
         assert_eq!(
-            tail.lifecycle_error_records(),
-            vec![
-                ("first".into(), first_url.into()),
-                ("second".into(), second_url.into()),
-            ]
+            tail.lifecycle_errors_from(0).collect::<Vec<_>>(),
+            vec![("first", first_url), ("second", second_url),]
         );
 
         document.epoch = RendererLifecycleEpoch(1);
         source.document = Some(document);
-        let tail = queue
-            .append_renderer_lifecycle_error(second_url.into(), source, "new epoch".into(), Some(7))
-            .unwrap();
+        let tail = queue.append_renderer_lifecycle_error(
+            second_url.into(),
+            source,
+            "new epoch".into(),
+            Some(7),
+        );
         assert_eq!(tail.source_item_end_index(), 1);
         assert_eq!(
-            tail.lifecycle_error_records(),
-            vec![("new epoch".into(), second_url.into())]
+            tail.lifecycle_errors_from(0).collect::<Vec<_>>(),
+            vec![("new epoch", second_url)]
         );
     }
 
@@ -1016,13 +964,11 @@ mod tests {
             runtime_console_message(8, "second"),
         );
 
-        let tail = queue
-            .append_renderer_console_message(
-                url.into(),
-                source,
-                runtime_console_message(7, "third"),
-            )
-            .unwrap();
+        let tail = queue.append_renderer_console_message(
+            url.into(),
+            source,
+            runtime_console_message(7, "third"),
+        );
         assert!(tail.has_source_items());
         assert_eq!(
             tail.source_console_messages(),
@@ -1036,6 +982,52 @@ mod tests {
             tail.cursor_end(),
             Some((HashMap::from([(7, 2), (8, 1)]), 1))
         );
+    }
+
+    #[test]
+    fn independent_context_cursors_keep_the_pending_suffix_in_producer_order() {
+        use super::super::items::ObservableOutputItem;
+        use super::TargetRuntimeObservableState;
+
+        let identity = source_identity(17);
+        let mut queue = TargetRuntimeObservableQueueState::default();
+        queue.append_renderer_console_message(
+            "a".into(),
+            identity,
+            runtime_console_message(7, "old"),
+        );
+        queue.append_renderer_console_message(
+            "a".into(),
+            identity,
+            runtime_console_message(8, "pending"),
+        );
+        queue.append_renderer_lifecycle_error("a".into(), identity, "error".into(), Some(7));
+        queue.append_renderer_console_message(
+            "b".into(),
+            identity,
+            runtime_console_message(7, "already sent"),
+        );
+        let tail = queue.append_renderer_console_message(
+            "b".into(),
+            identity,
+            runtime_console_message(8, "new"),
+        );
+
+        let mut state = TargetRuntimeObservableState::default();
+        state.mark_emitted_console_counts(HashMap::from([(7, 2)]));
+        let (items, cursor) = tail
+            .source_items_prepared_for_state(&state, true)
+            .unwrap()
+            .into_output_emission_parts_for_test();
+        assert!(matches!(items.as_slice(), [
+            ObservableOutputItem::RuntimeConsoleApiCalled { text: first, .. },
+            ObservableOutputItem::RuntimeExceptionThrown { text, url, .. },
+            ObservableOutputItem::RuntimeConsoleApiCalled { text: last, .. }
+        ] if first == "pending" && text == "error" && url == "a" && last == "new"));
+        let (counts, end) = cursor.into_parts();
+        state.mark_emitted_console_counts(counts);
+        state.mark_emitted_exception_entries(end);
+        assert!(tail.source_items_prepared_for_state(&state, true).is_none());
     }
 
     fn renderer_source_snapshot(
@@ -1064,7 +1056,9 @@ mod tests {
         queue: &mut TargetRuntimeObservableQueueState,
         items: &[ScriptObservableOutputItem],
     ) {
-        queue.apply_page_output_update(PageObservableOutputUpdate::append(items));
+        let mut report = ScriptExecutionReport::default();
+        report.extend_observable_output(ScriptObservableOutput::from_items(items.iter().cloned()));
+        queue.ingest_page_report(&report);
     }
 
     #[test]

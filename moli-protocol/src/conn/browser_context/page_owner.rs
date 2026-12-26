@@ -191,29 +191,8 @@ impl TargetSessionOwnerMut<'_> {
     }
 
     fn enable_log(mut self) -> SessionOwnerLogEnableResult {
-        let output = self.log_output_snapshot();
         let storage = self.mutate_page_state(|target, _| target.document.log_storage_state);
-        let should_replay =
-            self.mutate_session_state_ref(|state| state.enable_log_with_storage(storage));
-        let replay = should_replay
-            .then_some(output)
-            .flatten()
-            .and_then(|mut output| {
-                let lifecycle_end = output.lifecycle_errors.len();
-                let network_end = output.network_entries.len();
-                let lifecycle_start = storage.lifecycle_start().min(lifecycle_end);
-                let network_start = storage.network_start().min(network_end);
-                self.mutate_session_state_ref(|mut state| {
-                    state
-                        .devtools_session_state_mut()
-                        .console_output_session_state
-                        .mark_log_entries_emitted(storage.generation(), lifecycle_end, network_end);
-                });
-                output.lifecycle_errors.drain(..lifecycle_start);
-                output.network_entries.drain(..network_start);
-                (!output.lifecycle_errors.is_empty() || !output.network_entries.is_empty())
-                    .then_some(output)
-            });
+        let replay = self.mutate_session_state_ref(|state| state.enable_log_with_storage(storage));
         SessionOwnerLogEnableResult::Handled { replay }
     }
 
@@ -223,10 +202,12 @@ impl TargetSessionOwnerMut<'_> {
     }
 
     fn clear_log(mut self) -> bool {
-        let (lifecycle_end, network_end) = self
-            .log_output_snapshot()
-            .map(|output| (output.lifecycle_errors.len(), output.network_entries.len()))
-            .unwrap_or_default();
+        let lifecycle_end = self.console_counts().unwrap_or_default().1;
+        let network_end = self
+            .runtime_slot_ref()
+            .network_log_entries()
+            .unwrap_or_default()
+            .len();
         self.mutate_page_state(|target, _| {
             let owner_state = &mut target.document;
             owner_state
@@ -387,24 +368,6 @@ impl TargetSessionOwnerMut<'_> {
                 .console_output_state
                 .advance_console_domain_to_current(console_entries, lifecycle_errors);
         });
-    }
-
-    fn log_output_snapshot(&self) -> Option<crate::domains::log::TargetLogReplaySnapshot> {
-        // Concrete renderer records are already admitted into target-owned
-        // queues. Late `Log.enable` replay must read those queues rather than
-        // rediscovering output from the immutable Page diagnostics snapshot.
-        // Network storage is independent from Console/lifecycle storage: a
-        // page that only produced a failed request has no observable source
-        // tail, but Chromium must still replay its network Log entry.
-        let runtime_slot = self.runtime_slot_ref();
-        let lifecycle_errors = runtime_slot
-            .observable_output_latest_source_tail()
-            .map(|source| source.lifecycle_error_records())
-            .unwrap_or_default();
-        Some(crate::domains::log::TargetLogReplaySnapshot {
-            lifecycle_errors,
-            network_entries: runtime_slot.network_log_entries()?.to_vec(),
-        })
     }
 }
 
@@ -675,7 +638,7 @@ impl CdpConnection {
         self.with_target_session_owner_mut(session_id, |owner| owner.enable_log())
             .unwrap_or({
                 if accepts_without_target {
-                    SessionOwnerLogEnableResult::Handled { replay: None }
+                    SessionOwnerLogEnableResult::Handled { replay: false }
                 } else {
                     SessionOwnerLogEnableResult::UnknownSession
                 }
