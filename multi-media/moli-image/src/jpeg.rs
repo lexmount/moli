@@ -88,7 +88,10 @@ pub(super) fn decode_scaled(
     let header = decoder.header();
     let (width, height) = checked_jpeg_dimensions(header)?;
     // Distinct original sizes can round to the same scaled dimensions.
-    if original.is_some_and(|size| size != (width, height)) {
+    let orientation = crate::orientation::from_exif(decoder.exif_data());
+    if original
+        .is_some_and(|size| size != crate::orientation::dimensions((width, height), orientation))
+    {
         return Err(JpegDecodeError::UnexpectedDimensions);
     }
     if header.precision > 8 {
@@ -106,7 +109,8 @@ pub(super) fn decode_scaled(
     if (decoded.width, decoded.height) != (width as usize, height as usize) {
         return Err(JpegDecodeError::UnexpectedDimensions);
     }
-    RgbaImage::try_new(width, height, decoded.into_vec()).map_err(Into::into)
+    let image = RgbaImage::try_new(width, height, decoded.into_vec())?;
+    Ok(crate::orientation::apply(image, orientation))
 }
 
 pub(crate) fn jpeg_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, JpegDecodeError> {

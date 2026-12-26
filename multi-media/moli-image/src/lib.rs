@@ -9,6 +9,10 @@ mod budget;
 mod exif;
 mod ico;
 mod jpeg;
+mod orientation;
+#[cfg(test)]
+mod orientation_tests;
+pub use image::metadata::Orientation as RasterOrientation;
 mod png;
 mod raster;
 mod rgba;
