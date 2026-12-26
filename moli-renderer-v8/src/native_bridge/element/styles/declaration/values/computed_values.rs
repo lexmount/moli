@@ -8,28 +8,6 @@ use style::values::computed::{
 };
 use style::values::specified::box_::Display;
 
-pub(super) fn resolve_moli_computed_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    serialized: String,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    if !context.boxless_document
-        && matches!(property, "grid-template-columns" | "grid-template-rows")
-        && let Some(tracks) = resolved_grid_template_tracks(runtime, handle, property)
-    {
-        return tracks;
-    }
-    if matches!(property, "min-width" | "min-height")
-        && (serialized.is_empty() || serialized == "auto")
-    {
-        return resolve_computed_auto_min_size(runtime, handle, resolution);
-    }
-    serialized
-}
-
 pub(super) fn resolved_transform(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -145,9 +123,25 @@ pub(super) fn resolved_box_property(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    style: &ComputedValues,
+    style: Option<&ComputedValues>,
     resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
+    // Resolve automatic minimums even in a boxless document. In the
+    // absence of a snapshot both axes have their initial value, auto.
+    if matches!(property, "min-width" | "min-height") {
+        let auto = style.is_none_or(|style| match property {
+            "min-width" => style.get_position().min_width.is_auto(),
+            _ => style.get_position().min_height.is_auto(),
+        });
+        return auto.then(|| resolve_computed_auto_min_size(runtime, handle, resolution));
+    }
+    if resolution.computation.boxless_document {
+        return None;
+    }
+    if matches!(property, "grid-template-columns" | "grid-template-rows") {
+        return resolved_grid_template_tracks(runtime, handle, property);
+    }
+    let style = style?;
     match property {
         "width" | "height" | "inline-size" | "block-size" => {
             // A published box retains its writing axes until layout refreshes.
