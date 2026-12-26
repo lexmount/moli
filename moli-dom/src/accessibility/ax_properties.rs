@@ -39,7 +39,10 @@ impl AxName {
 enum AxNameTraversal {
     Direct,
     Contents,
-    AriaReference { include_hidden: bool },
+    AriaReference {
+        include_hidden: bool,
+        labelled_node: NodeId,
+    },
     NativeLabel,
 }
 
@@ -56,9 +59,19 @@ impl AxNameTraversal {
         matches!(
             self,
             Self::AriaReference {
-                include_hidden: true
+                include_hidden: true,
+                ..
             }
         )
+    }
+
+    fn can_embed_control(self, node_id: NodeId) -> bool {
+        match self {
+            Self::Contents => true,
+            // A self-reference still uses the control's own name.
+            Self::AriaReference { labelled_node, .. } => labelled_node != node_id,
+            Self::Direct | Self::NativeLabel => false,
+        }
     }
 
     fn descendants(self) -> Self {
@@ -92,7 +105,7 @@ pub(super) fn ax_name(
     }
 }
 
-/// Source order follows Blink's TextAlternative: ARIA relations, aria-label,
+/// Name sources in order are ARIA relations, embedded control values, aria-label,
 /// native HTML alternatives, contents, then tooltip-style fallbacks.
 fn ax_node_name(
     document: &DomHost,
@@ -184,7 +197,10 @@ fn ax_element_name(
                     document,
                     projection,
                     label_id,
-                    AxNameTraversal::AriaReference { include_hidden },
+                    AxNameTraversal::AriaReference {
+                        include_hidden,
+                        labelled_node: node_id,
+                    },
                     visited,
                 )?;
                 if !part.value.is_empty() {
@@ -196,24 +212,12 @@ fn ax_element_name(
     }
 
     let role = projection.role_for_name(node);
-    if traversal == AxNameTraversal::Contents && role == "combobox" {
-        let value = if element.is_html_input() {
-            element.input_value()
-        } else if element.is_html_select() {
-            document
-                .select_selected_option_elements(node_id)
-                .into_iter()
-                .filter_map(|option| {
-                    document
-                        .node(option)
-                        .and_then(Node::as_element)
-                        .map(|element| element.option_label(document.dom(), option))
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            ax_content_text(document, projection, node_id, traversal, visited)?
-        };
+    let embedded = traversal.can_embed_control(node_id);
+    if embedded
+        && let Some(value) = ax_embedded_control_value(
+            document, projection, node, element, role, traversal, visited,
+        )?
+    {
         return Ok(AxName::alternative(value));
     }
 
@@ -232,7 +236,10 @@ fn ax_element_name(
 
     // Recursive descendants contribute text alternatives even when their own
     // role does not take a name from contents.
-    let content = if traversal.includes_contents()
+    let content = if embedded && matches!(role, "listbox" | "combobox" | "textbox" | "searchbox") {
+        // Do not fall back to unselected options or a textarea's initial text.
+        String::new()
+    } else if traversal.includes_contents()
         || ax_name_comes_from_contents(projection, node, element, role)
     {
         ax_content_text(document, projection, node_id, traversal, visited)?
@@ -269,6 +276,105 @@ fn ax_element_name(
                 })
         });
     Ok(alternative.map_or_else(|| AxName::contents(content), AxName::alternative))
+}
+
+/// AccName's Embedded Control step uses the value only while naming another widget.
+fn ax_embedded_control_value(
+    document: &DomHost,
+    projection: &mut AxTreeProjection<'_, '_>,
+    node: &Node,
+    element: &Element,
+    role: &str,
+    traversal: AxNameTraversal,
+    visited: &mut HashSet<NodeId>,
+) -> Result<Option<String>, AxUnavailable> {
+    let value = match role {
+        "textbox" | "searchbox" | "combobox"
+            if element.is_html_input() || element.is_html_textarea() =>
+        {
+            ax_native_field_value(document.dom(), node, element)
+        }
+        "textbox" | "searchbox" => {
+            ax_content_text(document, projection, node.id(), traversal, visited)?
+        }
+        "combobox" | "listbox" => {
+            let options = if element.is_html_select() {
+                Some(document.select_selected_option_elements(node.id()))
+            } else {
+                ax_selected_aria_options(document, projection, node.id(), role == "combobox")?
+            };
+            if let Some(options) = options {
+                let mut names = Vec::new();
+                for id in options {
+                    if visited.len() > MAX_AX_NAME_VISITED_OBJECTS {
+                        break;
+                    }
+                    names.push(ax_node_name(document, projection, id, traversal, visited)?.value);
+                }
+                names.join(" ")
+            } else if role == "combobox" {
+                ax_content_text(document, projection, node.id(), traversal, visited)?
+            } else {
+                return Ok(None);
+            }
+        }
+        "slider" | "spinbutton" | "scrollbar" => {
+            if let Some(text) = element.attribute("aria-valuetext") {
+                return Ok(Some(text.to_owned()));
+            }
+            if let Some(number) = element.attribute("aria-valuenow") {
+                number.to_owned()
+            } else if element.is_html_input() {
+                ax_native_field_value(document.dom(), node, element)
+            } else {
+                element.attribute("value").unwrap_or_default().to_owned()
+            }
+        }
+        _ => return Ok(None),
+    };
+    // Empty controls can still contribute their own label, including native labels.
+    Ok((!value.is_empty()).then_some(value))
+}
+
+/// Distinguish an empty selection from a combobox that displays its value
+/// directly as text without any option descendants.
+fn ax_selected_aria_options(
+    document: &DomHost,
+    projection: &AxTreeProjection<'_, '_>,
+    owner: NodeId,
+    is_combobox: bool,
+) -> Result<Option<Vec<NodeId>>, AxUnavailable> {
+    let mut selected = None;
+    // Keep one iterator per level instead of pushing every sibling. A combobox
+    // can contain a popup listbox, but nested widgets own their own selection.
+    let mut pending = vec![(ax_child_ids(document, owner), is_combobox)];
+    while let Some((children, allow_listbox)) = pending.last_mut() {
+        let Some(id) = children.next() else {
+            pending.pop();
+            continue;
+        };
+        let allow_listbox = *allow_listbox;
+        let node = document.node(id).ok_or(AxUnavailable)?;
+        match projection.role_for_name(node) {
+            "option" => {
+                let ids = selected.get_or_insert_with(Vec::new);
+                if node
+                    .as_element()
+                    .and_then(|option| option.attribute("aria-selected"))
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                {
+                    ids.push(id);
+                }
+            }
+            "combobox" => {}
+            "listbox" if !allow_listbox => {}
+            role => pending.push((
+                ax_child_ids(document, id),
+                allow_listbox && role != "listbox",
+            )),
+        }
+    }
+    Ok(selected)
 }
 
 fn ax_content_text(
@@ -331,6 +437,10 @@ fn ax_native_element_name(
     element: &Element,
     visited: &mut HashSet<NodeId>,
 ) -> Result<Option<String>, AxUnavailable> {
+    if element.is_html_option() {
+        return Ok(Some(element.option_label(document.dom(), node_id)));
+    }
+
     if ax_is_labelable(element) {
         let labels = ax_labels_for_control(document, node_id);
         if !labels.is_empty() {
@@ -641,6 +751,19 @@ fn first_direct_html_child(
     })
 }
 
+fn ax_native_field_value(document: &NativeDom, node: &Node, element: &Element) -> String {
+    if element.is_html_textarea() && !element.input_value_dirty() {
+        return node.direct_text_content(document);
+    }
+    let value = element.input_value();
+    // Chromium exposes a password value as one bullet per UTF-16 code unit.
+    if element.is_html_input() && element.input_type() == InputType::Password {
+        "\u{2022}".repeat(value.encode_utf16().count())
+    } else {
+        value
+    }
+}
+
 pub(super) fn ax_value(document: &NativeDom, node_id: NodeId, node: &Node) -> Option<Value> {
     let element = node.as_element()?;
     let value = match element.local_name() {
@@ -656,21 +779,9 @@ pub(super) fn ax_value(document: &NativeDom, node_id: NodeId, node: &Node) -> Op
                     | InputType::Submit
             ) =>
         {
-            // Chromium exposes a password value as one bullet per UTF-16 code unit.
-            if element.input_type() == InputType::Password {
-                let value = element.input_value();
-                "\u{2022}".repeat(value.encode_utf16().count())
-            } else {
-                element.input_value()
-            }
+            ax_native_field_value(document, node, element)
         }
-        "textarea" => {
-            if element.input_value_dirty() {
-                element.input_value()
-            } else {
-                node.direct_text_content(document)
-            }
-        }
+        "textarea" => ax_native_field_value(document, node, element),
         "select" => element.select_value(document, node_id, |child| {
             ax_option_is_selected(document, child)
         }),
