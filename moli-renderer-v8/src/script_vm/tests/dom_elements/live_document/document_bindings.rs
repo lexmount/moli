@@ -1035,6 +1035,35 @@ fn dom_owner_accessors_live_on_standard_prototypes() {
 }
 
 #[test]
+fn anchor_text_preserves_descendant_code_units_across_replacement() {
+    let mut vm = new_storage_html_test_vm(
+        "https://anchor-text-preserves-descendant-code-units-across-replacement.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const anchor = doc.createElement('a');
+            doc.body.append(anchor);
+            const span = doc.createElement('span');
+            span.appendChild(doc.createTextNode('\uD802'));
+            anchor.append(span, doc.createComment('skip'), doc.createTextNode('x\uDC01'));
+            if (anchor.text !== '\uD802x\uDC01') return false;
+            const text = 'left\uD800middle\uDC00right';
+            anchor.text = text;
+            if (anchor.text !== text || anchor.childNodes.length !== 1 || anchor.firstChild.data !== text) return false;
+            const sentinel = {};
+            try { anchor.text = { toString() { throw sentinel; } }; return false; }
+            catch (error) { if (error !== sentinel || anchor.text !== text) return false; }
+            anchor.text = null;
+            if (anchor.text !== 'null') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn document_active_element_uses_document_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",

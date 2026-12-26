@@ -1,12 +1,10 @@
 use crate::util::v8_string;
 
-use super::super::super::document::set_detached_text_replacement_value;
 use super::super::super::node::{
-    node_runtime_and_handle_from_args_or_detached, node_runtime_and_handle_from_object,
-    node_runtime_and_handle_from_object_or_detached, set_text_content_in_reaction_scope,
-    throw_incompatible_method_receiver,
+    node_runtime_and_handle_from_args_or_detached, node_runtime_and_handle_from_object_or_detached,
+    set_text_content_in_reaction_scope, throw_incompatible_method_receiver,
 };
-use super::super::{property_dom_string_value, resolve_url_like_attribute};
+use super::super::resolve_url_like_attribute;
 
 pub(in crate::native_bridge) fn anchor_text_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -19,11 +17,8 @@ pub(in crate::native_bridge) fn anchor_text_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .text_content(handle)
-        .unwrap_or_default();
-    if let Some(value) = v8_string(scope, &value) {
+    let value = unsafe { &*runtime_ptr }.text_content_utf16_units(handle);
+    if let Some(value) = crate::util::v8_string_from_utf16_units(scope, &value) {
         rv.set(value.into());
     } else {
         rv.set_empty_string();
@@ -35,18 +30,23 @@ pub(in crate::native_bridge) fn anchor_text_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(value) = property_dom_string_value(scope, args.get(0), "HTMLAnchorElement", "text")
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         return;
     };
-    if set_detached_text_replacement_value(scope, args.this(), &value).is_some() {
-        rv.set_undefined();
-        return;
-    }
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this()) else {
-        return;
+    let value = match crate::webidl::convert::<crate::webidl::DomString16>(
+        scope,
+        args.get(0),
+        crate::webidl::Context::member("HTMLAnchorElement", "text"),
+    ) {
+        Ok(value) => moli_dom::native::DomStringValue::from_utf16(&value.0),
+        Err(error) => {
+            crate::webidl::throw_error(scope, &error);
+            return;
+        }
     };
-    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &value);
+    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     rv.set_undefined();
 }
 
