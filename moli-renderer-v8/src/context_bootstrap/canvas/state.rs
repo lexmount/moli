@@ -10,6 +10,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
 
 use super::backing_store::{canvas_owner_from_context, set_canvas_like_origin_clean};
+use super::batch::{PendingStrokes, StrokeBatch};
 use super::path::Canvas2dPathState;
 use super::pattern::PatternState;
 use crate::util::{get_private_object, get_private_value, set_private_value};
@@ -111,6 +112,7 @@ struct TextRenderingHints {
 }
 
 struct DrawingState {
+    strokes: Option<PendingStrokes>,
     path: Rc<RefCell<Canvas2dPathState>>,
     saved: Vec<SavedDrawingState>,
     fill: CanvasStyle,
@@ -255,6 +257,7 @@ fn with_canvas_state<'s, T>(
             scope,
             object,
             CanvasResource::Drawing(DrawingState {
+                strokes: None,
                 path: Rc::default(),
                 saved: Vec::new(),
                 fill: CanvasStyle::Color(AbsoluteColor::BLACK),
@@ -270,6 +273,22 @@ fn with_canvas_state<'s, T>(
         unreachable!("only contexts and paths have drawing state")
     };
     update(state)
+}
+
+pub(super) fn pending_strokes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    create: bool,
+) -> Option<PendingStrokes> {
+    let renderer = create.then(|| stroke_rasterizer(scope));
+    with_canvas_state(scope, context, |state| {
+        if let Some(renderer) = renderer {
+            state
+                .strokes
+                .get_or_insert_with(|| Rc::new(RefCell::new(StrokeBatch::new(renderer))));
+        }
+        state.strokes.clone()
+    })
 }
 
 pub(super) fn canvas_path_state<'s>(
@@ -451,6 +470,7 @@ pub(super) fn reset_canvas_state<'s>(
         StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
         with_canvas_state(scope, context, |state| {
             state.saved.clear();
+            state.strokes = None;
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.text_baseline = TextBaseline::default();
             state.hints = TextRenderingHints::default();

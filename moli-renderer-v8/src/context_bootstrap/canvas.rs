@@ -45,6 +45,7 @@ struct HtmlCanvasElementPrototypeAccessorsDeclaration {
 }
 
 mod backing_store;
+mod batch;
 pub(crate) use backing_store::CanvasPixels;
 #[cfg(test)]
 pub(crate) use backing_store::taint_canvas_for_capture_test;

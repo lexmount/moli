@@ -1705,58 +1705,80 @@ fn rasterize_canvas_fragment<'s>(
         pattern, operation, ..
     } = paint;
     let rasterizer = super::state::stroke_rasterizer(scope);
-    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        let (region, transform) = match &mut fragment {
-            PaintFragment::Fill {
-                shape, transform, ..
-            } => (
-                canvas_raster_region(surface, shape.bounds(), 0.0, *transform),
-                transform,
-            ),
-            PaintFragment::Stroke(stroke) => {
-                (stroke_raster_region(surface, stroke), &mut stroke.transform)
+    let allow_batch = pattern.is_none()
+        && operation == CompositeOperation::SourceOver
+        && matches!(&fragment, PaintFragment::Stroke(s) if s.path.elements.len() <= 8 && s.dash_pattern.is_empty());
+    let _ =
+        super::backing_store::with_canvas_storage(scope, canvas, true, allow_batch, |storage| {
+            let (width, height) = (storage.width, storage.height);
+            let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+            let (region, transform) = match &mut fragment {
+                PaintFragment::Fill {
+                    shape, transform, ..
+                } => (
+                    canvas_raster_region(surface, shape.bounds(), 0.0, *transform),
+                    transform,
+                ),
+                PaintFragment::Stroke(stroke) => {
+                    (stroke_raster_region(surface, stroke), &mut stroke.transform)
+                }
+                _ => unreachable!("Canvas path drawing only rasterizes fills and strokes"),
+            };
+            let region_width = region.width() as u32;
+            let region_height = region.height() as u32;
+            if region_width == 0 || region_height == 0 {
+                if operation.affects_transparent_source() {
+                    storage.write(|pixels| pixels.fill(0));
+                }
+                return;
             }
-            _ => unreachable!("Canvas path drawing only rasterizes fills and strokes"),
-        };
-        let region_width = region.width() as u32;
-        let region_height = region.height() as u32;
-        if region_width == 0 || region_height == 0 {
-            if operation.affects_transparent_source() {
-                pixels.fill(0);
+            let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
+            *transform = offset.concatenate(*transform);
+            if allow_batch
+                && storage.can_queue(region)
+                && let PaintFragment::Stroke(stroke) = fragment
+            {
+                storage.queue(region, stroke);
+                return;
             }
-            return;
-        }
-        let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
-        *transform = offset.concatenate(*transform);
-        let mut rasterizer = rasterizer.borrow_mut();
-        let rgba = if let PaintFragment::Stroke(stroke) = fragment {
-            rasterizer.rasterize(region_width, region_height, &stroke)
-        } else {
-            let mut snapshot = PaintSnapshot::new(
-                PaintViewport::new(region_width, region_height, 1.0),
-                PaintColor::TRANSPARENT,
-            );
-            snapshot.push_fragment(fragment);
-            moli_paint::raster_snapshot(&snapshot).map(|r| std::borrow::Cow::Owned(r.rgba))
-        };
-        if let Ok(rgba) = rgba {
-            let mut rows = rgba.chunks_exact(region_width as usize * 4);
-            composite_canvas_region(pixels, width, region, operation, |x, y, destination| {
-                let source = rows.next().expect("one raster row per destination row");
-                if let Some(pattern) = &pattern {
-                    let mask = source.as_chunks::<4>().0;
-                    pattern.composite_row(destination, x, y, operation, |i| mask[i][3]);
-                } else if operation == CompositeOperation::SourceOver {
-                    composite_rgba8_over(destination.as_flattened_mut(), source);
+            storage.write(|pixels| {
+                let mut rasterizer = rasterizer.borrow_mut();
+                let rgba = if let PaintFragment::Stroke(stroke) = fragment {
+                    rasterizer.rasterize(region_width, region_height, &stroke)
                 } else {
-                    for (dst, src) in destination.iter_mut().zip(source.as_chunks::<4>().0) {
-                        *dst = operation.apply_rgba8(*dst, *src);
-                    }
+                    let mut snapshot = PaintSnapshot::new(
+                        PaintViewport::new(region_width, region_height, 1.0),
+                        PaintColor::TRANSPARENT,
+                    );
+                    snapshot.push_fragment(fragment);
+                    moli_paint::raster_snapshot(&snapshot).map(|r| std::borrow::Cow::Owned(r.rgba))
+                };
+                if let Ok(rgba) = rgba {
+                    let mut rows = rgba.chunks_exact(region_width as usize * 4);
+                    composite_canvas_region(
+                        pixels,
+                        width,
+                        region,
+                        operation,
+                        |x, y, destination| {
+                            let source = rows.next().expect("one raster row per destination row");
+                            if let Some(pattern) = &pattern {
+                                let mask = source.as_chunks::<4>().0;
+                                pattern.composite_row(destination, x, y, operation, |i| mask[i][3]);
+                            } else if operation == CompositeOperation::SourceOver {
+                                composite_rgba8_over(destination.as_flattened_mut(), source);
+                            } else {
+                                for (dst, src) in
+                                    destination.iter_mut().zip(source.as_chunks::<4>().0)
+                                {
+                                    *dst = operation.apply_rgba8(*dst, *src);
+                                }
+                            }
+                        },
+                    );
                 }
             });
-        }
-    });
+        });
 }
 
 /// Direct fills and cropped rasters must both apply unbounded operators to
