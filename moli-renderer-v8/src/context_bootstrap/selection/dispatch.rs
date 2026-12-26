@@ -1,7 +1,7 @@
 use super::super::range::current_document_object;
 use super::super::range_algorithms::point_order;
-use crate::document_runtime::EventTargetHandle;
-use crate::native_bridge::callback_value_dom_handle;
+use crate::document_runtime::{DomHandle, EventTargetHandle};
+use crate::native_bridge::{PageScriptHost, callback_value_dom_handle};
 use crate::page_task_queue::RendererPageUserInteractionEventKind;
 use crate::util::context_host_ptr_from_global_bridge;
 
@@ -17,7 +17,14 @@ pub(in crate::context_bootstrap) fn selection_dispatch_change(scope: &mut v8::Pi
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let host = unsafe { &mut *host_ptr };
+    dispatch_document_selection_change(scope, unsafe { &mut *host_ptr }, document_handle);
+}
+
+pub(super) fn dispatch_document_selection_change(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &mut PageScriptHost,
+    document_handle: DomHandle,
+) {
     if !host.has_event_listener(EventTargetHandle::Node(document_handle), "selectionchange") {
         return;
     }

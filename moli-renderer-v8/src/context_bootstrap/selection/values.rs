@@ -457,13 +457,30 @@ pub(in crate::context_bootstrap) fn selection_sync_associated_range<'s>(
 pub(in crate::context_bootstrap) fn selection_update_composed_boundaries_for_child_removal(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
-    dom_host: &crate::dom::native::DomHost,
+    state_preserving_move: bool,
     parent: DomHandle,
     removed_child: DomHandle,
     index: u32,
     previous_sibling: Option<DomHandle>,
 ) {
-    let Some(selection) = window_selection_value(scope) else {
+    // A borrowed mutation method can execute in a different Window. Update
+    // the selection belonging to the parent before removal, even on adoption.
+    let host = unsafe { &*host_ptr };
+    let dom_host = host.dom_host();
+    let Some(document) = dom_host.owner_document_handle(parent) else {
+        return;
+    };
+    let selection = window_selection_value(scope).filter(|selection| {
+        selection_record_handle(scope, *selection)
+            .and_then(|record| host.selection_record_owner_document(record))
+            == Some(document)
+    });
+    let Some(selection) = selection.or_else(|| {
+        host.document_selection_snapshot(document)?;
+        let window = document_associated_window_for_handle(scope, host_ptr, document)?;
+        get_private_value(scope, window, WINDOW_SELECTION_SLOT)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    }) else {
         return;
     };
     let Some(record_handle) = selection_record_handle(scope, selection) else {
@@ -533,6 +550,26 @@ pub(in crate::context_bootstrap) fn selection_update_composed_boundaries_for_chi
     let Some(end_handle) = callback_value_dom_handle(scope, end_node.into()) else {
         return;
     };
+
+    // The live Range remains rooted in the detached shadow tree. Release
+    // only the document caret. A non-collapsed composed selection can have
+    // a collapsed observable projection, so check both sets of endpoints.
+    if observable_anchor.is_some()
+        && observable_anchor == observable_focus
+        && (start_handle, start_offset) == (end_handle, end_offset)
+        && let Some(root) = dom_host.containing_shadow_root(start_handle)
+        && selection_shadow_including_descendant_or_self(dom_host, root, removed_child)
+    {
+        if !state_preserving_move {
+            selection_clear(scope, selection);
+            super::dispatch::dispatch_document_selection_change(
+                scope,
+                unsafe { &mut *host_ptr },
+                document,
+            );
+        }
+        return;
+    }
 
     let (next_start_handle, next_start_offset) =
         selection_rescope_composed_boundary_for_child_removal(
