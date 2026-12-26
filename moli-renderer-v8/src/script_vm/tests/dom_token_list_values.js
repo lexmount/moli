@@ -131,6 +131,15 @@
           return error instanceof realm.DOMException && error.name === 'InvalidCharacterError' && state('\ud83d\ude00 original', ['\ud83d\ude00', 'original']);
         });
       }
+      check(`${prefix} supports preserves conversion semantics`, () => {
+        reset('\ud83d\ude00'); let converted = 0, error, result;
+        try { result = list.supports({toString(){converted++; return '\ud83d\ude00';}}); } catch (caught) { error = caught; }
+        return converted === 1 && (['HTML rel', 'link rel', 'SVG rel'].includes(label) ? result === false : error instanceof realm.TypeError);
+      });
+      check(`${prefix} no-op on missing attribute`, () => {
+        reset(null); list.add(); list.remove();
+        return !el.hasAttribute(attr) && list.toggle('\ud83d\ude00', false) === false && !el.hasAttribute(attr) && list.length === 0;
+      });
     }
   }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
