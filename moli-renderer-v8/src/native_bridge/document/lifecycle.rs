@@ -125,37 +125,6 @@ fn document_write_input<'s>(
     Ok(DocumentWriteInput { text, is_trusted })
 }
 
-fn current_script_ignores_document_write_without_parser_insertion_point(
-    runtime: &PageScriptHost,
-) -> bool {
-    let Some(current_script) = runtime.current_script_handle() else {
-        return false;
-    };
-    let Some(node) = runtime.dom_host().node(current_script) else {
-        return false;
-    };
-    let Some(element) = node.as_element() else {
-        return false;
-    };
-    if !node.is_script_element() {
-        return false;
-    }
-
-    let script_type = runtime
-        .dom_host()
-        .get_attribute(current_script, "type")
-        .unwrap_or_default();
-    if script_type.trim().eq_ignore_ascii_case("module") {
-        return true;
-    }
-
-    let has_src = element
-        .script_source_attribute()
-        .is_some_and(|src| !src.is_empty());
-    has_src
-        && (element.script_async() || (element.is_html_script() && element.has_attribute("defer")))
-}
-
 pub(in crate::native_bridge) fn node_document_open_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -166,7 +135,29 @@ pub(in crate::native_bridge) fn node_document_open_callback<'s>(
         return;
     };
     if args.length() >= 3 {
-        redirect_document_open_to_window_open(scope, &args, &mut rv, runtime_ptr, handle);
+        let Some(parsed) =
+            webidl::parse_args::<crate::context_bootstrap::WindowOpenArgs>(scope, &args)
+        else {
+            return;
+        };
+        let Some(window) =
+            super::document_associated_window_for_object(scope, runtime_ptr, handle, args.this())
+                .filter(|_| unsafe { &*runtime_ptr }.document_is_fully_active(handle))
+        else {
+            throw_dom_exception(
+                scope,
+                "InvalidAccessError",
+                15,
+                "Document has no associated window.",
+            );
+            return;
+        };
+        let Some(context) = window.get_creation_context(scope) else {
+            rv.set_null();
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        crate::context_bootstrap::open_window(scope, window, parsed, rv);
         return;
     }
     apply_document_stream_operation(scope, runtime_ptr, handle, DocumentStreamOperation::Open);
@@ -257,8 +248,7 @@ fn apply_document_stream_operation(
                 if !runtime.has_active_parser_write_insertion_point()
                     && !runtime.document_write_stream_is_open()
                 {
-                    if current_script_ignores_document_write_without_parser_insertion_point(runtime)
-                    {
+                    if runtime.ignores_destructive_writes(document) {
                         return;
                     }
                     PageScriptHost::prepare_root_document_replacement(scope, runtime_ptr);
@@ -329,58 +319,6 @@ impl PageScriptHost {
         let _ = unsafe { &mut *host_ptr }.write_html(scope, host_ptr, document_handle, html);
         unsafe { &mut *host_ptr }.close_document(scope, host_ptr);
     }
-}
-
-fn redirect_document_open_to_window_open(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) {
-    let document = args.this();
-    let Some(default_view_value) = document.get(scope, v8str(scope, "defaultView").into()) else {
-        return;
-    };
-    if default_view_value.is_null_or_undefined() {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Document has no associated window.",
-        );
-        return;
-    }
-    let Ok(default_view) = v8::Local::<v8::Object>::try_from(default_view_value) else {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Document has no associated window.",
-        );
-        return;
-    };
-    if let Some(frame) =
-        unsafe { &*runtime_ptr }.child_browsing_context_host_for_document_handle(handle)
-    {
-        let Some(url) = args.get(0).to_string(scope) else {
-            return;
-        };
-        let Some(name) = args.get(1).to_string(scope) else {
-            return;
-        };
-        let runtime = unsafe { &mut *runtime_ptr };
-        if name.to_rust_string_lossy(scope) == "_self"
-            && runtime.child_browsing_context_document_handle(frame) == Some(handle)
-        {
-            runtime.navigate_child_document_from_open(
-                scope,
-                frame,
-                &url.to_rust_string_lossy(scope),
-            );
-        }
-    }
-    rv.set(default_view.into());
 }
 
 fn detached_html_document_body_handle(

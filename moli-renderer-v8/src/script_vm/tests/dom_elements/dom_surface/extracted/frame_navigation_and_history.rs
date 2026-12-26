@@ -463,14 +463,18 @@ fn replace_state_detaches_previous_navigation_entry_index() {
 }
 #[test]
 fn document_open_with_three_arguments_uses_associated_window() {
-    let mut vm = new_storage_test_vm("https://document-open-window.test/");
+    let mut vm = new_storage_html_test_vm("https://document-open-window.test/");
 
     let result = vm
         .eval(
             r#"
 (() => {
   window.open = function() { throw new Error('shadowed open should not run'); };
-  const live = document.open('/popup', '', '');
+  const live = document.open('about:blank', '_blank', '');
+  const original = document.documentElement;
+  live.document.open();
+  live.document.write('<title>output</title>');
+  live.document.close();
   const detached = new DOMParser().parseFromString('', 'text/html');
   let detachedError = '';
   try {
@@ -479,8 +483,10 @@ fn document_open_with_three_arguments_uses_associated_window() {
     detachedError = error.name + ':' + error.code;
   }
   return [
-    live === window,
-    live instanceof live.Window,
+    live !== window,
+    live.opener === window,
+    live.document.title === 'output',
+    document.documentElement === original && document.title !== 'output',
     detached.defaultView === null,
     detachedError
   ].join('|');
@@ -489,7 +495,32 @@ fn document_open_with_three_arguments_uses_associated_window() {
         )
         .expect("three-argument document.open should evaluate");
 
-    assert_eq!(result, "true|true|true|InvalidAccessError:15");
+    assert_eq!(result, "true|true|true|true|true|InvalidAccessError:15");
+}
+
+#[test]
+fn document_open_resolves_special_targets_from_the_receiver_window() {
+    let mut vm = new_storage_html_test_vm("https://document-open-window.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const doc = frame.contentDocument, child = frame.contentWindow;
+            const open = Document.prototype.open;
+            Object.defineProperty(doc, 'defaultView', {get() { throw new Error('unexpected getter'); }});
+            const topURL = location.href;
+            const self = open.call(doc, 'about:blank#inner', '_self', '');
+            const parent = doc.open(topURL + '#parent', '_parent', '');
+            const first = location.hash;
+            const top = open.call(doc, topURL + '#top', '_top', '');
+            const other = open.call(doc, 'about:blank', '_blank', '');
+            return JSON.stringify([self === child, child.location.hash, parent === window,
+                first, top === window, location.hash, !!other && other !== child && other !== window]);
+        })()
+    "##).unwrap();
+    assert_eq!(
+        result,
+        r##"[true,"#inner",true,"#parent",true,"#top",true]"##
+    );
 }
 #[tokio::test(flavor = "current_thread")]
 async fn iframe_javascript_url_replacement_preserves_later_fragment_for_reload() {
