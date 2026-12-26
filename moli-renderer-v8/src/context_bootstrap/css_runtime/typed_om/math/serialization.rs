@@ -1,7 +1,6 @@
 use super::graph::Budget;
 use super::*;
 use moli_webapi::css_values::{serialize_unit, unit_suffix};
-use style::typed_om::sum_value::{canonical_unit, maximum, minimum};
 
 enum Task {
     Value(usize, bool, bool),
@@ -27,63 +26,6 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn serialize_transform_a
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
     serialize_expression(scope, object, Serialization::Transform)
-}
-
-/// CSS transform arguments use CSS calculation ordering and canonical units.
-/// Normalize only the private graph snapshot. Standalone CSSMathValue strings
-/// and the original operands retain their units, order and grouping.
-fn normalize_transform(
-    graph: &mut [Node],
-) -> Result<(), style::typed_om::expression::ConversionError> {
-    for index in Node::postorder(graph)? {
-        match &mut graph[index] {
-            Node::Unit(unit) => {
-                let (name, factor) = canonical_unit(&unit.unit);
-                if name != unit.unit {
-                    unit.value *= factor;
-                    unit.unit = name.to_owned();
-                }
-            }
-            Node::Math(..) => {
-                if let Some(unit) = fold_unit(graph, index) {
-                    graph[index] = Node::Unit(unit);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn fold_unit(nodes: &[Node], index: usize) -> Option<Unit> {
-    let Node::Math(kind, children) = &nodes[index] else {
-        return None;
-    };
-    let Node::Unit(first) = &nodes[children[0]] else {
-        return None;
-    };
-    let value = match kind {
-        Kind::Negate => -first.value,
-        Kind::Invert if first.unit == "number" && first.value != 0. => first.value.recip(),
-        Kind::Min | Kind::Max | Kind::Clamp
-            if matches!(first.unit.as_str(), "px" | "deg" | "number") =>
-        {
-            let mut values = children.iter().map(|&id| match &nodes[id] {
-                Node::Unit(unit) if unit.unit == first.unit => Some(unit.value),
-                _ => None,
-            });
-            if *kind == Kind::Clamp {
-                maximum(values.next()??, minimum(values.next()??, values.next()??))
-            } else {
-                let combine = if *kind == Kind::Min { minimum } else { maximum };
-                values.try_fold(first.value, |acc, item| Some(combine(acc, item?)))?
-            }
-        }
-        _ => return None,
-    };
-    Some(Unit {
-        value,
-        unit: first.unit.clone(),
-    })
 }
 
 /// Carry the sign on each edge while flattening. A shared sum can occur
@@ -132,7 +74,7 @@ fn serialize_expression<'s>(
 ) -> Option<String> {
     let mut graph = graph::read(scope, object)?;
     if mode == Serialization::Transform {
-        normalize_transform(&mut graph)
+        Node::normalize_transform(&mut graph)
             .map_err(|e| conversion::throw(scope, e))
             .ok()?;
         if let Node::Unit(unit) = &graph[0] {
