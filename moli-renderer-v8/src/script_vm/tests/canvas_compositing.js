@@ -122,5 +122,45 @@
       }
     }
   }
+  for (const reset of ['restore', 'reset', 'resize']) {
+    check('operator follows ' + reset, () => {
+      const [canvas, context] = make();
+      upload(context, [255, 0, 0, 255]);
+      context.globalCompositeOperation = 'destination-out';
+      call(context, 'save');
+      context.globalCompositeOperation = 'copy';
+      if (reset === 'restore') call(context, 'restore');
+      else if (reset === 'reset') call(context, 'reset');
+      else canvas.width = 4;
+      assert(context.globalCompositeOperation === (reset === 'restore' ? 'destination-out' : 'source-over'));
+      context.fillStyle = '#00ff00';
+      context.globalAlpha = 0.5;
+      call(context, 'fillRect', 0, 0, 4, 4);
+      near(pixel(context), reset === 'restore' ? [255, 0, 0, 128] : [0, 255, 0, 128]);
+    });
+  }
+  check('public operator getter cannot replace native state', () => {
+    const [, context] = make();
+    upload(context, [255, 0, 0, 255]);
+    context.globalCompositeOperation = 'copy';
+    context.globalAlpha = 0;
+    Object.defineProperty(context, 'globalCompositeOperation', {
+      get() {
+        throw Error('public getter');
+      },
+    });
+    call(context, 'fillRect', 0, 0, 1, 1);
+    near(pixel(context), [0, 0, 0, 0]);
+  });
+  for (const operation of ['plus-darker', 'plus-lighter']) {
+    check(operation + ' uses the native extended operator', () => {
+      const [, context] = make();
+      upload(context, [255, 0, 0, 255]);
+      context.globalCompositeOperation = operation;
+      context.fillStyle = '#00ff00';
+      call(context, 'fillRect', 0, 0, 4, 4);
+      near(pixel(context), operation === 'plus-darker' ? [0, 0, 0, 255] : [255, 255, 0, 255]);
+    });
+  }
   return rows;
 }
