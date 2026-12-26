@@ -1488,6 +1488,87 @@ async fn text_control_selectionchange_targets_document_for_shadow_controls() {
 }
 
 #[tokio::test]
+async fn background_control_selection_changes_are_queued_only_once_per_change() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://background-control-selections.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        if (!document.documentElement) document.appendChild(document.createElement('html'));
+        if (!document.body) document.documentElement.appendChild(document.createElement('body'));
+        globalThis.controls = [];
+        globalThis.changes = [];
+        for (const tag of ['input', 'textarea']) {
+          for (const connected of [true, false]) {
+            const control = document.createElement(tag);
+            if (connected) document.body.append(control);
+            control.value = 'abcdef';
+            control.setSelectionRange(0, 0);
+            controls.push(control);
+          }
+        }
+        "ready"
+    "#,
+    )
+    .unwrap();
+    for (script, expected) in [
+        ("", ""),
+        (
+            r#"
+            controls.forEach((control, index) => {
+              control.addEventListener('selectionchange', () => changes.push(index));
+              control.setSelectionRange(0, 0);
+              const direction = control.selectionDirection;
+              control.selectionDirection = direction;
+              control.setRangeText('X', 1, 2, 'preserve');
+              if (control.value !== 'aXcdef' || control.selectionStart !== 0 ||
+                  control.selectionEnd !== 0 || control.selectionDirection !== direction) {
+                throw new Error('expected a replacement outside the unchanged selection');
+              }
+            });
+        "#,
+            "",
+        ),
+        (
+            r#"
+            for (const control of controls) {
+              control.setSelectionRange(1, 2);
+              control.setSelectionRange(1, 3, 'backward');
+            }
+        "#,
+            "0,1,2,3",
+        ),
+        (
+            "changes.length = 0; for (const control of controls) control.setSelectionRange(1, 3, 'backward');",
+            "",
+        ),
+        (
+            "for (const control of controls) control.selectionDirection = 'forward';",
+            "0,1,2,3",
+        ),
+    ] {
+        vm.eval(script).unwrap();
+        assert_eq!(vm.eval("changes.length").unwrap(), "0", "{script}");
+        for _ in 0..32 {
+            if !vm
+                .run_one_oldest_ready_page_task_executor_turn(&loader)
+                .await
+                .unwrap()
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            vm.eval("changes.sort().join(',')").unwrap(),
+            expected,
+            "{script}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn set_range_text_notifies_focused_controls_even_when_the_caret_stays_put() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     for tag in ["input", "textarea"] {
