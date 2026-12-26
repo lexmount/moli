@@ -442,6 +442,14 @@ impl ScriptVm {
             .detached_child_browsing_context_document_snapshots_for_dom_snapshot(top_frame_id)
     }
 
+    pub(crate) fn embedded_document_handles_for_export(
+        &self,
+    ) -> std::collections::HashMap<DomHandle, DomHandle> {
+        self._context_host
+            .borrow()
+            .embedded_document_handles_for_export()
+    }
+
     pub(crate) fn document_markup_for_export(
         &self,
         document: crate::dom::NodeId,
@@ -455,18 +463,6 @@ impl ScriptVm {
             with_frames,
             max_bytes,
         )
-    }
-
-    /// Runs `f` with the live child Documents an export may inline.
-    pub(crate) fn with_embedded_documents_for_export<R>(
-        &self,
-        with_frames: bool,
-        f: impl FnOnce(Option<&dyn crate::dom::native::HtmlEmbeddedDocumentProvider>) -> R,
-    ) -> R {
-        f(self
-            ._context_host
-            .borrow()
-            .embedded_documents_for_export(with_frames))
     }
 
     pub(crate) fn take_pending_location_navigation_with_seed(

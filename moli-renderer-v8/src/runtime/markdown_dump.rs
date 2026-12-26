@@ -1,92 +1,124 @@
+use std::collections::HashMap;
+
 #[cfg(test)]
 use crate::dom::native::NativeDom;
 use crate::dom::native::NativeNodeId;
-use crate::runtime::page_surface::{RendererContentStripOptions, RendererMarkdownOptions};
+use crate::runtime::page_surface::RendererMarkdownOptions;
 use moli_html2md::Dom;
 use moli_page_types::MAX_DOM_OUTPUT_TREE_DEPTH;
 
 use super::page_vm::PageVm;
 
+mod frames;
 mod live_dom;
 mod visibility;
 
 impl PageVm {
     pub(crate) fn render_markdown(&self, options: RendererMarkdownOptions) -> String {
-        let strip = options.strip;
         let host = self.vm().document_runtime.dom_host();
-        self.vm()
-            .with_embedded_documents_for_export(options.with_frames, |frames| {
-                let dom = live_dom::LiveDom::new(host, frames);
-                if dom.is_projected() {
-                    self.render_markdown_source(&dom, strip)
-                } else {
-                    self.render_markdown_source(host.dom(), strip)
-                }
-            })
+        let dom = live_dom::LiveDom::new(host);
+        if dom.has_shadow_roots() {
+            self.render_markdown_source(&dom, options)
+        } else {
+            self.render_markdown_source(host.dom(), options)
+        }
     }
 
     fn render_markdown_source(
         &self,
         dom: &impl live_dom::MarkdownSource,
-        strip: RendererContentStripOptions,
+        options: RendererMarkdownOptions,
     ) -> String {
-        let base_url = self.vm().document_runtime.dom_host().document_base_url();
         let native = dom.native();
-        let mut nodes = Vec::new();
-        if let Some(body) = native.body_node_id() {
-            if let Some(html) = native.document_element_node_id() {
-                nodes.push(html);
-            }
-            collect_element_ids(dom, body, &mut nodes);
+        let top = native.document_node_id();
+        let mut visible = visibility::MarkdownDom::new(dom, options.strip);
+        let mut frames = if options.with_frames {
+            self.vm().embedded_document_handles_for_export()
         } else {
-            collect_element_ids(dom, native.document_node_id(), &mut nodes);
+            Default::default()
+        };
+        let mut anchors = frames::FrameAnchors::default();
+        let mut pending = vec![top];
+        while let Some(document) = pending.pop() {
+            // Decide which owners are visible before crossing into a child.
+            // Each document gets its own style, disclosure and URL context.
+            let DocumentElements { nodes, owners } =
+                collect_document_elements(dom, document, &frames);
+            let values = self
+                .vm()
+                .computed_style_export_values_for_document_snapshot(nodes.iter().copied());
+            let styles: Vec<_> = nodes.into_iter().zip(values).collect();
+            visible.apply_document(document, &styles, &frames);
+            if document != top || !owners.is_empty() {
+                anchors.scope(
+                    dom,
+                    &mut visible,
+                    document == top,
+                    styles.iter().map(|&(node, _)| node),
+                );
+            }
+            for owner in owners.into_iter().rev() {
+                if let Some(child) = frames.remove(&owner)
+                    && visible.attach_frame(owner, child)
+                {
+                    pending.push(child);
+                }
+            }
         }
-        let values = self
-            .vm()
-            .computed_style_export_values_for_document_snapshot(nodes.iter().copied());
-        let styles = nodes.into_iter().zip(values).collect();
-        render_markdown_view(dom, styles, base_url.as_ref(), strip)
+        render_markdown_view(&visible, native.body_node_id().unwrap_or(top))
     }
 }
 
-fn collect_element_ids(
-    dom: &impl Dom<NodeId = NativeNodeId>,
-    node_id: NativeNodeId,
-    out: &mut Vec<NativeNodeId>,
-) {
-    let mut stack = vec![node_id];
-    while let Some(node_id) = stack.pop() {
-        if matches!(dom.node_kind(node_id), moli_html2md::NodeKind::Element(_)) {
-            out.push(node_id);
+#[derive(Default)]
+struct DocumentElements {
+    nodes: Vec<NativeNodeId>,
+    owners: Vec<NativeNodeId>,
+}
+
+fn collect_document_elements(
+    dom: &impl live_dom::MarkdownSource,
+    document: NativeNodeId,
+    frames: &HashMap<NativeNodeId, NativeNodeId>,
+) -> DocumentElements {
+    let mut elements = DocumentElements::default();
+    let body = dom.native().document_body_handle_for_document(document);
+    if body.is_some()
+        && let Some(html) = dom.native().document_element_handle_for_document(document)
+    {
+        elements.nodes.push(html);
+    }
+    let mut stack = vec![body.unwrap_or(document)];
+    while let Some(node) = stack.pop() {
+        if matches!(dom.node_kind(node), moli_html2md::NodeKind::Element(_)) {
+            elements.nodes.push(node);
+            if frames.contains_key(&node) {
+                elements.owners.push(node);
+                continue;
+            }
         }
         let start = stack.len();
-        stack.extend(dom.children(node_id));
+        stack.extend(dom.children(node));
         stack[start..].reverse();
     }
+    elements
 }
 
 #[cfg(test)]
 fn render_markdown_document(dom: &NativeDom) -> String {
-    render_markdown_view(dom, Vec::new(), None, Default::default())
+    let visible = visibility::MarkdownDom::new(dom, Default::default());
+    render_markdown_view(
+        &visible,
+        dom.body_node_id().unwrap_or(dom.document_node_id()),
+    )
 }
 
-fn render_markdown_view(
-    dom: &impl live_dom::MarkdownSource,
-    styles: Vec<(NativeNodeId, visibility::ExportStyle)>,
-    base_url: Option<&url::Url>,
-    strip: RendererContentStripOptions,
-) -> String {
-    let root = dom
-        .native()
-        .body_node_id()
-        .unwrap_or(dom.native().document_node_id());
-    let visible = visibility::MarkdownDom::new(dom, styles, base_url, strip);
+fn render_markdown_view(visible: &impl Dom<NodeId = NativeNodeId>, root: NativeNodeId) -> String {
     moli_html2md::Converter::new(moli_html2md::Options {
         max_depth: MAX_DOM_OUTPUT_TREE_DEPTH,
         default_code_language: Some("text".to_owned()),
         ..Default::default()
     })
-    .convert(&visible, root)
+    .convert(visible, root)
 }
 
 #[cfg(test)]
