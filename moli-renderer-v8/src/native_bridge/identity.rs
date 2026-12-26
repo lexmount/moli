@@ -4,6 +4,7 @@ use std::{
     hash::{Hash, Hasher},
     num::NonZeroU64,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use indexmap::IndexSet;
@@ -306,7 +307,7 @@ impl LiveCollectionStore {
 #[derive(Debug)]
 pub(in crate::native_bridge) struct StaticHandleCollectionStore {
     next_id: u32,
-    handles: HashMap<u32, Rc<[DomHandle]>>,
+    handles: HashMap<u32, Arc<[DomHandle]>>,
 }
 
 impl Default for StaticHandleCollectionStore {
@@ -319,16 +320,13 @@ impl Default for StaticHandleCollectionStore {
 }
 
 impl StaticHandleCollectionStore {
-    pub(in crate::native_bridge) fn register(
-        &mut self,
-        handles: impl Into<Rc<[DomHandle]>>,
-    ) -> u32 {
+    pub(in crate::native_bridge) fn register(&mut self, handles: Arc<[DomHandle]>) -> u32 {
         let collection_id = self.next_id;
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("static handle collection id overflow");
-        let replaced = self.handles.insert(collection_id, handles.into());
+        let replaced = self.handles.insert(collection_id, handles);
         assert!(
             replaced.is_none(),
             "static handle collection ids must never be reused"
@@ -340,21 +338,11 @@ impl StaticHandleCollectionStore {
         self.handles.remove(&collection_id);
     }
 
-    fn len(&self, collection_id: u32) -> Option<usize> {
-        self.handles
-            .get(&collection_id)
-            .map(|handles| handles.len())
-    }
-
-    pub(in crate::native_bridge) fn handles(&self, collection_id: u32) -> Option<Rc<[DomHandle]>> {
-        self.handles.get(&collection_id).cloned()
-    }
-
-    fn handle_at(&self, collection_id: u32, index: usize) -> Option<DomHandle> {
-        self.handles
-            .get(&collection_id)
-            .and_then(|handles| handles.get(index))
-            .copied()
+    pub(in crate::native_bridge) fn handles(
+        &self,
+        collection_id: u32,
+    ) -> Option<&Arc<[DomHandle]>> {
+        self.handles.get(&collection_id)
     }
 }
 
@@ -740,20 +728,6 @@ impl BridgeIdentityStore {
     ) -> Rc<RefCell<StaticHandleCollectionStore>> {
         self.static_handle_collections.clone()
     }
-
-    pub(super) fn static_handle_collection_len(&self, collection_id: u32) -> Option<usize> {
-        self.static_handle_collections.borrow().len(collection_id)
-    }
-
-    pub(super) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<DomHandle> {
-        self.static_handle_collections
-            .borrow()
-            .handle_at(collection_id, index)
-    }
 }
 
 #[cfg(test)]
@@ -803,7 +777,7 @@ mod tests {
             let wrapper = v8::Object::new(scope);
             let id = store
                 .borrow_mut()
-                .register(vec![super::DomHandle::new(0), super::DomHandle::new(1)]);
+                .register([super::DomHandle::new(0), super::DomHandle::new(1)].into());
             let finalizer_store = store.clone();
             let finalizer = v8::Weak::with_guaranteed_finalizer(
                 scope,
@@ -814,21 +788,13 @@ mod tests {
         };
         isolate.low_memory_notification();
         assert_eq!(
-            store.borrow().len(id),
-            Some(2),
+            store.borrow().handles(id).unwrap().as_ref(),
+            &[super::DomHandle::new(0), super::DomHandle::new(1)],
             "live wrapper retains its snapshot"
-        );
-        assert_eq!(
-            store.borrow().handle_at(id, 1),
-            Some(super::DomHandle::new(1))
         );
         drop(wrapper);
         isolate.low_memory_notification();
-        assert_eq!(
-            store.borrow().len(id),
-            None,
-            "GC releases the handle vector"
-        );
+        assert!(store.borrow().handles(id).is_none());
         assert!(store.borrow().handles.is_empty());
         drop(finalizer);
     }

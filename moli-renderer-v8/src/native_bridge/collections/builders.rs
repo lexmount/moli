@@ -10,8 +10,9 @@ pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
 // Only live collections set this field. Snapshots leave it undefined.
 pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
-pub(in crate::native_bridge::collections) const STATIC_HANDLE_COLLECTION_ID_INTERNAL_FIELD: usize =
-    3;
+// Only the indexed static template has this field. Its immutable length
+// distinguishes no payload, one node index, and a registered slice ID.
+pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 3;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -185,7 +186,7 @@ pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
             .collect::<Vec<_>>();
         return build_collection_wrapper(scope, runtime_ptr, &values, CollectionKind::NodeList);
     }
-    build_static_handle_node_list_wrapper(scope, runtime_ptr, handles)
+    build_static_handle_node_list_wrapper(scope, runtime_ptr, Some(&handles.into()))
 }
 
 /// Build a live NodeList or HTMLCollection wrapper for a DOM node query.
@@ -308,47 +309,40 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
 pub(crate) fn build_static_handle_node_list_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
-    handles: &[DomHandle],
+    handles: Option<&std::sync::Arc<[DomHandle]>>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = {
-        let host = unsafe { &mut *runtime_ptr };
-        host.native_bridge_mut()
-            .static_handle_node_list_wrapper_template()
-    };
+    let template = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .static_handle_node_list_wrapper_template();
     let wrapper = template
         .new_instance(scope)
         .expect("failed to instantiate handle-backed static NodeList wrapper");
-    let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(
-        wrapper.set_internal_field(0, runtime_external.into()),
-        "handle-backed static NodeList must expose its runtime field"
-    );
-    assert!(
-        wrapper.set_internal_field(
-            STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
-            v8::Number::new(scope, handles.len() as f64).into(),
-        ),
-        "handle-backed static NodeList must expose its length field"
-    );
-    set_collection_prototype(scope, wrapper, CollectionKind::NodeList);
-
-    let collections = {
-        let host = unsafe { &mut *runtime_ptr };
-        host.native_bridge_mut().static_handle_collection_store()
+    let length = handles.map_or(0, |nodes| nodes.len());
+    let payload = match handles.filter(|nodes| !nodes.is_empty()) {
+        None => 0,
+        Some(nodes) if length == 1 => nodes[0].index_u32(),
+        Some(nodes) => {
+            let store = unsafe { &mut *runtime_ptr }
+                .native_bridge_mut()
+                .static_handle_collection_store();
+            let id = store.borrow_mut().register(nodes.clone());
+            crate::v8_finalizer::track_context_owned_v8_finalizer(scope, wrapper, move || {
+                store.borrow_mut().remove(id);
+            });
+            id
+        }
     };
-    let collection_id = collections.borrow_mut().register(handles);
-    // Mutation records create short-lived snapshots frequently. Release the
-    // native handle vector when its wrapper dies, without retaining the host.
-    crate::v8_finalizer::track_context_owned_v8_finalizer(scope, wrapper, move || {
-        collections.borrow_mut().remove(collection_id);
-    });
-    assert!(
-        wrapper.set_internal_field(
-            STATIC_HANDLE_COLLECTION_ID_INTERNAL_FIELD,
-            v8::Number::new(scope, collection_id as f64).into(),
-        ),
-        "handle-backed static NodeList must expose its collection id field"
-    );
+    let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
+    assert!(wrapper.set_internal_field(0, runtime_external.into()));
+    assert!(wrapper.set_internal_field(
+        STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
+        v8::Number::new(scope, length as f64).into(),
+    ));
+    assert!(wrapper.set_internal_field(
+        STATIC_NODE_LIST_PAYLOAD_FIELD,
+        v8::Integer::new_from_unsigned(scope, payload).into(),
+    ));
+    set_collection_prototype(scope, wrapper, CollectionKind::NodeList);
     wrapper
 }
 
@@ -542,7 +536,7 @@ fn native_collection_length<'s>(
     Some(v8::Number::new(scope, length as f64).into())
 }
 
-fn static_collection_length_from_internal_field<'s>(
+pub(super) fn static_collection_length_from_internal_field<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
