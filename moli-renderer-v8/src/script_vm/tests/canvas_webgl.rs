@@ -2761,7 +2761,13 @@ fn canvas_bitmap_font_follows_drawing_state_and_uses_the_shorthand_size() {
               return ctx.getImageData(0, 0, 64, 48).data.filter(x => x).length;
             };
             const base = width(), pixels = ink();
+            if (ctx.font !== "10px sans-serif") return "initial font";
             if (!base || !pixels) return "empty";
+            for (const size of [16, 16, 24, 16, 24, 32, 16]) {
+              const value = size + "px serif";
+              ctx.font = value;
+              if (ctx.font !== value || width() !== size / 8 * base) return "switch";
+            }
             const font = "italic calc(16px + 8px)/32px serif";
             ctx.font = font;
             ctx.save();
