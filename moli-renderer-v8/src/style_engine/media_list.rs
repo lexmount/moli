@@ -1,7 +1,61 @@
-use style::context::QuirksMode;
+use crate::document_runtime::DomHandle;
+use std::{cell::RefCell, rc::Rc};
+use style::{context::QuirksMode, device::Device, media_queries::MediaList};
 
 use super::stylesheet::new_style_device_with_viewport;
-use super::{StyleViewport, StyloStyleEnvironment};
+use super::{MoliStyleEngine, StyleViewport, StyloStyleEnvironment};
+
+struct MediaSnapshot {
+    viewport: StyleViewport,
+    environment: StyloStyleEnvironment,
+    device: Rc<Device>,
+}
+
+/// Standalone media evaluation must not mutate the stylist's dependency flags.
+/// Keep one snapshot per Document and replace it when any device input changes.
+#[derive(Default)]
+pub(crate) struct DocumentMedia {
+    snapshot: RefCell<Option<MediaSnapshot>>,
+}
+
+impl MoliStyleEngine {
+    pub(crate) fn document_media(&self, document: DomHandle) -> Rc<DocumentMedia> {
+        Rc::clone(&self.world_for_document(document).media)
+    }
+}
+
+impl DocumentMedia {
+    pub(super) fn clear(&self) {
+        self.snapshot.take();
+    }
+
+    pub(crate) fn device(
+        &self,
+        viewport: StyleViewport,
+        environment: StyloStyleEnvironment,
+        quirks_mode: QuirksMode,
+    ) -> Rc<Device> {
+        if let Some(snapshot) = self.snapshot.borrow().as_ref()
+            && snapshot.viewport == viewport
+            && snapshot.environment == environment
+            && snapshot.device.quirks_mode() == quirks_mode
+        {
+            return Rc::clone(&snapshot.device);
+        }
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        let device = Rc::new(new_style_device_with_viewport(
+            viewport,
+            environment,
+            quirks_mode,
+        ));
+        self.snapshot.replace(Some(MediaSnapshot {
+            viewport,
+            environment,
+            device: Rc::clone(&device),
+        }));
+        device
+    }
+}
 
 pub(crate) fn evaluate_media_query_list(
     media_text: &str,
@@ -34,7 +88,7 @@ pub(crate) fn evaluate_media_query_list_with_context(
 }
 
 pub(crate) fn evaluate_parsed_media_list(
-    media: &style::media_queries::MediaList,
+    media: &MediaList,
     environment: StyloStyleEnvironment,
     viewport: StyleViewport,
     quirks_mode: QuirksMode,
@@ -44,9 +98,13 @@ pub(crate) fn evaluate_parsed_media_list(
     }
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    media_list_matches(media, &device)
+}
+
+pub(crate) fn media_list_matches(media: &MediaList, device: &Device) -> bool {
     media.evaluate(
-        &device,
-        quirks_mode,
+        device,
+        device.quirks_mode(),
         &mut style::stylesheets::CustomMediaEvaluator::none(),
     )
 }
@@ -69,6 +127,57 @@ mod tests {
         append_media_query_list_medium as append, delete_media_query_list_medium as delete,
         parse_media_query_list as parse,
     };
+
+    #[test]
+    fn media_device_belongs_to_the_document_and_current_environment() {
+        let mut engine = MoliStyleEngine::new();
+        let document = DomHandle::new(1);
+        let first = engine.document_media(document);
+        let viewport = StyleViewport::new(Some(640.0), Some(480.0));
+        let env = StyloStyleEnvironment::default();
+        let mode = QuirksMode::NoQuirks;
+        let initial = first.device(viewport, env, mode);
+        let again = engine.document_media(document).device(viewport, env, mode);
+        assert!(Rc::ptr_eq(&initial, &again));
+        let other = engine
+            .document_media(DomHandle::new(2))
+            .device(viewport, env, mode);
+        assert!(!Rc::ptr_eq(&initial, &other));
+        let query = parse("(width: 640px) and (resolution: 1dppx)");
+        assert!(media_list_matches(&query, &initial));
+        let narrow = StyleViewport::new(Some(320.0), Some(480.0));
+        assert!(!media_list_matches(
+            &query,
+            &first.device(narrow, env, mode)
+        ));
+        let high_dpi = viewport.with_device_pixel_ratio(Some(2.0));
+        assert!(!media_list_matches(
+            &query,
+            &first.device(high_dpi, env, mode)
+        ));
+        let wide = viewport.with_screen_size(Some(1000.0), Some(600.0));
+        let screen = first.device(wide, env, mode);
+        assert!(media_list_matches(
+            &parse("(device-width: 1000px)"),
+            &screen
+        ));
+        let print = StyloStyleEnvironment::from_emulated_media(
+            &crate::protocol_types::EmulatedMediaOverrides {
+                media: Some("print".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert!(media_list_matches(
+            &parse("print"),
+            &first.device(wide, print, mode)
+        ));
+        let quirks = first.device(wide, print, QuirksMode::Quirks);
+        assert_eq!(quirks.quirks_mode(), QuirksMode::Quirks);
+        // A reader that retained the previous sample must still see its inputs.
+        assert!(media_list_matches(&query, &initial));
+        engine.retire_document_style_world(document);
+        assert!(!Rc::ptr_eq(&first, &engine.document_media(document)));
+    }
 
     #[test]
     fn media_query_list_normalization_uses_stylo_serialization() {

@@ -8,6 +8,7 @@ use crate::document_runtime::DomHandle;
 
 use super::{
     cache::PseudoStyleCache,
+    media_list::DocumentMedia,
     native_invalidation::PendingNativeInvalidation,
     registered_properties::CssCustomPropertyRegistry,
     source::{
@@ -22,6 +23,7 @@ pub(super) struct DocumentStyleWorld {
     pub(super) document: DomHandle,
     pub(super) registered_custom_properties: CssCustomPropertyRegistry,
     pub(super) document_state: StyleDocumentState,
+    pub(super) media: Rc<DocumentMedia>,
     pub(super) pending_invalidations: RefCell<PendingNativeInvalidation>,
     pub(super) pseudo_style_cache: PseudoStyleCache,
     pub(super) owner_style_sheet_sources: RefCell<OwnerStyleSheetSources>,
@@ -44,6 +46,7 @@ impl DocumentStyleWorld {
             document,
             registered_custom_properties: CssCustomPropertyRegistry::new(),
             document_state: StyleDocumentState::new(),
+            media: Rc::default(),
             pending_invalidations: RefCell::default(),
             pseudo_style_cache: PseudoStyleCache::new(),
             owner_style_sheet_sources: RefCell::new(OwnerStyleSheetSources::default()),
@@ -54,6 +57,7 @@ impl DocumentStyleWorld {
     }
 
     fn clear_presentation(&self) {
+        self.media.clear();
         self.pending_invalidations.take();
         self.pseudo_style_cache.clear();
         self.document_state.retire_screen_style_publication();
