@@ -51,6 +51,23 @@ pub(crate) fn delete_editing_host_selection<'s>(
     {
         return None;
     }
+    if bounds.start.container == bounds.end.container
+        && bounds.start.offset == bounds.end.offset
+        && let Some(offset) = padded_rule_start(
+            host,
+            editing_host,
+            bounds.start.container,
+            bounds.start.offset,
+            backward,
+        )
+    {
+        let node = range_boundary_container_object(scope, range, RangeBoundarySide::Start)?;
+        let document = selection_owner_document(scope, selection)?;
+        let deletion = new_range_for_document(scope, document)?;
+        set_range_boundary(scope, deletion, RangeBoundarySide::Start, node, offset);
+        set_range_boundary(scope, deletion, RangeBoundarySide::End, node, offset + 2);
+        return delete_selection_range(scope, selection, deletion);
+    }
     if bounds.start.container != bounds.end.container || bounds.start.offset != bounds.end.offset {
         return delete_selection_range(scope, selection, range);
     }
@@ -192,4 +209,50 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
         }
         _ => {}
     }
+}
+
+fn padded_rule_start(
+    runtime: &crate::native_bridge::PageScriptHost,
+    host: DomHandle,
+    parent: DomHandle,
+    offset: u32,
+    backward: bool,
+) -> Option<u32> {
+    use crate::native_bridge::element::ComputedStyleRead;
+    use crate::style_engine::ComputedDisplayKind;
+    let start = if backward {
+        offset.checked_sub(2)?
+    } else {
+        offset
+    };
+    let dom = runtime.dom_host();
+    let br = dom.nth_child(parent, start as usize)?;
+    let hr = dom.next_sibling(br)?;
+    if !dom.is_html_element_named(br, "br")
+        || !dom.is_html_element_named(hr, "hr")
+        || dom.node(br)?.as_element()?.has_attributes()
+    {
+        return None;
+    }
+    // A break at the start of a line is its own line, not padding for the rule.
+    let previous = dom.node(dom.previous_sibling(br)?)?;
+    previous.as_text()?;
+    if previous.data_value()?.trim().is_empty() {
+        return None;
+    }
+    for (node, display) in [
+        (br, ComputedDisplayKind::Inline),
+        (hr, ComputedDisplayKind::Block),
+    ] {
+        if dom.is_inert_in_document(node)
+            || dom.dom().contenteditable_editing_host(node) != Some(host)
+        {
+            return None;
+        }
+        let style = ComputedStyleRead::new(runtime, node).rendered_style_facts()?;
+        if !style.visibility_visible || style.hides_contents || style.display != display {
+            return None;
+        }
+    }
+    Some(start)
 }
