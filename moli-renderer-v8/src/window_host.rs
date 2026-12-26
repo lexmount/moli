@@ -11,13 +11,12 @@ use super::{
     context_bootstrap::window_scroll_position,
     document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle},
     native_bridge::{
-        ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, PageScriptHost,
-        PendingWindowMessage, PendingWindowMessageEndpoint, PendingWindowMessageSource,
-        RuntimeObservableContextToken, WindowExecutionContextOwner, WindowTaskTarget,
-        active_child_window_handle, active_lightweight_popup_id,
+        ComputedStyleDescriptor, ComputedStyleTargetKey, PageScriptHost, PendingWindowMessage,
+        PendingWindowMessageEndpoint, PendingWindowMessageSource, RuntimeObservableContextToken,
+        WindowExecutionContextOwner, WindowTaskTarget, active_child_window_handle,
+        active_lightweight_popup_id,
         element::{
-            ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-            STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
+            ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
             cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
             observable_event_relative_position, perform_click_default_action_for_dispatched_event,
@@ -43,6 +42,7 @@ use crate::event_listener_args::{
 use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
+use moli_selector::GetComputedStylePseudoElement;
 use moli_webapi::events::{
     construct_native_event, init::EventInit, kind::EventSubclassKind,
     state::MOUSE_EVENT_RELATIVE_POSITION_SLOT, subclasses::event_subclass_kind,
@@ -1126,11 +1126,11 @@ pub(crate) struct GetComputedStyleArgs<'s> {
 }
 
 impl GetComputedStyleArgs<'_> {
-    pub(crate) fn pseudo_argument(&self) -> ComputedStylePseudoArgument {
-        computed_style_pseudo_argument(self.pseudo_element.as_deref().map_or(
-            moli_selector::GetComputedStylePseudoElement::OriginatingElement,
+    pub(crate) fn pseudo_argument(&self) -> GetComputedStylePseudoElement {
+        self.pseudo_element.as_deref().map_or(
+            GetComputedStylePseudoElement::OriginatingElement,
             moli_selector::get_computed_style_pseudo_element,
-        ))
+        )
     }
 }
 
@@ -1183,7 +1183,7 @@ pub(crate) fn build_computed_style_object<'s>(
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
     child_window_handle: Option<DomHandle>,
-    pseudo_argument: ComputedStylePseudoArgument,
+    pseudo_argument: GetComputedStylePseudoElement,
 ) -> Option<v8::Local<'s, v8::Object>> {
     if let Some(child_window_handle) = child_window_handle {
         let _ = unsafe { &mut *host_ptr }
@@ -1201,16 +1201,16 @@ pub(crate) fn build_computed_style_object<'s>(
         ComputedStyleTargetContext::PopupDocument { document_handle } => Some(document_handle),
         _ => None,
     };
-    let ComputedStylePseudoArgument {
-        forced_empty,
-        pseudo_element,
-        pseudo_key,
-    } = pseudo_argument;
-    let forced_empty = forced_empty
-        || matches!(pseudo_key, ComputedStylePseudoKey::DetailsContent)
-            && !host_ref.dom_host().is_html_element_named(handle, "details");
+    let pseudo = match pseudo_argument {
+        GetComputedStylePseudoElement::PseudoElement(
+            style::selector_parser::PseudoElement::DetailsContent,
+        ) if !host_ref.dom_host().is_html_element_named(handle, "details") => {
+            GetComputedStylePseudoElement::EmptyStyle
+        }
+        pseudo => pseudo,
+    };
     let descriptor =
-        ComputedStyleDescriptor::new(pseudo_key, computed_style_target_key(target_context));
+        ComputedStyleDescriptor::new(pseudo, computed_style_target_key(target_context));
     let host = unsafe { &mut *host_ptr };
     if let Some(shadow_root) = host.dom_host().containing_shadow_root(handle)
         && let Some(root) = host
@@ -1227,17 +1227,6 @@ pub(crate) fn build_computed_style_object<'s>(
     let style = host
         .native_bridge_mut()
         .create_computed_style(scope, host_ptr, handle, descriptor)?;
-    // Each declaration is a fresh wrapper. Missing optional slots already
-    // represent the originating element, the default document and no override.
-    if forced_empty {
-        let empty = v8::Boolean::new(scope, true);
-        set_private_value(
-            scope,
-            style,
-            STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-            empty.into(),
-        );
-    }
     cache_computed_style_target(
         scope,
         host,
@@ -1255,17 +1244,6 @@ pub(crate) fn build_computed_style_object<'s>(
             document.into(),
         );
     }
-    if let Some(pseudo) = pseudo_element
-        .as_deref()
-        .and_then(|name| v8_string(scope, name))
-    {
-        set_private_value(
-            scope,
-            style,
-            STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT,
-            pseudo.into(),
-        );
-    }
     Some(style)
 }
 
@@ -1280,62 +1258,6 @@ fn computed_style_target_key(target_context: ComputedStyleTargetContext) -> Comp
         ComputedStyleTargetContext::ActiveDocument
         | ComputedStyleTargetContext::EmptyForDetached => ComputedStyleTargetKey::Dynamic,
     }
-}
-
-pub(crate) struct ComputedStylePseudoArgument {
-    pub(crate) forced_empty: bool,
-    pub(crate) pseudo_element: Option<String>,
-    pub(crate) pseudo_key: ComputedStylePseudoKey,
-}
-
-impl ComputedStylePseudoArgument {
-    pub(crate) fn originating_element() -> Self {
-        Self {
-            forced_empty: false,
-            pseudo_element: None,
-            pseudo_key: ComputedStylePseudoKey::Originating,
-        }
-    }
-}
-
-fn computed_style_pseudo_argument(
-    pseudo_element: moli_selector::GetComputedStylePseudoElement,
-) -> ComputedStylePseudoArgument {
-    match pseudo_element {
-        moli_selector::GetComputedStylePseudoElement::OriginatingElement => {
-            ComputedStylePseudoArgument {
-                forced_empty: false,
-                pseudo_element: None,
-                pseudo_key: ComputedStylePseudoKey::Originating,
-            }
-        }
-        moli_selector::GetComputedStylePseudoElement::EmptyStyle => ComputedStylePseudoArgument {
-            forced_empty: true,
-            pseudo_element: None,
-            pseudo_key: ComputedStylePseudoKey::ForcedEmpty,
-        },
-        moli_selector::GetComputedStylePseudoElement::PseudoElement(pseudo_element)
-            if computed_style_pseudo_element_supported_by_stylo(&pseudo_element) =>
-        {
-            ComputedStylePseudoArgument {
-                forced_empty: false,
-                pseudo_key: ComputedStylePseudoKey::from_stylo_pseudo(&pseudo_element)
-                    .unwrap_or(ComputedStylePseudoKey::ForcedEmpty),
-                pseudo_element: Some(pseudo_element),
-            }
-        }
-        moli_selector::GetComputedStylePseudoElement::PseudoElement(_) => {
-            ComputedStylePseudoArgument {
-                forced_empty: true,
-                pseudo_element: None,
-                pseudo_key: ComputedStylePseudoKey::ForcedEmpty,
-            }
-        }
-    }
-}
-
-fn computed_style_pseudo_element_supported_by_stylo(pseudo_element: &str) -> bool {
-    ComputedStylePseudoKey::from_stylo_pseudo(pseudo_element).is_some()
 }
 
 #[derive(Clone, Copy)]

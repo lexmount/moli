@@ -927,7 +927,7 @@ fn effect_pseudo<'s>(
             return None;
         }
     };
-    match crate::style_engine::animation_pseudo_element(&selector) {
+    match moli_selector::parse_pseudo_element_selector(&selector) {
         Some(pseudo) => Some(Some(pseudo)),
         None => {
             let error =

@@ -55,8 +55,7 @@ pub(crate) use history_queue::{
 use identity::{BridgeHandle, BridgeIdentityStore, DomTokenListKind, ReflectorId};
 use identity::{CollectionKind, LiveCollectionDescriptor, LiveCollectionQueryKind};
 pub(crate) use identity::{
-    ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey,
-    clear_context_wrapper_cache_for_teardown,
+    ComputedStyleDescriptor, ComputedStyleTargetKey, clear_context_wrapper_cache_for_teardown,
 };
 
 pub(crate) use active_child_window::{

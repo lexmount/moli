@@ -1,10 +1,16 @@
-use cssparser::{Parser, Token};
+use cssparser::{CowRcStr, Parser, Token};
+use selectors::parser::{Parser as _, is_css2_pseudo_element};
+use std::sync::LazyLock;
+use style::{
+    selector_parser::{PseudoElement, SelectorParser},
+    stylesheets::{Namespaces, Origin, UrlExtraData},
+};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GetComputedStylePseudoElement {
     OriginatingElement,
     EmptyStyle,
-    PseudoElement(String),
+    PseudoElement(PseudoElement),
 }
 
 pub(crate) fn dom_api_selector_list_uses_defined_pseudo_class(selector_text: &str) -> bool {
@@ -181,7 +187,7 @@ fn parse_known_pseudo_element_after_colon(
     };
     match token {
         Token::Ident(name) => {
-            is_known_terminal_pseudo_element_name(&name).then_some(KnownPseudoElementKind::Terminal)
+            is_known_terminal_pseudo_element_name(name).then_some(KnownPseudoElementKind::Terminal)
         }
         Token::Function(name) => {
             let kind = match name.to_ascii_lowercase().as_str() {
@@ -196,26 +202,37 @@ fn parse_known_pseudo_element_after_colon(
     }
 }
 
-fn is_known_terminal_pseudo_element_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "after"
-            | "backdrop"
-            | "before"
-            | "checkmark"
-            | "cue"
-            | "file-selector-button"
-            | "first-letter"
-            | "first-line"
-            | "grammar-error"
-            | "marker"
-            | "picker-icon"
-            | "placeholder"
-            | "selection"
-            | "spelling-error"
-            | "target-text"
-            | "view-transition"
-    )
+fn is_known_terminal_pseudo_element_name(name: CowRcStr<'_>) -> bool {
+    name.eq_ignore_ascii_case("cue")
+        || name.eq_ignore_ascii_case("target-text")
+        || simple_pseudo_element(name)
+            .is_some_and(|pseudo| !matches!(pseudo, PseudoElement::DetailsContent))
+}
+
+fn pseudo_parser() -> SelectorParser<'static> {
+    // Standalone pseudo-elements have neither a stylesheet base URL nor namespaces.
+    static URL: LazyLock<UrlExtraData> = LazyLock::new(|| {
+        UrlExtraData::from(url::Url::parse("about:blank").expect("about:blank is valid"))
+    });
+    static NAMESPACES: LazyLock<Namespaces> = LazyLock::new(Namespaces::default);
+    SelectorParser {
+        stylesheet_origin: Origin::Author,
+        namespaces: &NAMESPACES,
+        url_data: &URL,
+        for_supports_rule: false,
+    }
+}
+
+fn simple_pseudo_element(name: CowRcStr<'_>) -> Option<PseudoElement> {
+    match pseudo_parser().parse_pseudo_element(name).ok()? {
+        // These Stylo control parts aren't exposed through Moli's CSSOM.
+        PseudoElement::ColorSwatch
+        | PseudoElement::SliderFill
+        | PseudoElement::SliderThumb
+        | PseudoElement::SliderTrack
+        | PseudoElement::MozProgressBar => None,
+        pseudo => Some(pseudo),
+    }
 }
 
 pub fn get_computed_style_pseudo_element(value: &str) -> GetComputedStylePseudoElement {
@@ -223,90 +240,36 @@ pub fn get_computed_style_pseudo_element(value: &str) -> GetComputedStylePseudoE
     if !trimmed.starts_with(':') {
         return GetComputedStylePseudoElement::OriginatingElement;
     }
-    let (double_colon, rest) = if let Some(rest) = trimmed.strip_prefix("::") {
-        (true, rest)
-    } else {
-        (false, &trimmed[1..])
-    };
-    match parse_get_computed_style_pseudo_component(rest, double_colon) {
+    match parse_pseudo_element_selector(trimmed) {
         Some(pseudo) => GetComputedStylePseudoElement::PseudoElement(pseudo),
         None => GetComputedStylePseudoElement::EmptyStyle,
     }
 }
 
-fn parse_get_computed_style_pseudo_component(value: &str, allow_modern: bool) -> Option<String> {
-    let input = value;
-    let mut parser = Parser::new(input);
+/// Parse a single CSSOM pseudo-element selector, including its leading colon(s).
+pub fn parse_pseudo_element_selector(value: &str) -> Option<PseudoElement> {
+    let rest = value.strip_prefix(':')?;
+    let modern = rest.strip_prefix(':');
+    let mut parser = Parser::new(modern.unwrap_or(rest));
     let token = parser
         .next_including_whitespace_and_comments()
         .ok()?
         .clone();
     let pseudo = match token {
-        Token::Ident(name) => {
-            let name = name.to_ascii_lowercase();
-            if matches!(
-                name.as_str(),
-                "before" | "after" | "first-line" | "first-letter"
-            ) || (allow_modern
-                && (name == "details-content" || is_known_terminal_pseudo_element_name(&name)))
-            {
-                name
-            } else {
-                return None;
-            }
+        Token::Ident(name) if modern.is_some() || is_css2_pseudo_element(&name) => {
+            simple_pseudo_element(name)?
         }
-        Token::Function(name) if allow_modern => {
-            let name = name.to_ascii_lowercase();
-            let argument = parser
-                .parse_nested_block(|nested| {
-                    parse_functional_pseudo_element_argument(&name, nested)
-                })
-                .ok()?;
-            format!("{name}({argument})")
-        }
+        Token::Function(name) if modern.is_some() => parser
+            .parse_nested_block(|nested| {
+                pseudo_parser().parse_functional_pseudo_element(name, nested)
+            })
+            .ok()?,
         _ => return None,
     };
     parser
         .next_including_whitespace_and_comments()
         .is_err()
         .then_some(pseudo)
-}
-
-fn parse_functional_pseudo_element_argument<'i>(
-    name: &str,
-    parser: &mut Parser<'i>,
-) -> Result<String, cssparser::ParseError<()>> {
-    let argument = match name {
-        "highlight"
-        | "view-transition-image-pair"
-        | "view-transition-group"
-        | "view-transition-old"
-        | "view-transition-new" => {
-            let ident = parser
-                .expect_ident_cloned()
-                .map_err(cssparser::ParseError::from)?;
-            let ident = ident.to_string();
-            if ident == "*" {
-                return Err(cssparser::ParseError::custom(()));
-            }
-            ident
-        }
-        "picker" => {
-            let ident = parser
-                .expect_ident_cloned()
-                .map_err(cssparser::ParseError::from)?;
-            if !ident.eq_ignore_ascii_case("select") {
-                return Err(cssparser::ParseError::custom(()));
-            }
-            "select".to_owned()
-        }
-        _ => return Err(cssparser::ParseError::custom(())),
-    };
-    if parser.is_exhausted() {
-        Ok(argument)
-    } else {
-        Err(cssparser::ParseError::custom(()))
-    }
 }
 
 fn consume_nested_component_value<'i>(
@@ -355,7 +318,7 @@ mod tests {
         );
         assert_eq!(
             get_computed_style_pseudo_element(":before"),
-            GetComputedStylePseudoElement::PseudoElement("before".to_owned())
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::Before)
         );
         assert_eq!(
             get_computed_style_pseudo_element(":checkmark"),
@@ -363,15 +326,15 @@ mod tests {
         );
         assert_eq!(
             get_computed_style_pseudo_element("::checkmark"),
-            GetComputedStylePseudoElement::PseudoElement("checkmark".to_owned())
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::Checkmark)
         );
         assert_eq!(
             get_computed_style_pseudo_element("::highlight( n\\61me )"),
-            GetComputedStylePseudoElement::PseudoElement("highlight(name)".to_owned())
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::Highlight("name".into()))
         );
         assert_eq!(
             get_computed_style_pseudo_element("::picker(select)"),
-            GetComputedStylePseudoElement::PseudoElement("picker(select)".to_owned())
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::Picker)
         );
         assert_eq!(
             get_computed_style_pseudo_element("::picker(div)"),
@@ -381,6 +344,36 @@ mod tests {
             get_computed_style_pseudo_element("::before(test)"),
             GetComputedStylePseudoElement::EmptyStyle
         );
+    }
+
+    #[test]
+    fn functional_pseudo_elements_decode_one_case_sensitive_identifier() {
+        assert_eq!(
+            get_computed_style_pseudo_element(r"::VIEW-TRANSITION-GROUP( Ab\29 c )"),
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::ViewTransitionGroup(
+                "Ab)c".into()
+            ))
+        );
+        assert_eq!(
+            get_computed_style_pseudo_element(r"::highlight(\2a)"),
+            GetComputedStylePseudoElement::PseudoElement(PseudoElement::Highlight("*".into()))
+        );
+        for invalid in [
+            ":highlight(name)",
+            "::highlight(x y)",
+            "::highlight(*)",
+            "::view-transition-new(*)",
+            "::before ",
+            "::target-text",
+            "::cue",
+            "::slider-thumb",
+        ] {
+            assert_eq!(
+                get_computed_style_pseudo_element(invalid),
+                GetComputedStylePseudoElement::EmptyStyle,
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

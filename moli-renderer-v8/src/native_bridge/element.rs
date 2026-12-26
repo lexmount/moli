@@ -119,8 +119,7 @@ pub(crate) use styles::iframe_width_attribute_viewport_width;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::marker_hosts_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-    STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
+    ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
     cache_computed_style_target, computed_style_target_context, iframe_handle_viewport,
     style_viewport_for_document,
 };

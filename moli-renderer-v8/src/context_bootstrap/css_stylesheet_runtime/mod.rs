@@ -59,6 +59,5 @@ use moli_css_parse::{
     CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
     CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,
 };
-use moli_selector::StyleRuleSelectorContext;
 use moli_webapi_declare::WebApiFunctionTemplate;
 use style::stylesheets::CssRuleType;

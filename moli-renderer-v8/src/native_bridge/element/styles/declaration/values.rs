@@ -15,7 +15,9 @@ use crate::{
 };
 use cssparser::{serialize_identifier, serialize_string};
 use moli_selector::html_directionality;
-use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
+use style::{
+    properties::ComputedValues, selector_parser::PseudoElement, servo_arc::Arc as ServoArc,
+};
 
 use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;
@@ -325,12 +327,15 @@ impl<'a> ComputedStyleRead<'a> {
         if !primary.clone_display().is_list_item() {
             return None;
         }
-        let marker = self.canonical_pseudo_values("marker")?;
+        let marker = self.canonical_pseudo_values(&PseudoElement::Marker)?;
         (marker_style_decision(&primary, &marker) != MarkerStyleDecision::Suppressed)
             .then_some(marker)
     }
 
-    fn canonical_pseudo_values(&self, pseudo_element: &str) -> Option<ServoArc<ComputedValues>> {
+    fn canonical_pseudo_values(
+        &self,
+        pseudo_element: &PseudoElement,
+    ) -> Option<ServoArc<ComputedValues>> {
         self.stylo_style.as_ref()?;
         let read_document = self
             .context
@@ -346,7 +351,7 @@ impl<'a> ComputedStyleRead<'a> {
 
     pub(crate) fn pseudo_computed_values(
         &self,
-        pseudo_element: &str,
+        pseudo_element: &PseudoElement,
     ) -> Option<ServoArc<ComputedValues>> {
         let values = self.canonical_pseudo_values(pseudo_element)?;
         Some(match self.computed_values() {
@@ -394,7 +399,7 @@ impl<'a> ComputedStyleRead<'a> {
     /// any container measurements, before choosing a value representation.
     fn with_style_sample<T>(
         &self,
-        pseudo_element: Option<&str>,
+        pseudo_element: Option<&PseudoElement>,
         project: impl FnOnce(&Self, Option<&StyloComputedStyleSnapshot>) -> T,
     ) -> T {
         let sample = |read: &Self| match pseudo_element {

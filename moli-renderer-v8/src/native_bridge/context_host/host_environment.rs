@@ -1925,7 +1925,7 @@ impl PageScriptHost {
     pub(crate) fn computed_pseudo_style_snapshot_from_current_observation(
         &self,
         handle: DomHandle,
-        pseudo_element: &str,
+        pseudo_element: &style::selector_parser::PseudoElement,
         read_document: DomHandle,
     ) -> Option<crate::style_engine::StyloComputedStyleSnapshot> {
         let document_context = self.style_source_document_context_for_read_document(read_document);

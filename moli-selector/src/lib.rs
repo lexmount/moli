@@ -10,7 +10,7 @@ mod stylo;
 
 pub use cssom_selector::{
     GetComputedStylePseudoElement, get_computed_style_pseudo_element,
-    selector_list_has_invalid_terminal_pseudo_element_chain,
+    parse_pseudo_element_selector, selector_list_has_invalid_terminal_pseudo_element_chain,
 };
 pub use detached_stylo::{
     DetachedStyloSelectorHost, detached_stylo_selector_matches,
@@ -36,14 +36,6 @@ use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Default)]
 pub struct QueryEngine;
-
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub enum StyleRuleSelectorContext {
-    #[default]
-    TopLevel,
-    Nested,
-    Scope,
-}
 
 impl QueryEngine {
     fn adapter(&self) -> &'static stylo::StyloDomApiAdapter {

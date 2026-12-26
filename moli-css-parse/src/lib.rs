@@ -123,8 +123,6 @@ pub fn stylo_enabled_style_rule_property_names() -> Vec<&'static str> {
 
 pub use util::style_sheet_text_end_position;
 
-pub use util::functional_pseudo_name;
-
 pub use stylo_stylesheet::{
     CssContainerConditionView, container_conditions_from_native,
     parse_container_conditions_with_stylo, parse_container_prelude,

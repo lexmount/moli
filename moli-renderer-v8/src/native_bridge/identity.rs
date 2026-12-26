@@ -7,6 +7,7 @@ use std::{
 };
 
 use indexmap::IndexSet;
+use moli_selector::GetComputedStylePseudoElement;
 
 use super::super::document_runtime::DomHandle;
 use super::context_host::IsolatedWindowWorldId;
@@ -56,88 +57,18 @@ pub(super) enum BridgeHandle {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ComputedStyleDescriptor {
-    pub(crate) pseudo: ComputedStylePseudoKey,
+    pub(crate) pseudo: GetComputedStylePseudoElement,
     pub(crate) target: ComputedStyleTargetKey,
 }
 
 impl ComputedStyleDescriptor {
-    pub(crate) fn new(pseudo: ComputedStylePseudoKey, target: ComputedStyleTargetKey) -> Self {
+    pub(crate) fn new(
+        pseudo: GetComputedStylePseudoElement,
+        target: ComputedStyleTargetKey,
+    ) -> Self {
         Self { pseudo, target }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum ComputedStylePseudoKey {
-    Originating,
-    ForcedEmpty,
-    Before,
-    After,
-    Backdrop,
-    Checkmark,
-    DetailsContent,
-    FirstLetter,
-    FirstLine,
-    Selection,
-    FileSelectorButton,
-    GrammarError,
-    Marker,
-    Picker,
-    PickerIcon,
-    Placeholder,
-    Highlight(String),
-    SpellingError,
-    ViewTransition,
-    ViewTransitionGroup(String),
-    ViewTransitionImagePair(String),
-    ViewTransitionOld(String),
-    ViewTransitionNew(String),
-}
-
-impl ComputedStylePseudoKey {
-    pub(crate) fn from_stylo_pseudo(pseudo_element: &str) -> Option<Self> {
-        match pseudo_element {
-            "before" => Some(Self::Before),
-            "after" => Some(Self::After),
-            "backdrop" => Some(Self::Backdrop),
-            "checkmark" => Some(Self::Checkmark),
-            "details-content" => Some(Self::DetailsContent),
-            "first-letter" => Some(Self::FirstLetter),
-            "first-line" => Some(Self::FirstLine),
-            "selection" => Some(Self::Selection),
-            "file-selector-button" => Some(Self::FileSelectorButton),
-            "grammar-error" => Some(Self::GrammarError),
-            "marker" => Some(Self::Marker),
-            "picker(select)" => Some(Self::Picker),
-            "picker-icon" => Some(Self::PickerIcon),
-            "placeholder" => Some(Self::Placeholder),
-            "spelling-error" => Some(Self::SpellingError),
-            "view-transition" => Some(Self::ViewTransition),
-            _ => {
-                if let Some(name) = functional_pseudo_name(pseudo_element, "highlight") {
-                    return Some(Self::Highlight(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-group")
-                {
-                    return Some(Self::ViewTransitionGroup(name.to_owned()));
-                }
-                if let Some(name) =
-                    functional_pseudo_name(pseudo_element, "view-transition-image-pair")
-                {
-                    return Some(Self::ViewTransitionImagePair(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-old") {
-                    return Some(Self::ViewTransitionOld(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-new") {
-                    return Some(Self::ViewTransitionNew(name.to_owned()));
-                }
-                None
-            }
-        }
-    }
-}
-
-use moli_css_parse::functional_pseudo_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ComputedStyleTargetKey {

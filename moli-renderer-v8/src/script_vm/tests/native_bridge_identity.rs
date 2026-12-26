@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_bridge::{
-    ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, NativeNodeReference,
+    ComputedStyleDescriptor, ComputedStyleTargetKey, NativeNodeReference,
     node_runtime_and_handle_from_object,
 };
 use crate::util::{ContextHostLifecycle, install_context_host_pointer_slot};
@@ -100,7 +100,7 @@ fn native_node_wrapper_materialization_requires_a_host_for_the_current_context()
         let native = v8::Local::<v8::Object>::try_from(value).unwrap();
         let (_, handle) = node_runtime_and_handle_from_object(scope, native).unwrap();
         let descriptor = ComputedStyleDescriptor::new(
-            ComputedStylePseudoKey::Originating,
+            moli_selector::GetComputedStylePseudoElement::OriginatingElement,
             ComputedStyleTargetKey::Dynamic,
         );
 

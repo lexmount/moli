@@ -87,8 +87,8 @@ pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
     MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
-    StyloComputedStyleSnapshot, animation_pseudo_element, has_animation_style, hides_contents,
-    marker_style_decision, published_style_difference,
+    StyloComputedStyleSnapshot, has_animation_style, hides_contents, marker_style_decision,
+    published_style_difference,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;
@@ -974,7 +974,7 @@ impl MoliStyleEngine {
         document_url: &url::Url,
         handle: DomHandle,
         property: &str,
-        pseudo_element: Option<&str>,
+        pseudo_element: Option<&style::selector_parser::PseudoElement>,
         inputs: &FullStyleWorldSnapshot,
         viewport: impl Into<StyleViewport>,
     ) -> Option<String> {
@@ -1124,7 +1124,7 @@ impl MoliStyleEngine {
         host: &DomHost,
         document_url: &url::Url,
         handle: DomHandle,
-        pseudo_element: &str,
+        pseudo_element: &style::selector_parser::PseudoElement,
         document_context: StyleSourceDocumentContext<'_>,
         read_document: DomHandle,
     ) -> Option<StyloComputedStyleSnapshot> {

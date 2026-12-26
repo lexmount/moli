@@ -1326,6 +1326,25 @@ fn css_scope_selector_text_preserves_relative_selectors_and_validates_limits() {
 }
 
 #[test]
+fn nested_rule_relative_selectors_follow_the_nearest_style_or_scope_through_media() {
+    let mut vm = new_storage_test_vm("https://css-nesting-context.test/");
+    let result = vm.eval(r#"(() => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('@scope (.root) { @media all { .old {} } .parent { @media all { .old {} } } }');
+        const scope = sheet.cssRules[0];
+        const groups = [scope.cssRules[0], scope.cssRules[1].cssRules[0]];
+        const out = [];
+        for (const group of groups) {
+            group.cssRules[0].selectorText = '> .changed';
+            group.insertRule('> .added {}', 1);
+            out.push(group.cssRules[0].selectorText, group.cssRules[1].selectorText);
+        }
+        return out.join('|');
+    })()"#).unwrap();
+    assert_eq!(result, "> .changed|> .added|& > .changed|& > .added");
+}
+
+#[test]
 fn css_supports_accepts_one_selector_while_style_rules_accept_lists() {
     let mut vm = new_storage_test_vm("https://css-supports-selector-list.test/");
     let result = vm

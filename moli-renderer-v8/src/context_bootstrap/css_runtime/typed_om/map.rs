@@ -109,7 +109,7 @@ fn element_computed_style_map_callback<'s>(
         host_ptr,
         handle,
         None,
-        window_host::ComputedStylePseudoArgument::originating_element(),
+        moli_selector::GetComputedStylePseudoElement::OriginatingElement,
     ) else {
         rv.set_undefined();
         return;

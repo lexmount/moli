@@ -88,9 +88,8 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
     let selector_context = parent_style_sheet
         .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
         .unwrap_or_default();
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(this));
-    if let Some(containing_rule_type_bits) =
-        stylo_containing_rule_type_bits_for_parent_rule(scope, this)
+    if let Some((containing_rule_types, parse_relative_rule_type)) =
+        rule_nesting_for_parent(scope, this)
     {
         let attached_rule = parent_style_sheet.and_then(|sheet| {
             css_rule_attached_native_path(scope, this, sheet).map(|path| (sheet, path))
@@ -103,8 +102,8 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
                 parsed.index,
                 sheet,
                 &path,
-                style_rule_context,
-                containing_rule_type_bits,
+                parse_relative_rule_type,
+                containing_rule_types,
             ) {
                 throw_insert_rule_error(scope, error);
                 return;
@@ -120,8 +119,8 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
             &parsed.rule,
             parsed.index,
             &selector_context,
-            style_rule_context,
-            containing_rule_type_bits,
+            parse_relative_rule_type,
+            containing_rule_types,
         ) {
             throw_insert_rule_error(scope, error);
             return;
@@ -149,7 +148,7 @@ pub(crate) fn css_grouping_rule_delete_rule_callback<'s>(
     }
     let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    if stylo_containing_rule_type_bits_for_parent_rule(scope, this).is_some() {
+    if rule_nesting_for_parent(scope, this).is_some() {
         let attached_rule = parent_style_sheet.and_then(|sheet| {
             css_rule_attached_native_path(scope, this, sheet).map(|path| (sheet, path))
         });
