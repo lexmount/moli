@@ -589,3 +589,47 @@ fn typed_attr_cycles_depend_on_the_selected_fallback() {
     assert_eq!(result["checks"], 4, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn attr_custom_properties_serialize_typed_and_untyped_values() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-security.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const source = 'https://attribute-value.test/private.png';
+  const url = 'url(' + source + ')';
+  const valid = [
+    ['default string', '', url, JSON.stringify(url)],
+    ['raw string', ' raw-string', url, JSON.stringify(url)],
+    ['typed string', ' type(<string>)', JSON.stringify(source), JSON.stringify(source)],
+    ['number', ' type(<number>)', '12', '12'],
+    ['length', ' type(<length>)', '5px', '5px'],
+    ['percentage', ' type(<percentage>)', '25%', '25%'],
+    ['custom ident', ' type(<custom-ident>)', 'allowed', 'allowed'],
+    ['universal token stream', ' type(*)', url, url],
+    ['literal url keyword', ' type(url)', 'url', 'url'],
+  ];
+  for (const [label, type, value, expected] of valid) {
+    const element = document.createElement('div');
+    element.setAttribute('data-value', value);
+    element.style.setProperty('--probe', 'attr(data-value' + type + ')');
+    document.body.appendChild(element);
+    equal(getComputedStyle(element).getPropertyValue('--probe'), expected, label);
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 9, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
