@@ -181,13 +181,19 @@ fn ax_element_name(
         )?));
     }
     if traversal.follows_aria_labelledby() {
-        let label_ids = ax_labelled_by_handles(
+        // Check the reference in the owner's tree before following a shadow
+        // host's reference target. A missing target permits fallback, but a
+        // valid target with an empty name still takes precedence.
+        let mut label_ids = ax_labelled_by_handles(
             document,
             node_id,
             element,
             projection.allow_legacy_labelledby_attribute,
-        );
-        if !label_ids.is_empty() {
+        )
+        .into_iter()
+        .filter_map(|id| document.resolve_reference_target_chain(id))
+        .peekable();
+        if label_ids.peek().is_some() {
             let mut parts = Vec::new();
             for label_id in label_ids {
                 let include_hidden = projection.state(label_id)?.hidden_for_name();
