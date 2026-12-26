@@ -140,6 +140,52 @@ impl SvgLayoutSource for TestSource {
 }
 
 #[test]
+fn marker_placement_uses_svg_orient_units_and_invalid_value_default() {
+    use moli_svg::{SvgMarkerVertex, SvgMarkerVertexKind};
+
+    let mut source = TestSource::default();
+    let consumer = source.element(None, "path", &[]);
+    for (orient, start, end) in [
+        ("90", 1.0, 1.0),
+        ("100grad", 1.0, 1.0),
+        ("-0.25turn", -1.0, -1.0),
+        ("auto", 1.0, 1.0),
+        ("auto-start-reverse", -1.0, 1.0),
+        (" auto ", 0.0, 0.0),
+        ("90DEG", 0.0, 0.0),
+        ("invalid", 0.0, 0.0),
+    ] {
+        let marker = source.element(
+            None,
+            "marker",
+            &[("orient", orient), ("markerUnits", "userSpaceOnUse")],
+        );
+        let layout = super::marker::svg_marker_layout(
+            &source,
+            marker,
+            SvgViewport::new(100.0, 100.0),
+            &source.0[consumer.0].style,
+        )
+        .unwrap();
+        for (kind, expected) in [
+            (SvgMarkerVertexKind::Start, start),
+            (SvgMarkerVertexKind::End, end),
+        ] {
+            let transform = layout.placement(&SvgMarkerVertex {
+                point: kurbo::Point::ORIGIN,
+                angle: std::f64::consts::FRAC_PI_2,
+                kind,
+            });
+            let [cos, sin, ..] = transform.coefficients;
+            assert!((sin - expected).abs() < 1e-6, "{orient}");
+            if expected == 0.0 {
+                assert!((cos - 1.0).abs() < 1e-6, "{orient}");
+            }
+        }
+    }
+}
+
+#[test]
 fn svg_solver_builds_each_shared_resource_once_per_scene() {
     use style::{
         url::CssUrl,
@@ -198,6 +244,54 @@ fn svg_solver_builds_each_shared_resource_once_per_scene() {
             assert_eq!(source.0[content.0].style_reads.get(), pass, "{content:?}");
         }
     }
+}
+
+#[test]
+fn object_box_resources_share_content_and_clip_each_target_separately() {
+    use style::{
+        url::CssUrl,
+        values::computed::{Image, basic_shape::ClipPath, url::ComputedUrl},
+    };
+
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[]);
+    let clip = source.element(
+        None,
+        "clipPath",
+        &[("id", "cut"), ("clipPathUnits", "objectBoundingBox")],
+    );
+    let left = source.element(Some(clip), "polygon", &[("points", "0,0 .5,0 .5,1 0,1")]);
+    let mask = source.element(
+        None,
+        "mask",
+        &[("id", "shade"), ("maskContentUnits", "objectBoundingBox")],
+    );
+    let top = source.element(Some(mask), "polygon", &[("points", "0,0 1,0 1,.5 0,.5")]);
+    source.element(Some(mask), "polygon", &[("points", "0,.5 1,.5 1,1 0,1")]);
+    let url = |id: &str| {
+        let url = CssUrl::new_for_testing(&format!("https://example.test/#{id}"));
+        ComputedUrl::Valid(url.url().unwrap().clone())
+    };
+    let [small, large] = ["2,2 10,2 10,6 2,6", "12,4 28,4 28,12 12,12"].map(|points| {
+        let node = source.element(Some(root), "polygon", &[("points", points)]);
+        let svg = Arc::make_mut(&mut source.0[node.0].style).mutate_svg();
+        svg.set_clip_path(ClipPath::Url(url("cut")));
+        svg.mask_image.0[0] = Image::Url(url("shade"));
+        node
+    });
+    let size = LayoutSize::new(32., 16.);
+    let result = collect_svg_input(&source, root, &source.0[root.0].style, size, None).unwrap();
+    assert_eq!(source.0[left.0].style_reads.get(), 1);
+    assert_eq!(source.0[top.0].style_reads.get(), 1);
+    let hit = |x, y| {
+        result
+            .first_hit_at(size, LayoutPoint::new(x, y), false)
+            .map(|hit| hit.source)
+    };
+    assert_eq!(hit(4., 4.), Some(small));
+    assert_eq!(hit(8., 4.), None);
+    assert_eq!(hit(18., 9.), Some(large));
+    assert_eq!(hit(24., 9.), None);
 }
 
 #[test]
@@ -453,7 +547,7 @@ fn svg_solver_builds_a_clip_path_above_the_budget_only_once() {
     let url = CssUrl::new_for_testing("https://example.test/#clip");
     let reference = ComputedUrl::Valid(url.url().unwrap().clone());
 
-    let layout = ClipLayout::resolve(
+    let (layout, _) = ClipLayout::resolve(
         &source,
         clipped,
         &source.0[clipped.0].style,
@@ -558,4 +652,41 @@ fn svg_solver_counts_text_ranges_without_font_layout() {
     source.push_text(root, "  B");
     assert_eq!(svg_text_character_count(&source, root), Some(6));
     assert_eq!(svg_text_character_count(&source, span), Some(2));
+}
+
+#[test]
+fn filter_primitive_lengths_preserve_the_input_region_for_missing_axes() {
+    let mut source = TestSource::default();
+    let consumer = source.element(None, "rect", &[]);
+    let filter = source.element(
+        None,
+        "filter",
+        &[("id", "fx"), ("primitiveUnits", "objectBoundingBox")],
+    );
+    source.element(Some(filter), "feFlood", &[("x", "25%"), ("width", "0.5")]);
+    source.element(Some(filter), "feOffset", &[("y", "10%")]);
+    let filter = super::filter::svg_filter(
+        &source,
+        consumer,
+        "url(#fx)",
+        SvgViewport::new(300.0, 150.0),
+        moli_svg::SvgGeometryBox {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+        },
+    )
+    .unwrap();
+    let [crate::PaintFilter::SvgGraph(graph)] = filter.effects.as_ref() else {
+        panic!("expected an SVG filter graph");
+    };
+    assert_eq!(
+        graph.nodes()[0].region,
+        LayoutRect::new(35.0, 15.0, 50.0, 60.0)
+    );
+    assert_eq!(
+        graph.nodes()[1].region,
+        LayoutRect::new(35.0, 25.0, 50.0, 60.0)
+    );
 }

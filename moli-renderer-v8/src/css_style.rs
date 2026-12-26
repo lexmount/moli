@@ -1,9 +1,6 @@
 use crate::webidl;
 
-pub(crate) use moli_css_parse::{
-    camel_case_style_property_name, canonical_style_property_identifier,
-    canonical_style_property_name,
-};
+pub(crate) use moli_css_parse::{camel_case_style_property_name, canonical_style_property_name};
 pub(crate) use moli_dom::native::inline_style::{
     CssInlineStyleDeclarationState, CssomStyleAttribute, InlineStyleParseContext,
     mask_compat_property_name,

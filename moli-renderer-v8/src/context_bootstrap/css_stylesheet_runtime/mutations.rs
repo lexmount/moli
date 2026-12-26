@@ -69,14 +69,12 @@ pub(crate) fn build_css_rule_object_from_native_binding<'s>(
         }
         .bind(scope)
         .ok()?,
-        CssRuleType::FontFeatureValues => {
-            build_css_font_feature_values_rule_object_from_stylo_view(
-                scope,
-                binding.font_feature_values_view()?,
-                parent_style_sheet,
-                parent_rule,
-            )
-        }
+        CssRuleType::FontFeatureValues => build_css_font_feature_values_rule_object(
+            scope,
+            binding.font_feature_values_rule()?,
+            parent_style_sheet,
+            parent_rule,
+        ),
         CssRuleType::Property => CssPropertyRuleDeclaration {
             rule_type: CSS_RULE_UNKNOWN_RULE_TYPE,
             parent_style_sheet,
@@ -213,50 +211,6 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_delete_mutation<'s>(
     delete_css_rule_list_rule(scope, rules, index);
     sync_css_style_sheet_change(scope, parent_style_sheet);
     Ok(())
-}
-
-pub(crate) fn css_rule_native_import_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssImportRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::import_view,
-    )?
-}
-
-pub(crate) fn css_rule_native_namespace_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssNamespaceRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::namespace_view,
-    )?
-}
-
-pub(crate) fn css_rule_native_property_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssPropertyRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::property_view,
-    )?
-}
-
-pub(crate) fn css_rule_native_font_feature_values_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssFontFeatureValuesRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::font_feature_values_view,
-    )?
 }
 
 pub(crate) fn css_style_rule_selector_text_from_live_stylesheet_rule<'s>(

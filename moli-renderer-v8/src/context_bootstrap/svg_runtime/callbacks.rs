@@ -854,13 +854,10 @@ pub(super) fn svg_geometry_path_length_getter<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, SVG_GEOMETRY_PATH_LENGTH_SLOT) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_number_from_owner_attribute(scope, object, owner, "pathLength");
-        }
         rv.set(value);
         return;
     }
-    let value = build_svg_animated_number_for_attribute(scope, owner, "pathLength");
+    let value = build_svg_animated_number(scope, owner);
     set_private_value(scope, owner, SVG_GEOMETRY_PATH_LENGTH_SLOT, value.into());
     rv.set(value.into());
 }
@@ -980,9 +977,6 @@ pub(super) fn svg_element_animated_number_getter<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     let cache_slot = svg_animated_number_cache_slot(property);
     if let Some(value) = get_private_value(scope, holder, &cache_slot) {
-        if let Ok(animated) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_number_from_property(scope, animated);
-        }
         rv.set(value);
         return;
     }
@@ -1710,29 +1704,17 @@ pub(super) fn svg_animated_number_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(name) = callback_data_item(
+    if callback_data_item(
         scope,
         &args,
         SVG_ANIMATED_ACCESSOR_NAMES,
         "SVGAnimatedNumber attributes",
-    ) else {
-        rv.set_undefined();
+    )
+    .is_none()
+    {
         return;
-    };
-    let animated = instance.target();
-    let slot = match name {
-        "baseVal" => SVG_ANIMATED_NUMBER_BASE_VAL_SLOT,
-        "animVal" => SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT,
-        _ => {
-            rv.set_undefined();
-            return;
-        }
-    };
-    sync_svg_animated_number_from_stored_owner_attribute(scope, animated);
-    let initial_value = svg_animated_number_property_for_object(scope, animated)
-        .map(|property| property.initial_value)
-        .unwrap_or_default();
-    let value = svg_number_slot(scope, animated, slot).unwrap_or(initial_value);
+    }
+    let value = svg_animated_number_value(scope, instance.target()).unwrap_or_default();
     rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
 }
 
@@ -1890,8 +1872,7 @@ pub(super) fn svg_animated_number_setter<'s>(
             return;
         }
     };
-    set_svg_animated_number_values(scope, animated, value);
-    reflect_svg_animated_number_to_owner_attribute(scope, animated);
+    reflect_svg_animated_number_to_owner_attribute(scope, animated, value);
 }
 
 pub(super) fn svg_animated_integer_setter<'s>(

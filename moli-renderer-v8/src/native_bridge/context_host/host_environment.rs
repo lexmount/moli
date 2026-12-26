@@ -1,5 +1,7 @@
 use crate::SharedWebStorageStore;
 use crate::content_security_policy::ContentSecurityPolicy;
+use crate::style_engine::media_list::{DocumentMedia, media_list_matches};
+use std::rc::Rc;
 
 #[cfg(feature = "devtools")]
 use std::collections::HashSet;
@@ -85,6 +87,36 @@ impl PageScriptHost {
             .for_document(self.dom_host(), Some(document))
     }
 
+    pub(in crate::native_bridge) fn document_media(
+        &self,
+        document: DomHandle,
+    ) -> Rc<DocumentMedia> {
+        // A retained node may outlive its window. Never recreate a retired style world.
+        if self.page_context_resources_closed
+            || (document != self.document_handle()
+                && self
+                    .owner_dispatch_scope_for_node(document)
+                    .and_then(|owner| self.window_document_handle_for_dispatch_scope(owner))
+                    != Some(document))
+        {
+            return Rc::default();
+        }
+        self.style_engine.document_media(document)
+    }
+
+    pub(super) fn media_device_for_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<Rc<style::device::Device>> {
+        let quirks_mode = self.dom_host().node(document)?.as_document()?.quirks_mode();
+        let viewport = crate::native_bridge::element::style_viewport_for_document(self, document);
+        Some(self.document_media(document).device(
+            viewport,
+            self.style_environment_for_document(document),
+            quirks_mode,
+        ))
+    }
+
     pub(crate) fn media_query_matches_for_document(
         &self,
         document: DomHandle,
@@ -93,13 +125,16 @@ impl PageScriptHost {
         let Some(document_node) = self.dom_host().node(document).and_then(Node::as_document) else {
             return false;
         };
-        crate::style_engine::media_list::evaluate_media_query_list_with_context(
-            media,
-            self.style_environment_for_document(document),
-            crate::native_bridge::element::style_viewport_for_document(self, document),
-            document_node.base_url(),
-            document_node.quirks_mode(),
-        )
+        media.is_empty()
+            || self
+                .media_device_for_document(document)
+                .is_some_and(|device| {
+                    moli_css_parse::evaluate_media_query_list(
+                        media,
+                        &device,
+                        document_node.base_url(),
+                    )
+                })
     }
 
     pub(crate) fn parsed_media_matches_for_document(
@@ -107,15 +142,8 @@ impl PageScriptHost {
         document: DomHandle,
         media: &style::media_queries::MediaList,
     ) -> bool {
-        let Some(document_node) = self.dom_host().node(document).and_then(Node::as_document) else {
-            return false;
-        };
-        crate::style_engine::media_list::evaluate_parsed_media_list(
-            media,
-            self.style_environment_for_document(document),
-            crate::native_bridge::element::style_viewport_for_document(self, document),
-            document_node.quirks_mode(),
-        )
+        self.media_device_for_document(document)
+            .is_some_and(|device| media_list_matches(media, &device))
     }
 
     pub(in crate::native_bridge) fn has_animated_ancestor(

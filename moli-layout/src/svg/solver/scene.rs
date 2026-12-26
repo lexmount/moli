@@ -16,8 +16,8 @@ use crate::{
     LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics, SvgLayoutResult,
     SvgReferenceDependencies,
     svg::{
-        SvgBrush, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget, SvgMarker,
-        SvgPattern, SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput,
+        SvgBrush, SvgEffects, SvgEmbeddedContent, SvgHitTarget, SvgMarker, SvgPattern,
+        SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput,
         SvgShapeMarkers, SvgShapeStroke, SvgTextSpanGeometry, SvgViewport,
         resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
         svg_children_bounds, svg_css_filter, svg_positioning_rect,
@@ -1183,11 +1183,9 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             clips_overflow,
             clip: self
                 .clip_path(element, computed, viewport, object_bounds)
-                .and_then(|clip| {
-                    Some(Arc::new(SvgEmbeddedClip {
-                        clip,
-                        to_content: placement.inverse()?,
-                    }))
+                .and_then(|mut clip| {
+                    clip.to_content = placement.inverse()?.concatenate(clip.to_content);
+                    Some(Arc::new(clip))
                 }),
             snapshot: Some(layout.snapshot),
             opacity: computed.clone_opacity(),

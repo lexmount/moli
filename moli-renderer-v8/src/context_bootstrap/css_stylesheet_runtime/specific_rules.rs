@@ -3,60 +3,56 @@ use crate::webidl_iterator::{
     MaplikeWebIdlIteratorMethod, call_maplike_webidl_for_each, new_maplike_webidl_iterator,
 };
 
-pub(crate) fn css_property_rule_view_from_object<'s>(
+use style::stylesheets::{
+    PropertyRule,
+    font_feature_values_rule::{FFVDeclaration, FontFeatureValuesRule},
+    import_rule::{ImportLayer, ImportRule},
+};
+use style_traits::ToCss;
+
+fn read_property_rule<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-) -> Option<CssPropertyRuleView> {
-    css_rule_native_property_rule_read(scope, object)
+    read: impl FnOnce(&PropertyRule) -> R,
+) -> Option<R> {
+    with_css_rule_native_binding(scope, object, |binding| binding.property_rule().map(read))?
 }
 
-pub(crate) fn css_font_feature_values_rule_view_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<CssFontFeatureValuesRuleView> {
-    css_rule_native_font_feature_values_rule_read(scope, object)
-}
-
-pub(crate) fn sync_css_font_feature_values_rule_slots_from_stylo_view<'s>(
+fn sync_font_feature_values_maps<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    view: &CssFontFeatureValuesRuleView,
+    features: &FontFeatureValuesRule,
 ) {
-    sync_font_feature_values_map_slot(
-        scope,
-        rule,
-        CSS_FONT_FEATURE_VALUES_RULE_ANNOTATION_SLOT,
-        &view.annotation,
-    );
-    sync_font_feature_values_map_slot(
-        scope,
-        rule,
-        CSS_FONT_FEATURE_VALUES_RULE_ORNAMENTS_SLOT,
-        &view.ornaments,
-    );
-    sync_font_feature_values_map_slot(
-        scope,
-        rule,
-        CSS_FONT_FEATURE_VALUES_RULE_STYLISTIC_SLOT,
-        &view.stylistic,
-    );
+    for (slot, entries) in [
+        (
+            CSS_FONT_FEATURE_VALUES_RULE_ANNOTATION_SLOT,
+            &features.annotation,
+        ),
+        (
+            CSS_FONT_FEATURE_VALUES_RULE_ORNAMENTS_SLOT,
+            &features.ornaments,
+        ),
+        (
+            CSS_FONT_FEATURE_VALUES_RULE_STYLISTIC_SLOT,
+            &features.stylistic,
+        ),
+        (CSS_FONT_FEATURE_VALUES_RULE_SWASH_SLOT, &features.swash),
+    ] {
+        sync_font_feature_values_map_slot(scope, rule, slot, entries, |value| [value.0]);
+    }
     sync_font_feature_values_map_slot(
         scope,
         rule,
         CSS_FONT_FEATURE_VALUES_RULE_STYLESET_SLOT,
-        &view.styleset,
+        &features.styleset,
+        |value| &value.0,
     );
     sync_font_feature_values_map_slot(
         scope,
         rule,
         CSS_FONT_FEATURE_VALUES_RULE_CHARACTER_VARIANT_SLOT,
-        &view.character_variant,
-    );
-    sync_font_feature_values_map_slot(
-        scope,
-        rule,
-        CSS_FONT_FEATURE_VALUES_RULE_SWASH_SLOT,
-        &view.swash,
+        &features.character_variant,
+        |value| std::iter::once(value.0).chain(value.1).collect::<Vec<_>>(),
     );
 }
 
@@ -64,8 +60,13 @@ pub(crate) fn sync_css_font_feature_values_rule_slots_from_current_rule<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(view) = css_font_feature_values_rule_view_from_object(scope, rule) {
-        sync_css_font_feature_values_rule_slots_from_stylo_view(scope, rule, &view);
+    // Release the wrapper registry borrow before allocating any JS objects.
+    if let Some(features) = with_css_rule_native_binding(scope, rule, |binding| {
+        binding.font_feature_values_rule().cloned()
+    })
+    .flatten()
+    {
+        sync_font_feature_values_maps(scope, rule, &features);
     }
 }
 
@@ -79,9 +80,9 @@ pub(crate) fn css_style_rule_selector_namespace_context<'s>(
         .unwrap_or_default()
 }
 
-pub(crate) fn build_css_font_feature_values_rule_object_from_stylo_view<'s>(
+pub(crate) fn build_css_font_feature_values_rule_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    view: CssFontFeatureValuesRuleView,
+    features: &FontFeatureValuesRule,
     parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
     parent_rule: Option<v8::Local<'s, v8::Object>>,
 ) -> v8::Local<'s, v8::Object> {
@@ -91,103 +92,44 @@ pub(crate) fn build_css_font_feature_values_rule_object_from_stylo_view<'s>(
     }
     .bind(scope)
     .expect("CSSFontFeatureValuesRule declaration should bind");
-    set_font_feature_values_map_slot(
-        scope,
-        object,
-        CSS_FONT_FEATURE_VALUES_RULE_ANNOTATION_SLOT,
-        &view.annotation,
-    );
-    set_font_feature_values_map_slot(
-        scope,
-        object,
-        CSS_FONT_FEATURE_VALUES_RULE_ORNAMENTS_SLOT,
-        &view.ornaments,
-    );
-    set_font_feature_values_map_slot(
-        scope,
-        object,
-        CSS_FONT_FEATURE_VALUES_RULE_STYLISTIC_SLOT,
-        &view.stylistic,
-    );
-    set_font_feature_values_map_slot(
-        scope,
-        object,
-        CSS_FONT_FEATURE_VALUES_RULE_STYLESET_SLOT,
-        &view.styleset,
-    );
-    set_font_feature_values_map_slot(
-        scope,
-        object,
-        CSS_FONT_FEATURE_VALUES_RULE_CHARACTER_VARIANT_SLOT,
-        &view.character_variant,
-    );
-    set_font_feature_values_map_slot(
-        scope,
-        object,
-        CSS_FONT_FEATURE_VALUES_RULE_SWASH_SLOT,
-        &view.swash,
-    );
+    sync_font_feature_values_maps(scope, object, features);
     object
 }
 
-pub(crate) fn css_import_rule_view_from_object<'s>(
+fn read_import_rule<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-) -> Option<CssImportRuleView> {
-    css_rule_native_import_rule_read(scope, object)
+    read: impl FnOnce(&ImportRule) -> R,
+) -> Option<R> {
+    with_css_rule_native_binding(scope, object, |binding| binding.with_import(read))?
 }
 
-pub(crate) fn css_namespace_rule_view_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<CssNamespaceRuleView> {
-    css_rule_native_namespace_rule_read(scope, object)
-}
-
-pub(crate) fn set_font_feature_values_map_slot<'s>(
+fn sync_font_feature_values_map_slot<'s, 'a, T, V: AsRef<[u32]>>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
-    entries: &[CssFontFeatureValueEntryView],
+    entries: &'a [FFVDeclaration<T>],
+    values: impl Fn(&'a T) -> V,
 ) {
-    let backing = v8::Map::new(scope);
-    let Some(map) = new_css_font_feature_values_map(scope, backing) else {
-        return;
+    let existing = get_private_object(scope, object, slot)
+        .and_then(|map| Some((map, css_font_feature_values_map_backing(scope, map)?)));
+    let (map, backing) = if let Some((map, backing)) = existing {
+        backing.clear();
+        (map, backing)
+    } else {
+        let backing = v8::Map::new(scope);
+        let Some(map) = new_css_font_feature_values_map(scope, backing) else {
+            return;
+        };
+        set_private_value(scope, object, slot, map.into());
+        (map, backing)
     };
     set_font_feature_values_map_metadata(scope, map, object, slot);
     for entry in entries {
         let Some(key) = v8_string(scope, &entry.name) else {
             continue;
         };
-        let value = font_feature_values_u32_array(scope, &entry.values);
-        let _ = backing.set(scope, key.into(), value.into());
-    }
-    set_private_value(scope, object, slot, map.into());
-}
-
-pub(crate) fn sync_font_feature_values_map_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-    entries: &[CssFontFeatureValueEntryView],
-) {
-    let Some(map) = get_private_value(scope, object, slot)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        set_font_feature_values_map_slot(scope, object, slot, entries);
-        return;
-    };
-    let Some(backing) = css_font_feature_values_map_backing(scope, map) else {
-        set_font_feature_values_map_slot(scope, object, slot, entries);
-        return;
-    };
-    backing.clear();
-    set_font_feature_values_map_metadata(scope, map, object, slot);
-    for entry in entries {
-        let Some(key) = v8_string(scope, &entry.name) else {
-            continue;
-        };
-        let value = font_feature_values_u32_array(scope, &entry.values);
+        let value = font_feature_values_u32_array(scope, values(&entry.value).as_ref());
         let _ = backing.set(scope, key.into(), value.into());
     }
 }
@@ -265,9 +207,16 @@ pub(crate) fn css_font_feature_values_rule_font_family_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let font_family = css_font_feature_values_rule_view_from_object(scope, instance.target())
-        .map(|view| view.font_family)
-        .unwrap_or_default();
+    let font_family = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        Some(
+            binding
+                .font_feature_values_rule()?
+                .family_names
+                .to_css_string(),
+        )
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &font_family));
 }
 
@@ -392,12 +341,10 @@ pub(crate) fn css_font_feature_values_rule_map_getter<'s>(
         rv.set(map);
         return;
     }
-    if let Some(view) = css_font_feature_values_rule_view_from_object(scope, rule) {
-        sync_css_font_feature_values_rule_slots_from_stylo_view(scope, rule, &view);
-        if let Some(map) = get_private_value(scope, rule, slot) {
-            rv.set(map);
-            return;
-        }
+    sync_css_font_feature_values_rule_slots_from_current_rule(scope, rule);
+    if let Some(map) = get_private_value(scope, rule, slot) {
+        rv.set(map);
+        return;
     }
     let Some(map) = new_css_font_feature_values_map(scope, v8::Map::new(scope)) else {
         rv.set_undefined();
@@ -414,9 +361,10 @@ pub(crate) fn css_property_rule_name_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_property_rule_view_from_object(scope, instance.target())
-        .map(|view| view.name)
-        .unwrap_or_default();
+    let name = read_property_rule(scope, instance.target(), |rule| {
+        format!("--{}", rule.name.0)
+    })
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
 }
 
@@ -426,9 +374,17 @@ pub(crate) fn css_property_rule_syntax_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let syntax = css_property_rule_view_from_object(scope, instance.target())
-        .map(|view| view.syntax)
-        .unwrap_or_default();
+    let syntax = read_property_rule(scope, instance.target(), |rule| {
+        let syntax = rule.descriptors.syntax.as_ref()?;
+        Some(
+            syntax
+                .specified_string()
+                .map(str::to_owned)
+                .unwrap_or_else(|| syntax.to_css_string()),
+        )
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &syntax));
 }
 
@@ -438,8 +394,8 @@ pub(crate) fn css_property_rule_inherits_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let inherits = css_property_rule_view_from_object(scope, instance.target())
-        .is_some_and(|view| view.inherits);
+    let inherits = read_property_rule(scope, instance.target(), |rule| rule.descriptors.inherits())
+        .unwrap_or_default();
     rv.set_bool(inherits);
 }
 
@@ -449,8 +405,13 @@ pub(crate) fn css_property_rule_initial_value_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let initial = css_property_rule_view_from_object(scope, instance.target())
-        .and_then(|view| view.initial_value);
+    let initial = read_property_rule(scope, instance.target(), |rule| {
+        rule.descriptors
+            .initial_value
+            .as_ref()
+            .map(|value| value.css_text().trim().to_owned())
+    })
+    .flatten();
     if let Some(initial) = initial {
         rv.set(v8_dynamic_string_value(scope, &initial));
     } else {
@@ -733,9 +694,10 @@ pub(crate) fn css_import_rule_href_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let href = css_import_rule_view_from_object(scope, instance.target())
-        .map(|view| view.href)
-        .unwrap_or_default();
+    let href = read_import_rule(scope, instance.target(), |rule| {
+        rule.url.as_specified_str().to_owned()
+    })
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &href));
 }
 
@@ -775,9 +737,12 @@ pub(crate) fn css_import_rule_layer_name_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(layer_name) =
-        css_import_rule_view_from_object(scope, instance.target()).and_then(|view| view.layer_name)
-    else {
+    let Some(layer_name) = read_import_rule(scope, instance.target(), |rule| match &rule.layer {
+        ImportLayer::None => None,
+        ImportLayer::Anonymous => Some(String::new()),
+        ImportLayer::Named(name) => Some(name.to_css_string()),
+    })
+    .flatten() else {
         rv.set(v8::null(scope).into());
         return;
     };
@@ -790,9 +755,13 @@ pub(crate) fn css_import_rule_supports_text_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let supports_text = css_import_rule_view_from_object(scope, instance.target())
-        .and_then(|view| view.supports_text)
-        .unwrap_or_default();
+    let supports_text = read_import_rule(scope, instance.target(), |rule| {
+        rule.supports
+            .as_ref()
+            .map(|supports| supports.condition.to_css_string())
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &supports_text));
 }
 
@@ -1006,9 +975,11 @@ pub(crate) fn css_namespace_rule_namespace_uri_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let namespace_uri = css_namespace_rule_view_from_object(scope, instance.target())
-        .map(|view| view.namespace_uri)
-        .unwrap_or_default();
+    let namespace_uri = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        Some(binding.namespace_rule()?.url.to_string())
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &namespace_uri));
 }
 
@@ -1018,9 +989,11 @@ pub(crate) fn css_namespace_rule_prefix_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let prefix = css_namespace_rule_view_from_object(scope, instance.target())
-        .map(|view| view.prefix)
-        .unwrap_or_default();
+    let prefix = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        Some(binding.namespace_rule()?.prefix.as_ref()?.0.to_string())
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &prefix));
 }
 

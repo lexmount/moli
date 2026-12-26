@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use crate::{
     DocumentLayoutServices, LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
@@ -24,11 +24,10 @@ use super::{
 
 const PATH_ELEMENT_BYTES: usize = size_of::<crate::PaintPathElement>();
 
-#[derive(Clone, Copy, PartialEq)]
+/// Inputs to local clip geometry. The target's reference box only places it.
 pub(super) struct ClipLayout<N> {
     pub source: N,
-    space: SvgViewport,
-    mapping: LayoutTransform2D,
+    pub space: SvgViewport,
 }
 
 impl<N: Copy + Eq> ClipLayout<N> {
@@ -39,7 +38,7 @@ impl<N: Copy + Eq> ClipLayout<N> {
         reference: &ComputedUrl,
         viewport: SvgViewport,
         bounds: moli_svg::SvgGeometryBox,
-    ) -> Option<Self> {
+    ) -> Option<(Self, LayoutTransform2D)> {
         let source = computed_svg_url_target(
             reads,
             element,
@@ -49,32 +48,18 @@ impl<N: Copy + Eq> ClipLayout<N> {
         )?;
         let tag = SvgElement::new(reads, source)
             .filter(|tag| tag.descriptor().kind == SvgElementKind::ClipPath)?;
-        let (space, mapping) = match tag.attribute("clipPathUnits") {
-            None | Some("userSpaceOnUse") => (viewport, LayoutTransform2D::IDENTITY),
-            Some("objectBoundingBox") => (
-                SvgViewport::new(1.0, 1.0),
-                LayoutTransform2D::new([bounds.width, 0.0, 0.0, bounds.height, bounds.x, bounds.y]),
-            ),
-            Some(_) => return None,
-        };
-        Some(Self {
-            source,
-            space,
-            mapping,
-        })
+        let (space, mapping) =
+            super::geometry::resource_space(tag.attribute("clipPathUnits"), viewport, bounds)?;
+        Some((Self { source, space }, mapping))
     }
 
     pub fn build<S: SvgLayoutSource<NodeId = N>>(
-        self,
+        &self,
         reads: &S,
         services: Option<&RefCell<&mut DocumentLayoutServices>>,
         resources: &mut SvgResources<N>,
     ) -> Option<SvgClip> {
-        let Self {
-            source,
-            space,
-            mapping,
-        } = self;
+        let Self { source, space } = *self;
         if resources.remaining_bytes < PATH_ELEMENT_BYTES
             || resources.clip_ancestors.len() >= MAX_RESOURCE_DEPTH
             || resources.clip_ancestors.contains(&source)
@@ -83,7 +68,7 @@ impl<N: Copy + Eq> ClipLayout<N> {
         }
 
         let style = reads.svg_computed_values(source)?;
-        let mapping = mapping.concatenate(resolve_svg_transform(&style, space, || None)?);
+        let mapping = resolve_svg_transform(&style, space, || None)?;
         resources.clip_ancestors.push(source);
         let result = clip_contents(reads, source, &style, space, mapping, services, resources);
         resources.clip_ancestors.pop();
@@ -215,7 +200,7 @@ fn clip_contents<S: SvgLayoutSource>(
         let corners = local.map_rect(bounds).bounding_rect();
         local_region = Some(local_region.map_or(corners, |region| region.union(corners)));
         let shape = if let ClipPath::Url(reference) = style.clone_clip_path()
-            && let Some(nested) = ClipLayout::resolve(
+            && let Some((definition, placement)) = ClipLayout::resolve(
                 reads,
                 target,
                 &style,
@@ -223,12 +208,12 @@ fn clip_contents<S: SvgLayoutSource>(
                 clip_geometry_space,
                 geometry_box(bounds),
             )
-            .and_then(|clip| clip.build(reads, services, resources))
+            && let Some(nested) = definition.build(reads, services, resources)
         {
             SvgMaskShape::Clipped {
                 children: [shape].into(),
                 clip: Box::new(nested),
-                transform: mapping.concatenate(local),
+                transform: mapping.concatenate(local).concatenate(placement),
             }
         } else {
             shape
@@ -237,7 +222,7 @@ fn clip_contents<S: SvgLayoutSource>(
     }
     if let Some(region) = local_region
         && let ClipPath::Url(reference) = clip_style.clone_clip_path()
-        && let Some(nested) = ClipLayout::resolve(
+        && let Some((definition, placement)) = ClipLayout::resolve(
             reads,
             clip,
             clip_style,
@@ -245,12 +230,12 @@ fn clip_contents<S: SvgLayoutSource>(
             space,
             geometry_box(region),
         )
-        .and_then(|clip| clip.build(reads, services, resources))
+        && let Some(nested) = definition.build(reads, services, resources)
     {
         paths = vec![SvgMaskShape::Clipped {
             children: paths.into(),
             clip: Box::new(nested),
-            transform: mapping,
+            transform: mapping.concatenate(placement),
         }];
     }
     if paths.is_empty() {
@@ -272,10 +257,11 @@ fn clip_contents<S: SvgLayoutSource>(
             transform: *transform,
         })
     } else {
-        Some(SvgClip::Mask(SvgMask {
+        Some(SvgClip::Mask(Arc::new(SvgMask {
             region: mapping.map_rect(local_region?).bounding_rect(),
+            content_transform: LayoutTransform2D::IDENTITY,
             source: SvgMaskSource::Geometry(paths.into()),
-        }))
+        })))
     }
 }
 

@@ -10,6 +10,17 @@
     }
     throw new Error(`${label}: did not throw`);
   };
+  for (const [source, expected, magnitude, unit] of [
+    ['+01.2300e+2px', '123px', 123, 'px'],
+    ['1e2em', '100em', 100, 'em'],
+    ['1p\\78', '1px', 1, 'px'],
+  ]) {
+    const dimension = String(CSSStyleValue.parse('width', source));
+    equal(dimension, expected, 'serialized dimension ' + source);
+    const reparsed = CSSStyleValue.parse('width', dimension);
+    equal(reparsed.unit, unit, 'reparsed unit ' + source);
+    equal(reparsed.value, magnitude, 'reparsed magnitude ' + source);
+  }
   const {parse, parseAll} = CSSStyleValue;
   for (const name of ['parse', 'parseAll']) {
     const descriptor = Object.getOwnPropertyDescriptor(CSSStyleValue, name);

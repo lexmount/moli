@@ -2,7 +2,6 @@ mod attributes;
 mod conditional;
 mod descriptor;
 mod geometry;
-mod helpers;
 mod length;
 mod markers;
 mod matrix;

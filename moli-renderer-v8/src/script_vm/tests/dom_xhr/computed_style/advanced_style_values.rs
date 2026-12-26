@@ -1798,6 +1798,41 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
+fn unmeasured_container_changes_refresh_functions_rules_and_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-unmeasured-container.test/",
+        r#"<!doctype html><style>
+        #container { container-type: size; width: 50px; height: 20px; }
+        @function --answer() {
+            result: fallback;
+            @container (width = 100px) { result: equal; }
+            @container (110px <= width <= 140px) { result: range; }
+            @container (height > 20px) { result: high; }
+        }
+        #target { --actual: --answer(); --query: small; margin-left: 5cqw; }
+        @container (width >= 100px) { #target { --query: large; } }
+        </style><div id=container><section><div id=target></div></section></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let result = vm.eval(r#"(() => {
+        const style = getComputedStyle(target);
+        const read = () => [style.getPropertyValue('--actual'), style.getPropertyValue('--query'), style.marginLeft].join('/');
+        const readings = [read()];
+        for (const width of [100, 120, 150]) {
+            container.style.width = width + 'px';
+            readings.push(read());
+        }
+        container.style.height = '40px';
+        readings.push(read());
+        return readings.join('|');
+    })()"#).unwrap();
+    assert_eq!(
+        result,
+        "fallback/small/2.5px|equal/large/5px|range/large/6px|fallback/large/7.5px|high/large/7.5px"
+    );
+}
+
+#[test]
 fn computed_custom_functions_match_native_container_ranges_and_cascade_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-container.test/",

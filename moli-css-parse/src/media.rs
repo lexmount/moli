@@ -9,6 +9,7 @@ use style::{
     media_queries::MediaList,
     parser::ParserContext,
     stylesheets::{CssRuleType, Origin, UrlExtraData},
+    values::specified::source_size_list::SourceSizeList,
 };
 use style_traits::{ParsingMode, ToCss};
 
@@ -30,28 +31,40 @@ pub fn parse_media_query_list_with_context(
     })
 }
 
-pub fn evaluate_media_query_list(
-    media_text: &str,
-    device: &Device,
-    base_url: &url::Url,
-    quirks_mode: QuirksMode,
-) -> bool {
+pub fn evaluate_media_query_list(media_text: &str, device: &Device, base_url: &url::Url) -> bool {
+    let quirks_mode = device.quirks_mode();
     let media_list = parse_media_query_list_with_context(media_text, base_url, quirks_mode);
     let mut custom_media = style::stylesheets::CustomMediaEvaluator::none();
     media_list.evaluate(device, quirks_mode, &mut custom_media)
 }
 
-/// Evaluate the CSS part of an HTML sizes attribute in the document's
-/// media environment. Stylo handles invalid components and the 100vw fallback.
-pub fn evaluate_source_size_list(sizes: &str, device: &Device, quirks_mode: QuirksMode) -> f64 {
-    use style::values::specified::source_size_list::SourceSizeList;
+/// The HTML auto component and its CSS fallback. Whether auto is eligible
+/// depends on the image, and both the layout and the media can change.
+pub struct ParsedSourceSizes {
+    pub leading_auto: bool,
+    pub list: SourceSizeList,
+}
+
+pub fn parse_source_size_list(sizes: &str, quirks_mode: QuirksMode) -> ParsedSourceSizes {
     with_stylo_media_context(
         &url::Url::parse("about:blank").expect("static URL"),
         quirks_mode,
         |context| {
-            SourceSizeList::parse(context, &mut Parser::new(sizes))
-                .evaluate(device, quirks_mode)
-                .to_f64_px()
+            let mut input = Parser::new(sizes);
+            let leading_auto = input
+                .try_parse(|input| {
+                    input.expect_ident_matching("auto")?;
+                    if input.is_exhausted() {
+                        Ok(())
+                    } else {
+                        input.expect_comma()
+                    }
+                })
+                .is_ok();
+            ParsedSourceSizes {
+                leading_auto,
+                list: SourceSizeList::parse(context, &mut input),
+            }
         },
     )
 }
@@ -86,7 +99,6 @@ pub fn screen_media_query_matches(
         media_text,
         &device,
         &url::Url::parse("about:blank").expect("static URL"),
-        quirks_mode,
     )
 }
 
