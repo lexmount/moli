@@ -267,6 +267,37 @@ fn computed_decoration_paints_respect_priority_and_substitution() {
 }
 
 #[test]
+fn computed_decoration_paints_preserve_named_colors_through_explicit_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<style>.override { text-decoration-fill: blue !important }</style>
+        <div id=source style="text-decoration-fill:red; text-decoration-stroke:green">
+          <div style="text-decoration-fill:inherit; text-decoration-stroke:inherit">
+            <span id=target></span>
+          </div>
+        </div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+                const el = document.getElementById('target');
+                const style = getComputedStyle(el);
+                const read = () => [style.textDecorationFill, style.textDecorationStroke].join('|');
+                const initial = read();
+                el.style.cssText = 'text-decoration-fill:inherit; text-decoration-stroke:inherit';
+                const inherited = read();
+                document.getElementById('source').className = 'override';
+                return [initial, inherited, read()].join(';');
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "match-text|match-text;red|green;rgb(0, 0, 255)|green"
+    );
+}
+
+#[test]
 fn computed_style_serializes_text_decoration_paint_and_webkit_text_stroke() {
     let mut vm = new_parsed_test_vm(
         "https://css-fill-stroke-computed.test/",
