@@ -1231,6 +1231,32 @@ fn editable_range_deletion_reports_command_direction_after_collapsing() {
 }
 
 #[test]
+fn deletion_on_either_side_removes_only_the_intervening_object() {
+    let mut vm = new_storage_html_test_vm("https://delete-element-boundary.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host=document.body.appendChild(document.createElement('div'));
+            host.contentEditable='true';
+            host.focus();
+            const s=getSelection();
+            for (const middle of ['<hr>','<span contenteditable=false>bc</span>']) {
+                for(const [command,i,kind] of [['delete',2,'deleteContentBackward'],['forwardDelete',1,'deleteContentForward']]) {
+                    host.innerHTML='a'+middle+'d';
+                    const object=host.children[0];
+                    const events=[];
+                    host.oninput=e=>events.push(e.inputType);
+                    s.collapse(host,i);
+                    if(!document.execCommand(command)||host.innerHTML!=='ad'||object.isConnected) return middle+command;
+                    if(!s.isCollapsed||s.anchorNode!==host.firstChild||s.anchorOffset!==1||events.join()!==kind)return 'caret '+events;
+                }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_only_applies_inert_attribute_to_html_elements() {
     let mut vm = new_storage_test_vm("https://selection-html-inert-namespace.test/");
 

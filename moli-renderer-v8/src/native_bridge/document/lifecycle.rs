@@ -919,6 +919,50 @@ fn exec_command_delete_selection<'s>(
         .dom_host()
         .child_handles(parent)
         .collect::<Vec<_>>();
+    let index = if command == "forwarddelete" {
+        Some(anchor_offset)
+    } else {
+        anchor_offset.checked_sub(1)
+    };
+    if let Some(index) = index
+        && let Some(&node) = children.get(index)
+        && let Some(element) = runtime
+            .dom_host()
+            .node(node)
+            .and_then(|node| node.as_element())
+        && (element.is_html_element("hr")
+            || element.content_editable_state() == crate::dom::native::ContentEditableState::False)
+        && let Some(host) = contenteditable_editing_host(runtime, parent)
+    {
+        if !remove_child_in_reaction_scope(scope, runtime_ptr, parent, node) {
+            return false;
+        }
+        let runtime = unsafe { &*runtime_ptr };
+        let previous = index.checked_sub(1).and_then(|i| children.get(i)).copied();
+        if let Some(text) = previous
+            && runtime.dom_host().parent_node(text) == Some(parent)
+            && runtime
+                .dom_host()
+                .node(text)
+                .is_some_and(|node| node.as_text().is_some())
+            && let Some(units) = runtime.character_data_utf16_units(text)
+        {
+            let caret = crate::native_bridge::SelectionBoundarySnapshot {
+                container: text,
+                offset: units.len() as u32,
+            };
+            crate::context_bootstrap::set_document_selection(scope, selection, caret, caret);
+        }
+        let input_type = if command == "forwarddelete" {
+            TextEditInputType::DeleteContentForward
+        } else {
+            TextEditInputType::DeleteContentBackward
+        };
+        if let Some(event) = construct_input_event(scope, "input", input_type, None) {
+            let _ = dispatch_public_event(scope, runtime_ptr, host, event);
+        }
+        return true;
+    }
     let child = children.get(anchor_offset).copied().or_else(|| {
         anchor_offset
             .checked_sub(1)
