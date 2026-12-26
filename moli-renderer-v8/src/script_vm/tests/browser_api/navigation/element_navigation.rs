@@ -1137,9 +1137,11 @@ async fn javascript_form_actions_execute_without_serializing_the_entry_list() {
                     ++formDataEvents; event.formData.append('event', 'ignored');
                 }};
                 document.body.append(form); form.submit();
+                globalThis.afterSubmit = formResult;
             "#
             ))
             .unwrap();
+            assert_eq!(vm.eval("String(afterSubmit)").unwrap(), "null");
             advance_page_task_executor_until_eval_equals(
                 &mut vm,
                 &loader,
