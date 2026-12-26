@@ -2132,3 +2132,51 @@ Array.from(document.querySelectorAll('input'), input =>
         "content-box,136,40|content-box,136,40|border-box,120,36|border-box,120,36"
     );
 }
+
+#[test]
+fn computed_shorthands_follow_live_longhands_without_synthetic_initial_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        "<!doctype html><li id=item>item</li>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const style = getComputedStyle(item);
+    const read = () => [
+        style.display, style.flex, style.gap, style.borderRadius,
+        style.gridColumn, style.container, style.placeContent,
+        style.getPropertyValue('page-break-inside'), style.borderImage,
+        style.getPropertyValue('-webkit-mask-box-image')
+    ].join('|');
+    const before = read();
+    item.style.cssText = 'border-image:none 30; -webkit-mask-box-image:none 30; flex:1 2 30px; gap:10px 20px; border-radius:3px 4px; grid-column:2 / 4; container:test / size; place-content:center end; break-inside:avoid';
+    return [before, read()].join('/');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "list-item|0 1 auto|normal|0px|auto|none|normal|auto|none|none/list-item|1 2 30px|10px 20px|3px 4px|2 / 4|test / size|center end|avoid|none|none"
+    );
+}
+
+#[test]
+fn computed_logical_borders_compare_only_their_resolved_axis() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        "<!doctype html><div id=t></div>",
+    );
+    let result = vm.eval(r#"(() => {
+        const s = getComputedStyle(t);
+        const before = [s.borderInlineStart, s.columnRule];
+        t.style.cssText = 'writing-mode:vertical-rl; border-inline:2px double blue; border-block-start:3px solid red';
+        return [...before, s.borderInline, s.borderBlock, s.borderBlockStart].join('|');
+    })()"#).unwrap();
+    assert_eq!(
+        result,
+        "0px none rgb(0, 0, 0)|3px rgb(0, 0, 0)|2px double rgb(0, 0, 255)||3px solid rgb(255, 0, 0)"
+    );
+}

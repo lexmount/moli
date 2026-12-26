@@ -361,18 +361,20 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
     );
     match property.as_str() {
         "left" | "right" | "top" | "bottom" => value.unwrap_or_default(),
-        "background-color" | "accent-color" => {
-            value.unwrap_or_else(|| computed_style_default_value(runtime, handle, &property))
-        }
+        "background-color" => value.unwrap_or_else(|| "rgba(0, 0, 0, 0)".to_owned()),
         "color" | "caret-color" | "outline-color" => value.unwrap_or_else(|| {
             inherited_computed_style_value(runtime, handle, &property, "rgb(0, 0, 0)")
         }),
-        "width" | "height" | "min-width" | "min-height" => value
+        "width"
+        | "height"
+        | "min-width"
+        | "min-height"
+        | "accent-color"
+        | "text-decoration-thickness"
+        | "text-underline-offset" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "auto".to_owned()),
-        "text-decoration-thickness" | "text-underline-offset" => {
-            value.unwrap_or_else(|| computed_style_default_value(runtime, handle, &property))
-        }
+
         "position" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "static".to_owned()),
