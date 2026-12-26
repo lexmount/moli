@@ -187,6 +187,27 @@
             const { root, base } = setup();
             return throws(() => (base[2] = detached(root)), window.DOMException, 'IndexSizeError');
           },
+          'readonly/list': () => {
+            const { anim } = setup();
+            return (
+              throws(() => anim.clear(), realm.DOMException, 'NoModificationAllowedError') && anim.length === 2
+            );
+          },
+          'readonly/item': () => {
+            const { anim } = setup();
+            return (
+              throws(() => write(anim[0], 9), realm.DOMException, 'NoModificationAllowedError') &&
+              value(anim[0]) === 10
+            );
+          },
+          'readonly/argument-before-state': () => {
+            const { anim } = setup();
+            return throws(() => anim.appendItem({}), realm.TypeError);
+          },
+          'readonly/index': () => {
+            const { root, anim } = setup();
+            return throws(() => (anim[0] = detached(root)), window.DOMException, 'NoModificationAllowedError');
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
