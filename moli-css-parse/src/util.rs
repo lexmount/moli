@@ -1,3 +1,5 @@
+use style::properties::PropertyId;
+
 /// Map a CSSOM property spelling that the underlying property parser does not
 /// yet recognize. Keep custom properties and the caller's whitespace intact.
 pub fn cssom_property_name_for_stylo(property: &str) -> &str {
@@ -9,6 +11,10 @@ pub fn cssom_property_name_for_stylo(property: &str) -> &str {
 }
 
 pub fn canonical_style_property_name(property: &str) -> String {
+    canonical_name(property_spelling(property))
+}
+
+fn property_spelling(property: &str) -> String {
     let property = property.trim();
     if property.starts_with("--") {
         return property.to_owned();
@@ -17,24 +23,41 @@ pub fn canonical_style_property_name(property: &str) -> String {
         return "float".to_owned();
     }
     let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
-    // Stylo models the prefixed transform and perspective grammars as
-    // shorthands. CSSOM accessors have historically addressed the longhand.
+    // Stylo models these prefixed grammars as shorthands, while CSSOM
+    // accessors have historically addressed the longhand.
     match lowered.as_str() {
         "-webkit-transform" => "transform".into(),
         "-webkit-perspective" => "perspective".into(),
-        // The mask family includes distinct legacy grammar and public names.
-        name if name.starts_with("-webkit-mask") => lowered,
-        name if name.starts_with("-webkit-") || name == "color-adjust" => {
-            use style::properties::PropertyId;
-            match PropertyId::parse_enabled_for_all_content(name) {
-                Ok(PropertyId::NonCustom(id)) if id.as_alias().is_some() => {
-                    id.unaliased().name().to_owned()
-                }
-                _ => lowered,
-            }
-        }
         _ => lowered,
     }
+}
+
+fn may_have_cssom_alias(name: &str) -> bool {
+    // The mask family includes distinct legacy grammar and public names.
+    name == "color-adjust" || (name.starts_with("-webkit-") && !name.starts_with("-webkit-mask"))
+}
+
+fn canonical_name(name: String) -> String {
+    if may_have_cssom_alias(&name) {
+        resolve_property(name).0
+    } else {
+        name
+    }
+}
+
+fn resolve_property(name: String) -> (String, Option<PropertyId>) {
+    let id = PropertyId::parse_enabled_for_all_content(&name).ok();
+    if let Some(PropertyId::NonCustom(id)) = id
+        && id.as_alias().is_some()
+        && may_have_cssom_alias(&name)
+    {
+        let canonical = id.unaliased();
+        return (
+            canonical.name().to_owned(),
+            Some(canonical.to_property_id()),
+        );
+    }
+    (name, id)
 }
 
 pub fn is_cssom_custom_property_name(property: &str) -> bool {
@@ -42,12 +65,19 @@ pub fn is_cssom_custom_property_name(property: &str) -> bool {
 }
 
 pub fn canonical_style_property_identifier(property: &str) -> String {
+    canonical_name(identifier_spelling(property))
+}
+
+/// Return the sort key even for unrecognized animation properties. Web IDL
+/// conversion and keyframe offset distribution still need those entries.
+pub fn parse_style_property_identifier(property: &str) -> (String, Option<PropertyId>) {
+    resolve_property(identifier_spelling(property))
+}
+
+fn identifier_spelling(property: &str) -> String {
     let property = property.trim();
-    if property.starts_with("--") {
-        return property.to_owned();
-    }
-    if property == "cssFloat" {
-        return "float".to_owned();
+    if property.starts_with("--") || property == "cssFloat" {
+        return property_spelling(property);
     }
     for prefix in ["WebKit", "Webkit", "webkit"] {
         if let Some(rest) = property.strip_prefix(prefix)
@@ -57,13 +87,13 @@ pub fn canonical_style_property_identifier(property: &str) -> String {
                 .is_some_and(|ch| ch.is_ascii_uppercase())
         {
             let property = format!("-webkit-{}", camel_to_kebab(&decapitalize_ascii_head(rest)));
-            return canonical_style_property_name(&property);
+            return property_spelling(&property);
         }
     }
     if property.contains('-') {
-        canonical_style_property_name(property)
+        property_spelling(property)
     } else {
-        canonical_style_property_name(&camel_to_kebab(property))
+        property_spelling(&camel_to_kebab(property))
     }
 }
 

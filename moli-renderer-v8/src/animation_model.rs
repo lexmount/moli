@@ -13,7 +13,8 @@ use std::{
 
 mod keyframes;
 pub(crate) use keyframes::{
-    KeyframeDeclarations, KeyframeTrackBuilder, SpecifiedKeyframes, SpecifiedSample,
+    KeyframeDeclarations, KeyframeProperty, KeyframeTrackBuilder, SpecifiedKeyframes,
+    SpecifiedSample,
 };
 
 pub(crate) type Animation = Rc<RefCell<AnimationInstance>>;
