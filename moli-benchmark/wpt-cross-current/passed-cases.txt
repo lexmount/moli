@@ -837,6 +837,7 @@ css/css-animations/parsing/keyframes-name-invalid.html
 css/css-animations/parsing/keyframes-name-valid.html
 css/css-animations/stability/animation-event-destroy-renderer.html?animationiteration
 css/css-animations/stability/animation-event-destroy-renderer.html?animationstart
+css/css-cascade/all-prop-initial-xml.html
 css/css-cascade/all-prop-revert-layer-noop.html?include=0
 css/css-cascade/all-prop-revert-layer-noop.html?include=1
 css/css-cascade/all-prop-revert-layer-noop.html?include=2

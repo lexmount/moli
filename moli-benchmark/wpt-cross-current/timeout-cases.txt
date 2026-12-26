@@ -18,7 +18,6 @@ content-security-policy/securitypolicyviolation/targeting.html
 content-security-policy/xslt/document-function-blocked.html
 content-security-policy/xslt/xsltprocessor-include-blocked.html
 cookiestore/serviceworker_cookieStore_cross_origin.https.sub.html
-css/css-cascade/all-prop-initial-xml.html
 document-policy/reporting/sync-xhr-report-only.html
 dom/events/scrolling/scrollend-fires-to-text-input.html
 editing/crashtests/designMode-caret-change.html
