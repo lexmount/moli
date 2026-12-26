@@ -3186,6 +3186,29 @@ fn escaped_property_rule_names_decode_without_merging_rule_identity() {
 }
 
 #[test]
+fn property_rule_keeps_its_decoded_name_and_escaped_text_after_detach() {
+    let mut vm = new_storage_test_vm("https://escaped-property-name.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  const text = String.raw`@property --tab\9 tab { syntax: "*"; inherits: true; }`;
+  sheet.insertRule(text, 0);
+  const rule = sheet.cssRules[0];
+  const correct = () => rule.name === '--tab\ttab' && rule.cssText === text;
+  if (!correct()) return 'attached: ' + JSON.stringify([rule.name, rule.cssText]);
+  sheet.deleteRule(0);
+  if (!correct()) return 'detached: ' + JSON.stringify([rule.name, rule.cssText]);
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_property_rule_survives_stylo_stylesheet_mutations() {
     let mut vm = new_storage_test_vm("https://css-property-stylo-mutation.test/");
 

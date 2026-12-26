@@ -32,6 +32,16 @@ fn css_transforms_reify_computed_components_in_the_map_realm() {
         target.style.transform = 'none';
         check(map.get('transform').value === 'none', 'keyword');
         const realm = frames[0], child = realm.document.body;
+        const input = CSSStyleValue.parse('transform', 'translateX(2em)');
+        child.attributeStyleMap.set('transform', input);
+        const read = () => StylePropertyMapReadOnly.prototype.get.call(child.attributeStyleMap, 'transform');
+        const declared = read();
+        check(declared instanceof realm.CSSTransformValue && declared[0] instanceof realm.CSSTranslate &&
+              declared[0].x instanceof realm.CSSUnitValue, 'declared transform owner realm');
+        input[0].x.value = 4;
+        check(read()[0].x.value === 2, 'write snapshots the input');
+        declared[0].x.value = 3;
+        check(read()[0].x.value === 2 && read()[0].x.unit === 'em', 'independent declared snapshots');
         child.style.transform = 'translate(5px)';
         const value = StylePropertyMapReadOnly.prototype.get.call(child.computedStyleMap(), 'transform');
         check(value instanceof realm.CSSTransformValue && value[0] instanceof realm.CSSTranslate, 'child realm');
