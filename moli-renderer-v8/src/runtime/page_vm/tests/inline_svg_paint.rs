@@ -4103,43 +4103,38 @@ async fn inline_svg_template_contents_preserve_neighboring_graphics_identity() {
     .expect("SVG element mapping must follow serializer template traversal");
 }
 
-/// Every level uses the next one ten times, so solving all of them would never
-/// end.
 #[test]
 fn nested_svg_resources_that_multiply_do_not_stop_the_layout() {
     run_page_vm_large_stack_async_test("nested-svg-resources", || async move {
-        let nested = |resource: &dyn Fn(String, String) -> String| {
-            (0..16)
-                .map(|level| resource(format!("r{level}"), format!("url(#r{})", level + 1)))
-                .collect::<String>()
-        };
-        let patterns = nested(&|id, next| {
-            let shapes = format!(r#"<rect width="10" height="10" fill="{next}"/>"#).repeat(10);
-            format!(
-                r#"<pattern id="{id}" width="10" height="10" patternUnits="userSpaceOnUse">{shapes}</pattern>"#
-            )
-        });
-        let masks = nested(&|id, next| {
-            let shapes = format!(r#"<rect width="200" height="100" fill="white" mask="{next}"/>"#)
-                .repeat(10);
-            format!(r#"<mask id="{id}">{shapes}</mask>"#)
-        });
-        let markers = nested(&|id, next| {
-            let shapes = format!(r#"<path d="M0 0H1" marker-start="{next}"/>"#).repeat(10);
-            format!(r#"<marker id="{id}">{shapes}</marker>"#)
-        });
-        let clips = nested(&|id, next| {
-            let shapes =
-                format!(r#"<rect width="200" height="100" clip-path="{next}"/>"#).repeat(10);
-            format!(r#"<clipPath id="{id}">{shapes}</clipPath>"#)
-        });
-
-        for (resources, attribute) in [
-            (patterns, "fill"),
-            (masks, "mask"),
-            (markers, "marker-start"),
-            (clips, "clip-path"),
+        for (tag, attribute, options, shape) in [
+            (
+                "pattern",
+                "fill",
+                r#"width="10" height="10" patternUnits="userSpaceOnUse""#,
+                r#"rect width="10" height="10""#,
+            ),
+            (
+                "mask",
+                "mask",
+                "",
+                r#"rect width="200" height="100" fill="white""#,
+            ),
+            ("marker", "marker-start", "", r#"path d="M0 0H1""#),
+            (
+                "clipPath",
+                "clip-path",
+                "",
+                r#"rect width="200" height="100""#,
+            ),
         ] {
+            // Each level references the next ten times. Depth alone cannot bound the work.
+            let resources = (0..16)
+                .map(|level| {
+                    let next = level + 1;
+                    let children = format!(r#"<{shape} {attribute}="url(#r{next})"/>"#).repeat(10);
+                    format!(r#"<{tag} id="r{level}" {options}>{children}</{tag}>"#)
+                })
+                .collect::<String>();
             let [after] = lime_pixels(
                 &format!(
                     r#"{resources}<path d="M100 0H200V100H100Z" {attribute}="url(#r0)"/>

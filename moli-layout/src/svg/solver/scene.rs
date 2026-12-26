@@ -4,7 +4,7 @@
 // project the same immutable input without sampling the source again.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     hash::Hash,
     ops::Range,
@@ -37,7 +37,8 @@ use style::values::{
 };
 
 use super::{
-    SvgElement, SvgLayoutSource, SvgUseInstance,
+    MAX_RESOURCE_DEPTH, MAX_SVG_SCENE_BYTES, SvgElement, SvgLayoutSource, SvgResources,
+    SvgUseInstance,
     clip::svg_clip,
     filter::svg_filter,
     geometry::{
@@ -51,8 +52,6 @@ use super::{
     pattern::{svg_pattern_layout, svg_pattern_range},
     text::{SvgTextIntent, prepare_svg_text_geometry, shape_inline_svg_text},
 };
-
-const MAX_SVG_SCENE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SvgBoundsKind {
@@ -92,7 +91,14 @@ pub fn svg_element_bounds<S: SvgLayoutSource>(
     {
         return Some(rect_bounds(text.bounds));
     }
-    let mut collector = SvgCollector::new(source, element, text_services, SvgPurpose::Geometry);
+    let mut resources = SvgResources::new();
+    let mut collector = SvgCollector::new(
+        source,
+        element,
+        text_services,
+        SvgPurpose::Geometry,
+        &mut resources,
+    );
     match descriptor.kind {
         Svg | G | A | Switch | Symbol => {
             svg_children_bounds(&collector.children(element, viewport, 1, None, 0)?)
@@ -275,7 +281,8 @@ fn collect_svg_root<S: SvgLayoutSource>(
         root,
         SvgViewport::new(size.width.into(), size.height.into()),
     )?;
-    let mut collector = SvgCollector::new(reads, root, text_services, kind);
+    let mut resources = SvgResources::new();
+    let mut collector = SvgCollector::new(reads, root, text_services, kind, &mut resources);
     collector.reuse = reuse
         .filter(|reuse| reuse.previous.elements.first() == Some(&root))
         .map(|reuse| SvgReusableBranches::new(reads, reuse));
@@ -411,11 +418,7 @@ struct SvgCollector<'a, 'services, S: SvgLayoutSource> {
     reuse: Option<SvgReusableBranches<'a, S::NodeId>>,
     reused_ranges: Vec<(Range<usize>, usize)>,
     retained_bytes: usize,
-    resources: &'a [S::NodeId],
-    /// What the clip paths, masks, patterns and markers of the whole scene may
-    /// still take. They are solved again for every element that uses them, so a
-    /// few nested ones can multiply to work that never ends.
-    resource_bytes: Cell<usize>,
+    resources: &'a mut SvgResources<S::NodeId>,
     context_paint: Option<[PaintColor; 2]>,
 }
 
@@ -554,11 +557,16 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         root: S::NodeId,
         text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
         purpose: SvgPurpose,
+        resources: &'a mut SvgResources<S::NodeId>,
     ) -> Self {
         Self {
             reads,
             text_services,
-            elements: vec![root],
+            elements: if purpose == SvgPurpose::Resource {
+                Vec::new()
+            } else {
+                vec![root]
+            },
             embedded: Vec::new(),
             purpose,
             dom_metrics: Vec::new(),
@@ -568,8 +576,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             reuse: None,
             reused_ranges: Vec::new(),
             retained_bytes: 0,
-            resources: &[],
-            resource_bytes: Cell::new(MAX_SVG_SCENE_BYTES),
+            resources,
             context_paint: None,
         }
     }
@@ -631,7 +638,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         let is_resource = self.purpose == SvgPurpose::Resource;
         for child in reads.children(parent) {
             if is_resource {
-                self.spend_on_resources(size_of::<S::NodeId>())?;
+                self.resources.charge(size_of::<S::NodeId>())?;
             }
             if switch.is_some_and(|selected| selected != Some(child)) {
                 continue;
@@ -672,7 +679,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             }
             let element_index = self.elements.len();
             let before = self.retained_bytes;
-            let resource_bytes_before = self.resource_bytes.get();
+            let budget_before = self.resources.remaining_bytes;
             let metrics_before = self.dom_metrics.len();
             let dependencies_before = self.reference_dependencies.len();
             let reuse_before = self.reused_ranges.len();
@@ -701,10 +708,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                     .push((element_index, Arc::new(dependencies)));
             }
             if is_resource {
-                // The resources that this element uses have already paid.
-                let paid = resource_bytes_before.saturating_sub(self.resource_bytes.get());
-                let bytes = self.retained_bytes.saturating_sub(before);
-                self.spend_on_resources(bytes.saturating_sub(paid))?;
+                self.resources
+                    .charge_since(budget_before, self.retained_bytes - before)?;
             }
             let Some(node) = node else {
                 // A node without a usable scene must not suppress independent
@@ -1296,7 +1301,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn shape(
-        &self,
+        &mut self,
         element: SvgElement<'_, S>,
         computed: &ComputedValues,
         viewport: SvgViewport,
@@ -1428,7 +1433,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn markers(
-        &self,
+        &mut self,
         context: &ShapePaintContext<'_, S::NodeId>,
         context_paint: [PaintColor; 2],
     ) -> Option<Option<Arc<SvgShapeMarkers>>> {
@@ -1478,7 +1483,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             if placements.is_empty() {
                 continue;
             }
-            let children = self.resource_children_with_paint(
+            let children = self.resource_children(
                 target,
                 layout.viewport,
                 context.depth,
@@ -1510,7 +1515,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn effects(
-        &self,
+        &mut self,
         element: S::NodeId,
         computed: &ComputedValues,
         viewport: SvgViewport,
@@ -1538,7 +1543,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn clip_and_filter(
-        &self,
+        &mut self,
         element: S::NodeId,
         computed: &ComputedValues,
         viewport: SvgViewport,
@@ -1561,7 +1566,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn clip_path(
-        &self,
+        &mut self,
         element: S::NodeId,
         computed: &ComputedValues,
         viewport: SvgViewport,
@@ -1577,12 +1582,12 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             viewport,
             bounds,
             self.text_services,
-            &self.resource_bytes,
+            self.resources,
         )
     }
 
     fn shape_brush(
-        &self,
+        &mut self,
         context: &ShapePaintContext<'_, S::NodeId>,
         paint: SVGPaint,
         property: LonghandId,
@@ -1650,8 +1655,9 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         }
     }
 
-    fn shape_mask(&self, layout: &MaskLayout<S::NodeId>, depth: usize) -> Option<SvgMask> {
-        let children = self.resource_children(layout.source, layout.viewport, depth)?;
+    fn shape_mask(&mut self, layout: &MaskLayout<S::NodeId>, depth: usize) -> Option<SvgMask> {
+        let children =
+            self.resource_children(layout.source, layout.viewport, depth, self.context_paint)?;
         if let Some(mask) = simple_svg_mask(layout, &children) {
             return Some(mask);
         }
@@ -1673,7 +1679,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn pattern_brush(
-        &self,
+        &mut self,
         target: S::NodeId,
         context: &ShapePaintContext<'_, S::NodeId>,
         opacity: f32,
@@ -1688,8 +1694,12 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             bounds.height as f32 + 2.0 * coverage_outset,
         );
         let (origin, tile_counts) = svg_pattern_range(&pattern, coverage)?;
-        let children =
-            self.resource_children(pattern.source, pattern.content_viewport, context.depth)?;
+        let children = self.resource_children(
+            pattern.source,
+            pattern.content_viewport,
+            context.depth,
+            self.context_paint,
+        )?;
         let tile = SvgSceneInput {
             transform: pattern.content_to_tile,
             clips_overflow: true,
@@ -1708,52 +1718,30 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
     }
 
     fn resource_children(
-        &self,
-        target: S::NodeId,
-        viewport: SvgViewport,
-        depth: usize,
-    ) -> Option<Vec<SvgSceneNode>> {
-        self.resource_children_with_paint(target, viewport, depth, self.context_paint)
-    }
-
-    fn resource_children_with_paint(
-        &self,
+        &mut self,
         target: S::NodeId,
         viewport: SvgViewport,
         depth: usize,
         context_paint: Option<[PaintColor; 2]>,
     ) -> Option<Vec<SvgSceneNode>> {
-        if self.resources.contains(&target) || self.resources.len() >= 16 {
+        if self.resources.ancestors.len() >= MAX_RESOURCE_DEPTH
+            || self.resources.ancestors.contains(&target)
+            || self.resources.remaining_bytes == 0
+        {
             return None;
         }
-        let mut resources = self.resources.to_vec();
-        resources.push(target);
-        let mut content = SvgCollector {
-            reads: self.reads,
-            text_services: self.text_services,
-            elements: Vec::new(),
-            embedded: Vec::new(),
-            purpose: SvgPurpose::Resource,
-            dom_metrics: Vec::new(),
-            reference_dependencies: Vec::new(),
-            in_use_instance: false,
-            incomplete_bounds: 0,
-            reuse: None,
-            reused_ranges: Vec::new(),
-            retained_bytes: 0,
-            resources: &resources,
-            resource_bytes: self.resource_bytes.clone(),
-            context_paint,
-        };
-        let children = content.children(target, viewport, depth + 1, None, 0);
-        self.resource_bytes.set(content.resource_bytes.get());
-        children
-    }
-
-    fn spend_on_resources(&self, bytes: usize) -> Option<()> {
-        let remaining = self.resource_bytes.get().checked_sub(bytes);
-        self.resource_bytes.set(remaining.unwrap_or(0));
-        remaining.map(|_| ())
+        self.resources.ancestors.push(target);
+        let mut content = SvgCollector::new(
+            self.reads,
+            target,
+            self.text_services,
+            SvgPurpose::Resource,
+            self.resources,
+        );
+        content.context_paint = context_paint;
+        let result = content.children(target, viewport, depth + 1, None, 0);
+        self.resources.ancestors.pop();
+        result
     }
 }
 

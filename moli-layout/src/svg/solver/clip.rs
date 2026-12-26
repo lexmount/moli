@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use crate::{
     DocumentLayoutServices, LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
@@ -16,13 +16,13 @@ use moli_svg::SvgElementKind;
 use style::{properties::ComputedValues, values::computed::basic_shape::ClipPath};
 
 use super::{
-    SvgElement, SvgLayoutSource, SvgReference,
+    MAX_RESOURCE_DEPTH, SvgElement, SvgLayoutSource, SvgReference, SvgResources,
     gradient::computed_svg_url_target,
     svg_geometry_for_viewport, svg_use_placement,
     text::{SvgTextIntent, shape_inline_svg_text},
 };
 
-const MAX_CLIP_GEOMETRY_BYTES: usize = 16 * 1024 * 1024;
+const PATH_ELEMENT_BYTES: usize = size_of::<crate::PaintPathElement>();
 
 pub(super) fn svg_clip<S: SvgLayoutSource>(
     reads: &S,
@@ -31,54 +31,13 @@ pub(super) fn svg_clip<S: SvgLayoutSource>(
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
     services: Option<&RefCell<&mut DocumentLayoutServices>>,
-    resource_bytes: &Cell<usize>,
+    resources: &mut SvgResources<S::NodeId>,
 ) -> Option<SvgClip> {
-    let element_size = size_of::<crate::PaintPathElement>();
-    let available_bytes = resource_bytes.get();
-    let max_elements = available_bytes.min(MAX_CLIP_GEOMETRY_BYTES) / element_size;
-    let mut budget = ClipBudget {
-        ancestors: Vec::new(),
-        remaining_elements: max_elements,
-    };
-    let clip = resolve_clip(
-        reads,
-        element,
-        reference,
-        viewport,
-        bounds,
-        services,
-        &mut budget,
-    );
-
-    let used_elements = max_elements - budget.remaining_elements;
-    resource_bytes.set(available_bytes.saturating_sub(used_elements * element_size));
-    clip
-}
-
-struct ClipBudget<N> {
-    ancestors: Vec<N>,
-    remaining_elements: usize,
-}
-
-impl<N> ClipBudget<N> {
-    /// A path that needs more than is left uses up the rest. Otherwise every
-    /// further reference would build it again.
-    fn spend(&mut self, elements: usize) -> Option<()> {
-        let remaining = self.remaining_elements.checked_sub(elements);
-        self.remaining_elements = remaining.unwrap_or(0);
-        remaining.map(|_| ())
+    if resources.remaining_bytes < PATH_ELEMENT_BYTES
+        || resources.clip_ancestors.len() >= MAX_RESOURCE_DEPTH
+    {
+        return None;
     }
-}
-
-fn resolve_clip<S: SvgLayoutSource>(
-    reads: &S,
-    element: S::NodeId,
-    reference: &ComputedUrl,
-    viewport: SvgViewport,
-    bounds: moli_svg::SvgGeometryBox,
-    services: Option<&RefCell<&mut DocumentLayoutServices>>,
-    budget: &mut ClipBudget<S::NodeId>,
-) -> Option<SvgClip> {
     let computed = reads.svg_computed_values(element)?;
     let clip = computed_svg_url_target(
         reads,
@@ -89,10 +48,7 @@ fn resolve_clip<S: SvgLayoutSource>(
     )?;
     let tag = SvgElement::new(reads, clip)
         .filter(|tag| tag.descriptor().kind == SvgElementKind::ClipPath)?;
-    if budget.ancestors.contains(&clip)
-        || budget.ancestors.len() >= 16
-        || budget.remaining_elements == 0
-    {
+    if resources.clip_ancestors.contains(&clip) {
         return None;
     }
     let (space, mapping) = match tag.attribute("clipPathUnits") {
@@ -105,9 +61,17 @@ fn resolve_clip<S: SvgLayoutSource>(
     };
     let clip_style = reads.svg_computed_values(clip)?;
     let mapping = mapping.concatenate(resolve_svg_transform(&clip_style, space, || None)?);
-    budget.ancestors.push(clip);
-    let result = clip_contents(reads, clip, &clip_style, space, mapping, services, budget);
-    budget.ancestors.pop();
+    resources.clip_ancestors.push(clip);
+    let result = clip_contents(
+        reads,
+        clip,
+        &clip_style,
+        space,
+        mapping,
+        services,
+        resources,
+    );
+    resources.clip_ancestors.pop();
     result
 }
 
@@ -118,7 +82,7 @@ fn clip_contents<S: SvgLayoutSource>(
     space: SvgViewport,
     mapping: LayoutTransform2D,
     services: Option<&RefCell<&mut DocumentLayoutServices>>,
-    budget: &mut ClipBudget<S::NodeId>,
+    resources: &mut SvgResources<S::NodeId>,
 ) -> Option<SvgClip> {
     let mut paths = Vec::new();
     let mut local_region: Option<LayoutRect> = None;
@@ -167,7 +131,7 @@ fn clip_contents<S: SvgLayoutSource>(
         }
         // Nested clip references operate in the target child's user space.
         // Keep the child transforms separate from the enclosing clip mapping.
-        let (shape, local, bounds, cost) = if reads
+        let (shape, local, bounds) = if reads
             .descriptor(target)
             .is_some_and(|tag| tag.kind == SvgElementKind::Text)
         {
@@ -189,7 +153,7 @@ fn clip_contents<S: SvgLayoutSource>(
                 })
             })?;
             let local = transform.concatenate(local);
-            let cost = text.layout.retained_bytes() / size_of::<crate::PaintPathElement>();
+            resources.charge(text.layout.retained_bytes().max(PATH_ELEMENT_BYTES))?;
             (
                 SvgMaskShape::Text {
                     text: text.layout,
@@ -197,7 +161,6 @@ fn clip_contents<S: SvgLayoutSource>(
                 },
                 local,
                 bounds,
-                cost,
             )
         } else {
             let geometry =
@@ -208,6 +171,8 @@ fn clip_contents<S: SvgLayoutSource>(
             let local = transform.concatenate(local);
             let bounds = moli_svg::bounding_box_for_element(&geometry)?;
             let path = moli_svg::geometry_path(&geometry)?;
+            let elements = path.elements().len().max(1);
+            resources.charge(elements.saturating_mul(PATH_ELEMENT_BYTES))?;
             let bounds = LayoutRect::new(
                 bounds.x as f32,
                 bounds.y as f32,
@@ -227,21 +192,19 @@ fn clip_contents<S: SvgLayoutSource>(
                 },
                 local,
                 bounds,
-                path.elements().len(),
             )
         };
-        budget.spend(cost.max(1))?;
         let corners = local.map_rect(bounds).bounding_rect();
         local_region = Some(local_region.map_or(corners, |region| region.union(corners)));
         let shape = if let ClipPath::Url(reference) = style.clone_clip_path()
-            && let Some(nested) = resolve_clip(
+            && let Some(nested) = svg_clip(
                 reads,
                 target,
                 &reference,
                 clip_geometry_space,
                 geometry_box(bounds),
                 services,
-                budget,
+                resources,
             ) {
             SvgMaskShape::Clipped {
                 children: [shape].into(),
@@ -255,14 +218,14 @@ fn clip_contents<S: SvgLayoutSource>(
     }
     if let Some(region) = local_region
         && let ClipPath::Url(reference) = clip_style.clone_clip_path()
-        && let Some(nested) = resolve_clip(
+        && let Some(nested) = svg_clip(
             reads,
             clip,
             &reference,
             space,
             geometry_box(region),
             services,
-            budget,
+            resources,
         )
     {
         paths = vec![SvgMaskShape::Clipped {
