@@ -27,6 +27,7 @@ JSON.stringify((() => {
     ['font-variation-settings', 'normal', '"wght" 400'],
     ['font-variant-alternates', 'normal', 'swash(foo)'],
     ['font-language-override', 'normal', '"ENG"'],
+    ['will-change', 'auto', 'scroll-position'],
   ];
   const connected = document.createElement('div'); document.body.append(connected);
   const detached = document.createElement('div');
@@ -92,6 +93,14 @@ JSON.stringify((() => {
       connected.style.cssText = property + ': ' + unsupported;
       opaque(connected.computedStyleMap().getAll(property), null, property + ': computed unsupported');
     } catch (e) { failures.push(property + ': computed: ' + e); }
+  }
+  for (const source of ['contents', 'transform', 'opacity, transform', 'future-property']) {
+    try {
+      const parsed = CSSStyleValue.parse('will-change', source);
+      opaque([parsed], source, source + ': will-change parsing');
+      connected.attributeStyleMap.set('will-change', parsed);
+      opaque(connected.computedStyleMap().getAll('will-change'), source, source + ': computed will-change');
+    } catch (e) { failures.push(source + ': will-change: ' + e); }
   }
   owner.remove(); connected.remove(); svg.remove();
   return {checks, cases, failures};
