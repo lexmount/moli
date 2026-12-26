@@ -136,6 +136,27 @@
             anchor.referrerPolicy === (['invalid', ' origin '].includes(policy) ? '' : policy)
           );
         });
+      check(`${prefix} target native realm and identity`, () => {
+        const target = Object.getOwnPropertyDescriptor(proto, 'target').get.call(anchor);
+        return (
+          target === anchor.target &&
+          target instanceof realm.SVGAnimatedString &&
+          target.baseVal === '' &&
+          target.animVal === ''
+        );
+      });
+      check(`${prefix} target live updates`, () => {
+        const target = anchor.target;
+        target.baseVal = '_blank';
+        return (
+          anchor.getAttribute('target') === '_blank' && target.animVal === '_blank' && target === anchor.target
+        );
+      });
+      check(`${prefix} target removal`, () => {
+        const saved = anchor.target;
+        anchor.removeAttribute('target');
+        return saved.baseVal === '' && saved.animVal === '';
+      });
     }
   }
   globalThis.__uiEventResults = {
