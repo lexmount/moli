@@ -142,6 +142,18 @@
       });
     }
   }
+  for (const [calleeName, callee, owner] of [['top',globalThis,child], ['child',child,globalThis]]) {
+    const el = owner.document.createElement('div'), list = el.classList, proto = callee.DOMTokenList.prototype;
+    check(`${calleeName} borrowed methods preserve receiver units`, () => {
+      proto.add.call(list, '\ud83d\ude00', '\ufffd');
+      return el.getAttribute('class') === '\ud83d\ude00 \ufffd' && proto.item.call(list, 0) === '\ud83d\ude00' &&
+        proto.toString.call(list) === '\ud83d\ude00 \ufffd' && proto.contains.call(list, '\ufffd');
+    });
+    check(`${calleeName} invalid token DOMException belongs to callee`, () => {
+      let error; try { proto.add.call(list, 'has space'); } catch (caught) { error = caught; }
+      return error instanceof callee.DOMException && !(error instanceof owner.DOMException) && error.name === 'InvalidCharacterError';
+    });
+  }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
   return checks.every(row => row.passed);
 })();
