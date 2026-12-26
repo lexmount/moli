@@ -54,6 +54,7 @@ mod cipher;
 mod derive;
 mod export_import;
 mod key_gen;
+mod long_jobs;
 mod params;
 mod supports;
 mod tasks;

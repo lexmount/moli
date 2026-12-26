@@ -162,6 +162,10 @@ impl RendererPageWebCryptoTaskProducer {
         self.owner
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.task_route.is_open()
+    }
+
     pub(crate) fn send(
         self,
         result: impl Into<OwnerPromiseResult>,
