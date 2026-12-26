@@ -1,0 +1,115 @@
+(() => {
+  const rows = [],
+    errors = [],
+    realms = [window, document.getElementById('child').contentWindow],
+    ns = 'urn:reflection-test';
+  const cases = [];
+  const add = (kind, tag, property, attribute = property.toLowerCase(), values) =>
+    cases.push({ kind, tag, property, attribute, values });
+  for (const [tag, property, attribute] of [
+    ['a', 'ping'],
+    ['area', 'ping'],
+    ['img', 'srcset'],
+    ['link', 'imageSrcset', 'imagesrcset'],
+    ['source', 'srcset'],
+  ])
+    add('usv', tag, property, attribute, ['\ud800x', 'ok', null]);
+  const descriptor = (object, key) => {
+    while (object) {
+      const d = Object.getOwnPropertyDescriptor(object, key);
+      if (d) return d;
+      object = Object.getPrototypeOf(object);
+    }
+  };
+  const records = observer =>
+    observer.takeRecords().map(r => [r.type, r.attributeName, r.attributeNamespace, r.oldValue]);
+  for (let realm = 0; realm < realms.length; realm++) {
+    const w = realms[realm],
+      docs = [
+        ['live', w.document],
+        ['windowless', w.document.implementation.createHTMLDocument('')],
+        ['parsed', new w.DOMParser().parseFromString('<body></body>', 'text/html')],
+      ];
+    // Each pair is disconnected before the next independent comparison.
+    const observer = new w.MutationObserver(() => {});
+    const cleanObserver = new w.MutationObserver(() => {});
+    for (const [kind, doc] of docs)
+      for (const c of cases)
+        for (const order of ['foreign-only', 'foreign-first', 'null-first', 'prefixed'])
+          for (let index = 0; index < c.values.length; index++) {
+            const label = [realm, kind, c.kind, c.tag, c.property, order, index].join('/');
+            try {
+              const e = doc.createElement(c.tag),
+                clean = doc.createElement(c.tag),
+                d = descriptor(e, c.property);
+              if (typeof d?.get !== 'function' || typeof d?.set !== 'function')
+                throw new Error('missing native accessor');
+              const foreignValue =
+                c.kind === 'boolean' ? '' : c.kind === 'numeric' || c.kind === 'unsigned' ? '37' : 'foreign';
+              const seed =
+                c.kind === 'boolean'
+                  ? ''
+                  : c.kind === 'numeric' || c.kind === 'unsigned'
+                    ? '5'
+                    : c.kind === 'enum'
+                      ? 'anonymous'
+                      : 'native';
+              const foreign = () =>
+                e.setAttributeNS(ns, order === 'prefixed' ? 'f:' + c.attribute : c.attribute, foreignValue);
+              const native = () => {
+                e.setAttributeNS(null, c.attribute, seed);
+                clean.setAttributeNS(null, c.attribute, seed);
+              };
+              if (order === 'null-first') {
+                native();
+                foreign();
+              } else {
+                foreign();
+                if (order === 'foreign-first') native();
+              }
+              const attr = e.getAttributeNodeNS(ns, c.attribute),
+                read = e[c.property] === clean[c.property];
+              const qualified =
+                e.hasAttribute(order === 'prefixed' ? 'f:' + c.attribute : c.attribute) &&
+                e.getAttribute(order === 'prefixed' ? 'f:' + c.attribute : c.attribute) ===
+                  (order === 'null-first' ? seed : foreignValue);
+              observer.observe(e, { attributes: true, attributeOldValue: true });
+              cleanObserver.observe(clean, { attributes: true, attributeOldValue: true });
+              const value = c.values[index];
+              e[c.property] = value;
+              clean[c.property] = value;
+              const got = records(observer),
+                expected = records(cleanObserver);
+              const checks = {
+                nativeRead: read,
+                qualifiedDOM: qualified,
+                reflectedValue: e[c.property] === clean[c.property],
+                nullAttribute: e.getAttributeNS(null, c.attribute) === clean.getAttributeNS(null, c.attribute),
+                foreignValue: attr.value === foreignValue,
+                foreignIdentity: e.getAttributeNodeNS(ns, c.attribute) === attr,
+                notification: JSON.stringify(got) === JSON.stringify(expected),
+              };
+              if (c.kind === 'usv')
+                checks.scalarConversion =
+                  e.getAttributeNS(null, c.attribute) === (index === 0 ? '\ufffdx' : index === 1 ? 'ok' : 'null');
+              rows.push({
+                label,
+                checks,
+                actual: { value: e[c.property], attribute: e.getAttributeNS(null, c.attribute), records: got },
+                expected: {
+                  value: clean[c.property],
+                  attribute: clean.getAttributeNS(null, c.attribute),
+                  records: expected,
+                },
+              });
+            } catch (e) {
+              errors.push({ label, error: String(e) });
+            } finally {
+              observer.disconnect();
+              cleanObserver.disconnect();
+            }
+          }
+  }
+  const failures = rows.filter(r => Object.values(r.checks).some(v => v !== true));
+  return JSON.stringify({ total: rows.length, errors: errors.slice(0, 8), failures: failures.slice(0, 8) });
+})();
