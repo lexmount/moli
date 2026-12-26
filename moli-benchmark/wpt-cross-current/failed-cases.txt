@@ -1704,13 +1704,6 @@ encrypted-media/missing-sinf.html
 eventsource/dedicated-worker/eventsource-constructor-non-same-origin.htm
 eventsource/shared-worker/eventsource-constructor-non-same-origin.htm
 fetch/security/dangling-markup/textarea.html
-focus/activeelement-after-focusing-different-site-iframe-contentwindow.html
-focus/focus-restoration-in-different-site-iframes-window.html
-focus/focus-restoration-in-different-site-iframes.html
-focus/focus-restoration-in-same-site-iframes-window.html
-focus/iframe-contentwindow-focus-with-different-site-intermediate-frame.html
-focus/iframe-contentwindow-focus-with-same-as-top-intermediate-frame.html
-focus/nested-focus-within-iframe-focus-event.html
 font-access/permissions-policy/local-fonts-supported-by-permissions-policy.html
 fullscreen/api/document-fullscreen-enabled.html
 gyroscope/Gyroscope-supported-by-permissions-policy.html

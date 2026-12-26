@@ -28,8 +28,6 @@ editing/crashtests/inserthorizontalrule-in-textarea-in-editor-and-undo-on-error-
 encrypted-media/media-element-event-handler-attributes.html
 fetch/api/abort/serviceworker-intercepted.https.html
 fetch/security/dangling-markup/option.html
-focus/hasfocus-different-site.html
-focus/hasfocus-same-site.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-with-redirect.html
 html/browsers/browsing-the-web/navigating-across-documents/009.html
 html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit-popup.html
