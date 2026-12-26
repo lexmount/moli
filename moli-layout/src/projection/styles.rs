@@ -262,7 +262,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         )?;
         let hit_changed = !screen.pointer_events.is_empty();
         for (id, enabled) in screen.pointer_events {
-            tree.boxes[self.world.output_id(id).index()]
+            tree.boxes.local_mut()[self.world.output_id(id).index()]
                 .geometry
                 .set_hit_test_state(self.world.boxes[id].style.is_visible(), enabled);
         }

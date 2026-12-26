@@ -4,16 +4,20 @@
 //! the query modules derive short-lived CSSOM, scroll, hit-test, and caret
 //! views. `pass_result` is deliberately outside the retained-tree boundary.
 
+mod boxes;
 mod fragments;
 mod hit_test;
 mod model;
 mod pass_result;
 mod query;
+#[cfg(feature = "projection-bench")]
+mod read_profile;
 mod scroll_query;
 mod source_query;
 mod source_view;
 mod tree;
 
+pub use boxes::FrozenLayoutBoxes;
 pub(crate) use fragments::FragmentEdit;
 pub use fragments::LayoutFragments;
 pub use hit_test::*;

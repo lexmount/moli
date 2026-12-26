@@ -391,6 +391,10 @@ where
         embedded_frames,
         scroll_projection,
     );
+    #[cfg(feature = "projection-bench")]
+    {
+        tree.measurement = measurement;
+    }
     tree.install_svg_layouts(published_svg_layouts);
     if pending.is_none() {
         world.svg_roots.published = tree.has_svg_viewports();
@@ -712,6 +716,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 "paint inputs and published box placements differ",
             ));
         }
+        let paint_started = moli_trace::cpu_profile_enabled().then(Instant::now);
         let coordinates = resolve_coordinate_spaces(
             world.output_id(world.root),
             tree.viewport_scroll,
@@ -719,7 +724,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             Some(PaintPixelGrid::new(tree.viewport.device_pixel_ratio)),
             |index| Ok(scroll.placement(index)),
             |id| {
-                let extent = &tree.boxes[id.index()].scroll_extent;
+                let extent = &tree.boxes.local()[id.index()].scroll_extent;
                 extent.is_scroll_container.then_some(extent.applied_offset)
             },
             |_, _| {},
@@ -766,6 +771,11 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             &mut paint_frame,
         )?;
         paint.retain_svg_layouts(request, &output.snapshot);
+        if let Some(started) = paint_started {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_retained_paint",
+                root = ?tree.source_root(), coordinates = tree.boxes.len(),
+                fragments = output.snapshot.fragments.len(), paint_us = started.elapsed().as_micros());
+        }
         Ok(output.snapshot)
     }
 }

@@ -144,7 +144,7 @@ where
             if !self.viewport.contains(point) || viewport.geometry_projected {
                 return None;
             }
-            let geometry = self.box_geometry(viewport.owner)?;
+            let geometry = self.local_geometry(viewport.owner)?;
             let inverse = self
                 .local_to_viewport(geometry.coordinate_space)?
                 .inverse()?;
@@ -159,7 +159,7 @@ where
     /// Resolve the placement when the hit is inside the frame's content box.
     pub fn frame_placement_for_hit(&self, frame: N, hit: LayoutHit<N>) -> Option<FramePlacement> {
         let id = self.fragment_box_id(hit.fragment?)?;
-        let layout_box = self.boxes.get(id.index())?;
+        let layout_box = self.boxes.local().get(id.index())?;
         if layout_box.principal_source != Some(frame)
             || !layout_box.geometry.content_box.contains(hit.local_point)
         {
@@ -185,6 +185,8 @@ where
         point: LayoutPoint,
         ignore_pointer_events_none: bool,
     ) -> Option<LayoutHit<N>> {
+        #[cfg(feature = "projection-bench")]
+        let _read = super::read_profile::Read::start(self.measurement, "hit");
         let mut clips = PointClipQuery::new(self, point);
         let mut foremost: Option<LayoutHit<N>> = None;
         for run in self.hit_test_runs(point) {
@@ -228,6 +230,8 @@ where
         point: LayoutPoint,
         ignore_pointer_events_none: bool,
     ) -> Vec<LayoutHit<N>> {
+        #[cfg(feature = "projection-bench")]
+        let _read = super::read_profile::Read::start(self.measurement, "hits");
         let mut hits = self.collect_dom_hits(point, ignore_pointer_events_none);
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.paint_order));
         let mut seen = HashSet::new();
@@ -313,7 +317,7 @@ where
             let Some(paint_order) = controls.paint_order else {
                 continue;
             };
-            let layout_box = &self.boxes[controls.owner.index()];
+            let layout_box = &self.boxes.local()[controls.owner.index()];
             if !layout_box.visible || !layout_box.pointer_events {
                 continue;
             }
@@ -427,10 +431,12 @@ where
     ) -> Option<LayoutTextControlCaret> {
         let control = self
             .boxes
+            .local()
             .iter()
             .find(|layout_box| layout_box.principal_source == Some(source))?;
         let (_, owner, line_index, line_start, local_point) = self
             .boxes
+            .local()
             .iter()
             .filter(|layout_box| layout_box.parent == Some(control.id))
             .flat_map(|editor| &editor.fragments)
@@ -459,6 +465,7 @@ where
             })?;
         let nearest_fragment = self
             .boxes
+            .local()
             .iter()
             .filter(|layout_box| layout_box.parent == Some(owner))
             .flat_map(|text| &text.fragments)
@@ -489,7 +496,7 @@ where
     /// Revalidate a grapheme boundary after selectstart. Scrolling can clip
     /// a rendered fragment without invalidating its DOM insertion positions.
     pub fn is_caret_candidate(&self, source: N, utf16_offset: usize) -> bool {
-        self.boxes.iter().any(|layout_box| {
+        self.boxes.local().iter().any(|layout_box| {
             layout_box.visible
                 && layout_box.hit_source == Some(source)
                 && layout_box.fragments.iter().any(|id| {
@@ -510,7 +517,9 @@ where
         // fragments. Scroll and sticky offsets come from the same publication.
         // SVG can hit content outside the bounds of its fragments.
         self.fragments.filtered_runs(move |space, bounds| {
-            if self.boxes[space.index() - 1].svg_layout.is_some() {
+            #[cfg(feature = "projection-bench")]
+            super::read_profile::Read::hit_run();
+            if self.boxes.local()[space.index() - 1].svg_layout.is_some() {
                 return true;
             }
             self.local_to_viewport(space)
@@ -522,6 +531,8 @@ where
     /// Storage order can differ from paint order. Callers compare the
     /// published ordinals after resolving geometric hits.
     fn hit_test_entry(&self, fragment: &LayoutFragment) -> Option<LayoutHitTestEntry<N>> {
+        #[cfg(feature = "projection-bench")]
+        super::read_profile::Read::hit_fragment();
         let paint_order = fragment.paint_order?.get();
         let (box_id, is_text) = match fragment.kind {
             LayoutFragmentKind::Box { box_id } | LayoutFragmentKind::InlineBox { box_id, .. } => {
@@ -530,7 +541,7 @@ where
             LayoutFragmentKind::Text { box_id, .. } => (box_id, true),
             LayoutFragmentKind::Line { .. } => return None,
         };
-        let layout_box = self.boxes.get(box_id.index())?;
+        let layout_box = self.boxes.local().get(box_id.index())?;
         let source = layout_box.hit_source?;
         if !layout_box.visible && layout_box.svg_layout.is_none() {
             return None;
@@ -611,6 +622,7 @@ where
     /// The generated box's pseudo-element, whose style can differ from its hit source.
     pub fn fragment_pseudo(&self, fragment: LayoutFragmentId) -> Option<crate::LayoutPseudo> {
         self.boxes
+            .local()
             .get(self.fragment_box_id(fragment)?.index())?
             .pseudo
     }
@@ -624,7 +636,7 @@ where
             if candidate == ancestor {
                 return true;
             }
-            let Some(parent) = self.box_geometry(candidate).and_then(|box_| box_.parent) else {
+            let Some(parent) = self.local_geometry(candidate).and_then(|box_| box_.parent) else {
                 return false;
             };
             candidate = parent;
@@ -637,6 +649,7 @@ where
         loop {
             if let Some(source) = self
                 .boxes
+                .local()
                 .get(box_id.index())
                 .and_then(|layout_box| layout_box.geometry_source)
                 && seen.insert(source)
@@ -644,7 +657,7 @@ where
             {
                 ancestors.push((source, model));
             }
-            let Some(parent) = self.box_geometry(box_id).and_then(|box_| box_.parent) else {
+            let Some(parent) = self.local_geometry(box_id).and_then(|box_| box_.parent) else {
                 break;
             };
             box_id = parent;
@@ -686,7 +699,7 @@ where
     ) -> Option<(&crate::SvgLayoutResult<N>, LayoutSize, LayoutPoint)> {
         let svg = self.published_svg_layouts.as_ref()?.at(id);
         let input = svg.result.as_deref()?;
-        let geometry = self.box_geometry(svg.viewport.owner)?;
+        let geometry = self.local_geometry(svg.viewport.owner)?;
         let inverse = self
             .local_to_viewport(geometry.coordinate_space)?
             .inverse()?;
