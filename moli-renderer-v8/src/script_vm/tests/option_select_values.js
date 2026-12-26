@@ -84,6 +84,35 @@
           checks.fallbackRestored = node.value === expected && node.label === expected;
           return checks;
         });
+        for (const multiple of [false, true]) record(`${prefix}/select/${multiple}`, () => {
+          const form = d.createElement('form'), select = d.createElement('select');
+          select.name = 'control'; select.multiple = multiple; form.appendChild(select);
+          const unique = ['\u2603', '\u2602', '\uFFFD', value, value + 'x'];
+          for (const entry of unique) {
+            const option = d.createElement('option'); option.setAttribute('value', entry);
+            option.textContent = entry; select.appendChild(option);
+          }
+          const duplicate = d.createElement('option'); duplicate.setAttribute('value', value);
+          select.appendChild(duplicate);
+          const desc = descriptor(other, other.document.createElement('select'), 'value');
+          let conversions = 0;
+          desc.set.call(select, {toString() { ++conversions; return value; }});
+          const expectedIndex = unique.indexOf(value);
+          const checks = {convertOnce: conversions === 1, getter: select.value === value,
+            selectedIndex: select.selectedIndex === expectedIndex,
+            selectedOptions: select.selectedOptions.length === 1 &&
+              select.selectedOptions[0] === select.options[expectedIndex],
+            cloneValues: Array.from(select.cloneNode(true).options, option => option.value).join('|') ===
+              Array.from(select.options, option => option.value).join('|'),
+            formData: new g.FormData(form).get('control') === value.toWellFormed()};
+          for (let i = 0; i < 3; ++i) {
+            desc.set.call(select, unique[i]);
+            checks['distinct' + i] = select.selectedIndex === i && select.value === unique[i];
+          }
+          desc.set.call(select, 'not-in-the-list');
+          checks.noMatch = select.selectedIndex === -1 && select.value === '' && select.selectedOptions.length === 0;
+          return checks;
+        });
       }
       record(`${realm}/${kind}/namespaced-attributes`, () => {
         const node = d.createElement('option');
