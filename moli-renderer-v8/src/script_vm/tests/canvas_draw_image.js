@@ -227,6 +227,53 @@
     near(pixel(ctx, 6, 6), [0, 0, 255, 255]);
     near(pixel(ctx, 0, 0), colors[0]);
   });
+  check('source dimensions use native slots', () => {
+    const [, ctx] = make(),
+      image = source();
+    for (const key of ['width', 'height'])
+      Object.defineProperty(image, key, {
+        get() {
+          throw Error('author ' + key);
+        },
+      });
+    call(ctx, 'translate', 3, 2);
+    call(ctx, 'drawImage', image, 0, 0);
+    near(pixel(ctx, 3, 2), colors[0]);
+  });
+  check('HTMLCanvas source uses transformed native pixels', () => {
+    const [, ctx] = make(),
+      image = owner.document ? owner.document.createElement('canvas') : new owner.OffscreenCanvas(2, 2);
+    image.width = 2;
+    image.height = 2;
+    image
+      .getContext('2d')
+      .putImageData(new owner.ImageData(new owner.Uint8ClampedArray(colors.flat()), 2, 2), 0, 0);
+    call(ctx, 'translate', 3, 2);
+    call(ctx, 'drawImage', image, 0, 0);
+    near(pixel(ctx, 3, 2), colors[0]);
+    near(pixel(ctx, 4, 3), colors[3]);
+  });
+  check('VideoFrame exposure and transformed native pixels', () => {
+    if (!videoFrameExposed) {
+      assert(owner.VideoFrame === undefined, 'VideoFrame is not exposed in this worker kind');
+      return;
+    }
+    const [, ctx] = make(),
+      frame = new owner.VideoFrame(new owner.Uint8Array(colors.flat()), {
+        format: 'RGBA',
+        codedWidth: 2,
+        codedHeight: 2,
+        timestamp: 1,
+      });
+    try {
+      call(ctx, 'translate', 3, 2);
+      call(ctx, 'drawImage', frame, 0, 0);
+      near(pixel(ctx, 3, 2), colors[0]);
+      near(pixel(ctx, 4, 3), colors[3]);
+    } finally {
+      frame.close();
+    }
+  });
   check('bilinear sampling uses texel centers and full-image crop neighbors', () => {
     const [, ctx] = make();
     ctx.imageSmoothingEnabled = true;
