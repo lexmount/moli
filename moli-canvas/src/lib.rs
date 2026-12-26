@@ -4,6 +4,7 @@ mod encode;
 mod pattern;
 mod pixel;
 mod rect;
+pub mod shadow;
 mod text;
 mod types;
 
