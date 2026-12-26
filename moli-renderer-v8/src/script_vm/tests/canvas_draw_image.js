@@ -98,5 +98,30 @@
       [9, [0, 0, 2, 2, 0, 0, 2, 2]],
     ])
       check(name + ' ' + overload + ' arguments', () => palette(matrix, args));
+  for (const [name, args] of [
+    ['negative destination width', [2, 0, -2, 2]],
+    ['negative destination height', [0, 2, 2, -2]],
+    ['negative source width', [2, 0, -2, 2, 0, 0, 2, 2]],
+    ['negative source and destination', [2, 2, -2, -2, 2, 2, -2, -2]],
+  ])
+    check(name, () => palette([1, 0, 0, 1, 0, 0], args));
+  check('source clipping proportionally clips transformed destination', () => {
+    const [, ctx] = make();
+    call(ctx, 'translate', 1, 1);
+    call(ctx, 'drawImage', source(), -1, 0, 3, 2, 0, 0, 6, 4);
+    near(pixel(ctx, 1, 1), [0, 0, 0, 0]);
+    near(pixel(ctx, 3, 1), colors[0]);
+    near(pixel(ctx, 5, 1), colors[1]);
+    near(pixel(ctx, 3, 3), colors[2]);
+    near(pixel(ctx, 5, 3), colors[3]);
+  });
+  check('bilinear sampling uses texel centers and full-image crop neighbors', () => {
+    const [, ctx] = make();
+    ctx.imageSmoothingEnabled = true;
+    call(ctx, 'drawImage', source(), 0, 0, 1, 1, 0, 0, 4, 1);
+    near(pixel(ctx, 0, 0), colors[0]);
+    near(pixel(ctx, 2, 0), [223, 32, 0, 255], 3);
+    near(pixel(ctx, 3, 0), [159, 96, 0, 255], 3);
+  });
   return rows;
 }
