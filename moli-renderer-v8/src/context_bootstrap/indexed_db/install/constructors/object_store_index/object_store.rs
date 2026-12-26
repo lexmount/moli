@@ -36,11 +36,11 @@ struct IdbObjectStorePrototypeDeclaration {
     _delete: (),
     #[webapi(method, length = 0, callback = idb_object_store_clear_callback)]
     clear: (),
-    #[webapi(method, length = 2, callback = idb_object_store_create_index_callback)]
+    #[webapi(method, length = 2, resolved_callback = idb_object_store_create_index_callback)]
     create_index: (),
-    #[webapi(method, length = 1, callback = idb_object_store_index_callback)]
+    #[webapi(method, length = 1, resolved_callback = idb_object_store_index_callback)]
     index: (),
-    #[webapi(method, length = 1, callback = idb_object_store_delete_index_callback)]
+    #[webapi(method, length = 1, resolved_callback = idb_object_store_delete_index_callback)]
     delete_index: (),
     #[webapi(method, length = 0, callback = idb_object_store_open_cursor_callback)]
     open_cursor: (),

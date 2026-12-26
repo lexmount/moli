@@ -1,6 +1,62 @@
 use super::*;
 
 #[tokio::test]
+async fn registered_stores_reuse_indexes_and_obey_schema_mutation_restrictions() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('indexed',1,db => {
+            const items = db.createObjectStore('items');
+            const original = items.createIndex('old','tag');
+            original.name = 'tag';
+            globalThis.renamed = items.index('tag') === original;
+            items.deleteIndex('tag');
+            const replacement = items.createIndex('tag','tag');
+            globalThis.recreated = replacement !== original && items.index('tag') === replacement;
+            items.put({tag:'b', code:3}, 8);
+            items.put({tag:'b', code:6}, 9);
+        });
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+
+        globalThis.tx = db.transaction('items');
+        globalThis.store = tx.objectStore('items');
+        globalThis.idx = store.index('tag');
+        globalThis.pending = store.get(8);
+        globalThis.storeView = new Proxy(store, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut page, &["storeView"]);
+    let result = run(&mut page, &loader, r#"
+        const done = complete(tx);
+        await result(pending);
+        if (storeView.index('tag') !== idx) return 'identity';
+        if (!renamed || !recreated) return 'rename or reuse';
+        try { storeView.index('missing'); return 'missing'; }
+        catch (e) { if (e.name !== 'NotFoundError') throw e; }
+        for (const action of [() => storeView.createIndex('other','code'), () => storeView.deleteIndex('tag')]) {
+            try { action(); return 'schema'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        }
+        await done;
+        try { storeView.index('tag'); return 'finished'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}
+
+#[tokio::test]
 async fn idb_sqlite_factory_preserves_large_versions_in_events_catalog_and_requests() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

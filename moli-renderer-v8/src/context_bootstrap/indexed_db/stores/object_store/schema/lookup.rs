@@ -14,6 +14,7 @@ struct IdbObjectStoreIndexArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_index_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -21,7 +22,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_index_callback<
         return;
     };
     let index_name = moli_indexeddb::IndexedDbName::from_utf16(parsed.index_name.0);
-    let store = args.this();
+    let store = instance.target();
     let finished = indexed_db_object_store_transaction(scope, store).is_none_or(|transaction| {
         indexed_db_transaction_status(scope, transaction)
             .is_some_and(|state| state.finished || state.aborted)
