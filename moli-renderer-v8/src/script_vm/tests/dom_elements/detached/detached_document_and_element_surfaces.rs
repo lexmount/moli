@@ -2039,7 +2039,7 @@ fn windowless_document_writes_retain_nodes_and_the_tree_builder_insertion_point(
         .expect("windowless document stream regression probe");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
-    assert_eq!(result["checks"], 144);
+    assert_eq!(result["checks"], 180);
 }
 
 #[test]
