@@ -732,6 +732,7 @@ impl DocumentRuntime {
                 old_value.as_deref(),
                 Some(value),
                 reaction_policy,
+                None,
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -923,6 +924,7 @@ impl DocumentRuntime {
                 old_value.as_deref(),
                 None,
                 reaction_policy,
+                None,
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1001,9 +1003,11 @@ impl DocumentRuntime {
             namespace,
             local_name,
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn remove_attribute_ns_with_reaction_policy(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -1012,6 +1016,7 @@ impl DocumentRuntime {
         namespace: Option<&str>,
         local_name: &str,
         reaction_policy: AttributeChangedReactionPolicy,
+        details_source: Option<DomHandle>,
     ) -> bool {
         let started = dom_binding_timing_started();
         if self
@@ -1062,6 +1067,7 @@ impl DocumentRuntime {
                 old_value.as_deref(),
                 None,
                 reaction_policy,
+                details_source,
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1120,6 +1126,7 @@ impl DocumentRuntime {
             value,
             false,
             AttributeChangedReactionPolicy::DispatchNow,
+            None,
         )
     }
 
@@ -1146,6 +1153,7 @@ impl DocumentRuntime {
             value,
             replace_existing_prefix,
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            None,
         )
     }
 
@@ -1161,6 +1169,7 @@ impl DocumentRuntime {
         value: &str,
         replace_existing_prefix: bool,
         reaction_policy: AttributeChangedReactionPolicy,
+        details_source: Option<DomHandle>,
     ) -> bool {
         let started = dom_binding_timing_started();
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
@@ -1208,6 +1217,7 @@ impl DocumentRuntime {
                 old_value.as_deref(),
                 Some(value),
                 reaction_policy,
+                details_source,
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1278,7 +1288,47 @@ impl DocumentRuntime {
                 attribute.value(),
                 false,
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+                None,
             )
+        }
+    }
+
+    pub(crate) fn set_details_open_from_command(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        open: bool,
+        source: DomHandle,
+    ) {
+        let policy = AttributeChangedReactionPolicy::EnqueueInCurrentQueue;
+        let changed = if open {
+            self.set_attribute_ns_with_reaction_policy(
+                scope,
+                host_ptr,
+                handle,
+                None,
+                None,
+                "open",
+                "open",
+                "",
+                false,
+                policy,
+                Some(source),
+            )
+        } else {
+            self.remove_attribute_ns_with_reaction_policy(
+                scope,
+                host_ptr,
+                handle,
+                None,
+                "open",
+                policy,
+                Some(source),
+            )
+        };
+        if changed {
+            self.did_change_reflected_attribute(scope, host_ptr, handle, "open", !open);
         }
     }
 
@@ -1300,6 +1350,7 @@ impl DocumentRuntime {
                 None,
                 name,
                 AttributeChangedReactionPolicy::DispatchNow,
+                None,
             )
         }
     }

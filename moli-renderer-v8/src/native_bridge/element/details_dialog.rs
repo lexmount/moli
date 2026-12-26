@@ -24,6 +24,7 @@ use super::{
     set_reflected_boolean_attribute,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn queue_details_toggle_event_for_attribute_change(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -32,6 +33,7 @@ pub(crate) fn queue_details_toggle_event_for_attribute_change(
     local_name: &str,
     old_value: Option<&str>,
     new_value: Option<&str>,
+    source: Option<DomHandle>,
 ) {
     if namespace.is_some()
         || !local_name.eq_ignore_ascii_case("open")
@@ -59,7 +61,7 @@ fn queue_details_toggle_event(
         handle,
         old_state,
         new_state,
-        None,
+        source,
     );
 }
 

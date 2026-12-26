@@ -31,9 +31,10 @@ impl DocumentRuntime {
         old_value: Option<&str>,
         new_value: Option<&str>,
         reaction_policy: AttributeChangedReactionPolicy,
+        source: Option<DomHandle>,
     ) {
         crate::native_bridge::element::queue_details_toggle_event_for_attribute_change(
-            scope, host_ptr, handle, namespace, local_name, old_value, new_value,
+            scope, host_ptr, handle, namespace, local_name, old_value, new_value, source,
         );
         if namespace.is_some() || !self.dom_host.is_html_element_named(handle, "details") {
             return;

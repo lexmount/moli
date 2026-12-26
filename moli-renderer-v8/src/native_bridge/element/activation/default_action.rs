@@ -29,8 +29,9 @@ use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_details_command,
+    is_dialog_command, normalized_button_command, popover_command_action,
+    reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1468,7 +1469,13 @@ fn dispatch_button_command_event_if_needed(
     let Some(target) = command_for_element_target(runtime_ptr, handle) else {
         return false;
     };
-    if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
+    let details =
+        is_details_command(&command) && runtime.dom_host().is_html_element_named(target, "details");
+    if (is_details_command(&command) || is_dialog_command(&command))
+        && !details
+        && !(is_dialog_command(&command)
+            && runtime.dom_host().is_html_element_named(target, "dialog"))
+    {
         return true;
     }
     let popover_action = popover_command_action(&command);
@@ -1489,9 +1496,25 @@ fn dispatch_button_command_event_if_needed(
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
         return popover_action.is_some();
     };
-    if dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
-        && let Some(action) = popover_action
-    {
+    let allowed = dispatch_public_event(scope, runtime_ptr, target, event).allows_default();
+    if details {
+        let runtime = unsafe { &*runtime_ptr };
+        if allowed && runtime.dom_host().is_connected(target) {
+            let current = runtime.dom_host().has_attribute(target, "open");
+            let open = command == "open" || (command == "toggle" && !current);
+            if current != open {
+                unsafe { &mut *runtime_ptr }.set_details_open_from_command(
+                    scope,
+                    runtime_ptr,
+                    target,
+                    open,
+                    handle,
+                );
+            }
+        }
+        return true;
+    }
+    if allowed && let Some(action) = popover_action {
         let runtime = unsafe { &*runtime_ptr };
         if runtime.dom_host().is_connected(target)
             && super::super::popover::effective_popover_state(runtime, target).is_some()

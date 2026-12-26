@@ -170,6 +170,117 @@ async fn details_toggle_events_are_queued_coalesced_and_include_parser_changes()
 }
 
 #[test]
+fn details_commands_use_the_state_after_the_command_event() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-commands.test/",
+        r#"<!doctype html><button commandfor="panel"></button>
+           <details id="panel"></details><dialog></dialog>"#,
+    );
+    vm.eval(
+        r#"
+        const source = document.querySelector("button");
+        const panel = document.querySelector("details");
+        const dialog = document.querySelector("dialog");
+        const commands = [];
+        document.addEventListener("command", e => {
+          if (e.source === source && e.cancelable) commands.push(e.command);
+        }, true);
+        function invoke(command) {
+          source.command = command;
+          source.click();
+          return [source.command, commands.splice(0).join(","), panel.open].join("|");
+        }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("invoke('OpEn')").unwrap(), "open|open|true");
+    assert_eq!(
+        vm.eval("panel.setAttribute('open', 'kept'); invoke('open'); panel.getAttribute('open')")
+            .unwrap(),
+        "kept"
+    );
+    assert_eq!(vm.eval("invoke('CLOSE')").unwrap(), "close|close|false");
+    assert_eq!(
+        vm.eval("panel.oncommand = e => e.preventDefault(); invoke('toggle')")
+            .unwrap(),
+        "toggle|toggle|false"
+    );
+    assert_eq!(
+        vm.eval("panel.oncommand = () => { panel.open = true; }; invoke('ToGgLe')")
+            .unwrap(),
+        "toggle|toggle|false"
+    );
+    assert_eq!(
+        vm.eval("invoke('show-modal')").unwrap(),
+        "show-modal||false"
+    );
+    assert_eq!(
+        vm.eval("source.commandForElement = dialog; invoke('open')")
+            .unwrap(),
+        "open||false"
+    );
+    assert_eq!(
+        vm.eval("source.commandForElement = panel; panel.oncommand = () => panel.remove(); invoke('open')")
+            .unwrap(),
+        "open|open|false"
+    );
+}
+
+#[tokio::test]
+async fn details_command_toggle_events_keep_the_last_source_only_on_the_command_target() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://details-command-source.test/");
+    let initial = vm
+        .eval(
+            r#"
+        const root = document.createElement('div');
+        (document.body || document.documentElement || document).appendChild(root);
+        root.innerHTML = '<button id=first command=open commandfor=panel></button>' +
+          '<button id=last command=toggle commandfor=panel></button>' +
+          '<details name=group id=other></details><details name=group id=panel></details>';
+        const [first, last, other, panel] = root.children;
+        const log = [];
+        root.addEventListener('toggle', e => log.push(
+          [e.target.id, e.oldState, e.newState, e.source?.id ?? 'none'].join(':')
+        ), true);
+        other.open = true;
+        first.click();
+        last.click();
+        [other.open, panel.open, log.length].join('|')
+        "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "false|false|0");
+    for _ in 0..2 {
+        assert!(
+            vm.run_one_dom_manipulation_task_executor_turn(
+                PageDomManipulationTestFamily::ElementToggle,
+                &loader,
+            )
+            .await
+            .unwrap()
+        );
+    }
+    assert_eq!(
+        vm.eval("log.splice(0).join('|')").unwrap(),
+        "other:closed:closed:none|panel:closed:closed:last"
+    );
+    vm.eval("first.click(); panel.open = false").unwrap();
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        vm.eval("log.join('|')").unwrap(),
+        "panel:closed:closed:none"
+    );
+}
+
+#[test]
 fn details_group_membership_ignores_foreign_name_and_open() {
     let mut vm = new_parsed_test_vm(
         "https://details-exclusive-groups.test/",
