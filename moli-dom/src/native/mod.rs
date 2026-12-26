@@ -2109,6 +2109,61 @@ mod tests {
     }
 
     #[test]
+    fn manual_slot_reassignment_signals_both_roots_without_distributing_foreign_nodes() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let mut make_slot = || {
+            let parent = host.create_element("section");
+            let mut init = ShadowRootInit::new("open");
+            init.set_slot_assignment("manual");
+            let root = host.attach_shadow_root_with_init(parent, init).unwrap();
+            let slot = host.create_element("slot");
+            assert!(host.append_child(root, slot));
+            (parent, slot)
+        };
+        let (first_host, first) = make_slot();
+        let (second_host, second) = make_slot();
+        let node = host.create_text_node("text");
+        assert!(host.append_child(first_host, node));
+        host.assign_nodes_to_slot(first, vec![node]);
+        assert_eq!(host.assigned_slot_for_node(node), Some(first));
+
+        let moved = host.assign_nodes_to_slot(second, vec![node]);
+        let slots = moved.slots();
+        assert_eq!(slots.changed_slots().len(), 2);
+        assert!(slots.changed_slots().contains(&first));
+        assert!(slots.changed_slots().contains(&second));
+        assert_eq!(slots.assignment_changes().len(), 1);
+        assert_eq!(slots.assignment_changes()[0].slot(), first);
+        assert_eq!(host.assigned_slot_for_node(node), None);
+        assert!(
+            host.assigned_nodes_for_slot_with_options(second, false)
+                .is_empty()
+        );
+
+        let repeated = host.assign_nodes_to_slot(second, vec![node, node]);
+        assert!(repeated.slots().changed_slots().is_empty());
+        assert!(host.append_child(second_host, node));
+        assert_eq!(host.assigned_slot_for_node(node), Some(second));
+    }
+
+    #[test]
+    fn manual_lists_do_not_signal_detached_or_named_slots() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let node = host.create_element("span");
+        let slot = host.create_element("slot");
+        let detached = host.assign_nodes_to_slot(slot, vec![node]);
+        assert!(detached.slots().changed_slots().is_empty());
+
+        let parent = host.create_element("div");
+        let root = host.attach_shadow_root(parent, "open").unwrap();
+        assert!(host.append_child(root, slot));
+        assert!(host.append_child(parent, node));
+        let cleared = host.assign_nodes_to_slot(slot, Vec::new());
+        assert!(cleared.slots().changed_slots().is_empty());
+        assert_eq!(host.assigned_slot_for_node(node), Some(slot));
+    }
+
+    #[test]
     fn manual_slot_assignment_reports_previous_and_current_assigned_nodes() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         let shadow_host = host.create_element("section");
