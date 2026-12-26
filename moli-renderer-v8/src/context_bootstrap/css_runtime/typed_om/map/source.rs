@@ -20,11 +20,11 @@ pub(super) enum Owner<'s> {
 impl<'s> MapSource<'s> {
     pub(super) fn from_map(
         scope: &mut v8::PinScope<'s, '_>,
-        map: v8::Local<'s, v8::Object>,
+        map: WebApiInstance<'s>,
     ) -> Option<Self> {
-        let object = moli_webapi::css_values::style_property_map_style(scope, map)?;
+        let object = moli_webapi::css_values::style_property_map_style(scope, map.target())?;
         Some(
-            if !web_api_interfaces::StylePropertyMap::is_instance(scope, map) {
+            if !map.implements(scope, web_api_interfaces::StylePropertyMap::DESCRIPTOR) {
                 Self::Computed(object)
             } else if web_api_interfaces::CSSStyleRule::is_instance(scope, object) {
                 Self::Declared(Owner::Rule(object))

@@ -28,13 +28,13 @@ struct RuleMapDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StylePropertyMap, enumerable)]
 struct MapPrototypeDeclaration {
-    #[webapi(method, callback = set_callback, length = 1)]
+    #[webapi(method, resolved_callback = set_callback, length = 1)]
     set: (),
-    #[webapi(method, callback = append_callback, length = 1)]
+    #[webapi(method, resolved_callback = append_callback, length = 1)]
     append: (),
-    #[webapi(method, callback = delete_callback, length = 1)]
+    #[webapi(method, resolved_callback = delete_callback, length = 1)]
     delete: (),
-    #[webapi(method, callback = clear_callback, length = 0)]
+    #[webapi(method, resolved_callback = clear_callback, length = 0)]
     clear: (),
 }
 
@@ -78,7 +78,7 @@ fn map_getter<'s>(
 }
 
 enum StyleValueOrString<'s> {
-    Value(moli_webapi_declare::WebApiInstance<'s>),
+    Value(WebApiInstance<'s>),
     String(String),
 }
 
@@ -119,25 +119,28 @@ fn values_arg<'s>(
 
 fn set_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    mutate(scope, &args, false);
+    mutate(scope, instance, &args, false);
 }
 fn append_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    mutate(scope, &args, true);
+    mutate(scope, instance, &args, true);
 }
 fn delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some((MapSource::Declared(owner), property)) =
-        map_style_and_property(scope, args.this(), &args)
+        map_style_and_property(scope, instance, &args)
     {
         owner.change(
             scope,
@@ -148,20 +151,22 @@ fn delete_callback<'s>(
 
 fn clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, args.this()) {
+    if let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, instance) {
         owner.change(scope, None);
     }
 }
 
 fn mutate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: &v8::FunctionCallbackArguments<'s>,
     append: bool,
 ) {
-    let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, args.this()) else {
+    let Some(MapSource::Declared(owner)) = MapSource::from_map(scope, instance) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
