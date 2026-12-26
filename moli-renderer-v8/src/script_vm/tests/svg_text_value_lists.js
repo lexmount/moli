@@ -1,0 +1,99 @@
+(() => {
+  const ns = 'http://www.w3.org/2000/svg',
+    child = document.querySelector('iframe').contentWindow;
+  const checks = [];
+  function check(name, fn) {
+    try {
+      checks.push({ name, passed: fn() === true });
+    } catch (e) {
+      checks.push({ name, passed: false, error: String(e) });
+    }
+  }
+  function throws(fn, C, name) {
+    try {
+      fn();
+      return false;
+    } catch (e) {
+      return e instanceof C && (!name || e.name === name);
+    }
+  }
+  for (const realm of [window, child]) {
+    for (const kind of ['live', 'html', 'xml']) {
+      const doc =
+        kind === 'live'
+          ? realm.document
+          : kind === 'html'
+            ? realm.document.implementation.createHTMLDocument('')
+            : new realm.DOMParser().parseFromString('<svg xmlns="' + ns + '"/>', 'image/svg+xml');
+      for (const [tag, attr, type] of [
+        ['text', 'x', 'Length'],
+        ['text', 'y', 'Length'],
+        ['text', 'dx', 'Length'],
+        ['text', 'dy', 'Length'],
+        ['text', 'rotate', 'Number'],
+      ]) {
+        const I = 'SVG' + type + 'List',
+          V = 'SVG' + type;
+        const label = (realm === window ? 'main' : 'child') + '/' + kind + '/' + tag + '/' + attr;
+        const raw = type === 'Length' ? '10px 20px' : '10 20';
+        const value = item => (type === 'Length' ? item.valueInSpecifiedUnits : item.value);
+        function setup() {
+          const root = doc.createElementNS(ns, 'svg'),
+            e = doc.createElementNS(ns, tag);
+          root.setAttribute('width', '100');
+          root.setAttribute('height', '200');
+          root.appendChild(e);
+          e.setAttribute(attr, raw);
+          const animated = e[attr];
+          return { root, e, animated, base: animated.baseVal, anim: animated.animVal };
+        }
+        const tests = {
+          identity: () => {
+            const { e, base, anim } = setup();
+            return e[attr].baseVal === base && e[attr].animVal === anim && base !== anim;
+          },
+          brands: () => {
+            const { base, anim } = setup();
+            return (
+              base instanceof realm[I] &&
+              anim instanceof realm[I] &&
+              base[0] instanceof realm[V] &&
+              anim[0] instanceof realm[V]
+            );
+          },
+          items: () => {
+            const { base } = setup();
+            return (
+              base.length === 2 &&
+              base.numberOfItems === 2 &&
+              base[0] === base.getItem(0) &&
+              value(base[0]) === 10 &&
+              value(base[1]) === 20
+            );
+          },
+          'index/descriptor': () => {
+            const { base } = setup(),
+              d = Object.getOwnPropertyDescriptor(base, '0');
+            return d.value === base.getItem(0) && d.enumerable && d.writable && d.configurable;
+          },
+          'index/outside': () => {
+            const { base } = setup();
+            return (
+              base[2] === undefined &&
+              !Object.hasOwn(base, '2') &&
+              throws(() => base.getItem(2), realm.DOMException, 'IndexSizeError')
+            );
+          },
+        };
+        for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
+      }
+    }
+  }
+  globalThis.__uiEventResults = {
+    complete: true,
+    total: checks.length,
+    passed: checks.filter(row => row.passed).length,
+    checks,
+  };
+  return checks.every(row => row.passed);
+})();

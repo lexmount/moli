@@ -2335,6 +2335,7 @@ mod dom_token_list_values;
 mod encrypted_media_handlers;
 mod svg_href_reflection;
 mod svg_marker_orient;
+mod svg_text_value_lists;
 
 mod exception_utf16_arguments;
 
