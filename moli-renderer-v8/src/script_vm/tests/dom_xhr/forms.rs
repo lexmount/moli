@@ -3835,6 +3835,30 @@ fn live_form_request_submit_dispatches_submit_event_with_submitter() {
     assert_eq!(result, "true:true:submit:true:true:true|true:true:true");
 }
 #[test]
+fn unclosed_form_control_at_eof_preserves_validation_and_direct_submission() {
+    for (method, expected) in [("requestSubmit", "invalid"), ("submit", "formdata")] {
+        let mut vm = new_parsed_test_vm(
+            "https://form-control-at-eof.test/",
+            "<!doctype html><body><form><input required><select>",
+        );
+        let result = vm
+            .eval(&format!(
+                r#"(() => {{
+                    const form = document.forms[0];
+                    const events = [];
+                    for (const type of ['invalid', 'submit', 'error', 'formdata']) {{
+                        form.addEventListener(type, event => events.push(event.type), true);
+                    }}
+                    form.{method}();
+                    return events.join('|');
+                }})()"#
+            ))
+            .unwrap();
+        assert_eq!(result, expected, "{method}");
+    }
+}
+
+#[test]
 fn request_submit_checks_validation_flags_on_the_actual_submitter() {
     let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
     let result = vm
