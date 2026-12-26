@@ -215,6 +215,52 @@ fn create_image_bitmap_matches_chromium_offscreen_canvas_and_close_contract() {
 }
 
 #[test]
+fn create_image_bitmap_snapshots_registered_sources_before_later_mutations() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-native.test/");
+    vm.eval(r#"globalThis.sourceCanvas = new OffscreenCanvas(1, 1);"#)
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sourceCanvas");
+        let target =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        let key = crate::util::v8str(scope, "sourceAlias");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r#"
+        const context = sourceCanvas.getContext('2d');
+        context.fillStyle = '#010203';
+        context.fillRect(0, 0, 1, 1);
+        let optionsRead = 0;
+        const snapshot = createImageBitmap(sourceAlias);
+        sourceCanvas.width = 0;
+        const invalid = createImageBitmap(new Proxy(sourceAlias, {}), {
+            get resizeWidth() { optionsRead++; return 2; }
+        }).then(() => 'resolved', error => error.name);
+        Promise.all([snapshot, invalid]).then(([bitmap, error]) => {
+            const target = new OffscreenCanvas(1, 1).getContext('2d');
+            target.drawImage(bitmap, 0, 0);
+            globalThis.result = [...target.getImageData(0, 0, 1, 1).data, error, optionsRead];
+        }, e => { globalThis.result = String(e); });
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(globalThis.result)").unwrap(),
+        r#"[1,2,3,255,"TypeError",0]"#
+    );
+}
+
+#[test]
 fn create_image_bitmap_captures_canvas_pixels_at_call_time() {
     let mut vm = new_storage_test_vm("https://html-canvas-bitmap.test/");
     vm.exec(

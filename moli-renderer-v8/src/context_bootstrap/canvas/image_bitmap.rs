@@ -45,7 +45,10 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
         );
         return;
     }
-    let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+    let Some(source) = v8::Local::<v8::Object>::try_from(args.get(0))
+        .ok()
+        .and_then(|object| moli_webapi_declare::web_api_object_target(scope, object))
+    else {
         reject_bitmap_type_error(
             scope,
             resolver,
