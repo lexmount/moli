@@ -117,6 +117,44 @@
                 root.attributes.length === 0 &&
                 traps === 0
             );
+        for (const position of ['beforebegin', 'afterbegin', 'beforeend', 'afterend', 'wrong']) {
+          for (const attached of [false, true])
+            for (const [vi, value] of [
+              null,
+              doc.createTextNode(''),
+              new Proxy(root, handler),
+            ].entries()) {
+              check(`${prefix}/adjacent/type/${position}/${attached}/${vi}`, () => {
+                const target = element(doc);
+                if (attached) root.appendChild(target);
+                try {
+                  return (
+                    typeError(() => proto.insertAdjacentElement.call(target, position, value)) &&
+                    traps === 0
+                  );
+                } finally {
+                  target.remove();
+                }
+              });
+            }
+        }
+        check(`${prefix}/adjacent/position-conversion-first`, () => {
+          const sentinel = {};
+          try {
+            proto.insertAdjacentElement.call(
+              root,
+              {
+                toString() {
+                  throw sentinel;
+                },
+              },
+              null
+            );
+            return false;
+          } catch (error) {
+            return error === sentinel;
+          }
+        });
         root.remove();
       }
   globalThis.bindingChecks = rows;
