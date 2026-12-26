@@ -142,6 +142,20 @@ struct WebGl2CanvasDeclaration {
     canvas: (),
 }
 
+#[cfg(feature = "webgpu")]
+pub(super) fn present_offscreen_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<Vec<u8>> {
+    // Presenting to the placeholder completes the WebGL frame and honors
+    // preserveDrawingBuffer. Ordinary canvas reads must only take a snapshot.
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = webgl::for_canvas(scope, canvas) {
+        return gl.display();
+    }
+    Some(backing_store::canvas_like_pixels(scope, canvas)?.pixels_copy())
+}
+
 pub(crate) fn native_webgl_enabled() -> bool {
     #[cfg(feature = "webgl")]
     {
