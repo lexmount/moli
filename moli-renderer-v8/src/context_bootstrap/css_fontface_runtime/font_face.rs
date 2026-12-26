@@ -324,7 +324,8 @@ pub(crate) fn font_face_matches_descriptor<'s>(
     descriptor: &crate::style_engine::StylesheetFontFaceDescriptor,
 ) -> bool {
     super::state::with_descriptors(scope, face, |current| {
-        std::sync::Arc::ptr_eq(&current.native, descriptor) || &current.native == descriptor
+        std::sync::Arc::ptr_eq(&current.native, descriptor)
+            || crate::font_loading::same_font_face_descriptors(&current.native, descriptor)
     })
     .unwrap_or(false)
 }

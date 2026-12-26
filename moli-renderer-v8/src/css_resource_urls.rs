@@ -53,6 +53,12 @@ impl StylesheetLoadBlockingResource {
         self
     }
 
+    pub(crate) fn inherit_registration_slot(&mut self, previous: &Self) {
+        if let (Self::Font(font), Self::Font(old)) = (self, previous) {
+            font.registration_slot.clone_from(&old.registration_slot);
+        }
+    }
+
     /// Records the stylesheet the `@font-face` rule was written in. It is not
     /// part of the resource identity: the same font from two sheets is one
     /// resource, and the first request's referrer wins (as with HTTP caching).

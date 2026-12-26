@@ -14,7 +14,7 @@ use style::{
     properties::{ComputedValues, PropertyDeclarationId, style_structs::Font},
     servo::media_features::PointerCapabilities,
     servo_arc::Arc as ServoArc,
-    shared_lock::{Locked, SharedRwLock, ToCssWithGuard},
+    shared_lock::{Locked, SharedRwLock},
     stylesheets::{
         CssRule, CustomMediaMap, DocumentStyleSheet, Origin, Stylesheet, StylesheetInDocument,
         scope_rule::ImplicitScopeRoot,
@@ -92,16 +92,11 @@ pub(super) fn install_active_stylesheet(
     let stylesheet = author_stylesheet_for_source(shared_lock, source, quirks_mode);
     let rules = native_font_face_rules_for_stylesheet(&stylesheet);
     source.retain_font_face_rule_identities(&rules);
-    let mut occurrences = std::collections::HashMap::new();
     let web_font_resources = rules
         .into_iter()
-        .filter_map(|rule| {
-            let occurrence = occurrences
-                .entry(rule.rule_fingerprint.clone())
-                .or_insert(0);
-            let slot =
-                source.font_face_registration_slot(&rule.rule, &rule.rule_fingerprint, *occurrence);
-            *occurrence += 1;
+        .enumerate()
+        .filter_map(|(index, rule)| {
+            let slot = source.font_face_registration_slot(&rule, index);
             let resource =
                 crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
                     &rule.descriptors,
@@ -192,7 +187,7 @@ pub(crate) struct StylesheetFontFaceProjection {
 #[derive(Clone, Debug)]
 pub(crate) struct NativeStylesheetFontFaceRuleProjection {
     pub(crate) rule: ServoArc<Locked<FontFaceRule>>,
-    pub(crate) rule_fingerprint: String,
+    pub(crate) descriptor_importance: u64,
     pub(crate) descriptors: StdArc<style::font_face::Descriptors>,
     /// Supported sources, resolved by Stylo in the exact parser
     /// context that owns this rule. Imported rules therefore retain the base
@@ -202,6 +197,12 @@ pub(crate) struct NativeStylesheetFontFaceRuleProjection {
     /// imported rules, else the root sheet's URL data. Chromium sends it as
     /// the font request's Referer (inline sheets: equal to the document base).
     pub(crate) stylesheet_url: url::Url,
+}
+
+impl NativeStylesheetFontFaceRuleProjection {
+    pub(crate) fn rule_address(&self) -> usize {
+        self.rule.raw_ptr().as_ptr() as usize
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -296,7 +297,7 @@ fn collect_font_face_rule_projections(
             };
             projections.push(NativeStylesheetFontFaceRuleProjection {
                 rule: rule.clone(),
-                rule_fingerprint: locked_rule.to_css_string(guard),
+                descriptor_importance: locked_rule.descriptor_importance,
                 descriptors: StdArc::new(descriptors.clone()),
                 sources: native_font_sources(source),
                 stylesheet_url: stylesheet_url.clone(),

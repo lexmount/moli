@@ -686,6 +686,31 @@ fn document_fonts_tracks_live_document_adopted_stylesheets_without_duplicate_occ
     );
 }
 #[test]
+fn document_fonts_distinguishes_url_spellings_with_the_same_destination() {
+    let mut vm = new_storage_html_test_vm("https://font-face-url.test/styles/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@font-face { font-family: Test; src: url(f.woff2); }');
+  document.adoptedStyleSheets = [sheet];
+  const [before] = document.fonts;
+  document.adoptedStyleSheets = [];
+  const style = sheet.cssRules[0].style;
+  style.cssText = 'font-family: Test; src: url(./f.woff2); font-weight: bold;';
+  style.removeProperty('font-weight');
+  document.adoptedStyleSheets = [sheet];
+  const [after] = document.fonts;
+  return [before.source, after.source, before === after].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"url("f.woff2")|url("./f.woff2")|false"#);
+}
+
+#[test]
 fn document_fonts_tracks_effective_rules_and_native_rule_identity() {
     let mut vm = new_storage_test_vm("https://adopted-stylesheet-effective-font-face.test/");
 

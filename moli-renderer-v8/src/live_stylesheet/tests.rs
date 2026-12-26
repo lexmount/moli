@@ -604,6 +604,45 @@ fn preparsed_linked_stylesheets_share_initial_contents_before_copy_on_write() {
 }
 
 #[test]
+fn duplicate_font_rules_keep_identity_across_clones_but_track_descriptor_priority() {
+    let registry = LiveStylesheetRegistry::default();
+    let sheet = registry.create_inline_with_shared_initial_contents(
+        "@font-face{font-family:Same;src:local(First)}@font-face{font-family:Same;src:local(First)}",
+        url::Url::parse("https://example.test/sheet.css").unwrap(),
+        QuirksMode::NoQuirks,
+        SharedRwLock::new(),
+    );
+    let identities = || {
+        let projection = sheet.font_faces(
+            crate::style_engine::StyloStyleEnvironment::default(),
+            crate::style_engine::StyleViewport::default(),
+        );
+        [
+            projection.all_rules[0].rule_identity,
+            projection.all_rules[1].rule_identity,
+        ]
+    };
+    let write = |text| {
+        let parsed = sheet.with_parser_context(CssRuleType::FontFace, None, |context| {
+            style::moli_rule_tree::parse_font_face_cssom_style(context, text)
+        });
+        sheet.set_font_face_rule_descriptors(&[0], parsed).unwrap();
+    };
+    let initial = identities();
+    assert_ne!(initial[0], initial[1]);
+    write("src: local(First); font-family: Same;");
+    assert_eq!(identities(), initial);
+    write("src: local(First) !important; font-family: Same;");
+    let important = identities();
+    assert_ne!(important[0], initial[0]);
+    assert_eq!(important[1], initial[1]);
+    write("src: local(Second) !important; font-family: Same;");
+    let changed = identities();
+    assert_ne!(changed[0], important[0]);
+    assert_eq!(changed[1], initial[1]);
+}
+
+#[test]
 fn identical_inline_stylesheets_share_initial_contents_and_copy_on_first_mutation() {
     let registry = LiveStylesheetRegistry::default();
     let shared_lock = SharedRwLock::new();
