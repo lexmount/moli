@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::OnceLock};
 
-use cssparser::{ParseError, Parser, SourcePosition, Token};
+use cssparser::Parser;
 use moli_css_parse::{
     CssDeclaration, DeclarationParseOptions, canonical_style_property_name,
     ensure_stylo_browser_compat_prefs, escape_top_level_semicolons, parse_declaration_list,
@@ -371,191 +371,11 @@ pub use self::normalize_cssom_flex_component_value as normalize_cssom_flex_basis
 
 pub use self::normalize_cssom_flex_component_value as normalize_cssom_flex_shorthand_value;
 
-/// Splits top-level component values for box-like CSSOM reconstruction. Validity
-/// for the shorthand or its longhands must come from Stylo/PDB.
-pub fn box_shorthand_value_components(value: &str) -> Option<Vec<String>> {
-    let input = value;
-    let mut input = Parser::new(input);
-    let mut components = Vec::new();
-    let mut component_start: Option<SourcePosition> = None;
-    let mut component_end: Option<SourcePosition> = None;
-
-    loop {
-        let token_start = input.position();
-        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else {
-            break;
-        };
-        if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-            push_box_shorthand_component(
-                &input,
-                &mut components,
-                &mut component_start,
-                component_end,
-            )?;
-            component_end = None;
-            continue;
-        }
-
-        component_start.get_or_insert(token_start);
-        if css_component_token_starts_nested_block(&token) {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                consume_nested_css_component(input)
-                    .ok_or_else(|| cssparser::ParseError::<()>::custom(()))
-            });
-            nested.ok()?;
-        }
-        component_end = Some(input.position());
-    }
-
-    push_box_shorthand_component(&input, &mut components, &mut component_start, component_end)?;
-    (!components.is_empty()).then_some(components)
-}
-
-/// Splits only top-level comma layers while preserving nested component text.
-/// The caller is responsible for using this only after grammar validation.
-pub fn top_level_comma_separated_component_values(value: &str) -> Option<Vec<String>> {
-    let input = value;
-    let mut input = Parser::new(input);
-    let mut layers = Vec::new();
-    let mut layer_start: Option<SourcePosition> = None;
-    let mut layer_end: Option<SourcePosition> = None;
-
-    loop {
-        let token_start = input.position();
-        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else {
-            break;
-        };
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => continue,
-            Token::Comma => {
-                push_top_level_comma_component(&input, &mut layers, &mut layer_start, layer_end)?;
-                layer_end = None;
-                continue;
-            }
-            _ => {}
-        }
-
-        layer_start.get_or_insert(token_start);
-        if css_component_token_starts_nested_block(&token) {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                consume_nested_css_component(input)
-                    .ok_or_else(|| cssparser::ParseError::<()>::custom(()))
-            });
-            nested.ok()?;
-        }
-        layer_end = Some(input.position());
-    }
-
-    push_top_level_comma_component(&input, &mut layers, &mut layer_start, layer_end)?;
-    Some(layers)
-}
-
-pub fn normalize_cssom_component_value_serialization_with_spaced_slash(
-    value: &str,
-) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    let mut parts = Vec::new();
-    let mut part_start: Option<SourcePosition> = None;
-    let mut part_end: Option<SourcePosition> = None;
-    let mut saw_top_level_slash = false;
-
-    loop {
-        let token_start = input.position();
-        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else {
-            break;
-        };
-        if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-            continue;
-        }
-        if matches!(token, Token::Delim('/')) {
-            saw_top_level_slash = true;
-            push_top_level_slash_component(&input, &mut parts, &mut part_start, part_end)?;
-            part_end = None;
-            continue;
-        }
-
-        part_start.get_or_insert(token_start);
-        if css_component_token_starts_nested_block(&token) {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                consume_nested_css_component(input)
-                    .ok_or_else(|| cssparser::ParseError::<()>::custom(()))
-            });
-            nested.ok()?;
-        }
-        part_end = Some(input.position());
-    }
-
-    if !saw_top_level_slash {
-        return moli_css_parse::normalize_cssom_component_value_serialization(value);
-    }
-    push_top_level_slash_component(&input, &mut parts, &mut part_start, part_end)?;
-    Some(parts.join(" / ").trim().to_owned())
-}
-
-fn push_top_level_slash_component(
-    input: &Parser<'_>,
-    parts: &mut Vec<String>,
-    part_start: &mut Option<SourcePosition>,
-    part_end: Option<SourcePosition>,
-) -> Option<()> {
-    let Some(start) = part_start.take() else {
-        parts.push(String::new());
-        return Some(());
-    };
-    let raw = input.slice(start..part_end?);
-    parts.push(moli_css_parse::normalize_cssom_component_value_serialization(raw)?);
-    Some(())
-}
-
-fn push_top_level_comma_component(
-    input: &Parser<'_>,
-    layers: &mut Vec<String>,
-    layer_start: &mut Option<SourcePosition>,
-    layer_end: Option<SourcePosition>,
-) -> Option<()> {
-    let start = layer_start.take()?;
-    let raw = input.slice(start..layer_end?);
-    layers.push(moli_css_parse::normalize_cssom_component_value_serialization(raw)?);
-    Some(())
-}
-
-fn push_box_shorthand_component(
-    input: &Parser<'_>,
-    components: &mut Vec<String>,
-    component_start: &mut Option<SourcePosition>,
-    component_end: Option<SourcePosition>,
-) -> Option<()> {
-    let Some(start) = component_start.take() else {
-        return Some(());
-    };
-    let raw = input.slice(start..component_end?);
-    components.push(moli_css_parse::normalize_cssom_component_value_serialization(raw)?);
-    Some(())
-}
-
-fn css_component_token_starts_nested_block(token: &Token<'_>) -> bool {
-    matches!(
-        token,
-        Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock
-    )
-}
-
-fn consume_nested_css_component(input: &mut Parser<'_>) -> Option<()> {
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        if css_component_token_starts_nested_block(&token) {
-            let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
-                consume_nested_css_component(input)
-                    .ok_or_else(|| cssparser::ParseError::<()>::custom(()))
-            });
-            nested.ok()?;
-        }
-    }
-    Some(())
-}
+pub use moli_css_parse::{
+    box_shorthand_value_components,
+    normalize_cssom_component_value_serialization_with_spaced_slash,
+    top_level_comma_separated_component_values,
+};
 
 // Public component queries report only explicitly supplied tokens. Keep the
 // spelling of author colors (e.g. hex colors) and skip unrelated nested blocks.
@@ -891,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn comma_separated_component_split_stays_renderer_local() {
+    fn comma_separated_components_preserve_nested_values() {
         assert_eq!(
             top_level_comma_separated_component_values(
                 "1px 1px menutext, 2px 2px linktext, inset var(--shadow, 1px, 2px)"
@@ -919,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn slash_spaced_component_serialization_stays_renderer_local() {
+    fn slash_spacing_applies_only_at_the_top_level() {
         assert_eq!(
             normalize_cssom_component_value_serialization_with_spaced_slash("10px/1 Ahem")
                 .as_deref(),
