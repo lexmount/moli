@@ -269,6 +269,55 @@ fn webidl_attribute_setters_preserve_undefined_and_replaceable_semantics() {
         r#"{"animation":"undefined,TypeError","document":"TypeError,false","eventHandler":"return,","replaceableShape":true,"replacements":",,foo","failures":"TypeError,TypeError"}"#
     );
 }
+
+#[test]
+fn window_event_receivers_accept_native_bridge_wrappers_without_inheriting_their_brand() {
+    let mut vm = new_storage_test_vm("https://window-event-receivers.test/");
+    assert_eq!(
+        vm.eval_with_native_bridge_for_test(
+            r#"
+(() => {
+  const native = bridge.window;
+  if (native.window !== window || native.self !== window || native.console !== window.console) {
+    return 'native Window aliases';
+  }
+  let traps = 0;
+  const proxy = new Proxy(native, {
+    get() { traps++; throw new Error('unexpected trap'); }
+  });
+  for (const name of ['onmouseenter', 'onmouseleave', 'onclick', 'onerror']) {
+    const descriptor = Object.getOwnPropertyDescriptor(window, name);
+    const callback = () => {};
+    descriptor.set.call(native, callback);
+    if (descriptor.get.call(native) !== callback || window[name] !== callback) {
+      return name + ' native handler';
+    }
+    const lenient = name === 'onmouseenter' || name === 'onmouseleave';
+    for (const receiver of [proxy, Object.create(native), {__moliNativeBridge: bridge}]) {
+      for (const operation of [
+        () => descriptor.get.call(receiver),
+        () => descriptor.set.call(receiver, null)
+      ]) {
+        try {
+          if (operation() !== undefined || !lenient) return name + ' accepted forged receiver';
+        } catch (error) {
+          if (lenient || !(error instanceof TypeError)) return name + ' wrong receiver error';
+        }
+      }
+      if (window[name] !== callback) return name + ' forged write mutated handler';
+    }
+    descriptor.set.call(native, null);
+    if (descriptor.get.call(native) !== null) return name + ' native clear';
+  }
+  return traps === 0 ? 'ok' : 'receiver invoked traps';
+})()
+"#,
+        )
+        .unwrap(),
+        "ok",
+    );
+}
+
 #[test]
 fn native_bridge_helper_template_preserves_declared_descriptors() {
     let mut vm = new_storage_test_vm("https://native-bridge-template.test/");
