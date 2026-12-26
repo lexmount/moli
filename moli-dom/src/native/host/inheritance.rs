@@ -90,6 +90,7 @@ impl DomHost {
             self.shadow_root_binding_version(),
         );
         let mut html = self.inherited_html.borrow_mut();
+        let path_start = html.path.len();
         let mut current = Some(start);
         let value = loop {
             let Some(handle) = current else {
@@ -102,12 +103,18 @@ impl DomHost {
                 break value;
             }
             html.path.push(handle);
-            if let Some(value) = specified(handle, node) {
+            // An auto-direction scan can ask for a slot's shadow host direction.
+            // Nested lookups share the cache but fill only their own path.
+            drop(html);
+            let resolved = specified(handle, node);
+            html = self.inherited_html.borrow_mut();
+            if let Some(value) = resolved {
                 break value;
             }
             current = parent(handle, node);
         };
-        while let Some(handle) = html.path.pop() {
+        while html.path.len() > path_start {
+            let handle = html.path.pop().expect("nonempty inherited value path");
             *slot(html.entry(handle, revision)) = Some(value);
         }
         value
@@ -213,6 +220,40 @@ fn auto_direction_for_element(host: &DomHost, root: DomHandle) -> Option<CssDire
         }
     }
 
+    if host.is_html_element_named(root, "slot") {
+        let assigned = host.assigned_nodes_for_slot_with_options(root, false);
+        if !assigned.is_empty() {
+            for handle in assigned {
+                let Some(node) = host.node(handle) else {
+                    continue;
+                };
+                if let Some(text) = node.as_text() {
+                    if let Some(direction) = first_strong_text_direction(text.data()) {
+                        return Some(direction);
+                    }
+                    continue;
+                }
+                let Some(element) = node.as_element() else {
+                    continue;
+                };
+                if descendant_is_directionally_isolated_for_auto(
+                    element,
+                    specified_directionality(element),
+                ) {
+                    continue;
+                }
+                if let Some(direction) = contained_text_auto_directionality(host, handle) {
+                    return Some(direction);
+                }
+            }
+            return None;
+        }
+    }
+
+    contained_text_auto_directionality(host, root)
+}
+
+fn contained_text_auto_directionality(host: &DomHost, root: DomHandle) -> Option<CssDirection> {
     let mut stack = host.child_handles(root).collect::<Vec<_>>();
     stack.reverse();
     while let Some(handle) = stack.pop() {
@@ -231,6 +272,13 @@ fn auto_direction_for_element(host: &DomHost, root: DomHandle) -> Option<CssDire
         if descendant_is_directionally_isolated_for_auto(element, specified_directionality(element))
         {
             continue;
+        }
+        if element.is_html_element("slot")
+            && let Some(shadow_host) = host
+                .containing_shadow_root(handle)
+                .and_then(|root| host.shadow_root_host(root))
+        {
+            return Some(host.html_directionality(shadow_host));
         }
         let mut children = host.child_handles(handle).collect::<Vec<_>>();
         children.reverse();
