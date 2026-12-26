@@ -28,5 +28,5 @@ fn svg_transform_list_bindings() {
 
 #[test]
 fn svg_value_list_bindings() {
-    check_cases(include_str!("svg_value_list_bindings.js"), 210);
+    check_cases(include_str!("svg_value_list_bindings.js"), 336);
 }
