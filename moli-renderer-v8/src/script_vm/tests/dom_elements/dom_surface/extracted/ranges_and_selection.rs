@@ -2091,6 +2091,32 @@ fn select_all_start_respects_control_selection() {
 }
 
 #[test]
+fn typing_next_to_collapsed_block_edges_uses_the_visible_caret() {
+    let mut vm = new_storage_html_test_vm("https://typing-collapsed-edges.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host=document.body.appendChild(document.createElement('div'));
+            host.contentEditable='true';
+            host.focus();
+            const s=getSelection();
+            for (const [mode,initial,at,want,end] of [
+                ['normal','abc  ',5,'abcX',4],['normal','   ab',2,'Xab',1],
+                ['normal','   ab',3,'   Xab',4],['nowrap','ab  ',2,'abX  ',3],
+                ['normal','  ',1,' X ',2],['normal','abc  ',4,'abcX',4],
+                ['normal','a b',2,'a Xb',3],['pre','a  ',3,'a  X',4]
+            ]) {
+                host.style.whiteSpace=mode;
+                host.textContent=initial;
+                s.collapse(host.firstChild,at);
+                if(!document.execCommand('insertText',false,'X')||host.textContent!==want||s.focusOffset!==end) return mode+host.textContent+s.focusOffset;
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_serializes_block_boundaries_without_mutating_the_range() {
     let mut vm = new_storage_html_test_vm("https://selection-block-separators.test/");
     vm.eval(

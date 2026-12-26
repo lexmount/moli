@@ -123,6 +123,52 @@ fn selected_text_node_range<'s>(
     Some((node, start, end))
 }
 
+// Spaces collapsed at a line edge must not become visible between the old
+// text and the insertion. Keep this local to a single block text run.
+fn collapsed_edge_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    offset: usize,
+) -> Option<(usize, usize)> {
+    use super::super::{StyleMode, style_property_value};
+    let (ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, node).ok()?;
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    let parent = dom.parent_node(handle)?;
+    if dom.first_child(parent) != Some(handle) || dom.next_sibling(handle).is_some() {
+        return None;
+    }
+    let units = runtime.character_data_utf16_units(handle)?;
+    if offset > units.len() {
+        return None;
+    }
+    let mut start = offset;
+    let mut end = offset;
+    while start > 0 && units[start - 1] == 32 {
+        start -= 1;
+    }
+    while end < units.len() && units[end] == 32 {
+        end += 1;
+    }
+    // A caret already at the visible boundary leaves the spaces at the edge.
+    // Replace them only if typing would expose a gap next to existing text.
+    let reveals_leading = start == 0 && offset < end && end < units.len();
+    let reveals_trailing = end == units.len() && start < offset && start > 0;
+    if !(reveals_leading || reveals_trailing) {
+        return None;
+    }
+    let property = |name: &str| style_property_value(runtime, parent, StyleMode::Computed, name);
+    if !matches!(
+        property("display").as_str(),
+        "block" | "flow-root" | "list-item"
+    ) || property("white-space-collapse") != "collapse"
+    {
+        return None;
+    }
+    Some((start, end))
+}
+
 fn replace_text_node_range(
     scope: &mut v8::PinScope<'_, '_>,
     node: v8::Local<'_, v8::Object>,
@@ -421,6 +467,15 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
         .is_some()
     } else if let Some(selection) = window_selection(scope) {
         if let Some((node, start, end)) = selected_text_node_range(scope, target, selection) {
+            let (start, end) = if start == end
+                && !replacement_text.is_empty()
+                && !replacement_text.starts_with(char::is_whitespace)
+                && !replacement_text.ends_with(char::is_whitespace)
+            {
+                collapsed_edge_range(scope, node, start).unwrap_or((start, end))
+            } else {
+                (start, end)
+            };
             if !replace_text_node_range(scope, node, start, end, replacement_text) {
                 return false;
             }
