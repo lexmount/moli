@@ -1712,11 +1712,13 @@ fn computed_style_resolves_auto_min_size() {
   const body = document.body || html.appendChild(document.createElement('body'));
   body.innerHTML = `
     <div id="plain"></div>
+    <div id="mixed" style="min-width:25%;min-height:auto"></div>
+    <div id="intrinsic" style="min-width:min-content;min-height:13px"></div>
     <div id="ratio" style="aspect-ratio: 1/1"></div>
     <div style="display:flex"><div id="flexItem"></div></div>
     <div style="display:none"><div id="hiddenRatio" style="aspect-ratio: 1/1"></div></div>
   `;
-  const ids = ['plain', 'ratio', 'flexItem', 'hiddenRatio'];
+  const ids = ['plain', 'mixed', 'intrinsic', 'ratio', 'flexItem', 'hiddenRatio'];
   return ids.map((id) => {
     const style = getComputedStyle(document.getElementById(id));
     return `${style.minWidth}/${style.minHeight}`;
@@ -1726,7 +1728,10 @@ fn computed_style_resolves_auto_min_size() {
         )
         .expect("computed style should resolve auto min sizes");
 
-    assert_eq!(result, "0px/0px|auto/auto|auto/auto|0px/0px");
+    assert_eq!(
+        result,
+        "0px/0px|25%/0px|min-content/13px|auto/auto|auto/auto|0px/0px"
+    );
 }
 
 #[test]

@@ -10,30 +10,17 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_with_conte
     property: &str,
     context: StyleComputationContext,
 ) -> String {
-    if mode == StyleMode::Computed {
-        let Some(property) = canonical_computed_cssom_query_property_name(property) else {
-            return String::new();
-        };
-        return computed_style_property_value_with_context(runtime, handle, &property, context);
+    if mode == StyleMode::Inline {
+        return runtime
+            .element_inline_style_declaration_state(handle)
+            .and_then(|state| state.block.property_value(property))
+            .unwrap_or_default();
     }
-    style_property_value_with_viewport_width(
-        runtime,
-        handle,
-        mode,
-        property,
-        context.viewport_width(),
-    )
-}
-
-pub(super) fn computed_style_property_value_with_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    context: StyleComputationContext,
-) -> String {
-    // Both CSSOM entry points have already canonicalized and validated the name.
+    let Some(property) = canonical_computed_cssom_query_property_name(property) else {
+        return String::new();
+    };
     ComputedStyleRead::new_with_context(runtime, handle, context)
-        .property_in_prepared_scope(property)
+        .property_in_prepared_scope(&property)
 }
 
 pub(super) fn computed_style_property_value_after_style_update(
@@ -45,7 +32,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     if !computed_style_applies_with_observation(runtime, handle, Some(resolution.observation)) {
         return String::new();
     }
-    let context = resolution.computation;
     let prepared_style = resolution
         .retained_style
         .filter(|(retained_handle, _)| *retained_handle == handle)
@@ -89,16 +75,13 @@ pub(super) fn computed_style_property_value_after_style_update(
             background::computed_shorthand(style.computed_values_ref())
         });
     }
-    if !context.boxless_document
-        && let Some(style) = prepared_style
-        && let Some(value) = resolved_box_property(
-            runtime,
-            handle,
-            property,
-            style.computed_values_ref(),
-            resolution,
-        )
-    {
+    if let Some(value) = resolved_box_property(
+        runtime,
+        handle,
+        property,
+        prepared_style.map(StyloComputedStyleSnapshot::computed_values_ref),
+        resolution,
+    ) {
         return value;
     }
     let raw_value = prepared_style
@@ -110,7 +93,7 @@ pub(super) fn computed_style_property_value_after_style_update(
     let value = raw_value
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| computed_style_default_value(runtime, handle, property));
-    let value = resolution
+    resolution
         .observation
         .resolve_custom_functions(
             handle,
@@ -119,8 +102,7 @@ pub(super) fn computed_style_property_value_after_style_update(
             &value,
             moli_css_parse::join_css_token_streams,
         )
-        .unwrap_or(value);
-    resolve_moli_computed_style_value(runtime, handle, property, value, context, resolution)
+        .unwrap_or(value)
 }
 
 pub(super) fn resolved_longhand(

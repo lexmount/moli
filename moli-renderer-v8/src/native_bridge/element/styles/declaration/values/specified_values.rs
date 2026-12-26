@@ -352,31 +352,3 @@ pub(super) fn inherited_style_parent(
 ) -> Option<DomHandle> {
     flat_tree_element_parent(runtime, handle)
 }
-
-pub(in crate::native_bridge::element::styles) fn style_property_value_with_viewport_width(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    property: &str,
-    viewport_width: Option<f64>,
-) -> String {
-    if mode == StyleMode::Computed {
-        let Some(property) = canonical_computed_cssom_query_property_name(property) else {
-            return String::new();
-        };
-        let viewport = StyleViewport {
-            width: viewport_width.or_else(|| runtime.style_viewport().width),
-            ..runtime.style_viewport()
-        };
-        return computed_style_property_value_with_context(
-            runtime,
-            handle,
-            &property,
-            StyleComputationContext::new(viewport),
-        );
-    }
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .and_then(|state| state.block.property_value(property))
-        .unwrap_or_default()
-}
