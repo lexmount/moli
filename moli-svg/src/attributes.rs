@@ -142,7 +142,9 @@ impl SvgAttributeSpec {
                 parse_transform_attribute(raw).map(|values| SvgValue::TransformList(values.into()))
             }
             Grammar::ViewBox => SvgViewBox::parse(raw).map(SvgValue::ViewBox),
-            Grammar::PreserveAspectRatio => raw.parse().ok().map(SvgValue::PreserveAspectRatio),
+            Grammar::PreserveAspectRatio => {
+                parse_aspect_ratio(raw).map(SvgValue::PreserveAspectRatio)
+            }
             Grammar::UriReference => Some(SvgValue::UriReference(Arc::from(raw))),
         };
         parsed.map_or(SvgAttributeState::Invalid, SvgAttributeState::Valid)
@@ -214,6 +216,30 @@ impl SvgAttributeSpec {
 
 fn valid_path_data(raw: &str) -> bool {
     PathParser::from(raw).all(|segment| segment.is_ok())
+}
+
+fn parse_aspect_ratio(raw: &str) -> Option<AspectRatio> {
+    // svgtypes accepts a prefix of the input. Require complete tokens so
+    // invalid trailing data resets both the reflected value and the viewport.
+    let mut words = raw.split_ascii_whitespace().peekable();
+    let defer = words.next_if_eq(&"defer").is_some();
+    let name = words.next()?;
+    if !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let align = name.parse::<AspectRatio>().ok()?.align;
+    let slice = match words.next() {
+        None | Some("meet") => false,
+        // A parsed "none" alignment ignores the mode. A DOM setter can
+        // still store and reflect a slice mode on the live value.
+        Some("slice") => align != svgtypes::Align::None,
+        _ => return None,
+    };
+    words.next().is_none().then_some(AspectRatio {
+        defer,
+        align,
+        slice,
+    })
 }
 
 fn serialize_aspect_ratio(value: AspectRatio) -> String {

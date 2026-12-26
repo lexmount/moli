@@ -142,14 +142,17 @@ impl SvgBaseValueWrite<'_> {
             name.local_name,
             &self.serialized,
         );
-        // Numeric values may carry more precision than the reflected text.
+        // Reflected text may omit precision or lose a live value such as
+        // a slice mode set on an SVGPreserveAspectRatio aligned to none.
         // Publish the new value before the caller dispatches mutation callbacks.
         if matches!(
             self.value,
             SvgValue::Length(_)
                 | SvgValue::LengthList(_)
                 | SvgValue::Orient(_)
+                | SvgValue::Number(_)
                 | SvgValue::NumberList(_)
+                | SvgValue::PreserveAspectRatio(_)
                 | SvgValue::Points(_)
                 | SvgValue::TransformList(_)
         ) {

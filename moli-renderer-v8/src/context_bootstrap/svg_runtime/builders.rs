@@ -8,16 +8,17 @@ use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleO
 use moli_layout::svg::solver::{SvgLayoutSource, SvgQueryViewport};
 use moli_layout::svg::{SvgViewport, resolve_absolute_svg_length, resolve_svg_length};
 use moli_svg::{
-    SvgAttributeSpec, SvgAttributeState, SvgPropertyId as SvgProperty, SvgValue, SvgViewBox,
+    SvgAlign, SvgAspectRatio, SvgAttributeSpec, SvgAttributeState, SvgPropertyId as SvgProperty,
+    SvgValue, SvgViewBox,
 };
 pub(super) use moli_webapi::svg_values::{
     SvgAngleObjectDeclaration, SvgAnimatedAngleObjectDeclaration,
     SvgAnimatedBooleanObjectDeclaration, SvgAnimatedEnumerationObjectDeclaration,
     SvgAnimatedLengthListObjectDeclaration, SvgAnimatedLengthObjectDeclaration,
-    SvgAnimatedNumberListObjectDeclaration, SvgAnimatedRectObjectDeclaration,
-    SvgAnimatedStringObjectDeclaration, SvgAnimatedTransformListObjectDeclaration,
-    SvgLengthObjectDeclaration, SvgStringListObjectDeclaration, build_svg_animated_integer,
-    build_svg_animated_number, build_svg_number,
+    SvgAnimatedNumberListObjectDeclaration, SvgAnimatedNumberObjectDeclaration,
+    SvgAnimatedRectObjectDeclaration, SvgAnimatedStringObjectDeclaration,
+    SvgAnimatedTransformListObjectDeclaration, SvgLengthObjectDeclaration,
+    SvgStringListObjectDeclaration, build_svg_animated_integer, build_svg_number,
 };
 use moli_webapi_declare::WebApiObject;
 
@@ -261,15 +262,13 @@ pub(super) fn build_svg_animated_transform_list_for_attribute<'s>(
     object
 }
 
-pub(super) fn build_svg_animated_number_for_attribute<'s>(
+pub(super) fn build_svg_animated_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    attribute: &str,
 ) -> v8::Local<'s, v8::Object> {
-    let object = build_svg_animated_number(scope, 0.0);
-    set_svg_animated_number_owner_attribute(scope, object, owner, attribute);
-    sync_svg_animated_number_from_owner_attribute(scope, object, owner, attribute);
-    object
+    SvgAnimatedNumberObjectDeclaration::new(owner)
+        .bind(scope)
+        .expect("SVGAnimatedNumber declaration should bind")
 }
 
 pub(super) fn build_svg_animated_number_for_property<'s>(
@@ -277,8 +276,7 @@ pub(super) fn build_svg_animated_number_for_property<'s>(
     owner: v8::Local<'s, v8::Object>,
     property: SvgAnimatedNumberProperty,
 ) -> v8::Local<'s, v8::Object> {
-    let object = build_svg_animated_number(scope, property.initial_value);
-    set_svg_animated_number_owner_attribute(scope, object, owner, property.attribute);
+    let object = build_svg_animated_number(scope, owner);
     let index = u32::try_from(property.index).expect("SVG number property index exceeds u32");
     let index = v8::Integer::new_from_unsigned(scope, index);
     set_private_value(
@@ -287,11 +285,10 @@ pub(super) fn build_svg_animated_number_for_property<'s>(
         SVG_ANIMATED_NUMBER_PROPERTY_INDEX_SLOT,
         index.into(),
     );
-    sync_svg_animated_number_from_property(scope, object);
     object
 }
 
-pub(super) fn svg_animated_number_property_for_object<'s>(
+fn svg_animated_number_property_for_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animated: v8::Local<'s, v8::Object>,
 ) -> Option<SvgAnimatedNumberProperty> {
@@ -1765,17 +1762,7 @@ pub(super) fn set_svg_angle_value<'s>(
     orient: SvgMarkerOrient,
 ) {
     if let Some(owner) = get_private_object(scope, object, SVG_ANGLE_OWNER_ELEMENT_SLOT) {
-        if let Ok((runtime_ptr, handle)) =
-            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
-        {
-            let _ = unsafe { &mut *runtime_ptr }.set_svg_base_value(
-                scope,
-                runtime_ptr,
-                handle,
-                SvgProperty::Orient,
-                &SvgValue::Orient(orient),
-            );
-        }
+        set_svg_owner_base_value(scope, owner, SvgProperty::Orient, SvgValue::Orient(orient));
         return;
     }
     let angle = orient.angle();
@@ -1945,17 +1932,11 @@ pub(super) fn reflect_svg_view_box_rect_mutation<'s>(
         return;
     };
     let values = super::rect::svg_view_box_rect_values(scope, rect);
-    let Ok((runtime_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
-    else {
-        return;
-    };
-    let _ = unsafe { &mut *runtime_ptr }.set_svg_base_value(
+    set_svg_owner_base_value(
         scope,
-        runtime_ptr,
-        handle,
+        owner,
         SvgProperty::ViewBox,
-        &SvgValue::ViewBox(SvgViewBox(values.map(|value| value as f32))),
+        SvgValue::ViewBox(SvgViewBox(values.map(|value| value as f32))),
     );
     if let Some(animated) = get_private_value(scope, owner, SVG_FIT_VIEW_BOX_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
@@ -2049,14 +2030,22 @@ pub(super) fn reflect_svg_preserve_aspect_ratio_to_owner_attribute<'s>(
         SVG_PRESERVE_ASPECT_RATIO_MEET_OR_SLICE_SLOT,
     )
     .unwrap_or(SVG_MEET_OR_SLICE_MEET as f64) as u32;
-    let (Some(align), Some(meet_or_slice)) = (
-        serialize_svg_preserve_aspect_ratio_align(align),
-        serialize_svg_meet_or_slice(meet_or_slice),
-    ) else {
+    let Some(&align) = align
+        .checked_sub(1)
+        .and_then(|index| ASPECT_RATIO_ALIGNS.get(index as usize))
+    else {
         return;
     };
-    let serialized = format!("{align} {meet_or_slice}");
-    set_svg_owner_attribute_value(scope, owner, "preserveAspectRatio", &serialized);
+    set_svg_owner_base_value(
+        scope,
+        owner,
+        SvgProperty::PreserveAspectRatio,
+        SvgValue::PreserveAspectRatio(SvgAspectRatio {
+            align,
+            slice: meet_or_slice == SVG_MEET_OR_SLICE_SLICE,
+            defer: false,
+        }),
+    );
     if let Some(animated) = get_private_value(scope, owner, SVG_FIT_PRESERVE_ASPECT_RATIO_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
@@ -2064,72 +2053,39 @@ pub(super) fn reflect_svg_preserve_aspect_ratio_to_owner_attribute<'s>(
     }
 }
 
+// Web IDL alignment codes start at one, with zero reserved for UNKNOWN.
+const ASPECT_RATIO_ALIGNS: [SvgAlign; 10] = [
+    SvgAlign::None,
+    SvgAlign::XMinYMin,
+    SvgAlign::XMidYMin,
+    SvgAlign::XMaxYMin,
+    SvgAlign::XMinYMid,
+    SvgAlign::XMidYMid,
+    SvgAlign::XMaxYMid,
+    SvgAlign::XMinYMax,
+    SvgAlign::XMidYMax,
+    SvgAlign::XMaxYMax,
+];
+
 fn svg_preserve_aspect_ratio_attribute_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> [u32; 2] {
-    svg_owner_attribute_value(scope, owner, "preserveAspectRatio")
-        .as_deref()
-        .and_then(parse_svg_preserve_aspect_ratio_value)
-        .unwrap_or([
-            SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MID,
-            SVG_MEET_OR_SLICE_MEET,
-        ])
-}
-
-fn parse_svg_preserve_aspect_ratio_value(raw: &str) -> Option<[u32; 2]> {
-    let mut tokens = raw.split_ascii_whitespace();
-    let mut align = tokens.next()?;
-    if align == "defer" {
-        align = tokens.next()?;
-    }
-    let align = parse_svg_preserve_aspect_ratio_align(align)?;
-    let meet_or_slice = match tokens.next() {
-        None | Some("meet") => SVG_MEET_OR_SLICE_MEET,
-        Some("slice") => SVG_MEET_OR_SLICE_SLICE,
-        Some(_) => return None,
+    let ratio = match materialized_svg_base_value(scope, owner, "preserveAspectRatio") {
+        Some((SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value)), _, _)) => value,
+        _ => SvgAspectRatio::default(),
     };
-    tokens.next().is_none().then_some([align, meet_or_slice])
-}
-
-fn parse_svg_preserve_aspect_ratio_align(value: &str) -> Option<u32> {
-    match value {
-        "none" => Some(SVG_PRESERVE_ASPECT_RATIO_NONE),
-        "xMinYMin" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MIN_Y_MIN),
-        "xMidYMin" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MIN),
-        "xMaxYMin" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MAX_Y_MIN),
-        "xMinYMid" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MIN_Y_MID),
-        "xMidYMid" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MID),
-        "xMaxYMid" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MAX_Y_MID),
-        "xMinYMax" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MIN_Y_MAX),
-        "xMidYMax" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MAX),
-        "xMaxYMax" => Some(SVG_PRESERVE_ASPECT_RATIO_X_MAX_Y_MAX),
-        _ => None,
-    }
-}
-
-fn serialize_svg_preserve_aspect_ratio_align(value: u32) -> Option<&'static str> {
-    match value {
-        SVG_PRESERVE_ASPECT_RATIO_NONE => Some("none"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MIN_Y_MIN => Some("xMinYMin"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MIN => Some("xMidYMin"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MAX_Y_MIN => Some("xMaxYMin"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MIN_Y_MID => Some("xMinYMid"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MID => Some("xMidYMid"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MAX_Y_MID => Some("xMaxYMid"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MIN_Y_MAX => Some("xMinYMax"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MID_Y_MAX => Some("xMidYMax"),
-        SVG_PRESERVE_ASPECT_RATIO_X_MAX_Y_MAX => Some("xMaxYMax"),
-        _ => None,
-    }
-}
-
-fn serialize_svg_meet_or_slice(value: u32) -> Option<&'static str> {
-    match value {
-        SVG_MEET_OR_SLICE_MEET => Some("meet"),
-        SVG_MEET_OR_SLICE_SLICE => Some("slice"),
-        _ => None,
-    }
+    let align = ASPECT_RATIO_ALIGNS
+        .iter()
+        .position(|&align| align == ratio.align)
+        .expect("all SVG alignments have a Web IDL code") as u32
+        + 1;
+    let mode = if ratio.slice {
+        SVG_MEET_OR_SLICE_SLICE
+    } else {
+        SVG_MEET_OR_SLICE_MEET
+    };
+    [align, mode]
 }
 
 pub(super) fn set_svg_animated_string_owner_attribute<'s>(
@@ -2195,151 +2151,47 @@ pub(super) fn set_svg_animated_string_values(
     );
 }
 
-pub(super) fn set_svg_animated_number_owner_attribute<'s>(
+pub(super) fn svg_animated_number_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animated: v8::Local<'s, v8::Object>,
-    owner: v8::Local<'s, v8::Object>,
-    attribute: &str,
-) {
-    set_private_value(
-        scope,
-        animated,
-        SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT,
-        owner.into(),
-    );
-    set_private_value(
-        scope,
-        animated,
-        SVG_ANIMATED_NUMBER_OWNER_ATTRIBUTE_SLOT,
-        v8_string(scope, attribute)
-            .unwrap_or_else(|| v8str(scope, ""))
-            .into(),
-    );
-}
-
-pub(super) fn sync_svg_animated_number_from_owner_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animated: v8::Local<'s, v8::Object>,
-    owner: v8::Local<'s, v8::Object>,
-    attribute: &str,
-) {
-    set_svg_animated_number_owner_attribute(scope, animated, owner, attribute);
-    let value = svg_owner_attribute_value(scope, owner, attribute)
-        .as_deref()
-        .and_then(parse_svg_float_value)
-        .unwrap_or(0.0);
-    set_svg_animated_number_values(scope, animated, value);
-}
-
-pub(super) fn sync_svg_animated_number_from_stored_owner_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animated: v8::Local<'s, v8::Object>,
-) {
-    if svg_animated_number_property_for_object(scope, animated).is_some() {
-        sync_svg_animated_number_from_property(scope, animated);
-        return;
+) -> Option<f64> {
+    let owner = get_private_object(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)?;
+    if let Some(property) = svg_animated_number_property_for_object(scope, animated) {
+        return Some(
+            svg_owner_attribute_value(scope, owner, property.attribute)
+                .as_deref()
+                .and_then(|raw| parse_svg_animated_number(property, raw))
+                .unwrap_or(property.initial_value),
+        );
     }
-    let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let Some(attribute) =
-        get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ATTRIBUTE_SLOT)
-            .and_then(|value| value.to_string(scope))
-            .map(|value| value.to_rust_string_lossy(scope))
-            .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    sync_svg_animated_number_from_owner_attribute(scope, animated, owner, &attribute);
-}
-
-pub(super) fn sync_svg_animated_number_from_property<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animated: v8::Local<'s, v8::Object>,
-) {
-    let Some(property) = svg_animated_number_property_for_object(scope, animated) else {
-        return;
-    };
-    let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let value = svg_owner_attribute_value(scope, owner, property.attribute)
-        .as_deref()
-        .and_then(|raw| parse_svg_animated_number(property, raw))
-        .unwrap_or(property.initial_value);
-    set_svg_animated_number_values(scope, animated, value);
-}
-
-pub(super) fn set_svg_animated_number_values(
-    scope: &mut v8::PinScope<'_, '_>,
-    animated: v8::Local<'_, v8::Object>,
-    value: f64,
-) {
-    let value = v8::Number::new(scope, value);
-    set_private_value(
-        scope,
-        animated,
-        SVG_ANIMATED_NUMBER_BASE_VAL_SLOT,
-        value.into(),
-    );
-    set_private_value(
-        scope,
-        animated,
-        SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT,
-        value.into(),
-    );
+    // Geometry's pathLength is the only SVGAnimatedNumber with a native
+    // number descriptor. Filter components use the property table above.
+    match materialized_svg_base_value(scope, owner, "pathLength") {
+        Some((SvgAttributeState::Valid(SvgValue::Number(value)), ..)) => {
+            rounded_svg_float_value(value)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn reflect_svg_animated_number_to_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animated: v8::Local<'s, v8::Object>,
+    value: f64,
 ) {
-    if svg_animated_number_property_for_object(scope, animated).is_some() {
-        reflect_svg_animated_number_property_to_owner_attribute(scope, animated);
-        return;
-    }
-    let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    let Some(owner) = get_private_object(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)
     else {
         return;
     };
-    let Some(attribute) =
-        get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ATTRIBUTE_SLOT)
-            .and_then(|value| value.to_string(scope))
-            .map(|value| value.to_rust_string_lossy(scope))
-            .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    let value = svg_number_slot(scope, animated, SVG_ANIMATED_NUMBER_BASE_VAL_SLOT).unwrap_or(0.0);
-    let value = svg_geometry::serialize_number(value);
-    let Ok((runtime_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
-    else {
-        return;
-    };
-    let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_attribute(scope, runtime_ptr, handle, &attribute, &value);
-}
-
-pub(super) fn reflect_svg_animated_number_property_to_owner_attribute<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animated: v8::Local<'s, v8::Object>,
-) {
     let Some(property) = svg_animated_number_property_for_object(scope, animated) else {
+        set_svg_owner_base_value(
+            scope,
+            owner,
+            SvgProperty::PathLength,
+            SvgValue::Number(value),
+        );
         return;
     };
-    let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let value = svg_number_slot(scope, animated, SVG_ANIMATED_NUMBER_BASE_VAL_SLOT)
-        .unwrap_or(property.initial_value);
     let serialized = match property.component {
         SvgAnimatedNumberComponent::Scalar | SvgAnimatedNumberComponent::NumberOrPercentage => {
             svg_geometry::serialize_number(value)
@@ -2467,6 +2319,25 @@ pub(super) fn reflect_svg_length_to_owner_attribute<'s>(
         .and_then(|element| element.descriptor().attribute_named("", &attribute))
     {
         let _ = runtime.set_svg_base_value(scope, runtime_ptr, handle, spec.property, &value);
+    }
+}
+
+fn set_svg_owner_base_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    property: SvgProperty,
+    value: SvgValue,
+) {
+    if let Ok((runtime_ptr, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
+    {
+        let _ = unsafe { &mut *runtime_ptr }.set_svg_base_value(
+            scope,
+            runtime_ptr,
+            handle,
+            property,
+            &value,
+        );
     }
 }
 

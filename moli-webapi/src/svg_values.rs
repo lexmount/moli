@@ -24,8 +24,7 @@ pub const SVG_ANIMATED_LENGTH_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedLengthAnim
 pub const SVG_ANIMATED_LENGTH_BASE_VAL_SLOT: &str = "__moliSvgAnimatedLengthBaseVal";
 pub const SVG_ANIMATED_LENGTH_LIST_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedLengthListAnimVal";
 pub const SVG_ANIMATED_LENGTH_LIST_BASE_VAL_SLOT: &str = "__moliSvgAnimatedLengthListBaseVal";
-pub const SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedNumberAnimVal";
-pub const SVG_ANIMATED_NUMBER_BASE_VAL_SLOT: &str = "__moliSvgAnimatedNumberBaseVal";
+pub const SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT: &str = "__moliSvgAnimatedNumberOwnerElement";
 pub const SVG_ANIMATED_NUMBER_LIST_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedNumberListAnimVal";
 pub const SVG_ANIMATED_NUMBER_LIST_BASE_VAL_SLOT: &str = "__moliSvgAnimatedNumberListBaseVal";
 pub const SVG_ANIMATED_PRESERVE_ASPECT_RATIO_ANIM_VAL_SLOT: &str =
@@ -80,11 +79,9 @@ pub struct SvgAnimatedBooleanObjectDeclaration {
     interface = web_api_interfaces::SVGAnimatedNumber,
     own_to_string_tag = "SVGAnimatedNumber"
 )]
-struct SvgAnimatedNumberObjectDeclaration {
-    #[webapi(slot = SVG_ANIMATED_NUMBER_BASE_VAL_SLOT)]
-    base_val: f64,
-    #[webapi(slot = SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT)]
-    anim_val: f64,
+pub struct SvgAnimatedNumberObjectDeclaration<'scope> {
+    #[webapi(slot = SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)]
+    owner: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiObject)]
@@ -271,15 +268,6 @@ struct SvgRectObjectDeclaration {
     width: f64,
     #[webapi(slot = HEIGHT)]
     height: f64,
-}
-
-pub fn build_svg_animated_number<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: f64,
-) -> v8::Local<'s, v8::Object> {
-    SvgAnimatedNumberObjectDeclaration::new(value, value)
-        .bind(scope)
-        .expect("SVGAnimatedNumber declaration should bind")
 }
 
 pub fn build_svg_animated_integer<'s>(

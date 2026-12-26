@@ -707,7 +707,17 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
               assert(gradientTransform.call(linear) === linear.gradientTransform, "gradientTransform getter identity");
 
               assert(rect.x.baseVal.value === 13, "rect x reflects attribute");
-              assert(path.pathLength.baseVal === 7, "pathLength reflects attribute");
+              const liveLength = path.pathLength;
+              assert(liveLength.baseVal === 7, "pathLength reflects attribute");
+              liveLength.baseVal = 12.5;
+              assert(path.getAttribute("pathLength") === "12.5" && liveLength.animVal === 12.5,
+                "pathLength writes update both attribute and live number");
+              path.setAttribute("pathLength", "0.123456789");
+              assert(liveLength.baseVal === Math.fround(0.123456789), "pathLength rounds to float");
+              path.setAttribute("pathLength", "1e100");
+              assert(liveLength.animVal === 0, "overflowing pathLength uses the initial value");
+              path.removeAttribute("pathLength");
+              assert(liveLength.baseVal === 0, "removed pathLength resets the live value");
               assert(text.x.baseVal.numberOfItems === 2, "text x reflects list");
               assert(pattern.patternTransform.baseVal.numberOfItems === 1, "pattern transform reflects list");
               assert(linear.gradientTransform.baseVal.numberOfItems === 1, "linear gradient transform reflects list");
@@ -2866,11 +2876,36 @@ fn svg_fit_to_view_box_attributes_are_live_and_reflected() {
                 "animated aspect ratio align is read-only");
               throws(() => { animAspectRatio.meetOrSlice = 1; },
                 "NoModificationAllowedError", "animated aspect ratio meetOrSlice is read-only");
-              svg.setAttribute("preserveAspectRatio", "invalid");
-              assert(baseAspectRatio.align ===
-                SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID &&
-                animAspectRatio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_MEET,
-                "invalid preserveAspectRatio uses the initial value");
+              const alignments = [
+                "none", "xMinYMin", "xMidYMin", "xMaxYMin", "xMinYMid", "xMidYMid",
+                "xMaxYMid", "xMinYMax", "xMidYMax", "xMaxYMax",
+              ];
+              for (const [index, align] of alignments.entries()) {
+                svg.setAttribute("preserveAspectRatio", `${align} slice`);
+                const mode = align === "none" ? 1 : 2;
+                assert(baseAspectRatio.align === index + 1 && animAspectRatio.meetOrSlice === mode,
+                  `read alignment ${align}`);
+                baseAspectRatio.align = 6;
+                baseAspectRatio.meetOrSlice = 2;
+                baseAspectRatio.align = index + 1;
+                assert(svg.getAttribute("preserveAspectRatio") === `${align} slice` &&
+                  animAspectRatio.align === index + 1, `write alignment ${align}`);
+              }
+              svg.setAttribute("preserveAspectRatio", "none slice");
+              assert(baseAspectRatio.meetOrSlice === 1, "none ignores an authored slice mode");
+              baseAspectRatio.meetOrSlice = 2;
+              assert(svg.getAttribute("preserveAspectRatio") === "none slice" &&
+                baseAspectRatio.meetOrSlice === 2 && animAspectRatio.meetOrSlice === 2,
+                "a live slice mode survives identical reflected text");
+              svg.setAttribute("preserveAspectRatio", "none slice");
+              assert(baseAspectRatio.meetOrSlice === 1, "same-text attribute writes reparse the mode");
+              for (const invalid of ["invalid", "xMinYMin slice extra", "none,"]) {
+                svg.setAttribute("preserveAspectRatio", invalid);
+                assert(baseAspectRatio.align ===
+                  SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID &&
+                  animAspectRatio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_MEET,
+                  `invalid preserveAspectRatio uses the initial value for ${invalid}`);
+              }
               svg.removeAttribute("preserveAspectRatio");
               assert(baseAspectRatio.align ===
                 SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID,
