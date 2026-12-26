@@ -23,6 +23,10 @@ JSON.stringify((() => {
     ['counter-reset', 'none', 'chapter 3'],
     ['counter-set', 'none', 'chapter 3'],
     ['quotes', 'none', '"a" "b"'],
+    ['font-feature-settings', 'normal', '"kern" 1'],
+    ['font-variation-settings', 'normal', '"wght" 400'],
+    ['font-variant-alternates', 'normal', 'swash(foo)'],
+    ['font-language-override', 'normal', '"ENG"'],
   ];
   const connected = document.createElement('div'); document.body.append(connected);
   const detached = document.createElement('div');
