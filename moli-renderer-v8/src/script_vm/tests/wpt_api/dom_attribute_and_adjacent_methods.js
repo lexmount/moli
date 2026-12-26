@@ -155,6 +155,50 @@
             return error === sentinel;
           }
         });
+        for (const position of ['beforebegin', 'afterbegin', 'beforeend', 'afterend']) {
+          check(`${prefix}/adjacent/insert/${position}`, () => {
+            const parent = element(doc),
+              target = element(doc),
+              node = element(doc);
+            parent.appendChild(target);
+            root.appendChild(parent);
+            const value = proto.insertAdjacentElement.call(target, position, node);
+            const expectedParent =
+              position === 'afterbegin' || position === 'beforeend' ? target : parent;
+            const ok = value === node && node.parentNode === expectedParent;
+            parent.remove();
+            return ok;
+          });
+          for (const [vi, value] of [
+            '\ud800',
+            '\udfff',
+            '\ud800a\udfff',
+            '𝌆',
+            '',
+            null,
+            0,
+          ].entries())
+            check(`${prefix}/adjacent/text/${position}/${vi}`, () => {
+              const parent = element(doc),
+                target = element(doc);
+              parent.appendChild(target);
+              root.appendChild(parent);
+              const result = proto.insertAdjacentText.call(target, position, value);
+              const node =
+                position === 'beforebegin'
+                  ? target.previousSibling
+                  : position === 'afterend'
+                    ? target.nextSibling
+                    : target.firstChild;
+              const ok =
+                result === undefined &&
+                node.nodeType === 3 &&
+                node.data === String(value) &&
+                node.ownerDocument === doc;
+              parent.remove();
+              return ok;
+            });
+        }
         root.remove();
       }
   globalThis.bindingChecks = rows;
