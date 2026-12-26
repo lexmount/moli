@@ -3160,17 +3160,35 @@ impl DomHost {
         if !self.is_html_element_named(slot_handle, "slot") {
             return DomMutationEffects::default();
         }
-        let focus_before = self.focus_before_slot_assignment();
         let deduped = nodes.into_iter().collect::<IndexSet<_>>();
-        let mut impacted_slots = IndexSet::from([slot_handle]);
+        let mut impacted_slots = vec![slot_handle];
         {
             let assignments = self.manual_slot_assignments.borrow();
+            if assignments
+                .get(&slot_handle)
+                .into_iter()
+                .flatten()
+                .eq(&deduped)
+            {
+                return DomMutationEffects::default();
+            }
             for (&assigned_slot, assigned_nodes) in assignments.iter() {
-                if assigned_nodes.iter().any(|node| deduped.contains(node)) {
-                    impacted_slots.insert(assigned_slot);
+                if assigned_slot != slot_handle
+                    && assigned_nodes.iter().any(|node| deduped.contains(node))
+                {
+                    impacted_slots.push(assigned_slot);
                 }
             }
         }
+        // A detached slot retains its manual list for later insertion. Only
+        // slots currently in manual roots participate in notifications.
+        impacted_slots.retain(|&slot| {
+            self.containing_shadow_root(slot)
+                .and_then(|root| self.shadow_root_slot_assignment(root))
+                .as_deref()
+                == Some("manual")
+        });
+        let focus_before = self.focus_before_slot_assignment();
         let before = impacted_slots
             .iter()
             .map(|&slot| (slot, self.assigned_nodes_for_slot_with_options(slot, false)))
@@ -3205,9 +3223,13 @@ impl DomHost {
             }
         }
         let mut effects = DomMutationEffects::default();
-        for slot in self.slots_in_tree_order(&changed_slots) {
+        for slot in self.slots_in_tree_order(&impacted_slots) {
             if let Some(change) = changes.iter().find(|change| change.slot() == slot) {
                 effects.add_slot_assignment_change(change.clone());
+            } else {
+                // A transfer between roots changes both manual lists even
+                // though the node is still a child of only one host.
+                effects.mark_changed_slot(slot);
             }
         }
         self.finish_focus_mutation(focus_before, &mut effects);
