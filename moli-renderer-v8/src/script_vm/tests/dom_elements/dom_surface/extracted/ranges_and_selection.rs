@@ -837,6 +837,38 @@ fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
 }
 
 #[test]
+fn typing_before_a_text_child_updates_live_ranges_without_invoking_insert_data() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '<i>start</i>end';
+            el.focus();
+            const s = getSelection();
+
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            const text = el.lastChild;
+            text.data = 'a\ud800b';
+            const tracked = document.createRange();
+            tracked.setStart(text, 0);
+            tracked.setEnd(text, 3);
+            s.collapse(el, 1);
+            text.insertData = fail;
+            return document.execCommand('insertText', false, '📚') && text.data === '📚a\ud800b' &&
+                   s.anchorNode === text && s.anchorOffset === 2 &&
+                   tracked.startOffset === 0 && tracked.endOffset === 5;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_selection_observes_cascaded_content_visibility() {
     let mut vm = new_storage_html_test_vm("https://selection-computed-content-visibility.test/");
     let result = vm

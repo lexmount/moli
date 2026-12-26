@@ -225,11 +225,27 @@ fn insert_text_into_text_node<'s>(
     offset: u32,
     text: &str,
 ) -> bool {
-    let offset = v8::Integer::new_from_unsigned(scope, offset);
-    let Some(text) = v8_string(scope, text) else {
+    let Ok((ptr, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, node)
+    else {
         return false;
     };
-    call_object_method(scope, node, "insertData", &[offset.into(), text.into()]).is_some()
+    let Some(units) = (unsafe { &*ptr }).character_data_utf16_units(handle) else {
+        return false;
+    };
+    if offset as usize > units.len() {
+        return false;
+    }
+    crate::native_bridge::node::insert_character_data_units(
+        scope,
+        ptr,
+        handle,
+        node,
+        &units,
+        offset as usize,
+        &utf16_units(text),
+    );
+    true
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
