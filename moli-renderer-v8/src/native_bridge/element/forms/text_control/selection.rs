@@ -223,17 +223,29 @@ pub(crate) fn is_text_control_user_editable(runtime: &PageScriptHost, handle: Do
 #[cfg(feature = "devtools")]
 fn deletion_type_for_selection(
     requested_type: TextEditInputType,
-    has_selected_text: bool,
+    has_selected_text: impl Fn() -> bool,
 ) -> TextEditInputType {
     match requested_type {
-        TextEditInputType::DeleteWordBackward if has_selected_text => {
+        TextEditInputType::DeleteWordBackward if has_selected_text() => {
             TextEditInputType::DeleteContentBackward
         }
-        TextEditInputType::DeleteWordForward if has_selected_text => {
+        TextEditInputType::DeleteWordForward if has_selected_text() => {
             TextEditInputType::DeleteContentForward
         }
         _ => requested_type,
     }
+}
+
+/// The second half of a surrogate pair is no text of its own. The deletion treats
+/// such a selection as a caret behind the pair.
+#[cfg(feature = "devtools")]
+fn has_selected_text(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    let units = utf16_units(&text_control_value(runtime, handle));
+    let boundary = |offset: u32| utf16_scalar_boundary_at_or_after(&units, offset as usize);
+
+    runtime.dom_host().element(handle).is_some_and(|element| {
+        boundary(element.selection_start()) < boundary(element.selection_end())
+    })
 }
 
 fn replace_text_control_selection_with_events(
@@ -254,13 +266,8 @@ fn replace_text_control_selection_with_events(
             return false;
         };
         #[cfg(feature = "devtools")]
-        let input_type = {
-            let has_selected_text = unsafe { &*runtime_ptr }
-                .dom_host()
-                .element(handle)
-                .is_some_and(|element| element.selection_start() < element.selection_end());
-            deletion_type_for_selection(input_type, has_selected_text)
-        };
+        let input_type =
+            deletion_type_for_selection(input_type, || has_selected_text(runtime, handle));
 
         if !dispatch_beforeinput(
             scope,
@@ -319,7 +326,7 @@ fn replace_text_control_selection_with_events(
             // never expose a temporary expanded deletion range to event listeners.
             start = utf16_scalar_boundary_at_or_after(&value_units, start);
             end = utf16_scalar_boundary_at_or_after(&value_units, end);
-            input_type = deletion_type_for_selection(input_type, start < end);
+            input_type = deletion_type_for_selection(input_type, || start < end);
             if start == end {
                 // Like Blink, do not show where the words of a password end.
                 let is_password = runtime.dom_host().element(handle).is_some_and(|element| {

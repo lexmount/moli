@@ -1945,6 +1945,13 @@ fn control_deletes_a_word_in_text_controls() {
             "one|two|deleteWordForward",
         ),
         (
+            "<textarea></textarea>",
+            "one\\n  two",
+            "6, 6",
+            "Backspace",
+            "one\n|two|deleteWordBackward",
+        ),
+        (
             "<input type=password>",
             "one two",
             "7, 7",
@@ -1980,6 +1987,51 @@ control.oninput = event => inputTypes.push(event.inputType);
             )
             .unwrap();
         assert_eq!(result, expected, "{key} in {value:?} at {range}");
+    }
+}
+
+/// Measured in Chromium. The selection counts UTF-16 units.
+#[cfg(all(feature = "devtools", not(target_os = "macos")))]
+#[test]
+fn control_deletion_takes_the_second_half_of_a_surrogate_pair_for_a_caret() {
+    let mut vm = new_storage_html_test_vm("https://delete-control-word-pair.test/");
+    for control_type in ["text", "password"] {
+        for (range, key, expected) in [
+            ("1, 2", "Delete", "😀|deleteWordForward,deleteWordForward"),
+            (
+                "1, 2",
+                "Backspace",
+                "abc|deleteWordBackward,deleteWordBackward",
+            ),
+            (
+                "0, 1",
+                "Delete",
+                "abc|deleteContentForward,deleteContentForward",
+            ),
+            (
+                "1, 3",
+                "Delete",
+                "😀bc|deleteContentForward,deleteContentForward",
+            ),
+        ] {
+            vm.eval(&format!(
+                r#"
+document.body.innerHTML = '<input type={control_type}>';
+var control = document.body.firstChild;
+control.value = '😀abc';
+control.focus();
+control.setSelectionRange({range});
+var inputTypes = [];
+control.onbeforeinput = control.oninput = event => inputTypes.push(event.inputType);
+'ready'"#
+            ))
+            .unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 2, false, false)
+                .unwrap();
+
+            let result = vm.eval("control.value + '|' + inputTypes").unwrap();
+            assert_eq!(result, expected, "{key} at {range} in {control_type}");
+        }
     }
 }
 
