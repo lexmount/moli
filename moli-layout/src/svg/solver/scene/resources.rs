@@ -3,20 +3,14 @@
 // A collector shares local paint across consumers. Nested collectors keep
 // their own cache because the active reference path changes on descent.
 
-use super::super::{
-    clip::ClipLayout,
-    mask::{MaskLayout, simple_svg_mask},
-};
+use super::super::{clip::ClipLayout, mask::MaskLayout};
 use super::{
     ComputedClipPath, ComputedValues, SvgCollector, SvgLayoutSource, SvgPurpose,
     SvgReferenceDependencies,
 };
 use crate::{
     LayoutSize, LayoutTransform2D, PaintColor, PaintFilter,
-    svg::{
-        SvgClip, SvgMask, SvgMaskScene, SvgMaskShape, SvgMaskSource, SvgResourceScene,
-        SvgSceneInput, SvgViewport,
-    },
+    svg::{SvgClip, SvgClipInstance, SvgMask, SvgResourceScene, SvgSceneInput, SvgViewport},
 };
 use std::{
     collections::HashMap,
@@ -33,19 +27,13 @@ pub(super) struct SceneInputs {
     pub depth: usize,
 }
 
-type MaskInputs = (
-    SvgViewport,
-    LayoutTransform2D,
-    LayoutSize,
-    Option<PaintFilter>,
-    usize,
-);
+type MaskInputs = (SvgViewport, Option<PaintFilter>, usize);
 type Entries<N, K, V> = HashMap<N, Entry<N, K, V>>;
 
 pub(super) struct ResourceCache<N> {
-    clips: Entries<N, ClipLayout<N>, Arc<SvgClip>>,
-    masks: Entries<N, MaskInputs, SvgMaskSource>,
-    scenes: Entries<N, SceneInputs, Arc<SvgResourceScene>>,
+    clips: Entries<N, SvgViewport, SvgClip>,
+    masks: Entries<N, MaskInputs, SvgMask>,
+    scenes: Entries<N, SceneInputs, SvgResourceScene>,
 }
 
 impl<N> ResourceCache<N> {
@@ -58,65 +46,28 @@ impl<N> ResourceCache<N> {
     }
 }
 
-struct Entry<N, K, V: SharedResource> {
+struct Entry<N, K, V> {
     inputs: K,
-    value: V::Weak,
+    // Rejected branches must not keep a projected resource alive.
+    value: Weak<V>,
     references: Option<Arc<SvgReferenceDependencies<N>>>,
-}
-
-// A consumer can still be discarded, for example when its tile count is too
-// large. Only accepted scene nodes should keep the projected content alive.
-trait SharedResource: Sized {
-    type Weak;
-    fn downgrade(&self) -> Self::Weak;
-    fn upgrade(value: &Self::Weak) -> Option<Self>;
-}
-
-impl<T> SharedResource for Arc<T> {
-    type Weak = Weak<T>;
-    fn downgrade(&self) -> Self::Weak {
-        Arc::downgrade(self)
-    }
-    fn upgrade(value: &Self::Weak) -> Option<Self> {
-        value.upgrade()
-    }
-}
-
-enum WeakMask {
-    Geometry(Weak<[SvgMaskShape]>),
-    Scene(Weak<SvgMaskScene>),
-}
-
-impl SharedResource for SvgMaskSource {
-    type Weak = WeakMask;
-    fn downgrade(&self) -> WeakMask {
-        match self {
-            Self::Geometry(shapes) => WeakMask::Geometry(Arc::downgrade(shapes)),
-            Self::Scene(scene) => WeakMask::Scene(Arc::downgrade(scene)),
-        }
-    }
-    fn upgrade(value: &WeakMask) -> Option<Self> {
-        match value {
-            WeakMask::Geometry(shapes) => shapes.upgrade().map(Self::Geometry),
-            WeakMask::Scene(scene) => scene.upgrade().map(Self::Scene),
-        }
-    }
 }
 
 impl<S: SvgLayoutSource> SvgCollector<'_, '_, S> {
     /// Resolve each URL before lookup. Keep one projection per definition
     /// and attach its transitive reads to every consuming inline branch.
-    fn cached_resource<K: PartialEq, V: SharedResource>(
+    fn cached_resource<K: PartialEq, V>(
         &mut self,
         source: S::NodeId,
         inputs: K,
         entries: fn(&mut ResourceCache<S::NodeId>) -> &mut Entries<S::NodeId, K, V>,
-        build: impl FnOnce(&mut Self) -> Option<V>,
-    ) -> Option<V> {
+        reuse: impl FnOnce(Arc<V>) -> Option<Arc<V>>,
+        build: impl FnOnce(&mut Self) -> Option<Arc<V>>,
+    ) -> Option<Arc<V>> {
         if let Some(cache) = &mut self.cache
             && let Some(entry) = entries(cache).get(&source)
             && entry.inputs == inputs
-            && let Some(value) = V::upgrade(&entry.value)
+            && let Some(value) = entry.value.upgrade().and_then(reuse)
         {
             if let Some(references) = &entry.references {
                 self.reference_dependencies
@@ -145,7 +96,7 @@ impl<S: SvgLayoutSource> SvgCollector<'_, '_, S> {
             source,
             Entry {
                 inputs,
-                value: value.downgrade(),
+                value: Arc::downgrade(&value),
                 references,
             },
         );
@@ -158,39 +109,39 @@ impl<S: SvgLayoutSource> SvgCollector<'_, '_, S> {
         computed: &ComputedValues,
         viewport: SvgViewport,
         bounds: moli_svg::SvgGeometryBox,
-    ) -> Option<Arc<SvgClip>> {
+    ) -> Option<SvgClipInstance> {
         let ComputedClipPath::Url(reference) = computed.clone_clip_path() else {
             return None;
         };
-        let clip =
+        let (definition, to_content) =
             ClipLayout::resolve(self.reads, element, computed, &reference, viewport, bounds)?;
-        self.cached_resource(
-            clip.source,
-            clip,
+        let geometry = self.cached_resource(
+            definition.source,
+            definition.space,
             |cache| &mut cache.clips,
-            |this| clip.build(this.reads, this.text_services).map(Arc::new),
-        )
+            Some,
+            |this| {
+                definition
+                    .build(this.reads, this.text_services)
+                    .map(Arc::new)
+            },
+        )?;
+        Some(SvgClipInstance {
+            geometry,
+            to_content,
+        })
     }
 
     pub(super) fn shape_mask(
         &mut self,
         layout: &MaskLayout<S::NodeId>,
         depth: usize,
-    ) -> Option<SvgMask> {
-        let size = LayoutSize::new(layout.region.width, layout.region.height);
-        // The region's origin belongs to the consumer. A content transform
-        // in objectBoundingBox units already includes the required offset.
-        let inputs = (
-            layout.viewport,
-            layout.transform,
-            size,
-            layout.filter.clone(),
-            depth,
-        );
-        let source = self.cached_resource(
+    ) -> Option<Arc<SvgMask>> {
+        self.cached_resource(
             layout.source,
-            inputs,
+            (layout.viewport, layout.filter.clone(), depth),
             |cache| &mut cache.masks,
+            |mask| mask.for_target(layout.region, layout.transform),
             |this| {
                 let children = this.resource_children(
                     layout.source,
@@ -198,23 +149,9 @@ impl<S: SvgLayoutSource> SvgCollector<'_, '_, S> {
                     depth,
                     this.context_paint,
                 )?;
-                if let Some(mask) = simple_svg_mask(layout, &children) {
-                    return Some(mask.source);
-                }
-                let scene = SvgSceneInput {
-                    transform: layout.transform,
-                    clips_overflow: false,
-                    root_mask: None,
-                    children,
-                };
-                SvgMaskScene::from_input(scene, size, layout.filter.clone())
-                    .map(|scene| SvgMaskSource::Scene(Arc::new(scene)))
+                layout.build(children)
             },
-        )?;
-        Some(SvgMask {
-            region: layout.region,
-            source,
-        })
+        )
     }
 
     pub(super) fn resource_scene(
@@ -226,6 +163,7 @@ impl<S: SvgLayoutSource> SvgCollector<'_, '_, S> {
             source,
             inputs,
             |cache| &mut cache.scenes,
+            Some,
             |this| {
                 let children = this.resource_children(
                     source,

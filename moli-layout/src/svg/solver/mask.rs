@@ -1,6 +1,11 @@
+use std::sync::Arc;
+
 use crate::{
-    LayoutRect, LayoutTransform2D, PaintBlendMode, PaintFilter, PaintShape,
-    svg::{SvgBrush, SvgMask, SvgMaskShape, SvgMaskSource, SvgSceneNode, SvgViewport},
+    LayoutRect, LayoutSize, LayoutTransform2D, PaintBlendMode, PaintFilter, PaintShape,
+    svg::{
+        SvgBrush, SvgMask, SvgMaskScene, SvgMaskShape, SvgMaskSource, SvgSceneInput, SvgSceneNode,
+        SvgViewport,
+    },
 };
 use style::{
     computed_values::{color_interpolation, mask_mode, mask_type},
@@ -40,14 +45,8 @@ pub(super) fn svg_mask_layout<S: SvgLayoutSource>(
     let tag = SvgElement::new(reads, mask)
         .filter(|tag| tag.descriptor().kind == moli_svg::SvgElementKind::Mask)?;
     let region = svg_effect_region(&tag, tag.attribute("maskUnits"), viewport, bounds)?;
-    let (space, mapping) = match tag.attribute("maskContentUnits") {
-        None | Some("userSpaceOnUse") => (viewport, LayoutTransform2D::IDENTITY),
-        Some("objectBoundingBox") => (
-            SvgViewport::new(1.0, 1.0),
-            LayoutTransform2D::new([bounds.width, 0.0, 0.0, bounds.height, bounds.x, bounds.y]),
-        ),
-        Some(_) => return None,
-    };
+    let (space, mapping) =
+        super::geometry::resource_space(tag.attribute("maskContentUnits"), viewport, bounds)?;
     let mask_style = reads.svg_computed_values(mask)?;
     if mask_style.clone_opacity() != 1.0
         || !mask_style.clone_filter().0.is_empty()
@@ -80,10 +79,36 @@ pub(super) fn svg_mask_layout<S: SvgLayoutSource>(
     })
 }
 
-pub(super) fn simple_svg_mask(
-    layout: &MaskLayout<impl Copy>,
+impl<N> MaskLayout<N> {
+    pub(super) fn build(&self, children: Vec<SvgSceneNode>) -> Option<Arc<SvgMask>> {
+        let source = if let Some(source) = simple_svg_mask(self.filter.as_ref(), &children) {
+            source
+        } else {
+            let scene = SvgSceneInput {
+                transform: self.transform,
+                clips_overflow: false,
+                root_mask: None,
+                children,
+            };
+            let size = LayoutSize::new(self.viewport.width as f32, self.viewport.height as f32);
+            SvgMaskSource::Scene(Arc::new(SvgMaskScene::from_input(
+                scene,
+                size,
+                self.filter.clone(),
+            )?))
+        };
+        Some(Arc::new(SvgMask {
+            region: self.region,
+            content_transform: self.transform,
+            source,
+        }))
+    }
+}
+
+fn simple_svg_mask(
+    filter: Option<&PaintFilter>,
     children: &[SvgSceneNode],
-) -> Option<SvgMask> {
+) -> Option<SvgMaskSource> {
     let [SvgSceneNode::Shape(shape)] = children else {
         return None;
     };
@@ -100,7 +125,7 @@ pub(super) fn simple_svg_mask(
     };
     let rgb = [color.red, color.green, color.blue];
     // Black and white have the same luminance in both SVG color spaces.
-    let alpha = if layout.filter.is_none() || rgb == [1.0; 3] {
+    let alpha = if filter.is_none() || rgb == [1.0; 3] {
         color.alpha * shape.opacity
     } else if rgb == [0.0; 3] {
         0.0
@@ -108,16 +133,13 @@ pub(super) fn simple_svg_mask(
         return None;
     };
     let path = PaintShape::Path((*shape.geometry.paint_path()?).clone());
-    Some(SvgMask {
-        region: layout.region,
-        source: SvgMaskSource::Geometry(
-            [SvgMaskShape::Path {
-                shape: path,
-                transform: layout.transform.concatenate(shape.transform),
-                alpha,
-                fill_rule: shape.fill_rule,
-            }]
-            .into(),
-        ),
-    })
+    Some(SvgMaskSource::Geometry(
+        [SvgMaskShape::Path {
+            shape: path,
+            transform: shape.transform,
+            alpha,
+            fill_rule: shape.fill_rule,
+        }]
+        .into(),
+    ))
 }

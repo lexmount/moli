@@ -1035,6 +1035,77 @@ mod tests {
     }
 
     #[test]
+    fn nested_object_box_clips_use_their_own_reference_boxes() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="16">
+            <clipPath id="top" clipPathUnits="objectBoundingBox">
+                <rect width="1" height=".5"/>
+            </clipPath>
+            <clipPath id="left" clipPathUnits="objectBoundingBox">
+                <rect width=".5" height="1"/>
+            </clipPath>
+            <clipPath id="window" clipPathUnits="objectBoundingBox" clip-path="url(#top)">
+                <rect x=".125" y=".25" width=".5" height=".5" clip-path="url(#left)"/>
+            </clipPath>
+            <rect x="2" y="2" width="16" height="8" fill="red" clip-path="url(#window)"/>
+            <rect x="20" width="24" height="16" fill="red" clip-path="url(#window)"/>
+        </svg>"##,
+        );
+        let scene = parsed.layout(LayoutSize::new(48., 16.)).unwrap();
+        let snapshot = snapshot(&scene);
+        // The source and destination layers must use the target's coordinates.
+        // Leaving these bounds normalized changes coverage at rotated edges.
+        let regions: Vec<_> = snapshot
+            .fragments
+            .iter()
+            .filter_map(|fragment| {
+                if let moli_layout::PaintFragment::PushLayer { clip, .. } = fragment {
+                    Some(clip.bounds())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let first = moli_layout::LayoutRect::new(4., 4., 8., 4.);
+        let second = moli_layout::LayoutRect::new(23., 4., 12., 8.);
+        assert_eq!(regions, [first, first, second, second]);
+        let rendered = moli_paint::raster_snapshot(&snapshot).unwrap();
+        for y in 0..16 {
+            for x in 0..48 {
+                let painted = ((4..8).contains(&x) && (4..6).contains(&y))
+                    || ((23..29).contains(&x) && (4..8).contains(&y));
+                let expected = if painted { [255, 0, 0, 255] } else { [0; 4] };
+                assert_eq!(at(&rendered, x, y), expected, "pixel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn object_box_masks_keep_non_scaling_strokes_in_viewport_units() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">
+            <mask id="band" maskContentUnits="objectBoundingBox">
+                <g><path d="M0 .5H1" fill="none" stroke="white" stroke-width="2"
+                    vector-effect="non-scaling-stroke"/></g>
+            </mask>
+            <rect x="2" width="12" height="8" fill="red" mask="url(#band)"/>
+            <rect x="18" width="20" height="16" fill="red" mask="url(#band)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(40., 16.)).unwrap());
+        for (x, start) in [(8, 3), (28, 7)] {
+            for y in 0..16 {
+                let expected = if (start..start + 2).contains(&y) {
+                    [255, 0, 0, 255]
+                } else {
+                    [0; 4]
+                };
+                assert_eq!(at(&rendered, x, y), expected, "pixel ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
     fn shared_svg_resources_respect_each_consumers_mapping_and_context_paint() {
         let parsed = image(br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
             <clipPath id="left" clipPathUnits="objectBoundingBox">
