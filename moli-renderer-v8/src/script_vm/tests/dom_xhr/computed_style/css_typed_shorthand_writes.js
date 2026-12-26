@@ -5,6 +5,9 @@
     ['background', 'red'], ['mask', 'none'], ['border', '1px solid red'],
     ['border-width', '1px'], ['border-radius', '1px'], ['margin', '1px'],
     ['padding', '1px'], ['inset', '1px'], ['gap', '1px'],
+    ['grid-area', '1'], ['grid-row', '1'], ['grid-column', '1'],
+    ['columns', '1px'], ['outline', '1px solid red'], ['text-decoration', 'underline'],
+    ['animation', 'none'], ['transition', 'none'], ['flex', '1'], ['font', '12px serif']
   ];
   const inputs = [
     () => new CSSMathSum(CSS.px(0), CSS.em(0)),
