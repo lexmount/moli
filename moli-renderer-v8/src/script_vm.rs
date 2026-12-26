@@ -692,7 +692,9 @@ mod indexed_db_task_body;
 #[cfg(feature = "devtools")]
 mod input_dispatch;
 #[cfg(feature = "devtools")]
-pub(crate) use input_dispatch::{MouseDispatchCompletion, MousePointerInput, WheelDispatchOptions};
+pub(crate) use input_dispatch::{
+    MouseDispatchCompletion, MousePointerInput, WheelDispatchOptions, word_deletion_boundary,
+};
 mod input_helpers;
 mod inspector;
 mod main_world;

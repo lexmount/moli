@@ -95,6 +95,33 @@ pub(super) fn word_boundary(
     if forward { end } else { previous_word }
 }
 
+pub(super) fn platform_word_boundary(value: &str, offset: u32, forward: bool) -> u32 {
+    let movement = if cfg!(target_os = "windows") {
+        WordMovement::SkipTrailingSpaces
+    } else {
+        WordMovement::StopAtEnd
+    };
+    word_boundary(value, offset, forward, movement)
+}
+
+/// Like a word step, but a line break is a stop of its own: the deletion ends
+/// before the next one or removes the one beside `offset`.
+pub(super) fn word_deletion_boundary(value: &str, offset: u32, forward: bool) -> u32 {
+    let word = platform_word_boundary(value, offset, forward);
+    let line = line_boundary(value, offset, forward);
+    if !forward {
+        return if word < line { line - 1 } else { word };
+    }
+
+    // A step on Windows already stops there, and it takes the spaces behind the
+    // line break along.
+    if cfg!(target_os = "windows") || word <= line {
+        word
+    } else {
+        line.max(offset + 1)
+    }
+}
+
 pub(super) fn line_boundary(value: &str, offset: u32, forward: bool) -> u32 {
     let mut start = 0;
     for line in value.split('\n') {

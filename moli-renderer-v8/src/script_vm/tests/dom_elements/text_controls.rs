@@ -1876,6 +1876,153 @@ fn exec_command_delete_reports_direction_in_text_controls() {
     assert_eq!(result, [expected; 3].join(","));
 }
 
+#[cfg(all(feature = "devtools", not(target_os = "macos")))]
+#[test]
+fn control_deletes_a_word_in_text_controls() {
+    let mut vm = new_storage_html_test_vm("https://delete-control-word.test/");
+    for (markup, value, range, key, expected) in [
+        (
+            "<input>",
+            "one two",
+            "7, 7",
+            "Backspace",
+            "one ||deleteWordBackward",
+        ),
+        (
+            "<input>",
+            "one two ",
+            "8, 8",
+            "Backspace",
+            "one ||deleteWordBackward",
+        ),
+        (
+            "<input>",
+            "one two",
+            "3, 3",
+            "Delete",
+            // On Windows a step over a word also takes the spaces behind it.
+            if cfg!(target_os = "windows") {
+                "one|two|deleteWordForward"
+            } else {
+                "one||deleteWordForward"
+            },
+        ),
+        (
+            "<input>",
+            "one two",
+            "0, 2",
+            "Backspace",
+            "|e two|deleteContentBackward",
+        ),
+        (
+            "<textarea></textarea>",
+            "one two",
+            "5, 5",
+            "Backspace",
+            "one |wo|deleteWordBackward",
+        ),
+        (
+            "<textarea></textarea>",
+            "one two",
+            "0, 0",
+            "Backspace",
+            "|one two|",
+        ),
+        // Measured in Chromium, except for Delete in a password field, which is
+        // read from Blink's `position_units_word.cc`.
+        (
+            "<textarea></textarea>",
+            "one\\ntwo",
+            "4, 4",
+            "Backspace",
+            "one|two|deleteWordBackward",
+        ),
+        (
+            "<textarea></textarea>",
+            "one\\ntwo",
+            "3, 3",
+            "Delete",
+            "one|two|deleteWordForward",
+        ),
+        (
+            "<input type=password>",
+            "one two",
+            "7, 7",
+            "Backspace",
+            "||deleteWordBackward",
+        ),
+        (
+            "<input type=password>",
+            "one two",
+            "0, 0",
+            "Delete",
+            "||deleteWordForward",
+        ),
+    ] {
+        vm.eval(&format!(
+            r#"
+document.body.innerHTML = '{markup}';
+var control = document.body.firstChild;
+control.value = '{value}';
+control.focus();
+control.setSelectionRange({range});
+var inputTypes = [];
+control.oninput = event => inputTypes.push(event.inputType);
+'ready'"#
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 2, false, false)
+            .unwrap();
+
+        let result = vm
+            .eval(
+                "control.value.slice(0, control.selectionStart) + '|' + control.value.slice(control.selectionEnd) + '|' + inputTypes",
+            )
+            .unwrap();
+        assert_eq!(result, expected, "{key} in {value:?} at {range}");
+    }
+}
+
+#[cfg(all(feature = "devtools", not(target_os = "macos")))]
+#[test]
+fn control_deletion_follows_the_selection_that_beforeinput_leaves() {
+    let mut vm = new_storage_html_test_vm("https://delete-control-word-listener.test/");
+    for (range, new_range, expected) in [
+        (
+            "0, 2",
+            "7, 7",
+            "one |deleteContentBackward,deleteWordBackward",
+        ),
+        (
+            "7, 7",
+            "0, 2",
+            "e two|deleteWordBackward,deleteContentBackward",
+        ),
+    ] {
+        vm.eval(&format!(
+            r#"
+document.body.innerHTML = '<input>';
+var control = document.body.firstChild;
+control.value = 'one two';
+control.focus();
+control.setSelectionRange({range});
+var inputTypes = [];
+control.onbeforeinput = event => {{
+    inputTypes.push(event.inputType);
+    control.setSelectionRange({new_range});
+}};
+control.oninput = event => inputTypes.push(event.inputType);
+'ready'"#
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 2, false, false)
+            .unwrap();
+
+        let result = vm.eval("control.value + '|' + inputTypes").unwrap();
+        assert_eq!(result, expected, "{range} becomes {new_range}");
+    }
+}
+
 #[test]
 fn exec_command_text_control_deletion_preserves_surrogate_pairs() {
     let mut vm = new_storage_test_vm("https://exec-command-surrogate-pairs.test/");
