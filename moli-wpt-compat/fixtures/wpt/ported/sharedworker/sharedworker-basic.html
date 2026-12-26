@@ -309,13 +309,13 @@ promise_test(async function () {
 
 promise_test(async function () {
   const worker = new SharedWorker("/wpt/missing-shared-worker-script.js");
-  let onerrorCalled = false;
+  let onerrorEvent;
   worker.onerror = function (event) {
-    onerrorCalled = true;
-    assert_worker_bootstrap_error(event, worker);
+    onerrorEvent = event;
   };
-  await next_worker_error(worker);
-  assert_true(onerrorCalled, "onerror handler is invoked for script load failure");
+  const event = await next_worker_error(worker);
+  assert_equals(onerrorEvent, event, "onerror receives the same load error as listeners");
+  assert_worker_bootstrap_error(event, worker);
 }, "SharedWorker script load failure dispatches an async error event");
 
 promise_test(async function () {
