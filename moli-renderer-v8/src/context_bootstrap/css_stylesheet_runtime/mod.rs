@@ -42,8 +42,6 @@ pub use types::*;
 // Imports from external crates - available to all submodules via `use super::*`
 use super::css_runtime::{css_supports_condition_text, resolved_promise};
 use super::*;
-#[cfg(test)]
-use crate::css_custom_function::css_function_rule_text_is_insertable;
 use crate::detached_css_style::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_keyframe_style_declaration,
     build_lightweight_css_page_descriptors, build_lightweight_css_rule_style_declaration,
@@ -57,27 +55,11 @@ use crate::{
         serialize_v8_array, set_private_value,
     },
 };
-#[cfg(test)]
-use cssparser::serialize_identifier;
 use cssparser::serialize_string;
-#[cfg(test)]
-use moli_css_parse::normalize_keyframe_selector_text_with_stylo;
-#[cfg(test)]
-use moli_css_parse::{
-    CssDetachedRuleListMutation, CssKeyframesRuleView, CssPageRuleView, CssRuleSnapshot,
-    parse_condition_rule_view_with_stylo, parse_constructed_stylesheet_rule_snapshots_with_stylo,
-    parse_import_rule_view_with_stylo, parse_keyframes_rule_view_with_stylo,
-    parse_layer_rule_view_with_stylo, parse_namespace_rule_view_with_stylo,
-    parse_nested_rule_block_snapshots_with_stylo, parse_page_rule_view_with_stylo,
-    parse_stylesheet_rule_snapshot_for_insert_with_stylo,
-    parse_stylesheet_rule_snapshots_with_stylo,
-};
 use moli_css_parse::{
     CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
     CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,
 };
 use moli_selector::StyleRuleSelectorContext;
-#[cfg(test)]
-use moli_selector::canonicalize_cssom_style_rule_selector_text;
 use moli_webapi_declare::WebApiFunctionTemplate;
 use style::stylesheets::CssRuleType;

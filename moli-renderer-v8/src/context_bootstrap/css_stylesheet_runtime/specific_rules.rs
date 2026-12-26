@@ -10,11 +10,6 @@ pub(crate) fn css_property_rule_view_from_object<'s>(
     css_rule_native_property_rule_read(scope, object)
 }
 
-#[cfg(test)]
-pub(crate) fn css_page_rule_view_from_css_text(css_text: &str) -> Option<CssPageRuleView> {
-    parse_page_rule_view_with_stylo(css_text)
-}
-
 pub(crate) fn css_font_feature_values_rule_view_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -71,18 +66,6 @@ pub(crate) fn sync_css_font_feature_values_rule_slots_from_current_rule<'s>(
 ) {
     if let Some(view) = css_font_feature_values_rule_view_from_object(scope, rule) {
         sync_css_font_feature_values_rule_slots_from_stylo_view(scope, rule, &view);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn css_namespace_rule_text_for_stylo_context(prefix: Option<&str>, uri: &str) -> String {
-    let uri = serialize_css_string(uri);
-    match prefix {
-        Some(prefix) if !prefix.is_empty() => {
-            let prefix = serialize_css_identifier(prefix);
-            format!("@namespace {prefix} url({uri});")
-        }
-        _ => format!("@namespace url({uri});"),
     }
 }
 
@@ -274,97 +257,6 @@ pub(crate) fn font_feature_values_map_group(
         CSS_FONT_FEATURE_VALUES_RULE_SWASH_SLOT => Some(FontFeatureValuesMapGroup::Swash),
         _ => None,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn style_rule_text_from_snapshot(
-    snapshot: &CssRuleSnapshot,
-    selector_context: &CssomSelectorNamespaceContext,
-    rule_context: StyleRuleSelectorContext,
-) -> Option<CssStyleRuleTextParts> {
-    if snapshot.rule_type != CssRuleType::Style {
-        return None;
-    }
-    let selector_text = canonicalize_cssom_style_rule_selector_text(
-        snapshot.selector_text.as_deref()?,
-        &selector_context.style_rule_namespace_context(),
-        rule_context,
-    )
-    .ok()?;
-    let style_text = style_rule_snapshot_style_text(snapshot)?;
-    let css_text = if snapshot.child_rules.is_empty() {
-        serialize_style_rule_css_text_with_context(&selector_text, &style_text, selector_context)
-    } else {
-        serialize_nested_style_rule_css_text_from_block(&selector_text, &style_text)
-    };
-    Some(CssStyleRuleTextParts {
-        css_text,
-        selector_text,
-        style_text,
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn style_rule_snapshot_style_text(snapshot: &CssRuleSnapshot) -> Option<String> {
-    let declaration_text = snapshot.declaration_text.as_deref()?.trim();
-    Some(style_rule_snapshot_style_text_from_parts(
-        declaration_text,
-        &snapshot.child_rules,
-    ))
-}
-
-#[cfg(test)]
-pub(crate) fn style_rule_snapshot_style_text_from_parts(
-    declaration_text: &str,
-    child_rules: &[CssRuleSnapshot],
-) -> String {
-    let declaration_text = declaration_text.trim();
-    if child_rules.is_empty() {
-        return declaration_text.to_owned();
-    }
-    let child_rule_text = child_rules
-        .iter()
-        .map(|rule| rule.css_text.trim())
-        .filter(|css_text| !css_text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    match (declaration_text, child_rule_text.trim()) {
-        ("", "") => String::new(),
-        (declarations, "") => declarations.to_owned(),
-        ("", children) => children.to_owned(),
-        (declarations, children) => format!("{declarations}\n{children}"),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn keyframe_rule_text_from_snapshot(
-    snapshot: &CssRuleSnapshot,
-) -> Option<CssStyleRuleTextParts> {
-    if snapshot.rule_type != CssRuleType::Keyframe {
-        return None;
-    }
-    let selector_text =
-        normalize_keyframe_selector_text_with_stylo(snapshot.selector_text.as_deref()?)?;
-    let style_text = snapshot.declaration_text.clone()?;
-    Some(CssStyleRuleTextParts {
-        css_text: snapshot.css_text.clone(),
-        selector_text,
-        style_text,
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn nested_style_rule_block_text_if_has_rules(
-    style_text: &str,
-    selector_context: &CssomSelectorNamespaceContext,
-) -> Option<String> {
-    let mutation = nested_style_rule_block_with_selector_context(
-        style_text,
-        selector_context,
-        StyleRuleSelectorContext::Nested,
-    )?;
-    css_rule_snapshots_contain_nested_rules(&mutation.rules)
-        .then(|| nested_rule_block_text_from_stylo_mutation(mutation))
 }
 
 pub(crate) fn css_font_feature_values_rule_font_family_getter_callback<'s>(

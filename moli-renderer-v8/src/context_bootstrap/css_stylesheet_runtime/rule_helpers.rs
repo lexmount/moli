@@ -61,30 +61,6 @@ pub(crate) fn stylo_containing_rule_type_for_stylo_rule_type(
     .then_some(rule_type)
 }
 
-#[cfg(test)]
-pub(crate) fn css_stylo_rule_type_is_insertable(rule_type: CssRuleType) -> Option<bool> {
-    match rule_type {
-        CssRuleType::Import
-        | CssRuleType::Namespace
-        | CssRuleType::LayerBlock
-        | CssRuleType::LayerStatement
-        | CssRuleType::Media
-        | CssRuleType::Supports
-        | CssRuleType::Container
-        | CssRuleType::Scope
-        | CssRuleType::StartingStyle
-        | CssRuleType::FontFace
-        | CssRuleType::FontFeatureValues
-        | CssRuleType::FontPaletteValues
-        | CssRuleType::Keyframes
-        | CssRuleType::Page
-        | CssRuleType::CounterStyle
-        | CssRuleType::Property => Some(true),
-        CssRuleType::Style => None,
-        _ => None,
-    }
-}
-
 pub(crate) fn set_private_string(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
@@ -167,19 +143,6 @@ pub(crate) fn private_u64<'s>(
             let (id, lossless) = value.u64_value();
             (lossless && id != 0).then_some(id)
         })
-}
-
-#[cfg(test)]
-pub(crate) fn css_rule_snapshots_contain_nested_rules(rule_snapshots: &[CssRuleSnapshot]) -> bool {
-    rule_snapshots
-        .iter()
-        .any(|rule_snapshot| rule_snapshot.rule_type != CssRuleType::NestedDeclarations)
-}
-
-#[cfg(test)]
-pub(crate) fn keyframes_name_candidate_matches(name: &str, serialized_name: &str) -> bool {
-    css_keyframes_rule_name_from_css_text(&format!("@keyframes {serialized_name} {{}}"))
-        .is_some_and(|parsed_name| parsed_name == name)
 }
 
 pub(crate) fn css_supports_rule_matches_getter_callback<'s>(

@@ -266,24 +266,6 @@ pub(crate) fn css_style_rule_selector_text_from_live_stylesheet_rule<'s>(
     css_rule_native_style_selector_text(scope, object)
 }
 
-#[cfg(test)]
-pub(crate) fn nested_rule_block_text_from_stylo_mutation(
-    mutation: CssDetachedRuleListMutation,
-) -> String {
-    let mut parts = Vec::new();
-    if let Some(declaration_text) = mutation.first_declaration_text {
-        let declaration_text = declaration_text.trim();
-        if !declaration_text.is_empty() {
-            parts.push(declaration_text.to_owned());
-        }
-    }
-    parts.extend(mutation.rules.into_iter().filter_map(|rule| {
-        let css_text = rule.css_text.trim();
-        (!css_text.is_empty()).then(|| css_text.to_owned())
-    }));
-    parts.join("\n")
-}
-
 pub(crate) fn apply_css_keyframe_rule_selector_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
