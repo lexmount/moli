@@ -57,6 +57,12 @@
             checks.rangeText=node.value===expected;
             if(type==='textarea')checks.textLength=node.textLength===expected.length;
           }
+          const sentinel={};let thrown;
+          try {desc.set.call(node,{toString(){throw sentinel;}});}catch(error){thrown=error;}
+          checks.exception=thrown===sentinel && node.value===expected;
+          let symbolError;
+          try {desc.set.call(node,g.Symbol('value'));}catch(error){symbolError=error;}
+          checks.symbol=symbolError instanceof other.TypeError && node.value===expected;
           add(label,checks);
         }catch(error){errors.push({label,message:String(error)});}
         form.remove();
