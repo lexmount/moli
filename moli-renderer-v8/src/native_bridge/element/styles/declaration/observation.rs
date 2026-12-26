@@ -17,9 +17,9 @@ use crate::{
         service,
     },
     style_engine::{
-        AncestorQueries, AnimationStyleContext, FullStyleWorldSnapshot, PreparedStyleWorldUpdate,
-        StyleObservationSnapshot, StyleResolutionPass, StyleViewport, StyleWorldUpdatePlan,
-        StyloComputedStyleSnapshot, StyloStyleEnvironment,
+        AncestorQueries, AnimationStyleContext, PreparedStyleWorldUpdate, StyleObservationSnapshot,
+        StyleResolutionPass, StyleViewport, StyleWorldUpdatePlan, StyloComputedStyleSnapshot,
+        StyloStyleEnvironment,
     },
 };
 
@@ -27,8 +27,8 @@ use super::super::super::super::PageScriptHost;
 use super::super::{computed_style_flat_tree_step, style_viewport_for_document};
 use super::sizing::LayoutSizeReads;
 use super::style_world::{
-    StyleObservationKey, prepare_style_world_update, stylesheet_query_fallback,
-    stylesheet_source_document_for_handle, stylo_style_environment,
+    StyleObservationKey, prepare_style_world_update, stylesheet_source_document_for_handle,
+    stylo_style_environment,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -130,7 +130,6 @@ pub(super) struct StyleObservationInputs<'a> {
     tracks_persistent_world: bool,
     animation_samples: OnceCell<Rc<AnimationStyleSamples>>,
     prepared_update: RefCell<Option<Rc<PreparedStyleWorldUpdate>>>,
-    stylesheet_query_snapshot: RefCell<Option<Rc<FullStyleWorldSnapshot>>>,
     layout_sizes: LayoutSizeReads,
     shadow_roots: Option<RefCell<AncestorQueries<Option<DomHandle>>>>,
 }
@@ -153,7 +152,6 @@ impl<'a> StyleObservationInputs<'a> {
             tracks_persistent_world,
             animation_samples: OnceCell::new(),
             prepared_update: RefCell::new(None),
-            stylesheet_query_snapshot: RefCell::new(None),
             layout_sizes: LayoutSizeReads::new(single_target),
             shadow_roots: single_target.is_none().then(RefCell::default),
         }
@@ -188,23 +186,6 @@ impl<'a> StyleObservationInputs<'a> {
         );
         *self.prepared_update.borrow_mut() = Some(Rc::clone(&update));
         update
-    }
-
-    pub(super) fn stylesheet_query_snapshot(&self) -> Rc<FullStyleWorldSnapshot> {
-        if let Some(inputs) = self.stylesheet_query_snapshot.borrow().as_ref() {
-            return Rc::clone(inputs);
-        }
-        let inputs = self
-            .source_document()
-            .and_then(|document| {
-                self.runtime
-                    .retained_stylesheet_query_snapshot_for_document(document)
-            })
-            .unwrap_or_else(|| {
-                stylesheet_query_fallback(self.runtime, &self.key, self.context, self.environment)
-            });
-        *self.stylesheet_query_snapshot.borrow_mut() = Some(Rc::clone(&inputs));
-        inputs
     }
 }
 

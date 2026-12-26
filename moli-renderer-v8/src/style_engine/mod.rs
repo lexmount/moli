@@ -395,50 +395,6 @@ impl MoliStyleEngine {
             .stylesheet_resource_snapshot(document)
     }
 
-    /// Returns the source projection already installed in the retained world
-    /// for compatibility queries that need stylesheet provenance.
-    ///
-    /// This clones cheap source handles; it does not walk stylesheet owners,
-    /// serialize CSS, parse a sheet, or mutate the style world.
-    pub(crate) fn retained_stylesheet_query_snapshot_for_document(
-        &self,
-        document: DomHandle,
-    ) -> Option<Rc<FullStyleWorldSnapshot>> {
-        let world = self.document_worlds.active_world(document)?;
-        world
-            .document_state
-            .try_with_retained_style_system(|retained| {
-                Rc::new(FullStyleWorldSnapshot {
-                    document_stylesheet_sources: retained
-                        .document_stylesheets
-                        .entries()
-                        .iter()
-                        .map(|entry| entry.source().clone())
-                        .collect(),
-                    shadow_stylesheet_sources: retained
-                        .shadow_scopes
-                        .iter()
-                        .map(|scope| {
-                            (
-                                scope.root(),
-                                scope
-                                    .active_stylesheets()
-                                    .entries()
-                                    .iter()
-                                    .map(|entry| entry.source().clone())
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                    script_custom_property_registrations: retained
-                        .script_custom_property_registrations
-                        .clone(),
-                    environment: retained.key.environment,
-                    quirks_mode: retained.key.quirks_mode,
-                })
-            })
-    }
-
     #[cfg(debug_assertions)]
     pub(crate) fn computed_style_observation_input_epochs(
         &self,
@@ -1009,18 +965,6 @@ impl MoliStyleEngine {
                     native_invalidation::style_attribute_in_selector(&retained.stylist)
                 })
                 != Some(false)
-    }
-
-    pub(crate) fn custom_property_scope(
-        &self,
-        host: &DomHost,
-        handle: DomHandle,
-        style: &style::properties::ComputedValues,
-        property: &str,
-    ) -> Option<DomHandle> {
-        let name = style::custom_properties::parse_name(property).ok()?;
-        self.dom_adapter
-            .custom_property_scope(host, handle, style, &style::Atom::from(name))
     }
 
     #[cfg(test)]

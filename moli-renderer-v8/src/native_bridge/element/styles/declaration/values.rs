@@ -8,15 +8,13 @@ use crate::{
             read_bounding_client_rect,
         },
         style_engine::{
-            AnimationStyleContext, ComputedRenderedStyleFacts, FullStyleWorldSnapshot,
-            StyleViewport, StylesheetResourceSnapshot, StyloComputedStyleSnapshot,
-            computed_property_is_queryable,
+            AnimationStyleContext, ComputedRenderedStyleFacts, StylesheetResourceSnapshot,
+            StyloComputedStyleSnapshot, computed_property_is_queryable,
         },
     },
 };
-use cssparser::{Parser, Token, serialize_identifier, serialize_string};
+use cssparser::{serialize_identifier, serialize_string};
 use moli_selector::html_directionality;
-use std::collections::HashMap;
 use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
 
 use super::super::super::super::PageScriptHost;
@@ -509,8 +507,31 @@ mod typed_om;
 use self::specified_values::*;
 mod computed_properties;
 use self::computed_properties::*;
-mod custom_functions;
-use self::custom_functions::*;
+fn flat_tree_element_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
+    if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
+        return runtime
+            .dom_host()
+            .node(slot)
+            .is_some_and(Node::is_element)
+            .then_some(slot);
+    }
+    if runtime.dom_host().is_shadow_root(handle) {
+        return runtime.dom_host().shadow_root_host(handle);
+    }
+    let parent = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::parent_node)?;
+    if runtime.dom_host().is_shadow_root(parent) {
+        return runtime.dom_host().shadow_root_host(parent);
+    }
+    runtime
+        .dom_host()
+        .node(parent)
+        .is_some_and(Node::is_element)
+        .then_some(parent)
+}
+
 mod computed_values;
 use self::computed_values::*;
 mod cssom_accessors;

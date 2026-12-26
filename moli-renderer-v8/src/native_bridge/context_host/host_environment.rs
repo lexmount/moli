@@ -17,9 +17,9 @@ use crate::{
     network::context::DocumentResourceLoader,
     style_engine::{
         AdoptedStyleSheetInstallation, AncestorQueries, CssCustomPropertyRegistration,
-        FullStyleWorldSnapshot, OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate,
-        StyleMutationEffect, StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot,
-        StyloStyleEnvironment, StyloStylesheetSource,
+        OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
+        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
+        StyloStylesheetSource,
     },
     {
         RendererWebStorageHandles,
@@ -1521,16 +1521,6 @@ impl PageScriptHost {
             .script_css_custom_property_registration_records_for_document(document)
     }
 
-    pub(crate) fn custom_property_scope(
-        &self,
-        handle: DomHandle,
-        style: &style::properties::ComputedValues,
-        property: &str,
-    ) -> Option<DomHandle> {
-        self.style_engine
-            .custom_property_scope(self.dom_host(), handle, style, property)
-    }
-
     fn style_source_document_context(&self) -> OwnedStyleSourceDocumentContext {
         OwnedStyleSourceDocumentContext::new(self.document_handle()).with_child_documents(
             self.child_browsing_context_document_handles
@@ -1640,14 +1630,6 @@ impl PageScriptHost {
     ) -> Option<StylesheetResourceSnapshot> {
         self.style_engine
             .stylesheet_resource_snapshot_for_document(document)
-    }
-
-    pub(crate) fn retained_stylesheet_query_snapshot_for_document(
-        &self,
-        document: DomHandle,
-    ) -> Option<std::rc::Rc<FullStyleWorldSnapshot>> {
-        self.style_engine
-            .retained_stylesheet_query_snapshot_for_document(document)
     }
 
     #[cfg(test)]
@@ -2002,21 +1984,6 @@ impl PageScriptHost {
         } else {
             None
         }
-    }
-
-    pub(crate) fn with_query_containers<R>(
-        &self,
-        handle: DomHandle,
-        read: impl FnOnce(&style::stylist::Stylist, moli_selector::StyloElement<'_>) -> R,
-    ) -> Option<R> {
-        let document = self.dom_host().owner_document_handle(handle)?;
-        self.style_engine.with_query_containers(
-            self.dom_host(),
-            document,
-            handle,
-            self.sampled_container_sizes(document),
-            read,
-        )
     }
 
     pub(crate) fn project_animation_values(
