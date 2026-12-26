@@ -1,6 +1,7 @@
 use crate::document_runtime::DomHandle;
 use hashlink::LruCache;
 use moli_css_parse::ParsedSourceSizes;
+pub(crate) use moli_css_parse::media_list_matches;
 use std::{cell::RefCell, rc::Rc};
 use style::{context::QuirksMode, device::Device, media_queries::MediaList};
 
@@ -133,14 +134,6 @@ pub(crate) fn evaluate_parsed_media_list(
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
     media_list_matches(media, &device)
-}
-
-pub(crate) fn media_list_matches(media: &MediaList, device: &Device) -> bool {
-    media.evaluate(
-        device,
-        device.quirks_mode(),
-        &mut style::stylesheets::CustomMediaEvaluator::none(),
-    )
 }
 
 #[cfg(test)]
