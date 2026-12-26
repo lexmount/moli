@@ -1951,6 +1951,14 @@ impl DocumentRuntime {
         self.process_meta_content_security_policy_handle(self.document_handle(), handle);
     }
 
+    /// Any `<head>` counts, also one that a script made, as in Chromium.
+    fn is_in_head(&self, handle: DomHandle) -> bool {
+        std::iter::successors(self.dom_host.parent_node(handle), |&node| {
+            self.dom_host.parent_node(node)
+        })
+        .any(|node| self.dom_host.is_html_element_named(node, "head"))
+    }
+
     fn process_meta_content_security_policy_handle(
         &self,
         document_handle: DomHandle,
@@ -1977,6 +1985,7 @@ impl DocumentRuntime {
                 || !element
                     .attribute("http-equiv")
                     .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+                || !self.is_in_head(handle)
             {
                 return;
             }
@@ -2707,11 +2716,19 @@ mod tests {
             "content",
             "require-trusted-types-for 'script'"
         ));
+        let child_head = runtime.dom_host_mut().create_element("head");
+        assert_eq!(
+            runtime
+                .dom_host_mut()
+                .adopt_node(child_document, child_head),
+            Some(child_head)
+        );
         assert!(
             runtime
                 .dom_host_mut()
-                .append_child(child_document, child_meta)
+                .append_child(child_document, child_head)
         );
+        assert!(runtime.dom_host_mut().append_child(child_head, child_meta));
         let reporting_endpoints = ContentSecurityPolicyReportingEndpoints::default();
 
         assert!(
@@ -2757,6 +2774,31 @@ mod tests {
     }
 
     #[test]
+    fn a_meta_csp_applies_only_inside_a_head() {
+        let mut runtime = runtime_for_html(
+            r#"<!doctype html><title>page</title><body>
+            <div><meta http-equiv="Content-Security-Policy" content="img-src 'none'"></div>"#,
+        );
+        let document = runtime.document_handle();
+        let count = |runtime: &DocumentRuntime| {
+            runtime
+                .meta_content_security_policies_for_document(document)
+                .len()
+        };
+        assert_eq!(count(&runtime), 0);
+
+        // Chromium processes it when it gets into a head later.
+        let find = |runtime: &DocumentRuntime, name| {
+            runtime
+                .dom_host()
+                .html_elements_by_local_name_in_document_tree_order(document, name)[0]
+        };
+        let (head, meta) = (find(&runtime, "head"), find(&runtime, "meta"));
+        assert!(runtime.dom_host_mut().append_child(head, meta));
+        assert_eq!(count(&runtime), 1);
+    }
+
+    #[test]
     fn child_image_meta_csp_uses_own_reporting_endpoints() {
         let mut runtime = runtime_for_html(
             r#"<!doctype html>
@@ -2782,11 +2824,19 @@ mod tests {
             "content",
             "img-src 'none'; report-to csp; report-uri /ignored-meta-report"
         ));
+        let child_head = runtime.dom_host_mut().create_element("head");
+        assert_eq!(
+            runtime
+                .dom_host_mut()
+                .adopt_node(child_document, child_head),
+            Some(child_head)
+        );
         assert!(
             runtime
                 .dom_host_mut()
-                .append_child(child_document, child_meta)
+                .append_child(child_document, child_head)
         );
+        assert!(runtime.dom_host_mut().append_child(child_head, child_meta));
 
         let child_url = Url::parse("https://child.example.test/page").unwrap();
         let request_url = child_url.join("image.png").unwrap();
