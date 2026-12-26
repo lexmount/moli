@@ -418,3 +418,22 @@ fn inline_handlers_cache_and_replace_functions_in_the_owner_realm() {
             .unwrap()
     );
 }
+
+#[test]
+fn invalid_inline_handlers_cache_the_parse_failure_in_the_owner_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-handlers.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(include_str!("inline_handler_syntax_errors.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "86");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap()
+    );
+}
