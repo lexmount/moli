@@ -200,7 +200,17 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                     return;
                 }
             };
-        if !worker_script_scheme_can_load(&resolved_url) {
+        let is_blocked_by_csp = host
+            .check_worker_script_csp_for_owner(scope, dispatch_scope, &resolved_url)
+            .blocks_request();
+        let load_failure = if is_blocked_by_csp {
+            Some("Failed to load worker script: blocked by the document's Content Security Policy.")
+        } else if !worker_script_scheme_can_load(&resolved_url) {
+            Some("Failed to load worker script: unsupported worker script URL scheme.")
+        } else {
+            None
+        };
+        if let Some(load_failure) = load_failure {
             let Some(outside_settings_load) =
                 host.register_dedicated_worker_outside_settings_load(dispatch_scope)
             else {
@@ -221,21 +231,22 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                 outside_settings_load,
                 execution_context_owner,
             );
-            let recorded = host.record_dedicated_worker_target_created(
-                worker_id,
-                base_url,
-                worker_script_resource_url(&resolved_url),
-                worker_options.name,
-            );
-            debug_assert!(
-                recorded,
-                "newly registered DedicatedWorker must publish its target before load failure"
-            );
-            let started = host.start_failed_worker_script_load(
-                worker_id,
-                resolved_url,
-                "Failed to load worker script: unsupported worker script URL scheme.",
-            );
+            // Like Chromium, a worker that the policy refuses gets no DevTools target.
+            if !is_blocked_by_csp {
+                let recorded = host.record_dedicated_worker_target_created(
+                    worker_id,
+                    base_url,
+                    worker_script_resource_url(&resolved_url),
+                    worker_options.name,
+                );
+                debug_assert!(
+                    recorded,
+                    "newly registered DedicatedWorker must publish its target before load failure"
+                );
+            }
+
+            let started =
+                host.start_failed_worker_script_load(worker_id, resolved_url, load_failure);
             if !started {
                 host.forget_worker(worker_id);
                 throw_type_error(

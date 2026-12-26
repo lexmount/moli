@@ -1590,3 +1590,74 @@ document.addEventListener("securitypolicyviolation", event => {
         );
     }
 }
+
+#[tokio::test]
+async fn document_csp_decides_whether_a_dedicated_worker_starts() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (policy, is_report_only, outcomes, violations) in [
+        (
+            "default-src 'none'; script-src 'unsafe-inline'",
+            false,
+            "blob error,data error,http error",
+            "worker-src blob enforce,worker-src data enforce,worker-src https enforce",
+        ),
+        (
+            "script-src 'none'; worker-src blob: data:",
+            false,
+            "blob ran,data ran,http error",
+            "worker-src https enforce",
+        ),
+        (
+            "worker-src https:",
+            true,
+            "blob ran,data ran",
+            "worker-src blob report,worker-src data report",
+        ),
+    ] {
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://worker-csp.test/", &loader);
+        let policies = [policy.to_owned()];
+        if is_report_only {
+            vm.set_response_content_security_report_only_policies(&policies);
+        } else {
+            vm.set_response_content_security_policies(&policies);
+        }
+        // An HTTP worker is only created where the policy refuses it before a request.
+        vm.eval(&format!("globalThis.asksHttp = {}", !is_report_only))
+            .unwrap();
+        vm.eval(
+            r#"
+            globalThis.violations = [];
+            document.addEventListener("securitypolicyviolation", event => violations.push(
+                `${event.effectiveDirective} ${event.blockedURI.split(":")[0]} ${event.disposition}`));
+
+            const source = "postMessage(1)";
+            const urls = {
+                blob: URL.createObjectURL(new Blob([source])),
+                data: `data:text/javascript,${source}`,
+                ...(asksHttp && { http: "https://worker-csp.test/worker.js" }),
+            };
+            const run = url => new Promise(resolve => {
+                const worker = new Worker(url);
+                worker.onmessage = () => resolve("ran");
+                worker.onerror = event => resolve(event.type);
+            });
+            globalThis.outcomes = "";
+            Promise.all(Object.entries(urls).map(async ([name, url]) => `${name} ${await run(url)}`))
+                .then(results => outcomes = results.join());
+            "#,
+        )
+        .unwrap();
+
+        advance_page_task_executor_until_eval_equals(
+            &mut vm, &loader, "outcomes", outcomes, policy,
+        )
+        .await;
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(
+            vm.eval("violations.sort().join()").unwrap(),
+            violations,
+            "{policy}"
+        );
+    }
+}
