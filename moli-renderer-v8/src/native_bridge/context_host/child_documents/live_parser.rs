@@ -1123,6 +1123,8 @@ impl PageScriptHost {
         ) else {
             return;
         };
+        // EOF only advances readiness to interactive. The queued completion
+        // task checks the current owner and load blockers after DOMContentLoaded.
         let ready_work = self
             .apply_child_document_interactive_for_script_created_parser_close(scope, interactive);
         // Blink runs the eligible defer head during parser close, then posts a
@@ -1136,22 +1138,6 @@ impl PageScriptHost {
                 )
         {
             self.push_child_document_script_ready_input(next_work);
-        }
-        // Document.close() makes a synchronously stopped script-created parser
-        // complete before returning. DOMContentLoaded/load keep their queued
-        // delivery, and must not repeat this readiness transition.
-        if self
-            .frame_owner_store
-            .current_child_document_owner(child_handle)
-            == Some(owner)
-            && let Some(document) =
-                self.child_browsing_context_document_wrapper(scope, child_handle)
-        {
-            super::lifecycle::dispatch_child_document_readiness_event(
-                scope,
-                document,
-                crate::dom::native::DocumentReadyState::Complete,
-            );
         }
     }
 
