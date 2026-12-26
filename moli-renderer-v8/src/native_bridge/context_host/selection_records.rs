@@ -371,6 +371,14 @@ impl SelectionRecordRegistry {
             .snapshot(dom_host)
     }
 
+    fn document_record(&self, document: DomHandle) -> Option<&SelectionRecord> {
+        self.records
+            .iter()
+            .filter(|(_, record)| record.owner_document == Some(document) && record.has_range())
+            .min_by_key(|(handle, _)| handle.raw())
+            .map(|(_, record)| record)
+    }
+
     fn record_mut(&mut self, handle: SelectionRecordHandle) -> &mut SelectionRecord {
         self.records
             .entry(handle)
@@ -585,6 +593,50 @@ impl PageScriptHost {
     ) -> Option<DocumentSelectionSnapshot> {
         self.selection_record_registry
             .document_snapshot(self.dom_host(), document)
+    }
+
+    pub(crate) fn document_editing_selection(
+        &self,
+        document: DomHandle,
+    ) -> Option<DocumentSelectionSnapshot> {
+        let dom = self.dom_host();
+        let record = self.selection_record_registry.document_record(document)?;
+        let DocumentSelectionSnapshot {
+            revision,
+            start,
+            end,
+        } = record.snapshot(dom)?;
+        let root = dom.root_node_handle(start.container)?;
+        if dom.root_node_handle(end.container) != Some(root) {
+            return None;
+        }
+        let range = record.associated_range?;
+        let mut range_start = self.range_record_boundary_point(range, RangeBoundarySide::Start)?;
+        let mut range_end = self.range_record_boundary_point(range, RangeBoundarySide::End)?;
+        if dom.root_node_handle(range_start.container()) != Some(root)
+            || dom.root_node_handle(range_end.container()) != Some(root)
+        {
+            // Selection can project its associated Range out of a shadow tree.
+            return Some(DocumentSelectionSnapshot {
+                revision,
+                start,
+                end,
+            });
+        }
+
+        // A focused host's composed selection can point at the host's start
+        // while the editable caret in its associated Range is inside a child.
+        Some(DocumentSelectionSnapshot {
+            revision,
+            start: SelectionBoundarySnapshot {
+                container: range_start.container(),
+                offset: range_start.offset(dom)?,
+            },
+            end: SelectionBoundarySnapshot {
+                container: range_end.container(),
+                offset: range_end.offset(dom)?,
+            },
+        })
     }
 
     pub(crate) fn selection_record_spans_dom_roots(&self, handle: SelectionRecordHandle) -> bool {
