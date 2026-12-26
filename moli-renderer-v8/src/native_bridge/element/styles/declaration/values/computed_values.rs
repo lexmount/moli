@@ -241,7 +241,10 @@ fn css_length(
         Some(px) => px,
         None => length.resolve(CSSPixelLength::new(zoom.zoom(basis()? as f32))),
     };
-    Some(f64::from(zoom.unzoom(px.px())))
+    // A percentage can still overflow when resolved against its basis.
+    // Clamp the final CSS length after undoing zoom.
+    let resolved = CSSPixelLength::new(zoom.unzoom(px.px()));
+    Some(f64::from(resolved.finite().px()))
 }
 
 fn used_dimension(
