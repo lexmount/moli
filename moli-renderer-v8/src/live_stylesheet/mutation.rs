@@ -922,7 +922,7 @@ impl LiveStylesheet {
             loader,
             self.allow_import_rules,
         );
-        parsed.map_err(|error| match CssRuleInsertError::from(error) {
+        parsed.map_err(|error| match error {
             CssRuleInsertError::HierarchyRequest
                 if css_text_starts_with_at_keyword(rule_text, "namespace")
                     && contents.rules.read_with(&guard).0.iter().any(|rule| {

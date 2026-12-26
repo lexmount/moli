@@ -92,18 +92,16 @@ impl NativeStylesheetRule {
             None if matches!(self, Self::Css(CssRule::Style(_))) => &empty,
             None => return Err(CssRuleInsertError::HierarchyRequest),
         };
-        rules
-            .parse_rule_for_insert(
-                lock,
-                rule_text,
-                contents,
-                index,
-                containing_rule_types,
-                parse_relative_rule_type,
-                None,
-                AllowImportRules::No,
-            )
-            .map_err(Into::into)
+        rules.parse_rule_for_insert(
+            lock,
+            rule_text,
+            contents,
+            index,
+            containing_rule_types,
+            parse_relative_rule_type,
+            None,
+            AllowImportRules::No,
+        )
     }
 
     pub(crate) fn insert_child(
@@ -155,10 +153,7 @@ impl NativeStylesheetRule {
             .nested_rules(&lock.read())
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         let mut guard = lock.write();
-        children
-            .write_with(&mut guard)
-            .remove_rule(index)
-            .map_err(Into::into)
+        children.write_with(&mut guard).remove_rule(index)
     }
 
     pub(crate) fn replace_child(

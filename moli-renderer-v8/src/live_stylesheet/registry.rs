@@ -706,16 +706,7 @@ impl LiveStylesheetRegistry {
         &self,
         id: StylesheetRuleWrapperLeaseId,
     ) -> Option<StylesheetRuleWrapperBinding> {
-        let lease = self
-            .rule_wrapper_leases
-            .borrow()
-            .get(&id)
-            .and_then(RcWeak::upgrade);
-        let Some(lease) = lease else {
-            self.rule_wrapper_leases.borrow_mut().remove(&id);
-            return None;
-        };
-        lease.borrow().as_ref().cloned()
+        self.with_rule_wrapper(id, Clone::clone)
     }
 
     #[cfg(test)]
@@ -726,14 +717,6 @@ impl LiveStylesheetRegistry {
             .remove(&id)
             .and_then(|lease| lease.upgrade());
         lease.is_some_and(|lease| lease.borrow_mut().take().is_some())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_rule_wrapper_for_detach(
-        &self,
-        id: StylesheetRuleWrapperLeaseId,
-    ) -> Option<StylesheetRuleWrapperBinding> {
-        self.with_rule_wrapper(id, Clone::clone)
     }
 
     pub(crate) fn with_rule_wrapper<R>(
@@ -751,14 +734,6 @@ impl LiveStylesheetRegistry {
             return None;
         };
         lease.borrow().as_ref().map(read)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn retained_rule_wrapper_snapshot_for_detach(
-        &self,
-        id: StylesheetRuleWrapperLeaseId,
-    ) -> Option<CssRuleSnapshot> {
-        Some(self.retained_rule_wrapper_for_detach(id)?.snapshot())
     }
 
     pub(crate) fn with_attached_rule_wrapper<R>(

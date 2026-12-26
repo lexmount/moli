@@ -142,9 +142,9 @@ mod tests {
         font_load_query_contains_css_wide_keyword, parse_font_load_query,
     };
     use style::{
-        moli_font_face::{normalize_font_face_src, parse_font_faces},
-        values::computed::font::GenericFontFamily,
+        moli_font_face::parse_font_face_source_list, values::computed::font::GenericFontFamily,
     };
+    use style_traits::ToCss;
 
     fn authored_families(query: &str) -> Vec<CssFontFamily> {
         let Some(FontLoadQuery::Authored { families, .. }) = parse_font_load_query(query) else {
@@ -294,53 +294,22 @@ mod tests {
     }
 
     #[test]
-    fn font_face_parser_uses_cssparser_rule_boundaries() {
-        let entries = parse_font_faces(
-            r#"
-            .ignored { content: "@font-face { font-family: Bad; src: url(bad.woff2); }"; }
-            @font-face {
-                font-family: "A; B";
-                src: url("data:font/woff2;base64;a;b");
-            }
-            @FONT-FACE {
-                font-family: CaseFace;
-                src: local("Case Face");
-            }
-            "#,
-        );
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].family, "A; B");
-        assert_eq!(entries[0].source, r#"url("data:font/woff2;base64;a;b")"#);
-        assert_eq!(entries[1].family, "CaseFace");
-        assert_eq!(entries[1].source, r#"local("Case Face")"#);
-    }
-
-    #[test]
-    fn font_face_parser_filters_invalid_and_incomplete_faces() {
-        let entries = parse_font_faces(
-            r#"
-            @font-face { font-family: serif; src: url(generic.woff2); }
-            @font-face { font-family: MissingSource; }
-            @font-face { src: url(missing-family.woff2); }
-            @font-face { font-family: Valid; src: url(valid.woff2); }
-            "#,
-        );
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].family, "Valid");
-        assert_eq!(entries[0].source, r#"url("valid.woff2")"#);
-    }
-
-    #[test]
-    fn font_face_src_normalizer_quotes_unquoted_urls() {
-        assert_eq!(
-            normalize_font_face_src("local(STIXGeneral), url(/stixfonts/STIXGeneral.otf)")
-                .as_deref(),
-            Some(r#"local(STIXGeneral), url("/stixfonts/STIXGeneral.otf")"#)
-        );
-        assert_eq!(
-            normalize_font_face_src("url(http://foo/bar/font.ttf)").as_deref(),
-            Some(r#"url("http://foo/bar/font.ttf")"#)
-        );
+    fn font_face_source_list_quotes_unquoted_urls() {
+        for (source, expected) in [
+            (
+                "local(STIXGeneral), url(/stixfonts/STIXGeneral.otf)",
+                r#"local(STIXGeneral), url("/stixfonts/STIXGeneral.otf")"#,
+            ),
+            (
+                "url(http://foo/bar/font.ttf)",
+                r#"url("http://foo/bar/font.ttf")"#,
+            ),
+        ] {
+            assert_eq!(
+                parse_font_face_source_list(source).unwrap().to_css_string(),
+                expected
+            );
+        }
     }
 
     #[test]
