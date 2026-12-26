@@ -447,6 +447,7 @@ impl PageScriptHost {
             #[cfg(test)]
             bridge_ref_count: std::rc::Rc::new(std::cell::Cell::new(0)),
             range_record_registry: range_records::RangeRecordRegistry::new(),
+            value_ranges: Default::default(),
             selection_record_registry: selection_records::SelectionRecordRegistry::new(),
             custom_elements: CustomElementStore::default(),
             custom_element_reactions: CustomElementReactionCoordinator::default(),

@@ -599,6 +599,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     RTCSessionDescription;
 
     RadioNodeList: NodeList;
+    OpaqueRange: AbstractRange;
     Range: AbstractRange;
     ReadableByteStreamController;
     ReadableStream;
