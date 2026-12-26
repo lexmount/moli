@@ -6,6 +6,7 @@ mod length;
 mod markers;
 mod matrix;
 mod path;
+pub mod timing;
 mod transform;
 
 pub use attributes::{
