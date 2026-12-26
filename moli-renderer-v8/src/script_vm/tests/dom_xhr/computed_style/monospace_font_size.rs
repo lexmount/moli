@@ -166,6 +166,19 @@ fn explicit_relative_sizes_use_the_numeric_parent_instead_of_its_keyword() {
 }
 
 #[test]
+fn random_lengths_keep_their_units_when_switching_font_families() {
+    assert_font_sizes(
+        r#"<!doctype html><body style="font-size: large">
+        <code style="font-size: random(20px, 20px)"></code>
+        <code style="font-size: random(fixed .5, 1em, 2em)"></code>
+        <code style="font-size: calc(100% + random(0px, 0px))"></code>
+        <code style="font-size: calc(100% * random(1, 1))"></code>"#,
+        "JSON.stringify([...document.querySelectorAll('code')].map(size))",
+        serde_json::json!([20, 27, 18, 14.625]),
+    );
+}
+
+#[test]
 fn relative_sizes_survive_family_round_trips_and_nested_zoom() {
     assert_font_sizes(
         r#"<!doctype html>
