@@ -1585,6 +1585,7 @@ fn rasterize_canvas_fragment<'s>(
     let CanvasPaint {
         pattern, operation, ..
     } = paint;
+    let rasterizer = super::state::stroke_rasterizer(scope);
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
         let (region, transform) = match &mut fragment {
@@ -1609,16 +1610,19 @@ fn rasterize_canvas_fragment<'s>(
         }
         let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
         *transform = offset.concatenate(*transform);
-        let mut snapshot = PaintSnapshot::new(
-            PaintViewport::new(region_width, region_height, 1.0),
-            PaintColor::new(0.0, 0.0, 0.0, 0.0),
-        );
-        snapshot.push_fragment(fragment);
-        if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
-            && raster.width == region_width
-            && raster.height == region_height
-        {
-            let mut rows = raster.rgba.chunks_exact(region_width as usize * 4);
+        let mut rasterizer = rasterizer.borrow_mut();
+        let rgba = if let PaintFragment::Stroke(stroke) = fragment {
+            rasterizer.rasterize(region_width, region_height, &stroke)
+        } else {
+            let mut snapshot = PaintSnapshot::new(
+                PaintViewport::new(region_width, region_height, 1.0),
+                PaintColor::TRANSPARENT,
+            );
+            snapshot.push_fragment(fragment);
+            moli_paint::raster_snapshot(&snapshot).map(|r| std::borrow::Cow::Owned(r.rgba))
+        };
+        if let Ok(rgba) = rgba {
+            let mut rows = rgba.chunks_exact(region_width as usize * 4);
             composite_canvas_region(pixels, width, region, operation, |x, y, destination| {
                 let source = rows.next().expect("one raster row per destination row");
                 if let Some(pattern) = &pattern {

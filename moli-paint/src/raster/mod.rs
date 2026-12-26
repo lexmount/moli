@@ -11,6 +11,8 @@
 
 mod filters;
 mod shadows;
+mod stroke;
+pub use stroke::CanvasStrokeRasterizer;
 mod svg_filter;
 mod svg_image;
 #[cfg(test)]
