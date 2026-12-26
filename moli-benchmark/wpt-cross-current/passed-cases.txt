@@ -7972,6 +7972,7 @@ html/semantics/embedded-content/the-img-element/delay-load-event.html
 html/semantics/embedded-content/the-img-element/disconnected-image-loading-lazy.html
 html/semantics/embedded-content/the-img-element/document-destroyed-crash.html
 html/semantics/embedded-content/the-img-element/empty-src-no-current-request.html
+html/semantics/embedded-content/the-img-element/environment-changes/viewport-change.html
 html/semantics/embedded-content/the-img-element/image-base-url.html
 html/semantics/embedded-content/the-img-element/image-loading-eager.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-available.html
@@ -8034,6 +8035,7 @@ html/semantics/embedded-content/the-img-element/srcset/avoid-reload-on-resize.ht
 html/semantics/embedded-content/the-img-element/srcset/parse-a-srcset-attribute.html
 html/semantics/embedded-content/the-img-element/srcset/select-an-image-source.html
 html/semantics/embedded-content/the-img-element/srcset/srcset-media-dynamic.html
+html/semantics/embedded-content/the-img-element/srcset/srcset-w-reselect-on-resize.html
 html/semantics/embedded-content/the-img-element/update-media.html
 html/semantics/embedded-content/the-img-element/update-src-complete.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/current-request-microtask-002.html
