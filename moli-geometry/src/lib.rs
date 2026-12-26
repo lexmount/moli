@@ -191,4 +191,42 @@ mod tests {
         assert!(parse_dom_matrix_value("").is_some());
         assert!(parse_dom_matrix_value(" ").is_none());
     }
+
+    #[test]
+    fn dom_matrix_none_is_a_single_css_token() {
+        for text in [r"n\6f ne", " /* before */ NONE /* after */"] {
+            assert_eq!(
+                parse_dom_matrix_value(text),
+                Some(DomMatrixComponents::identity())
+            );
+        }
+        for text in [
+            "n/**/one",
+            "none scale(2)",
+            "/**/",
+            "\u{a0}none",
+            "translate(10%)",
+            "translate(1em)",
+        ] {
+            assert!(parse_dom_matrix_value(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn dom_matrix_native_math_and_precise_number_literals_coexist() {
+        let matrix = parse_dom_matrix_value(
+            "matrix(1.0000000001,0,0,1,0,0) translateX(calc(1in + 2px)) scale(1.0000000002)",
+        )
+        .unwrap();
+        assert_eq!(matrix.m11, 1.0000000001 * 1.0000000002);
+        assert_close(matrix.m41, 98.0 * 1.0000000001);
+        let skew = parse_dom_matrix_value("skew(45deg, 45deg)").unwrap();
+        assert_close(skew.m12, 1.);
+        assert_close(skew.m21, 1.);
+        assert_eq!(
+            parse_dom_matrix_value("scale(calc(2 + 3))").unwrap().m11,
+            5.
+        );
+        assert!(parse_dom_matrix_value("translate(10px 20px, 30px)").is_none());
+    }
 }
