@@ -344,6 +344,10 @@ impl PageScriptHost {
     }
 
     pub(crate) fn mark_focus_changed(&mut self) {
+        #[cfg(feature = "devtools")]
+        {
+            self.select_type_ahead = None;
+        }
         self.focus_change_epoch = self.focus_change_epoch.wrapping_add(1);
     }
 
@@ -671,6 +675,8 @@ impl PageScriptHost {
             focused_window: PendingWindowMessageEndpoint::TopWindow,
             focused_window_notified: true,
             focus_change_epoch: 0,
+            #[cfg(feature = "devtools")]
+            select_type_ahead: None,
             page_network_policy,
             active_subresource_requests: 0,
             pending_subresource_fetches: HashMap::new(),

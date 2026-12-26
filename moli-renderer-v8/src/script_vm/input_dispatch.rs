@@ -607,6 +607,25 @@ fn pointer_event_name_for_mouse_event(
     }
 }
 
+fn pick_select_option_from_keyboard(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    select: DomHandle,
+    option: DomHandle,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if !runtime.pick_select_option(scope, runtime_ptr, select, option) {
+        return;
+    }
+    runtime.set_user_validity(select, true);
+    if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
+        let _ = dispatch_public_event(scope, runtime_ptr, select, event);
+    }
+    if let Some(event) = construct_simple_event(scope, "change", true, false, false) {
+        let _ = dispatch_public_event(scope, runtime_ptr, select, event);
+    }
+}
+
 fn pointer_event_name_for_touch_event(event_name: &str) -> Option<&'static str> {
     match event_name {
         "touchstart" => Some("pointerdown"),
@@ -3283,6 +3302,16 @@ impl ScriptVm {
                 {
                     return Ok(input_dispatch_outcome(true));
                 }
+                if target.is_select
+                    && !alt
+                    && !ctrl
+                    && !meta
+                    && !is_disabled_form_control(runtime, handle)
+                    && let Some(option) = runtime.select_type_ahead_target(handle, text)
+                {
+                    pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
+                    return Ok(input_dispatch_outcome(true));
+                }
                 if target.is_text_control || contenteditable_editing_host(runtime, handle).is_some()
                 {
                     return Ok(input_dispatch_outcome(perform_text_input(
@@ -3387,17 +3416,7 @@ impl ScriptVm {
                 let Some(next_index) = next_index else {
                     return Ok(input_dispatch_outcome(true));
                 };
-                let next = options[next_index];
-                if !runtime.pick_select_option(scope, runtime_ptr, handle, next) {
-                    return Ok(input_dispatch_outcome(true));
-                }
-                runtime.set_user_validity(handle, true);
-                if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
-                    let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
-                }
-                if let Some(event) = construct_simple_event(scope, "change", true, false, false) {
-                    let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
-                }
+                pick_select_option_from_keyboard(scope, runtime_ptr, handle, options[next_index]);
                 return Ok(input_dispatch_outcome(true));
             }
 
