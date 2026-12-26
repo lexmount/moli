@@ -27,11 +27,29 @@ pub(super) struct ShadowCache {
 }
 
 struct Entry {
-    // Snapshot font indices are local. Identify the actual face as well.
+    // Snapshot font indices are local. Identify the actual face instead.
     font: (u64, u32),
     shadow: PaintTextShadow,
     seen: bool,
     state: State,
+}
+
+impl Entry {
+    fn matches(&self, font: (u64, u32), shadow: &PaintTextShadow) -> bool {
+        // Match the inputs of paint_text_shadow. The foreground color, stroke
+        // and logical text never reach the shadow's glyph fill.
+        let cached = &self.shadow;
+        self.font == font
+            && cached.color == shadow.color
+            && cached.offset == shadow.offset
+            && cached.blur_radius == shadow.blur_radius
+            && cached.run.font_size == shadow.run.font_size
+            && cached.run.transform == shadow.run.transform
+            && cached.run.glyph_skew_radians == shadow.run.glyph_skew_radians
+            && cached.run.glyph_embolden == shadow.run.glyph_embolden
+            && cached.run.normalized_coords == shadow.run.normalized_coords
+            && cached.run.glyphs == shadow.run.glyphs
+    }
 }
 
 enum State {
@@ -105,17 +123,16 @@ impl ShadowCache {
         }
         let face = &snapshot.font(shadow.run.font)?.font;
         let font = (face.data.id(), face.index);
-        // Shadows draw only glyph fills. Never keep paragraph strings, cluster
-        // maps, or SVG stroke data alive through the raster worker.
-        let mut key = shadow.clone();
-        key.run.text = None;
-        key.run.stroke = None;
         let Some(index) = self
             .entries
             .iter()
-            .position(|item| item.font == font && item.shadow == key)
+            .position(|item| item.matches(font, shadow))
         else {
             if self.entries.len() < MAX_ENTRIES {
+                // Clone only on admission and release the paragraph and stroke data.
+                let mut key = shadow.clone();
+                key.run.text = None;
+                key.run.stroke = None;
                 self.entries.push(Entry {
                     font,
                     shadow: key,
