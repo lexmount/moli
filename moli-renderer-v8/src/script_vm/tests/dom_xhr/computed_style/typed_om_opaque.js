@@ -92,6 +92,17 @@
     equal(String(mask), 'none, url("b")');
     dest.set('mask', mask);
     equal(target.style.maskImage, 'none, url("b")');
+    source.style.margin = 'var(--gap)';
+    const pending = source.attributeStyleMap.get('margin-left');
+    equal(String(pending), '');
+    target.style.marginLeft = '12px';
+    rejects(() => dest.set('margin-left', pending));
+    equal(target.style.marginLeft, '12px');
+    dest.set('margin', source.attributeStyleMap.get('margin'));
+    equal(target.style.margin, 'var(--gap)');
+    source.style.marginLeft = 'var(--gap)';
+    dest.set('margin-left', source.attributeStyleMap.get('margin-left'));
+    equal(target.style.marginLeft, 'var(--gap)');
     source.style.font = 'small-caption';
     const system = source.attributeStyleMap;
     const size = system.get('font-size');
