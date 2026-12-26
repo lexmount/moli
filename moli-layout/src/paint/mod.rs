@@ -507,6 +507,7 @@ where
                     InlineTextPaint::new(
                         layout_box.inline_layout.as_ref().unwrap(),
                         snapshot.retain_text_semantics,
+                        projection.is_published(),
                     )
                 });
                 text.project_run(
@@ -1245,6 +1246,7 @@ fn project_box_text<N>(
         .local_transform();
     project_text(
         layout_box,
+        projection.is_published(),
         transform,
         cull.local_rect(viewport_transform),
         metrics,
