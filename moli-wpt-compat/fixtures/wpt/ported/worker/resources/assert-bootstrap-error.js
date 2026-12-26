@@ -5,11 +5,12 @@ function assert_worker_bootstrap_error(event, worker) {
   assert_equals(event.target, worker);
   assert_true(event.isTrusted);
   assert_false(event.bubbles);
-  assert_true(event.cancelable, "worker load errors are cancelable");
+  const cancelable = worker instanceof Worker;
+  assert_equals(event.cancelable, cancelable, "only dedicated worker load errors are cancelable");
   assert_false(event.composed);
   assert_false(event.defaultPrevented);
   event.preventDefault();
-  assert_true(event.defaultPrevented, "preventDefault cancels the worker load error");
+  assert_equals(event.defaultPrevented, cancelable, "preventDefault respects the worker type");
   for (const name of ["message", "filename", "lineno", "colno", "error"]) {
     assert_false(name in event, "bootstrap Event has no ErrorEvent." + name);
   }
