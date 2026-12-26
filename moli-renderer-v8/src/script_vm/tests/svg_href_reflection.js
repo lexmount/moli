@@ -55,6 +55,33 @@
         check(prefix + '/wrong-namespace-ignored', () => {
           const element = make(); element.setAttributeNS('urn:wrong', 'other:href', '#fake'); return same(element.href, '');
         });
+        for (const state of ['absent','href-only','xlink-only','both']) {
+          const setup = () => {
+            const element = make();
+            if (state === 'href-only' || state === 'both') element.setAttribute('href', '#current');
+            if (state === 'xlink-only' || state === 'both') element.setAttributeNS(xlink, 'xlink:href', '#legacy');
+            return element;
+          };
+          check(prefix + '/writeback/' + state, () => {
+            const element = setup(), original = element.href;
+            original.baseVal = '#written\ud83d\ude00';
+            return original === element.href && same(original, '#written\ud83d\ude00') &&
+              element.getAttributeNS(state === 'xlink-only' ? xlink : null, 'href') === '#written\ud83d\ude00' &&
+              (state !== 'xlink-only' || !element.hasAttribute('href')) &&
+              (state !== 'both' || element.getAttributeNS(xlink, 'href') === '#legacy');
+          });
+          check(prefix + '/single-native-attribute-mutation/' + state, () => {
+            const element = setup(), original = element.href;
+            const observer = new realm.MutationObserver(() => {});
+            observer.observe(element, {attributes: true, attributeOldValue: true});
+            try {
+              original.baseVal = '#written'; const records = observer.takeRecords();
+              const oldValue = state === 'absent' ? null : state === 'xlink-only' ? '#legacy' : '#current';
+              return records.length === 1 && records[0].target === element && records[0].attributeName === 'href' &&
+                records[0].attributeNamespace === (state === 'xlink-only' ? xlink : null) && records[0].oldValue === oldValue;
+            } finally { observer.disconnect(); }
+          });
+        }
       }
     }
   }
