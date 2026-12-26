@@ -223,6 +223,24 @@
               value(copy) === 10
             );
           },
+          'readonly/list': () => {
+            const { anim } = setup();
+            return (
+              throws(() => anim.clear(), realm.DOMException, 'NoModificationAllowedError') &&
+              anim.length === 2
+            );
+          },
+          'readonly/item': () => {
+            const { anim } = setup();
+            return (
+              throws(() => write(anim[0], 9), realm.DOMException, 'NoModificationAllowedError') &&
+              value(anim[0]) === 10
+            );
+          },
+          'readonly/argument-before-state': () => {
+            const { anim } = setup();
+            return throws(() => anim.appendItem({}), realm.TypeError);
+          },
         };
         if (type !== 'Point')
           Object.assign(tests, {
@@ -271,6 +289,14 @@
               return (
                 base.appendItem(item) === item &&
                 Object.getPrototypeOf(item) === otherRealm[V].prototype
+              );
+            },
+            'readonly/index': () => {
+              const { root, anim } = setup();
+              return throws(
+                () => (anim[0] = detached(root)),
+                window.DOMException,
+                'NoModificationAllowedError'
               );
             },
           });
