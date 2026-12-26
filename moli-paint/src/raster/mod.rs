@@ -9,9 +9,12 @@
 
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
+mod coverage;
 #[cfg(feature = "molio")]
 mod damage;
 mod filters;
+#[cfg(feature = "molio")]
+mod plan;
 mod shadows;
 mod svg_filter;
 mod svg_image;
@@ -38,6 +41,8 @@ use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,
 };
+#[cfg(feature = "molio")]
+pub use plan::ViewportPlan;
 #[cfg(feature = "pdf")]
 pub(crate) use shadows::box_shadow_bounds;
 pub(crate) use shadows::paint_box_shadow;
@@ -59,6 +64,21 @@ pub struct RasterBufferLayout {
 }
 
 impl RasterBufferLayout {
+    fn check_pixels(self, pixels: &[u8]) -> Result<(), PaintError> {
+        if pixels.len() != self.byte_len {
+            return Err(PaintError::UnexpectedBufferLength {
+                expected: self.byte_len,
+                actual: pixels.len(),
+            });
+        }
+        Ok(())
+    }
+
+    fn byte_range(self, rows: &Range<u32>) -> Range<usize> {
+        let stride = self.width as usize * 4;
+        rows.start as usize * stride..rows.end as usize * stride
+    }
+
     fn bounds(self) -> Rect {
         Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height))
     }
@@ -162,12 +182,7 @@ pub fn raster_snapshot_into(
     format: RasterPixelFormat,
 ) -> Result<RasterBufferLayout, PaintError> {
     let (dimensions, filter_depth) = validated_snapshot_layout(snapshot)?;
-    if pixels.len() != dimensions.byte_len {
-        return Err(PaintError::UnexpectedBufferLength {
-            expected: dimensions.byte_len,
-            actual: pixels.len(),
-        });
-    }
+    dimensions.check_pixels(pixels)?;
     render_snapshot(snapshot, dimensions, filter_depth, pixels)?;
     convert_raster_output(pixels, format);
     Ok(dimensions)
@@ -211,80 +226,10 @@ impl RasterCache {
         format: RasterPixelFormat,
         rows: &[Range<u32>],
     ) -> Result<(RasterBufferLayout, u32), PaintError> {
-        let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
-        if pixels.len() != layout.byte_len {
-            return Err(PaintError::UnexpectedBufferLength {
-                expected: layout.byte_len,
-                actual: pixels.len(),
-            });
-        }
-        let mut aligned = rows
-            .iter()
-            .filter_map(|range| {
-                let end = range.end.min(layout.height);
-                // Keep Vello CPU's four-pixel tile grid anchored at the origin.
-                (range.start < end).then(|| {
-                    let start = range.start / TILE_SIZE * TILE_SIZE;
-                    start..(end.div_ceil(TILE_SIZE) * TILE_SIZE).min(layout.height)
-                })
-            })
-            .peekable();
-        let mut runs = std::iter::from_fn(|| {
-            let mut run = aligned.next()?;
-            while let Some(next) = aligned.next_if(|r| r.start <= run.end && r.end >= run.start) {
-                run.start = run.start.min(next.start);
-                run.end = run.end.max(next.end);
-            }
-            Some(run)
-        });
-        let Some(first) = runs.next() else {
-            return Ok((layout, 0));
-        };
-        let full = (first.start == 0 && first.end == layout.height) || filter_depth > 0;
-        if full {
-            self.text_shadows.begin_frame(snapshot, layout);
-        }
-        let mut resources = self.resources(layout.byte_len);
-        if full {
-            resources.viewport = true;
-            match render_snapshot_with_resources(
-                snapshot,
-                layout,
-                filter_depth,
-                pixels,
-                &mut resources,
-            ) {
-                Err(PaintError::ImageBudget | PaintError::TransientRasterBudgetExceeded { .. })
-                    if self.text_shadows.used_bitmap() =>
-                {
-                    // Converted bitmaps also count against the job's budget. A
-                    // cold paint can fit even if the retained images did not.
-                    render_snapshot(snapshot, layout, filter_depth, pixels)?;
-                }
-                result => result?,
-            }
-            convert_raster_output(pixels, format);
-            return Ok((layout, layout.height));
-        }
-
-        let mut rendered = 0u32;
-        let mut recorded: Option<VelloCpuImageRenderer> = None;
-        for run in std::iter::once(first).chain(runs) {
-            let height = run.end - run.start;
-            let stride = layout.width as usize * 4;
-            let span = run.start as usize * stride..run.end as usize * stride;
-            if let Some(renderer) = &mut recorded {
-                // Vello keeps the flushed scene until reset. Change only the
-                // output window so these rows use the exact same coverage.
-                renderer.render_rows(run, |_| {}, &mut pixels[span.clone()]);
-            } else {
-                recorded =
-                    render_rows_with_resources(snapshot, layout, pixels, run, &mut resources)?;
-            }
-            convert_raster_output(&mut pixels[span], format);
-            rendered = rendered.saturating_add(height);
-        }
-        Ok((layout, rendered))
+        let plan = ViewportPlan::from_rows(snapshot, rows)?;
+        plan.layout().check_pixels(pixels)?;
+        let rendered = plan.paint(self, pixels, format)?;
+        Ok((plan.layout(), rendered))
     }
 }
 
@@ -319,15 +264,15 @@ fn half_band(height: u32) -> u32 {
 // one tile if overlapping inputs still do not fit. A read error propagates
 // immediately, even when the first band has already been painted.
 fn render_bands(
+    renderer: &mut VelloCpuImageRenderer,
     snapshot: &PaintSnapshot,
     layout: RasterBufferLayout,
     pixels: &mut [u8],
     rows: Range<u32>,
-    height: u32,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
     let mut start = rows.start;
-    let mut step = height;
+    let mut step = half_band(layout.height);
     while start < rows.end {
         let end = (start + step).min(rows.end);
         let remaining = resources.remaining_bytes;
@@ -337,7 +282,17 @@ fn render_bands(
             f64::from(layout.width),
             f64::from(end),
         );
-        let result = render_snapshot_band(snapshot, layout, pixels, start..end, images, resources);
+        renderer.reset();
+        renderer.clear_image_cache();
+        let result = render_snapshot_band(
+            renderer,
+            snapshot,
+            layout,
+            pixels,
+            start..end,
+            RecordingWindow::Images(images),
+            resources,
+        );
         resources.remaining_bytes = remaining;
         match result {
             Err(PaintError::ImageBudget) if end - start > TILE_SIZE => {
@@ -352,34 +307,41 @@ fn render_bands(
     Ok(())
 }
 
+// Image budget retries restrict only resource decoding. Ordinary partial
+// repaints can omit proven disjoint draws, keeping the original scene origin.
+#[derive(Clone, Copy)]
+enum RecordingWindow<'a> {
+    Images(Rect),
+    Rows(&'a [Range<u32>]),
+}
+
 fn render_snapshot_band(
+    renderer: &mut VelloCpuImageRenderer,
     snapshot: &PaintSnapshot,
     layout: RasterBufferLayout,
     pixels: &mut [u8],
     rows: Range<u32>,
-    images: Rect,
+    window: RecordingWindow<'_>,
     resources: &mut RasterPaintResources,
-) -> Result<VelloCpuImageRenderer, PaintError> {
-    let row_bytes = layout.width as usize * 4;
-    let target = &mut pixels[rows.start as usize * row_bytes..rows.end as usize * row_bytes];
+) -> Result<(), PaintError> {
+    let target = &mut pixels[layout.byte_range(&rows)];
     // Retain the full scene's origin through path flattening and coverage
     // calculation. Translating an already recorded scene can change edge
     // alpha even for an integer translation by a whole tile.
     // A smaller image decode window must not narrow the sampling region
     // of unchanged shadows and other scene content.
-    let mut renderer = VelloCpuImageRenderer::new(layout.width, layout.height);
     let mut result = Ok(());
     renderer.render_rows(
         rows,
         |scene| {
             paint_canvas(scene, snapshot.canvas_color, layout.bounds());
-            result = paint_fragment_stream_with_images(
+            result = record_stream(
                 scene,
                 snapshot,
                 &snapshot.fragments,
                 f64::from(snapshot.surface.device_scale),
                 layout.bounds(),
-                images,
+                window,
                 resources,
             )
             .and_then(|()| resources.check_budget(scene.filter_memory_bytes()));
@@ -389,7 +351,7 @@ fn render_snapshot_band(
         },
         target,
     );
-    result.map(|()| renderer)
+    result
 }
 
 fn convert_raster_output(pixels: &mut [u8], format: RasterPixelFormat) {
@@ -435,13 +397,34 @@ fn render_snapshot_with_resources(
     pixels: &mut [u8],
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    let remaining = resources.remaining_bytes;
-    let mut result = Ok(());
+    render_runs(
+        snapshot,
+        dimensions,
+        filter_depth,
+        pixels,
+        std::slice::from_ref(&(0..dimensions.height)),
+        None,
+        resources,
+    )?;
+    Ok(())
+}
+
+// One recording per frame, whether a consumer requests the full viewport or
+// several disjoint windows. Only the destination changes between flushes.
+fn render_runs(
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    filter_depth: usize,
+    pixels: &mut [u8],
+    runs: &[Range<u32>],
+    format: Option<RasterPixelFormat>,
+    resources: &mut RasterPaintResources<'_>,
+) -> Result<u32, PaintError> {
     #[cfg(feature = "molio")]
     let previous = resources
         .cache
         .as_deref_mut()
-        .filter(|_| resources.viewport)
+        .filter(|_| format.is_some())
         .and_then(|cache| cache.viewport.take())
         .filter(|previous| previous.layout == dimensions);
     #[cfg(feature = "molio")]
@@ -455,39 +438,60 @@ fn render_snapshot_with_resources(
         });
     #[cfg(not(feature = "molio"))]
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
-    renderer.render(
-        |scene| {
-            result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), resources)
-                .and_then(|()| resources.check_budget(scene.filter_memory_bytes()));
-            if result.is_err() {
-                scene.reset();
+    let mut limited = false;
+    let mut rendered = 0u32;
+    for (index, run) in runs.iter().enumerate() {
+        let span = dimensions.byte_range(run);
+        if index == 0 {
+            let remaining = resources.remaining_bytes;
+            match render_snapshot_band(
+                &mut renderer,
+                snapshot,
+                dimensions,
+                pixels,
+                run.clone(),
+                RecordingWindow::Rows(if run == &(0..dimensions.height) {
+                    &[]
+                } else {
+                    runs
+                }),
+                resources,
+            ) {
+                Ok(()) => {}
+                Err(PaintError::ImageBudget)
+                    if dimensions.height > TILE_SIZE && filter_depth == 0 =>
+                {
+                    // A recording made with a narrow image decode window may
+                    // never be replayed into another window.
+                    resources.remaining_bytes = remaining;
+                    limited = true;
+                }
+                Err(error) => return Err(error),
             }
-        },
-        pixels,
-    );
-    if matches!(result, Err(PaintError::ImageBudget))
-        && dimensions.height > TILE_SIZE
-        && filter_depth == 0
-    {
-        drop(renderer);
-        resources.remaining_bytes = remaining;
-        let smaller = half_band(dimensions.height);
-        return render_bands(
-            snapshot,
-            dimensions,
-            pixels,
-            0..dimensions.height,
-            smaller,
-            resources,
-        );
+        } else if !limited {
+            renderer.render_rows(run.clone(), |_| {}, &mut pixels[span.clone()]);
+        }
+        if limited {
+            render_bands(
+                &mut renderer,
+                snapshot,
+                dimensions,
+                pixels,
+                run.clone(),
+                resources,
+            )?;
+        }
+        if let Some(format) = format {
+            convert_raster_output(&mut pixels[span], format);
+        }
+        rendered = rendered.saturating_add(run.end - run.start);
     }
     #[cfg(feature = "molio")]
-    if result.is_ok()
-        && resources.viewport
+    if format.is_some()
         && let Some(cache) = resources.cache.as_deref_mut()
     {
-        // Full-screen canvas images have new blob identities on every frame.
-        // Discard their conversions and all recorded drawing commands now.
+        // Keep the backing allocation and glyph preparation, never the last
+        // frame's commands or image conversions.
         renderer.reset();
         renderer.clear_image_cache();
         cache.viewport = Some(ViewportRenderer {
@@ -495,42 +499,7 @@ fn render_snapshot_with_resources(
             backend: renderer,
         });
     }
-    result
-}
-
-// Keep the visible input identical to full paint. A band-sized mask can
-// change a blurred shadow's sampling even when the caster did not move.
-// Only the memory-pressure fallback limits scene construction to a band.
-#[cfg(feature = "molio")]
-fn render_rows_with_resources(
-    snapshot: &PaintSnapshot,
-    dimensions: RasterBufferLayout,
-    pixels: &mut [u8],
-    rows: Range<u32>,
-    resources: &mut RasterPaintResources,
-) -> Result<Option<VelloCpuImageRenderer>, PaintError> {
-    let remaining = resources.remaining_bytes;
-    let result = render_snapshot_band(
-        snapshot,
-        dimensions,
-        pixels,
-        rows.clone(),
-        dimensions.bounds(),
-        resources,
-    );
-    resources.remaining_bytes = remaining;
-    if matches!(result, Err(PaintError::ImageBudget)) && dimensions.height > TILE_SIZE {
-        render_bands(
-            snapshot,
-            dimensions,
-            pixels,
-            rows,
-            half_band(dimensions.height),
-            resources,
-        )?;
-        return Ok(None);
-    }
-    result.map(Some)
+    Ok(rendered)
 }
 
 fn paint_snapshot_contents(
@@ -671,7 +640,7 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
 pub(crate) struct RasterPaintResources<'a> {
     pub(crate) cache: Option<&'a mut RasterCache>,
     #[cfg(feature = "molio")]
-    viewport: bool,
+    retain_text_shadows: bool,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
@@ -690,7 +659,7 @@ impl RasterPaintResources<'_> {
         Self {
             cache: None,
             #[cfg(feature = "molio")]
-            viewport: false,
+            retain_text_shadows: false,
             fill_rounded_borders: false,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
         }
@@ -810,24 +779,48 @@ pub(crate) fn paint_fragment_stream(
     output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    paint_fragment_stream_with_images(scene, snapshot, fragments, scale, output, output, resources)
+    record_stream(
+        scene,
+        snapshot,
+        fragments,
+        scale,
+        output,
+        RecordingWindow::Rows(&[]),
+        resources,
+    )
 }
 
-fn paint_fragment_stream_with_images(
+fn record_stream(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     fragments: &[PaintFragment],
     scale: f64,
     output: Rect,
-    image_output: Rect,
+    window: RecordingWindow<'_>,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
+    let (image_output, rows) = match window {
+        RecordingWindow::Images(images) => (images, &[][..]),
+        RecordingWindow::Rows(rows) => (output, rows),
+    };
     // Each open scope contributes its clip or effect and the region
     // required by its children, including input beyond a filter's output.
     let mut layers = Vec::<PaintScope>::new();
     let mut index = 0usize;
     while index < fragments.len() {
         let fragment = &fragments[index];
+        if !rows.is_empty()
+            && let Some(bounds) = coverage::draw_bounds(snapshot, fragment)
+        {
+            let span = coverage::coverage_rows(bounds);
+            if !rows
+                .iter()
+                .any(|r| r.start < span.end && span.start < r.end)
+            {
+                index += 1;
+                continue;
+            }
+        }
         let (input, images) = layers
             .last()
             .map_or((output, image_output), |scope| (scope.input, scope.images));

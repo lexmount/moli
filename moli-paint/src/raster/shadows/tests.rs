@@ -310,12 +310,18 @@ fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
         let mut cache = crate::RasterCache::default();
         let mut resources = cache.resources(layout.byte_len);
         resources.remaining_bytes = limit;
+        let mut renderer =
+            <anyrender_vello_cpu::VelloCpuImageRenderer as anyrender::ImageRenderer>::new(
+                layout.width,
+                layout.height,
+            );
         render_snapshot_band(
+            &mut renderer,
             &snapshot,
             layout,
             &mut limited,
             rows,
-            layout.bounds(),
+            super::super::RecordingWindow::Images(layout.bounds()),
             &mut resources,
         )
         .unwrap();

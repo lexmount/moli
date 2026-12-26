@@ -1530,7 +1530,7 @@ fn nested_paths_preserve_nonzero_and_evenodd_fill_rules() {
     }
 }
 
-fn ahem_run(
+pub(super) fn ahem_run(
     snapshot: &mut PaintSnapshot,
     stroke: Option<moli_layout::PaintTextStroke>,
     embolden: f32,
@@ -2352,6 +2352,36 @@ fn viewport_renderer_reuses_only_preparation_state_across_full_paints() {
 
 #[cfg(feature = "molio")]
 #[test]
+fn viewport_renderer_shares_preparation_between_full_and_sparse_repaints() {
+    let mut cache = RasterCache::default();
+    let frame = blurred_letters(84, 60, 1.25);
+    let expected = raster_snapshot(&frame).unwrap();
+    let mut pixels = vec![0; expected.rgba.len()];
+    let format = RasterPixelFormat::Rgba8;
+    let layout = cache
+        .raster_rows_into(&frame, &mut pixels, format, 0..expected.height)
+        .unwrap();
+    let backend = std::ptr::from_ref(cache.viewport.as_ref().unwrap().backend.as_ref());
+    for runs in [
+        vec![0..8, 32..60],
+        std::iter::once(0..expected.height).collect(),
+    ] {
+        for rows in &runs {
+            pixels[layout.byte_range(rows)].fill(0x55);
+        }
+        cache
+            .raster_ranges_into(&frame, &mut pixels, format, &runs)
+            .unwrap();
+        assert!(pixels == expected.rgba);
+        assert_eq!(
+            std::ptr::from_ref(cache.viewport.as_ref().unwrap().backend.as_ref()),
+            backend
+        );
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
 fn viewport_renderer_releases_converted_canvas_sources_after_each_frame() {
     let mut cache = RasterCache::default();
     let mut pixels = [0; 4 * 4 * 4];
@@ -2391,9 +2421,16 @@ fn viewport_renderer_discards_failed_recordings() {
         vec![PaintFilter::Blur(2.)],
     ));
     let mut resources = cache.resources(layout.byte_len);
-    resources.viewport = true;
     resources.remaining_bytes = 0;
-    let result = render_snapshot_with_resources(&scene, layout, 1, &mut pixels, &mut resources);
+    let result = render_runs(
+        &scene,
+        layout,
+        1,
+        &mut pixels,
+        std::slice::from_ref(&(0..layout.height)),
+        Some(format),
+        &mut resources,
+    );
     assert!(matches!(
         result,
         Err(PaintError::TransientRasterBudgetExceeded { .. })
