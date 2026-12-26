@@ -60,6 +60,22 @@
       const prefix = [name, borrowed, method].join("/");
       for (const [kindName, kind] of kinds) {
         const label = prefix + "/" + kindName;
+        run(label + "/prior records and external inputs", create, owner => {
+          const {parent, left, target, right} = setup(owner, kind), source = owner.createElement("source");
+          const x = source.appendChild(owner.createElement("x")), y = source.appendChild(owner.createElement("y"));
+          const observer = observe(parent, source);
+          try {
+            parent.removeChild(target); parent.insertBefore(target, right);
+            invoke(target, method, borrowed, x, y);
+            const records = observer.takeRecords(); check(records.length === 5, "preserve prior records and source removals");
+            record(records[0], parent, [], [target], left, right);
+            record(records[1], parent, [target], [], left, right);
+            record(records[2], source, [], [x], null, y);
+            record(records[3], source, [], [y], null, null);
+            record(records[4], parent, [x, y], [],
+              method === "after" ? target : left, method === "before" ? target : right);
+          } finally { observer.disconnect(); }
+        });
         run(label + "/single fragment", create, owner => {
           const {parent, left, target, right} = setup(owner, kind), input = owner.createDocumentFragment();
           const x = input.appendChild(owner.createElement("x")), y = input.appendChild(owner.createElement("y"));
