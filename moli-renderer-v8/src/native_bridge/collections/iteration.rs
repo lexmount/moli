@@ -65,6 +65,16 @@ fn collection_named_value<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
         let runtime = unsafe { &mut *runtime_ptr };
+        // HTMLCollection.prototype.namedItem returns only the first hit, even
+        // when borrowed by a collection that shadows it with its own getter.
+        if interface == CollectionKind::HtmlCollection {
+            let first = descriptor
+                .resolve(runtime)
+                .iter()
+                .copied()
+                .find(|handle| matches_named_item(runtime, *handle, key))?;
+            return wrapped_handle_value(scope, runtime_ptr, first);
+        }
         let matches = named_item_matches(runtime, &descriptor, key);
         if interface == CollectionKind::FormControlsCollection && matches.len() > 1 {
             let live_descriptor = LiveCollectionDescriptor {
