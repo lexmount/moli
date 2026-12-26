@@ -453,6 +453,10 @@ impl Page {
     }
 }
 
+// Retry only contention with other pixel leases. A permanently oversized
+// scene must eventually go idle, and new publications supersede the timer.
+const IMAGE_RETRY_MS: [u64; 2] = [16, 32];
+
 async fn rasterize_frames(
     mut snapshots: watch::Receiver<Option<RendererViewportFrame>>,
     mut buffers: ViewportBuffers,
@@ -460,9 +464,13 @@ async fn rasterize_frames(
     binding: u64,
 ) {
     let raster = RendererRasterStream::default();
+    let mut retries = 0;
     loop {
         let needs_raster = {
             let current = snapshots.borrow_and_update();
+            if current.has_changed() {
+                retries = 0;
+            }
             let frame = current.as_ref();
             if frame.is_some_and(|frame| frame.snapshot.is_some()) {
                 true
@@ -479,10 +487,17 @@ async fn rasterize_frames(
             let job = async {
                 raster
                     .submit(move |cache| {
+                        let mut retry = None;
                         // The producer keeps replacing its watch value while
                         // another output has the worker. Sample at execution.
                         if output.state.lock().binding == binding {
-                            let frame = snapshots.borrow_and_update().clone();
+                            let frame = {
+                                let latest = snapshots.borrow_and_update();
+                                if latest.has_changed() {
+                                    retries = 0;
+                                }
+                                latest.clone()
+                            };
                             if let Some(frame) = frame {
                                 match buffers.paint(&frame, cache) {
                                     Ok(pixels) => {
@@ -502,6 +517,14 @@ async fn rasterize_frames(
                                             );
                                         }
                                     }
+                                    Err(error)
+                                        if matches!(
+                                            error.downcast_ref(),
+                                            Some(moli_paint::PaintError::ImageBudget)
+                                        ) && retries < IMAGE_RETRY_MS.len() =>
+                                    {
+                                        retry = Some(retries);
+                                    }
                                     Err(error) => {
                                         tracing::warn!(%error, "could not paint viewport buffer");
                                     }
@@ -510,20 +533,33 @@ async fn rasterize_frames(
                                 output.publish(binding, None);
                             }
                         }
-                        (snapshots, buffers)
+                        (snapshots, buffers, retry)
                     })?
                     .await
                     .context("viewport raster job was cancelled")
             }
             .await;
             match job {
-                Ok(latest) => (snapshots, buffers) = latest,
+                Ok((latest, storage, retry)) => {
+                    snapshots = latest;
+                    buffers = storage;
+                    if let Some(attempt) = retry {
+                        let delay = std::time::Duration::from_millis(IMAGE_RETRY_MS[attempt]);
+                        match tokio::time::timeout(delay, snapshots.changed()).await {
+                            Ok(Err(_)) => break,
+                            Ok(Ok(())) => retries = 0,
+                            Err(_) => retries = attempt + 1,
+                        }
+                        continue;
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error);
                     break;
                 }
             }
         }
+        retries = 0;
         if snapshots.changed().await.is_err() {
             break;
         }
@@ -633,6 +669,108 @@ mod tests {
         let resized = buffers.paint(&frame, &mut cache)?.unwrap();
         assert!(!Arc::ptr_eq(&first.bytes, &resized.bytes));
         assert_eq!(first.bytes, resized.bytes);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn viewport_retries_pixel_contention_without_another_snapshot() -> Result<()> {
+        use moli_layout::{
+            ImageUnavailable, PaintColor, PaintFragment, PaintImage, PaintImageResource,
+            PaintImageSampling, PaintImageSource, PaintRect, PaintSnapshot, PaintTransform2D,
+            PaintViewport,
+        };
+        use moli_renderer_v8::{
+            PageId, RendererDocumentToken, RendererFrameToken, RendererLifecycleEpoch,
+        };
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        };
+        #[derive(Debug)]
+        struct Temporary {
+            attempts: AtomicUsize,
+            failures: usize,
+        }
+        impl PaintImageSource for Temporary {
+            fn dimensions(&self) -> (u32, u32) {
+                (1, 1)
+            }
+            fn pixels_at_scale(
+                &self,
+                _: f64,
+            ) -> std::result::Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+                if self.attempts.fetch_add(1, Ordering::SeqCst) < self.failures {
+                    return Err(ImageUnavailable::PixelBudget);
+                }
+                Ok(Some(Arc::new(
+                    moli_image::RgbaImage::try_new(1, 1, vec![245, 54, 13, 255]).unwrap(),
+                )))
+            }
+        }
+        let page_id = PageId::new_for_testing(1);
+        let document = RendererDocumentLifecycleIdentity {
+            frame: RendererFrameToken { page_id },
+            document: RendererDocumentToken::new_for_testing(page_id, 1),
+            epoch: RendererLifecycleEpoch(1),
+        };
+        let layout = raster_buffer_layout(4., 4., 1.).unwrap();
+        let buffers = ViewportBuffers::new(
+            layout,
+            std::array::from_fn(|_| Vec::with_capacity(layout.byte_len)),
+        )?;
+        let output = Arc::new(ViewportOutput::default());
+        let binding = output.bind(None);
+        let mut changes = output.subscribe();
+        let snap = PaintSnapshot::new(PaintViewport::new(4, 4, 1.), PaintColor::WHITE);
+        let mut frame = RendererViewportFrame {
+            document,
+            viewport_revision: 1,
+            sequence: 1,
+            editor: None,
+            snapshot: Some(Arc::new(snap.clone())),
+        };
+        let (tx, rx) = watch::channel(Some(frame.clone()));
+        let task = tokio::spawn(rasterize_frames(rx, buffers, output.clone(), binding));
+        tokio::time::timeout(Duration::from_secs(3), changes.changed()).await??;
+        assert_eq!(output.read(|f| f.sequence), Some(1));
+        for (sequence, failures) in [(2, usize::MAX), (3, 1)] {
+            let mut snap = snap.clone();
+            let source = Arc::new(Temporary {
+                attempts: AtomicUsize::new(0),
+                failures,
+            });
+            let image = snap.add_image(PaintImageResource::Source(source.clone()));
+            snap.push_fragment(PaintFragment::Image(PaintImage {
+                image,
+                destination: PaintRect::new(0., 0., 4., 4.),
+                sampling: PaintImageSampling::Nearest,
+                transform: PaintTransform2D::IDENTITY,
+            }));
+            frame.sequence = sequence;
+            frame.snapshot = Some(Arc::new(snap));
+            tx.send_replace(Some(frame.clone()));
+            if failures == usize::MAX {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while source.attempts.load(Ordering::SeqCst) < 3 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await?;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(source.attempts.load(Ordering::SeqCst), 3);
+                assert_eq!(output.read(|f| f.sequence), Some(1));
+            } else {
+                tokio::time::timeout(Duration::from_secs(3), changes.changed()).await??;
+                assert_eq!(output.read(|f| f.sequence), Some(3));
+                assert_eq!(
+                    output.read(|f| f.pixels.unwrap()[..4].to_vec()),
+                    Some(vec![13, 54, 245, 255])
+                );
+                assert_eq!(source.attempts.load(Ordering::SeqCst), 2);
+            }
+        }
+        drop(tx);
+        task.await?;
         Ok(())
     }
 

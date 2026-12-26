@@ -2065,6 +2065,19 @@ fn pixel_pressure_reuses_a_fitting_step_for_the_remaining_rows() {
     assert!(output.rgba.iter().all(|&value| value == 255));
     // Full height, then 32, 16 and 8 rows. All subsequent tiles fit.
     assert_eq!(windows.0.load(Ordering::SeqCst), 4);
+
+    #[cfg(feature = "molio")]
+    {
+        // A partial repaint needs the same fallback, without touching other rows.
+        let mut pixels = vec![0; output.rgba.len()];
+        raster_snapshot_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 16..48).unwrap();
+        let stride = 16 * 4;
+        let rows = 16 * stride..48 * stride;
+        assert_eq!(pixels[rows.clone()], output.rgba[rows.clone()]);
+        assert!(pixels[..rows.start].iter().all(|&v| v == 0));
+        assert!(pixels[rows.end..].iter().all(|&v| v == 0));
+        assert!(windows.0.load(Ordering::SeqCst) > 4);
+    }
 }
 
 #[test]
