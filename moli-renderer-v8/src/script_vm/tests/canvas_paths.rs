@@ -1063,6 +1063,63 @@ fn canvas_nested_save_restores_drawing_state_without_restoring_the_path_or_bitma
 }
 
 #[test]
+fn canvas_paint_state_preserves_precision_and_handles_reentrant_setters() {
+    let mut vm = new_storage_html_test_vm("https://canvas-state.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(256,256)]) {
+                const ctx = canvas.getContext('2d');
+                const read = () => JSON.stringify([ctx.lineWidth, ctx.lineCap, ctx.lineJoin,
+                    ctx.miterLimit, ctx.lineDashOffset, ctx.getLineDash(),
+                    ctx.globalAlpha, ctx.globalCompositeOperation]);
+                const defaults = [1,'butt','miter',10,0,[],1,'source-over'];
+                if (read() !== JSON.stringify(defaults)) return 'defaults';
+                const x = 1 + 2 ** -40;
+                ctx.lineWidth = x;
+                ctx.lineCap = 'square';
+                ctx.lineJoin = 'bevel';
+                ctx.miterLimit = x;
+                ctx.lineDashOffset = -x;
+                ctx.setLineDash([x]);
+                ctx.globalAlpha = x / 2;
+                ctx.globalCompositeOperation = 'destination-over';
+                const expected = [x,'square','bevel',x,-x,[x,x],x/2,'destination-over'];
+                ctx.save();
+                ctx.setLineDash([4,2]);
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'miter';
+                ctx.miterLimit = 3;
+                ctx.lineDashOffset = 0;
+                ctx.globalAlpha = 0;
+                ctx.globalCompositeOperation = 'copy';
+                ctx.lineWidth = {valueOf() { ctx.restore(); return 3.5; }};
+                expected[0] = 3.5;
+                ctx.lineWidth = -1;
+                ctx.miterLimit = 0;
+                ctx.globalAlpha = Infinity;
+                ctx.globalCompositeOperation = 'COPY';
+                ctx.lineDashOffset = NaN;
+                ctx.lineJoin = 'Round';
+                ctx.getLineDash()[0] = 10;
+                if (read() !== JSON.stringify(expected)) return read();
+                ctx.lineCap = {toString() { ctx.lineJoin = 'round'; return 'butt'; }};
+                if (ctx.lineCap !== 'butt' || ctx.lineJoin !== 'round') return 'conversion';
+                ctx.save();
+                canvas.width = canvas.width;
+                ctx.restore();
+                if (read() !== JSON.stringify(defaults)) return 'resize';
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_saved_styles_keep_pattern_identity_and_clear_on_resize() {
     let mut vm = new_storage_test_vm("https://canvas-state.test/");
     let result = vm

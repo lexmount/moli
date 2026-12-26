@@ -159,10 +159,14 @@ fn canvas_construction_converts_dimensions_once_and_allocates_initial_pixels_wit
             canvas::build_offscreen_canvas_rendering_context_2d_object(scope).unwrap(),
         ] {
             assert_eq!(
-                get_private_value(scope, context, canvas::CANVAS_CONTEXT_LINE_CAP_SLOT)
-                    .unwrap()
-                    .to_rust_string_lossy(scope),
-                canvas::DEFAULT_LINE_CAP
+                get_private_value(
+                    scope,
+                    context,
+                    canvas::CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT
+                )
+                .unwrap()
+                .to_rust_string_lossy(scope),
+                "low"
             );
         }
     });
