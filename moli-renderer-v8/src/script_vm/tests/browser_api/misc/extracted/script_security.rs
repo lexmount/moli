@@ -385,7 +385,9 @@ fn webassembly_compile_obeys_document_csp_wasm_eval() {
               const meta = document.createElement("meta");
               meta.setAttribute("http-equiv", "Content-Security-Policy");
               meta.setAttribute("content", "script-src 'self' 'unsafe-inline'");
-              (document.head || document.documentElement || document).appendChild(meta);
+              document.append(document.createElement("html"));
+              document.documentElement.append(document.createElement("head"));
+              document.head.append(meta);
 
               const events = [];
               self.addEventListener("securitypolicyviolation", event => {
@@ -444,7 +446,9 @@ fn document_csp_violation_event_survives_mutated_event_globals() {
               const meta = document.createElement("meta");
               meta.setAttribute("http-equiv", "Content-Security-Policy");
               meta.setAttribute("content", "script-src 'self' 'unsafe-inline'");
-              (document.head || document.documentElement || document).appendChild(meta);
+              document.append(document.createElement("html"));
+              document.documentElement.append(document.createElement("head"));
+              document.head.append(meta);
 
               const events = [];
               self.addEventListener("securitypolicyviolation", event => {
@@ -541,7 +545,9 @@ fn webassembly_compile_allows_wasm_unsafe_eval_source() {
                 "content",
                 "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'"
               );
-              (document.head || document.documentElement || document).appendChild(meta);
+              document.append(document.createElement("html"));
+              document.documentElement.append(document.createElement("head"));
+              document.head.append(meta);
 
               const events = [];
               self.addEventListener("securitypolicyviolation", () => events.push("event"));
