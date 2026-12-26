@@ -102,6 +102,22 @@ impl PageScriptHost {
         )
     }
 
+    pub(crate) fn parsed_media_matches_for_document(
+        &self,
+        document: DomHandle,
+        media: &style::media_queries::MediaList,
+    ) -> bool {
+        let Some(document_node) = self.dom_host().node(document).and_then(Node::as_document) else {
+            return false;
+        };
+        crate::style_engine::media_list::evaluate_parsed_media_list(
+            media,
+            self.style_environment_for_document(document),
+            crate::native_bridge::element::style_viewport_for_document(self, document),
+            document_node.quirks_mode(),
+        )
+    }
+
     pub(in crate::native_bridge) fn has_animated_ancestor(
         &self,
         document: DomHandle,

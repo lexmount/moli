@@ -638,6 +638,14 @@ impl StylesheetRuleWrapperBinding {
         self.rule.style_has_child_rules(&self.shared_lock)
     }
 
+    pub(crate) fn media_queries(&self) -> Option<MediaList> {
+        let NativeStylesheetRule::Css(CssRule::Media(rule)) = &self.rule else {
+            return None;
+        };
+        let guard = self.shared_lock.read();
+        Some(rule.media_queries.read_with(&guard).clone())
+    }
+
     pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
         self.rule.condition_rule_read(&self.shared_lock)
     }

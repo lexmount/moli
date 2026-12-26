@@ -259,15 +259,18 @@ pub(crate) fn css_media_rule_matches_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let media_text = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Media)
-        .map(|view| view.condition_text)
-        .unwrap_or_default();
+    // Take a native snapshot before viewport preparation can run script.
+    let Some(media) =
+        with_css_rule_native_binding(scope, instance.target(), |binding| binding.media_queries())
+            .flatten()
+    else {
+        return;
+    };
     let matches = if let Some((host, owner)) =
         get_private_object(scope, instance.target(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .and_then(|sheet| stylesheet_owner(scope, sheet))
     {
-        read_window_media_query_matches(scope, unsafe { &*host }, Some(owner), &media_text)
+        read_window_media_query_matches(scope, unsafe { &*host }, Some(owner), &media)
     } else {
         // Unowned rule wrappers can still be queried using their Window's media.
         let context = args
@@ -281,12 +284,13 @@ pub(crate) fn css_media_rule_matches_getter_callback<'s>(
             let owner = crate::context_bootstrap::window_accessors::window_current_dispatch_scope(
                 scope, global, host,
             );
-            read_window_media_query_matches(scope, host, owner, &media_text)
+            read_window_media_query_matches(scope, host, owner, &media)
         } else {
-            Some(crate::style_engine::media_list::evaluate_media_query_list(
-                &media_text,
+            Some(crate::style_engine::media_list::evaluate_parsed_media_list(
+                &media,
                 Default::default(),
                 Default::default(),
+                style::context::QuirksMode::NoQuirks,
             ))
         }
     };

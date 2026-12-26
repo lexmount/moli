@@ -680,3 +680,27 @@ fn css_grouping_rule_insert_rule_rejects_invalid_or_disallowed_rules() {
         "SyntaxError|HierarchyRequestError|HierarchyRequestError|0|2|true"
     );
 }
+
+#[test]
+fn media_query_matches_use_native_values_after_mutation_and_detachment() {
+    let mut vm = new_storage_html_test_vm("https://media-native-values.test/");
+    let result = vm
+        .eval(
+            r#"
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('@media screen and (width > 0px) { div {} }');
+        const rule = sheet.cssRules[0], query = matchMedia(rule.conditionText);
+        const media = query.media;
+        Object.defineProperty(query, 'media', {get() { throw new Error('author getter'); }});
+        const reads = [query.matches, rule.matches];
+        rule.media.mediaText = 'print';
+        reads.push(rule.matches, query.matches);
+        sheet.deleteRule(0);
+        rule.media.mediaText = media;
+        reads.push(rule.matches, query.matches, rule.conditionText === media);
+        reads.join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true,true,false,true,true,true,true");
+}

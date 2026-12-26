@@ -75,7 +75,11 @@ impl CssCustomMediaRuleView {
 }
 
 pub fn normalize_media_query_list(media_text: &str) -> String {
-    with_stylo_media_context(|context| parse_stylo_media_list(context, media_text).to_css_string())
+    parse_media_query_list(media_text).to_css_string()
+}
+
+pub fn parse_media_query_list(media_text: &str) -> MediaList {
+    with_stylo_media_context(|context| parse_stylo_media_list(context, media_text))
 }
 
 pub fn parse_media_query_list_with_context(
