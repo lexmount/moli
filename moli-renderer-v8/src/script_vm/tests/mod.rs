@@ -2333,6 +2333,7 @@ mod dom_elements;
 mod dom_exception_proxy_identity;
 mod dom_token_list_values;
 mod encrypted_media_handlers;
+mod input_value_modes;
 mod svg_href_reflection;
 mod svg_marker_orient;
 mod svg_text_value_lists;
