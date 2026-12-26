@@ -207,6 +207,14 @@ pub fn blit_draw_image_composited(
     {
         return;
     }
+    // With no clip, a fully transparent source has the same effect inside
+    // and outside the destination rectangle. Clear never reads the source.
+    if global_alpha == 0.0 || operation == CompositeOperation::Clear {
+        if operation.affects_transparent_source() {
+            pixels.fill(0);
+        }
+        return;
+    }
     let dest_left = blit.dest_x.floor() as i32;
     let dest_top = blit.dest_y.floor() as i32;
     let dest_right = (blit.dest_x + blit.dest_width).ceil() as i32;
@@ -297,5 +305,50 @@ pub fn blit_draw_image_composited(
             sample[3] = (f64::from(sample[3]) * global_alpha).round_ties_even() as u8;
             *destination = operation.apply_rgba8(*destination, sample);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CompositeOperation::*;
+
+    #[test]
+    fn transparent_image_draws_keep_or_clear_the_entire_destination() {
+        let original = [10, 20, 30, 0, 40, 50, 60, 127, 70, 80, 90, 255];
+        let draw = |source: &[u8], operation, alpha| {
+            let mut pixels = original;
+            let blit = DrawImageBlit::new(0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 2.0, 1.0).unwrap();
+            blit_draw_image_composited(
+                &mut pixels,
+                3,
+                1,
+                source,
+                1,
+                1,
+                blit,
+                ScaleFilter::Bilinear,
+                operation,
+                alpha,
+            );
+            pixels
+        };
+        let source = [10, 30, 50, 255];
+        for op in [SourceOver, DestinationOut, Xor, Lighter, Multiply] {
+            assert_eq!(draw(&source, op, 0.0), original, "{op:?}");
+        }
+        for op in [
+            Clear,
+            Copy,
+            SourceIn,
+            SourceOut,
+            DestinationIn,
+            DestinationAtop,
+            PlusDarker,
+        ] {
+            assert_eq!(draw(&source, op, 0.0), [0; 12], "{op:?}");
+        }
+        assert_eq!(draw(&source, Clear, 1.0), [0; 12]);
+        assert_eq!(draw(&[], Clear, 0.0), original);
     }
 }
