@@ -22,4 +22,4 @@ pub use raster::{
     append_snapshot_to_scene, raster_buffer_layout, raster_snapshot, raster_snapshot_into,
 };
 #[cfg(feature = "molio")]
-pub use raster::{raster_damage_ranges, raster_damage_rows, raster_snapshot_rows_into};
+pub use raster::{ViewportPlan, raster_damage_rows, raster_snapshot_rows_into};

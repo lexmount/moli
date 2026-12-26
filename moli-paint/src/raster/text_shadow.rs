@@ -169,7 +169,7 @@ impl RasterPaintResources<'_> {
         scale: f64,
         output: Rect,
     ) -> bool {
-        if !self.viewport || shadow.blur_radius <= 0.0 || shadow.color.alpha <= 0.0 {
+        if !self.retain_text_shadows || shadow.blur_radius <= 0.0 || shadow.color.alpha <= 0.0 {
             return false;
         }
         let Some(cache) = self.cache.as_deref_mut() else {

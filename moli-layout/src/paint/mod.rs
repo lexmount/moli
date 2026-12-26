@@ -199,6 +199,7 @@ where
     cull_plan.expand_capture(&mut capture)?;
     let mut snapshot = PaintSnapshot::new(projection.viewport, canvas_color);
     snapshot.retain_text_semantics = links.is_some();
+    snapshot.viewport_scroll = capture.viewport_scroll;
     snapshot.surface = capture.surface;
     snapshot.raster_crop = capture.raster_crop;
     snapshot.viewport_to_surface = capture.viewport_to_surface;

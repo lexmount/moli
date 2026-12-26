@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc, time::Instant};
 use anyhow::{Context as _, Result};
 use moli_page_types::ViewportSurface;
 use moli_paint::{
-    RasterBufferLayout, RasterCache, RasterPixelFormat, raster_buffer_layout, raster_damage_ranges,
+    RasterBufferLayout, RasterCache, RasterPixelFormat, ViewportPlan, raster_buffer_layout,
 };
 use moli_renderer_v8::{
     RendererDocumentLifecycleIdentity, RendererRasterStream, RendererViewportCursor,
@@ -35,6 +35,14 @@ pub struct ViewportBuffers {
     last_frame: Option<RendererViewportFrame>,
     version: u64,
     band_versions: Arc<[u64]>,
+}
+
+// A later sequence on the same live surface can supersede this frame. A
+// clear, navigation or resize invalidates both reuse and pending publication.
+fn same_surface(a: &RendererViewportFrame, b: &RendererViewportFrame) -> bool {
+    a.document == b.document
+        && a.viewport_revision == b.viewport_revision
+        && a.snapshot.is_some() == b.snapshot.is_some()
 }
 
 impl ViewportBuffers {
@@ -82,9 +90,7 @@ impl ViewportBuffers {
         let previous = self
             .last_frame
             .as_ref()
-            .filter(|last| {
-                last.document == frame.document && last.viewport_revision == frame.viewport_revision
-            })
+            .filter(|last| same_surface(last, frame))
             .and_then(|last| last.snapshot.as_deref());
         // Compare against the last successful raster, including when the
         // watch channel skipped snapshots. A failed write may have retired
@@ -94,10 +100,12 @@ impl ViewportBuffers {
                 .as_ref()
                 .is_some_and(|v| Arc::ptr_eq(v, &self.band_versions))
         });
-        let damage = match (previous, latest) {
-            (Some(previous), Some(_)) => raster_damage_ranges(previous, snapshot, self.layout),
-            _ => std::iter::once(0..self.layout.height).collect(),
-        };
+        let plan = ViewportPlan::new(latest.and(previous), snapshot)?;
+        anyhow::ensure!(
+            plan.layout() == self.layout,
+            "snapshot and viewport buffer sizes differ"
+        );
+        let damage = plan.repaint_rows();
         let damage_us = started.map(|time| time.elapsed().as_micros() as u64);
         let record = |repainted_rows: u32, copied_rows: u32| {
             if let (Some(time), Some(damage_us)) = (started, damage_us) {
@@ -130,7 +138,11 @@ impl ViewportBuffers {
                     .position(|slot| Arc::get_mut(&mut slot.bytes).is_some())
             })
             .context("no writable viewport buffer")?;
-        let full = matches!(damage.as_slice(), [range] if *range == (0..self.layout.height));
+        let version = self
+            .version
+            .checked_add(1)
+            .context("viewport band version exhausted")?;
+        let full = matches!(damage, [range] if *range == (0..self.layout.height));
         let source = latest
             .filter(|&i| i != index && !full)
             .map(|i| Arc::clone(&self.storage[i].bytes));
@@ -140,28 +152,18 @@ impl ViewportBuffers {
         // An interrupted repaint may have changed any part of the slot.
         // Publish the new versions only after every run has succeeded.
         let old = slot.versions.take();
-        let mut copied = 0;
-        if let Some(source) = source {
-            let stride = self.layout.width as usize * 4;
-            for rows in rows_to_repaint(old.as_deref(), &self.band_versions, self.layout.height) {
-                let span = rows.start as usize * stride..rows.end as usize * stride;
-                bytes[span.clone()].copy_from_slice(&source[span]);
-                copied += rows.end - rows.start;
-            }
-        }
-        let (layout, rendered) =
-            cache.raster_ranges_into(snapshot, bytes, RasterPixelFormat::Bgra8, &damage)?;
-        anyhow::ensure!(
-            layout == self.layout,
-            "snapshot and viewport buffer sizes differ"
-        );
+        let stale = rows_to_repaint(old.as_deref(), &self.band_versions, self.layout.height);
+        let (rendered, copied) = plan.render_into(
+            cache,
+            bytes,
+            RasterPixelFormat::Bgra8,
+            source.as_deref().map(Vec::as_slice),
+            stale,
+        )?;
         record(rendered, copied);
-        self.version = self
-            .version
-            .checked_add(1)
-            .context("viewport band version exhausted")?;
+        self.version = version;
         let versions = Arc::make_mut(&mut self.band_versions);
-        for rows in &damage {
+        for rows in plan.changed_rows() {
             let first = rows.start / VIEWPORT_BAND_HEIGHT;
             let limit = rows.end.div_ceil(VIEWPORT_BAND_HEIGHT);
             versions[first as usize..limit as usize].fill(self.version);
@@ -499,7 +501,7 @@ async fn rasterize_frames(
     output: Arc<ViewportOutput>,
     binding: u64,
 ) {
-    let raster = RendererRasterStream::default();
+    let raster = RendererRasterStream::viewport();
     loop {
         let needs_raster = {
             let current = snapshots.borrow_and_update();
@@ -507,6 +509,7 @@ async fn rasterize_frames(
             if frame.is_some_and(|frame| frame.snapshot.is_some()) {
                 true
             } else {
+                buffers.last_frame = None;
                 output.publish(
                     binding,
                     frame.map(|frame| ReadyFrame::new(frame, buffers.layout, None)),
@@ -533,11 +536,7 @@ async fn rasterize_frames(
                                 match buffers.paint(&frame, cache) {
                                     Ok(pixels) => {
                                         let current = snapshots.borrow();
-                                        if current.as_ref().is_some_and(|current| {
-                                            current.document == frame.document
-                                                && current.viewport_revision
-                                                    == frame.viewport_revision
-                                        }) {
+                                        if current.as_ref().is_some_and(|current| same_surface(current, &frame)) {
                                             output.publish(
                                                 binding,
                                                 Some(ReadyFrame::new(
@@ -553,6 +552,7 @@ async fn rasterize_frames(
                                     }
                                 }
                             } else {
+                                buffers.last_frame = None;
                                 output.publish(binding, None);
                             }
                         }
@@ -680,17 +680,42 @@ mod tests {
         assert!(!Arc::ptr_eq(&first.bytes, &resized.bytes));
         assert_eq!(first.bytes, resized.bytes);
 
-        // Losing the only copy of a writable generation must force a full
-        // retry, even when the next snapshot matches the last good frame.
+        // Reject an incompatible layout before retiring the writable slot.
         drop(resized);
         let mut invalid = frame.clone();
         Arc::make_mut(invalid.snapshot.as_mut().unwrap())
             .surface
             .css_width += 1.;
         assert!(buffers.paint(&invalid, &mut cache).is_err());
+        let recovered = buffers.paint(&frame, &mut cache)?.unwrap();
+        assert_eq!(&*recovered.band_versions, &[2]);
+        assert_eq!(first.bytes, recovered.bytes);
+        drop(recovered);
+
+        // Simulate a failure after starting an in-place write. Without a
+        // complete generation even an identical snapshot must be repainted.
+        let slot = buffers
+            .storage
+            .iter_mut()
+            .find(|slot| {
+                slot.versions
+                    .as_ref()
+                    .is_some_and(|versions| Arc::ptr_eq(versions, &buffers.band_versions))
+            })
+            .unwrap();
+        slot.versions = None;
+        Arc::get_mut(&mut slot.bytes).unwrap().fill(0x55);
         let retried = buffers.paint(&frame, &mut cache)?.unwrap();
         assert_eq!(first.bytes, retried.bytes);
         assert_eq!(&*retried.band_versions, &[3]);
+
+        let mut cleared = frame.clone();
+        cleared.snapshot = None;
+        assert!(!same_surface(&frame, &cleared));
+        assert!(buffers.paint(&cleared, &mut cache)?.is_none());
+        let shown = buffers.paint(&frame, &mut cache)?.unwrap();
+        assert_eq!(&*shown.band_versions, &[4]);
+        assert_eq!(shown.bytes, first.bytes);
         Ok(())
     }
 
@@ -731,6 +756,14 @@ mod tests {
             ("a.style.top='24px'", None),
             ("c.style.top='582px'", Some([4, 3, 4])),
             ("b.style.left='6px'", Some([4, 5, 4])),
+            // Introducing an effect changes the scope structure. Once the
+            // groups are present, a later sibling must not force full damage.
+            (
+                "a.style.opacity='.3'; b.style.opacity='.5'",
+                Some([6, 6, 6]),
+            ),
+            ("a.style.opacity='.8'", Some([7, 6, 6])),
+            ("b.style.opacity='.2'", Some([7, 8, 6])),
         ] {
             if !script.is_empty() {
                 page.evaluate_runtime_expression_async(script).await?;
@@ -760,6 +793,78 @@ mod tests {
             if pinned.len() == 3 {
                 pinned.remove(0);
             }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vertical_scroll_matches_a_cold_raster_with_pinned_and_writable_slots() -> Result<()> {
+        use crate::runtime::{Browser, BrowserConfig};
+        let browser = Browser::new(
+            BrowserConfig::default().with_layout_policy(crate::LayoutPolicy::Realtime),
+        )?;
+        let html = format!(
+            "<!doctype html><style>html{{scrollbar-width:none}}body{{margin:0}}div{{height:31px;background:red}}div:nth-child(odd){{background:blue}}</style>{}",
+            "<div></div>".repeat(100)
+        );
+        let escaped: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
+        let mut page = browser
+            .fetch(&format!("data:text/html,{}", escaped.replace('+', "%20")))
+            .await?;
+        let surface = ViewportSurface {
+            inner_width: 64,
+            inner_height: 700,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        };
+        let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+        let layout = ViewportBuffers::layout_for(surface)?;
+        let mut buffers = ViewportBuffers::new(
+            layout,
+            std::array::from_fn(|_| Vec::with_capacity(layout.byte_len)),
+        )?;
+        let mut cache = RasterCache::default();
+        let mut pin = None;
+        let mut previous = None;
+        let mut version = 0;
+        for offset in [0, 7, 34, 15, 61, 23] {
+            if offset > 0 {
+                page.evaluate_runtime_expression_async(&format!("scrollTo(0, {offset})"))
+                    .await?;
+            }
+            let frame = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                frames.updates.wait_for(|f| {
+                    f.as_ref()
+                        .and_then(|f| f.snapshot.as_ref())
+                        .is_some_and(|s| s.viewport_scroll.y == offset as f32)
+                }),
+            )
+            .await??
+            .clone()
+            .unwrap();
+            if offset == 34 {
+                // Simulate the watch channel skipping a completed snapshot.
+                continue;
+            }
+            let snapshot = frame.snapshot.as_deref().unwrap();
+            if let Some(old) = previous.as_deref() {
+                let plan = ViewportPlan::new(Some(old), snapshot)?;
+                assert!(plan.scrolls());
+                assert!(plan.repaint_rows().iter().map(Range::len).sum::<usize>() < 64);
+            }
+            let actual = buffers.paint(&frame, &mut cache)?.unwrap();
+            let mut expected = vec![0; layout.byte_len];
+            moli_paint::raster_snapshot_into(snapshot, &mut expected, RasterPixelFormat::Bgra8)?;
+            assert!(actual.bytes.as_slice() == expected, "scrollTop {offset}");
+            version += 1;
+            assert_eq!(&*actual.band_versions, &[version; 3]);
+            if let Some(held) = pin.take() {
+                assert!(!Arc::ptr_eq(&held, &actual.bytes));
+            } else {
+                pin = Some(actual.bytes);
+            }
+            previous = frame.snapshot;
         }
         Ok(())
     }

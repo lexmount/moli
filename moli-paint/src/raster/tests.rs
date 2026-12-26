@@ -1547,7 +1547,7 @@ fn nested_paths_preserve_nonzero_and_evenodd_fill_rules() {
     }
 }
 
-fn ahem_run(
+pub(super) fn ahem_run(
     snapshot: &mut PaintSnapshot,
     stroke: Option<moli_layout::PaintTextStroke>,
     embolden: f32,
@@ -2369,6 +2369,37 @@ fn viewport_renderer_reuses_only_preparation_state_across_full_paints() {
 
 #[cfg(feature = "molio")]
 #[test]
+fn viewport_renderer_shares_preparation_between_full_and_sparse_repaints() {
+    let mut cache = RasterCache::default();
+    let frame = blurred_letters(84, 60, 1.25);
+    let expected = raster_snapshot(&frame).unwrap();
+    let mut pixels = vec![0; expected.rgba.len()];
+    let format = RasterPixelFormat::Rgba8;
+    let layout = cache
+        .raster_rows_into(&frame, &mut pixels, format, 0..expected.height)
+        .unwrap();
+    let backend = std::ptr::from_ref(cache.viewport.as_ref().unwrap().backend.as_ref());
+    for runs in [
+        vec![0..8, 32..60],
+        std::iter::once(0..expected.height).collect(),
+    ] {
+        for rows in &runs {
+            pixels[layout.byte_range(rows)].fill(0x55);
+        }
+        ViewportPlan::from_rows(&frame, runs)
+            .unwrap()
+            .render_into(&mut cache, &mut pixels, format, None, std::iter::empty())
+            .unwrap();
+        assert!(pixels == expected.rgba);
+        assert_eq!(
+            std::ptr::from_ref(cache.viewport.as_ref().unwrap().backend.as_ref()),
+            backend
+        );
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
 fn viewport_renderer_releases_converted_canvas_sources_after_each_frame() {
     let mut cache = RasterCache::default();
     let mut pixels = [0; 4 * 4 * 4];
@@ -2408,9 +2439,16 @@ fn viewport_renderer_discards_failed_recordings() {
         vec![PaintFilter::Blur(2.)],
     ));
     let mut resources = cache.resources(layout.byte_len);
-    resources.viewport = true;
     resources.remaining_bytes = 0;
-    let result = render_snapshot_with_resources(&scene, layout, 1, &mut pixels, &mut resources);
+    let result = render_runs(
+        &scene,
+        layout,
+        1,
+        &mut pixels,
+        std::slice::from_ref(&(0..layout.height)),
+        Some(format),
+        &mut resources,
+    );
     assert!(matches!(
         result,
         Err(PaintError::TransientRasterBudgetExceeded { .. })
@@ -2473,15 +2511,17 @@ fn coalesced_device_rows_keep_full_viewport_caches() {
     let mut previous = None;
     for _ in 0..5 {
         // Tile alignment joins both runs and covers the last partial tile.
-        let (layout, rendered) = cache
-            .raster_ranges_into(
-                &frame,
+        let plan = ViewportPlan::from_rows(&frame, vec![0..31, 32..expected.height]).unwrap();
+        let (rendered, _) = plan
+            .render_into(
+                &mut cache,
                 &mut pixels,
                 RasterPixelFormat::Rgba8,
-                &[0..31, 32..expected.height],
+                None,
+                std::iter::empty(),
             )
             .unwrap();
-        assert_eq!(rendered, layout.height);
+        assert_eq!(rendered, plan.layout().height);
         assert!(pixels == expected.rgba);
         let backend = std::ptr::from_ref(cache.viewport.as_ref().unwrap().backend.as_ref());
         if let Some(last) = previous.replace(backend) {
@@ -2985,12 +3025,15 @@ fn disjoint_runs_share_one_recording_and_keep_unaffected_tiles() {
     raster_snapshot_into(&frame, &mut expected, RasterPixelFormat::Bgra8).unwrap();
     assert_eq!(reads.0.swap(0, Ordering::Relaxed), 1);
     let mut bytes = vec![89; layout.byte_len];
-    let (_, rendered) = RasterCache::default()
-        .raster_ranges_into(
-            &frame,
+    let plan =
+        ViewportPlan::from_rows(&frame, vec![1..2, 3..5, 10..10, 23..25, 42..90, 99..100]).unwrap();
+    let (rendered, _) = plan
+        .render_into(
+            &mut RasterCache::default(),
             &mut bytes,
             RasterPixelFormat::Bgra8,
-            &[1..2, 3..5, 10..10, 23..25, 42..90, 99..100],
+            None,
+            std::iter::empty(),
         )
         .unwrap();
     assert_eq!(rendered, 8 + 8 + 3);
@@ -3098,12 +3141,14 @@ fn partial_rows_keep_transformed_shadow_sampling_at_fractional_scale() {
     // A recording made with a restricted image window cannot supply another run.
     windows.0.store(0, Ordering::Relaxed);
     let mut actual = expected.clone();
-    RasterCache::default()
-        .raster_ranges_into(
-            &frame,
+    ViewportPlan::from_rows(&frame, vec![40..60, 316..332])
+        .unwrap()
+        .render_into(
+            &mut RasterCache::default(),
             &mut actual,
             RasterPixelFormat::Bgra8,
-            &[40..60, 316..332],
+            None,
+            std::iter::empty(),
         )
         .unwrap();
     assert!(windows.0.load(Ordering::Relaxed) >= 2);
