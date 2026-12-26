@@ -7461,7 +7461,11 @@ html/browsers/windows/browsing-context-names/choose-existing-001.html
 html/browsers/windows/browsing-context-window.html
 html/browsers/windows/browsing-context.html
 html/browsers/windows/embedded-opener-a-form.html
+html/browsers/windows/embedded-opener-remove-frame.html
+html/browsers/windows/embedded-opener.html
+html/browsers/windows/nested-browsing-contexts/window-parent-null.html
 html/browsers/windows/nested-browsing-contexts/window-parent.html
+html/browsers/windows/nested-browsing-contexts/window-top-null.html
 html/browsers/windows/nested-browsing-contexts/window-top.html
 html/browsers/windows/noreferrer-null-opener.html
 html/browsers/windows/targeting-cross-origin-nested-browsing-contexts.html
