@@ -185,6 +185,42 @@ fn computed_style_serializes_text_decoration_longhands() {
 }
 
 #[test]
+fn computed_decoration_paints_preserve_explicit_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<!doctype html><style>.override { text-decoration-fill: blue !important }</style>
+        <div id="parent"><div id="child"><span></span></div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const container = document.querySelector('#parent');
+        const child = container.firstElementChild;
+        const leaf = child.firstElementChild;
+        container.style.cssText = 'text-decoration-fill:red; text-decoration-stroke:lime';
+        const read = el => {
+            const s = getComputedStyle(el);
+            return [s.textDecorationFill, s.textDecorationStroke].join('|');
+        };
+        const values = [read(child)];
+        child.style.cssText = leaf.style.cssText =
+            'text-decoration-fill:inherit; text-decoration-stroke:inherit';
+        values.push(read(child), read(leaf));
+        child.className = 'override';
+        values.push(read(child), read(leaf));
+        child.style.textDecorationStroke = 'unset';
+        values.push(read(leaf));
+        values.join(';')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "match-text|match-text;red|lime;red|lime;rgb(0, 0, 255)|lime;rgb(0, 0, 255)|lime;rgb(0, 0, 255)|match-text"
+    );
+}
+
+#[test]
 fn computed_decoration_paints_respect_priority_and_substitution() {
     let mut vm = new_parsed_test_vm(
         "https://css-paint.test/",

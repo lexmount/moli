@@ -72,7 +72,7 @@ pub(super) fn computed_style_property_value_after_style_update(
     }
     let raw_value = prepared_style
         .and_then(|snapshot| {
-            authored_decoration_color(runtime, handle, property, snapshot.computed_values_ref())
+            authored_decoration_color(read, property, snapshot.computed_values_ref())
                 .or_else(|| resolved_longhand(snapshot, property))
         })
         .or_else(|| computed_style_property_value_from_moli(runtime, handle, property));
@@ -108,16 +108,14 @@ pub(super) fn resolved_longhand(
     }
 }
 
-/// Keep the existing CSSOM spelling of an authored absolute color only
-/// when the sampled paint is still that color. Variables, inheritance and
-/// overriding rules must be read from the computed value.
+/// Preserve an authored color name through explicit inheritance only
+/// while each element has the same sampled paint.
 fn authored_decoration_color(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
+    read: &ComputedStyleRead<'_>,
     property: &str,
     style: &ComputedValues,
 ) -> Option<String> {
-    use style::properties::{LonghandId, PropertyDeclaration};
+    use style::properties::{CSSWideKeyword, LonghandId, PropertyDeclaration};
     use style::values::{
         computed,
         generics::svg::{SVGPaintKind, TextDecorationPaint},
@@ -134,13 +132,16 @@ fn authored_decoration_color(
         ),
         _ => return None,
     };
-    let TextDecorationPaint::Paint(paint) = paint else {
+    let TextDecorationPaint::Paint(value) = paint else {
         return None;
     };
-    let SVGPaintKind::Color(computed::Color::Absolute(color)) = &paint.kind else {
+    let SVGPaintKind::Color(computed::Color::Absolute(color)) = &value.kind else {
         return None;
     };
-    with_inline_longhand(runtime, handle, id, |declaration| {
+    let authored = |declaration: &PropertyDeclaration| {
+        if let Some(keyword) = declaration.get_css_wide_keyword() {
+            return Some(Err(keyword));
+        }
         let (PropertyDeclaration::TextDecorationFill(value)
         | PropertyDeclaration::TextDecorationStroke(value)) = declaration
         else {
@@ -155,8 +156,27 @@ fn authored_decoration_color(
         if absolute.color != *color {
             return None;
         }
-        absolute.authored.as_deref().map(str::to_owned)
-    })
+        absolute.authored.as_deref().map(|name| Ok(name.to_owned()))
+    };
+
+    let mut source = read.handle;
+    loop {
+        match with_inline_longhand(read.runtime, source, id, authored)? {
+            Ok(name) => return Some(name),
+            Err(CSSWideKeyword::Inherit) => source = inherited_style_parent(read.runtime, source)?,
+            _ => return None,
+        }
+        let parent = read.value_style_for(source)?;
+        let text = parent.computed_values_ref().get_text();
+        let inherited = if id == LonghandId::TextDecorationFill {
+            &text.text_decoration_fill
+        } else {
+            &text.text_decoration_stroke
+        };
+        if inherited != paint {
+            return None;
+        }
+    }
 }
 
 fn computed_style_property_value_from_moli(
