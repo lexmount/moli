@@ -167,9 +167,12 @@ fn ax_element_name(
         )?));
     }
     if traversal.follows_aria_labelledby()
-        && let Some(labelled_by) = element
-            .attribute("aria-labelledby")
-            .or_else(|| element.attribute("aria-labeledby"))
+        && let Some(labelled_by) = element.attribute("aria-labelledby").or_else(|| {
+            projection
+                .allow_legacy_labelledby_attribute
+                .then(|| element.attribute("aria-labeledby"))
+                .flatten()
+        })
     {
         let tree_scope = ax_tree_scope_root(document, node_id);
         let mut label_ids = labelled_by
