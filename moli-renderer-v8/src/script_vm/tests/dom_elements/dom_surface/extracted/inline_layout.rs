@@ -1712,3 +1712,38 @@ fn hanging_trailing_spaces_do_not_contribute_to_scrollable_overflow() {
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
+
+fn list_item_vm(markup: &str) -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-list-item.test/",
+        &format!(
+            "<!doctype html><style>body{{margin:0;font:16px/20px sans-serif}}</style>{markup}"
+        ),
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm
+}
+
+#[test]
+fn an_empty_list_item_has_one_line_for_its_marker() {
+    let mut vm = list_item_vm("<ul style='margin:0'><li id=item></li><li>next</li></ul>");
+
+    for (change, height) in [
+        ("''", "20"),
+        ("item.innerHTML = '<span></span>'", "20"),
+        ("item.innerHTML = '<bdi></bdi>'", "20"),
+        ("item.innerHTML = 'a<br>b'", "40"),
+        ("item.innerHTML = '<p style=\"margin:0\">a</p>'", "20"),
+        ("item.textContent = ''", "20"),
+        ("item.style.listStyle = 'none'", "0"),
+        ("item.style.listStyle = 'decimal'", "20"),
+        ("item.style.display = 'block'", "0"),
+    ] {
+        vm.eval(change).unwrap();
+        assert_eq!(
+            vm.eval("String(item.offsetHeight)").unwrap(),
+            height,
+            "{change}"
+        );
+    }
+}

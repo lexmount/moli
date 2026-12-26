@@ -3503,6 +3503,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         font_metrics: Vec::new(),
         parent_strut: None,
         uses_quirks_line_height: false,
+        has_line_if_empty: false,
         suppress_box_wraps: false,
         root_includes_used_font_metrics: false,
         style_parents: Vec::new(),

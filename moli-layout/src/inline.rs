@@ -239,6 +239,8 @@ pub(crate) struct InlineFormattingContext {
     /// Quirks and limited-quirks omit the block's strut and empty, undecorated
     /// inline struts from line height. Keep font metrics for alignment/paint.
     pub(crate) uses_quirks_line_height: bool,
+    /// The last line of a context without contents keeps its height.
+    pub(crate) has_line_if_empty: bool,
     /// Both the root and every text run around inline boxes disable wrapping.
     pub(crate) suppress_box_wraps: bool,
     pub(crate) root_includes_used_font_metrics: bool,
@@ -613,6 +615,21 @@ impl InlineFormattingContext {
         }
         self.line_placements = Vec::new();
         self.fragments = InlineFragments::default();
+    }
+
+    /// Whether the last line keeps its height although it has no contents.
+    fn keeps_empty_line(&self) -> bool {
+        let has_line =
+            self.has_line_if_empty || matches!(self.selection, Some(InlineSelection::Caret { .. }));
+        let has_contents = || {
+            self.text_spans.iter().any(|span| !span.is_control())
+                || self
+                    .objects
+                    .iter()
+                    .any(|object| object.role == InlineObjectRole::Atomic)
+        };
+
+        has_line && !has_contents()
     }
 
     pub(crate) fn object(&self, id: u64) -> Option<&InlineObject> {
@@ -1666,6 +1683,7 @@ fn resolve_inline_lines(
             .iter()
             .any(|object| object.role == InlineObjectRole::OutOfFlow);
     let rtl = layout.is_rtl();
+    let keeps_empty_line = context.keeps_empty_line();
 
     for (line_index, line) in layout.lines().enumerate() {
         let metrics = line.metrics();
@@ -1810,12 +1828,13 @@ fn resolve_inline_lines(
         for (index, state) in states.iter().enumerate() {
             state_indices.insert(state.box_id, index);
         }
-        let empty_caret = context.text.is_empty()
-            && matches!(context.selection, Some(InlineSelection::Caret { .. }));
-        let phantom = css_line_is_phantom(
+        let is_empty_line = css_line_is_phantom(
             line.break_reason(),
             geometries.iter().any(|geometry| geometry.creates_line),
-        ) && !empty_caret;
+        );
+        let is_kept_empty_line =
+            is_empty_line && keeps_empty_line && line_index + 1 == layout.len();
+        let phantom = is_empty_line && !is_kept_empty_line;
         for state in &mut states {
             state.parent = state_indices.get(&state.parent_box).copied();
             state.alignment.anchor = state
@@ -2033,9 +2052,13 @@ fn resolve_inline_lines(
 
         let bounds = if phantom {
             InlineVerticalBounds::ZERO
-        } else if empty_caret {
-            // Empty editors still need their font strut for caret geometry.
-            fallback_root_bounds
+        } else if is_kept_empty_line {
+            // Empty editors still need their font strut for caret geometry, and
+            // list items for their marker. Parley has no metrics for a line with
+            // nothing but empty boxes.
+            context
+                .parent_strut
+                .map_or(fallback_root_bounds, InlineVerticalBounds::from_strut)
         } else if context.uses_quirks_line_height {
             root_bounds.unwrap_or(InlineVerticalBounds::ZERO)
         } else {
@@ -2811,6 +2834,7 @@ where
         if input.spans.is_empty()
             && input.objects.is_empty()
             && world.boxes[owner].text_selection.is_none()
+            && !has_line_if_empty(world, owner)
         {
             continue;
         }
@@ -2843,6 +2867,21 @@ where
         );
     }
     reused_context_count
+}
+
+/// Whether the block has one line even without contents, for the marker outside
+/// of it. Blink's `LineBreaker` forces such a line for an outside marker.
+fn has_line_if_empty<N>(world: &LayoutWorld<N>, block: LayoutBoxId) -> bool
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    let block = &world.boxes[block];
+
+    block.style.display().is_list_item()
+        && block
+            .children
+            .first()
+            .is_some_and(|&child| world.boxes[child].outside_list_marker)
 }
 
 struct InlineBuildInput {
@@ -3150,6 +3189,7 @@ impl InlineBuildInput {
             parent_strut,
             suppress_box_wraps,
             uses_quirks_line_height: world.quirks_mode != style::context::QuirksMode::NoQuirks,
+            has_line_if_empty: has_line_if_empty(world, self.root_style),
             root_includes_used_font_metrics: world.boxes[self.root_style]
                 .style
                 .includes_used_font_metrics(),
@@ -4457,6 +4497,7 @@ mod tests {
             font_metrics: vec![None],
             parent_strut: None,
             uses_quirks_line_height: false,
+            has_line_if_empty: false,
             suppress_box_wraps: false,
             root_includes_used_font_metrics: false,
             style_parents: vec![root],
@@ -4577,6 +4618,7 @@ mod tests {
                     font_metrics: Vec::new(),
                     parent_strut: None,
                     uses_quirks_line_height: false,
+                    has_line_if_empty: false,
                     suppress_box_wraps: false,
                     root_includes_used_font_metrics: false,
                     style_parents: Vec::new(),
