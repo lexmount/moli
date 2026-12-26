@@ -50,6 +50,14 @@
           reset(token);
           return list.contains(token) && !list.contains(`${token}x`);
         });
+        check(`${name} add deduplicates without rewriting units`, () => {
+          reset('head');
+          return proto.add.call(list, token, token) === undefined && state(`head ${token}`, ['head', token]);
+        });
+        check(`${name} remove compares exact units`, () => {
+          reset(`head ${token} tail`);
+          return proto.remove.call(list, token) === undefined && state('head tail', ['head', 'tail']);
+        });
       }
     }
   }
