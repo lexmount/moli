@@ -1390,7 +1390,7 @@ fn attribute_setters_convert_arguments_before_validation_and_mutation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://attribute-argument-order.test/");
     vm.eval(include_str!("attribute_argument_order.js"))
         .unwrap();
-    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "256");
+    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "352");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
             .unwrap(),
