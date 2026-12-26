@@ -177,10 +177,34 @@ pub(super) fn selection_focus_editing_host_for_boundary<'s>(
     let Some(handle) = callback_value_dom_handle(scope, node.into()) else {
         return;
     };
-    let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, handle) else {
-        return;
-    };
-    focus_element(scope, runtime_ptr, editing_host);
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let active = runtime.active_element_handle();
+    let mut target = contenteditable_editing_host(runtime, handle);
+    if let Some(document) = dom.owner_document_handle(handle)
+        && runtime.document_design_mode_enabled(document)
+        && dom.dom().is_content_editable(handle)
+    {
+        let body = dom.document_body_handle_for_document(document);
+        let implicit_body = body.is_some_and(|body| {
+            dom.node(body)
+                .and_then(|node| node.as_element())
+                .is_some_and(|body| {
+                    body.content_editable_state()
+                        == crate::dom::native::ContentEditableState::Inherit
+                })
+        });
+        if target.is_none() || (implicit_body && target == body) {
+            // Moving within a focused body must not transfer its focus to html.
+            if body.is_some_and(|body| active == Some(body) && dom.dom().contains(body, handle)) {
+                return;
+            }
+            target = dom.document_element_handle_for_document(document);
+        }
+    }
+    if let Some(target) = target.filter(|&target| active != Some(target)) {
+        focus_element(scope, runtime_ptr, target);
+    }
 }
 
 fn selection_shadow_including_tree_root<'s>(

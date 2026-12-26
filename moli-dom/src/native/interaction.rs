@@ -157,6 +157,13 @@ impl NativeDom {
             return FocusSupport::Blocked;
         }
         if element.explicit_tab_index().is_some()
+            || (element.is_html_element("html")
+                && self.parent_node(node_id).is_some_and(|parent| {
+                    self.node(parent)
+                        .and_then(|node| node.as_document())
+                        .is_some_and(|doc| doc.design_mode_enabled())
+                })
+                && self.is_content_editable(node_id))
             || element.hyperlink_href().is_some()
             || matches!(
                 (element.namespace(), element.local_name()),
