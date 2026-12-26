@@ -730,10 +730,14 @@ pub(crate) fn exec_command_select_all<'s>(
             && crate::context_bootstrap::window_selection_is_collapsed(scope, window)
     };
     if starts_selection {
+        let event_target = runtime
+            .dom_host()
+            .author_shadow_root_host(target_handle)
+            .unwrap_or(target_handle);
         let Some(event) = construct_simple_event_for_target(
             scope,
             runtime_ptr,
-            target_handle,
+            event_target,
             "selectstart",
             true,
             true,
@@ -742,7 +746,7 @@ pub(crate) fn exec_command_select_all<'s>(
             return false;
         };
         // Canceling the default action still counts as handling the command.
-        if !dispatch_public_event(scope, runtime_ptr, target_handle, event).allows_default() {
+        if !dispatch_public_event(scope, runtime_ptr, event_target, event).allows_default() {
             return true;
         }
         // Listeners can change focus, detach an editor, or replace its contents.
@@ -791,20 +795,32 @@ fn exec_command_select_all_target(
     if !runtime.document_is_fully_active(document_handle) {
         return None;
     }
-    let active_modal_dialog = runtime
-        .dom_host()
-        .active_modal_dialog_for_document(document_handle);
-    if let Some(active) = runtime.active_element_handle()
-        && runtime.dom_host().owner_document_handle(active) == Some(document_handle)
-        && let Some(editing_host) = if is_text_control(runtime, active) {
-            Some(active)
-        } else {
-            contenteditable_editing_host(runtime, active)
-        }
-        && active_modal_dialog
-            .is_none_or(|dialog| dom_descendant_or_self(runtime, dialog, editing_host))
+    let dom = runtime.dom_host();
+    let active_modal_dialog = dom.active_modal_dialog_for_document(document_handle);
+    let active = runtime
+        .active_element_handle()
+        .filter(|&node| dom.owner_document_handle(node) == Some(document_handle));
+    let target = active
+        .filter(|&node| is_text_control(runtime, node))
+        .or_else(|| {
+            // A selection wholly inside an author shadow tree has its own scope.
+            let selection = runtime.document_selection_snapshot(document_handle)?;
+            let start = selection.start.container;
+            let root = dom.containing_shadow_root(start)?;
+            dom.author_shadow_root_host(root)?;
+            if dom.containing_shadow_root(selection.end.container) != Some(root) {
+                return None;
+            }
+            contenteditable_editing_host(runtime, start).or(Some(root))
+        })
+        .or_else(|| active.and_then(|node| contenteditable_editing_host(runtime, node)));
+    if let Some(target) = target
+        && active_modal_dialog.is_none_or(|dialog| {
+            dom.dom()
+                .is_host_including_inclusive_ancestor(dialog, target)
+        })
     {
-        return Some(editing_host);
+        return Some(target);
     }
     if let Some(dialog) = active_modal_dialog {
         return Some(dialog);

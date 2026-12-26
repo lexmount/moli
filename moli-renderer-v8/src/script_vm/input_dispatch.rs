@@ -3433,6 +3433,16 @@ impl ScriptVm {
                 && !shift
                 && key_lower == "a"
                 && let Some(document_handle) = runtime.dom_host().owner_document_handle(handle)
+                && (target.is_text_control
+                    || contenteditable_editing_host(runtime, handle).is_some()
+                    || runtime
+                        .document_selection_snapshot(document_handle)
+                        .is_some_and(|selection| {
+                            runtime
+                                .dom_host()
+                                .containing_shadow_root(selection.start.container)
+                                .is_some()
+                        }))
                 && let Some(document) = node_wrapper_from_handle(scope, document_handle)
             {
                 return Ok(input_dispatch_outcome(
