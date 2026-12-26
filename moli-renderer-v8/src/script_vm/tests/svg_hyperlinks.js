@@ -157,6 +157,34 @@
         anchor.removeAttribute('target');
         return saved.baseVal === '' && saved.animVal === '';
       });
+      check(`${prefix} relList SameObject and token updates`, () => {
+        anchor.rel = 'one one two';
+        const list = anchor.relList;
+        if (list.length !== 2 || list[0] !== 'one' || list[1] !== 'two') return false;
+        list.add('three');
+        list.remove('one');
+        list.toggle('four', true);
+        list.replace('two', 'five');
+        return anchor.rel === 'five three four' && anchor.relList === list;
+      });
+      check(
+        `${prefix} relList supports`,
+        () =>
+          ['noopener', 'noreferrer', 'opener'].every(t => anchor.relList.supports(t)) &&
+          !anchor.relList.supports('stylesheet')
+      );
+      check(`${prefix} relList token exception`, () => {
+        anchor.rel = 'one';
+        let error;
+        try {
+          anchor.relList.add('two', 'has space');
+        } catch (e) {
+          error = e;
+        }
+        return (
+          error instanceof realm.DOMException && error.name === 'InvalidCharacterError' && anchor.rel === 'one'
+        );
+      });
     }
   }
   globalThis.__uiEventResults = {

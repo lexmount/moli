@@ -7,11 +7,11 @@ fn svg_hyperlinks_reflect_attributes_and_preserve_conversion_order() {
         .unwrap();
     vm.eval(include_str!("svg_hyperlinks.js")).unwrap();
     assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "452");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "470");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row=>!row.passed).slice(0,20))")
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "452");
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "470");
 }
