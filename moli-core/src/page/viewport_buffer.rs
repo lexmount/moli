@@ -501,7 +501,7 @@ async fn rasterize_frames(
     output: Arc<ViewportOutput>,
     binding: u64,
 ) {
-    let raster = RendererRasterStream::default();
+    let raster = RendererRasterStream::viewport();
     loop {
         let needs_raster = {
             let current = snapshots.borrow_and_update();

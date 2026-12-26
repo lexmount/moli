@@ -9,10 +9,14 @@ use tokio::sync::oneshot;
 
 type RasterJob = Box<dyn FnOnce(&mut RasterCache) + Send>;
 
-static RASTER_WORKER: LazyLock<Arc<RasterWorker>> = LazyLock::new(Arc::default);
+static RASTER_WORKER: LazyLock<Arc<RasterWorker>> =
+    LazyLock::new(|| RasterWorker::new("moli-raster"));
+#[cfg(feature = "molio")]
+static VIEWPORT_WORKER: LazyLock<Arc<RasterWorker>> =
+    LazyLock::new(|| RasterWorker::new("moli-viewport"));
 
-#[derive(Default)]
 struct RasterWorker {
+    name: &'static str,
     queue: Mutex<RasterQueue>,
     ready: Condvar,
 }
@@ -25,7 +29,7 @@ struct RasterQueue {
     pending: VecDeque<(u64, RasterJob)>,
 }
 
-/// One output's slot on the process-wide raster thread. The first job starts
+/// One output's slot on its process-wide worker. The first job starts
 /// the thread, which exits once the last stream closes and active work ends.
 /// New requests supersede waiting work without changing its queue position.
 pub struct RendererRasterStream {
@@ -40,6 +44,13 @@ impl Default for RendererRasterStream {
 }
 
 impl RendererRasterStream {
+    /// All interactive viewports share one serial queue. Long captures and
+    /// screencasts stay on the default worker, even on a viewport cache miss.
+    #[cfg(feature = "molio")]
+    pub fn viewport() -> Self {
+        VIEWPORT_WORKER.stream()
+    }
+
     pub fn submit<T: Send + 'static>(
         &self,
         raster: impl FnOnce(&mut RasterCache) -> T + Send + 'static,
@@ -55,7 +66,7 @@ impl RendererRasterStream {
             if !queue.running {
                 let worker = Arc::clone(&self.worker);
                 thread::Builder::new()
-                    .name("moli-raster".to_owned())
+                    .name(worker.name.to_owned())
                     .spawn(move || worker.run())
                     .context("could not start the raster thread")?;
                 queue.running = true;
@@ -97,6 +108,14 @@ impl Drop for RendererRasterStream {
 }
 
 impl RasterWorker {
+    fn new(name: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            queue: Mutex::default(),
+            ready: Condvar::new(),
+        })
+    }
+
     fn stream(self: &Arc<Self>) -> RendererRasterStream {
         let mut queue = self.queue.lock();
         let id = queue.next_stream;
@@ -123,9 +142,9 @@ impl RasterWorker {
     }
 
     fn run(&self) {
-        // All streams share a single pixel budget. Keep it on this thread
-        // so neither cache access nor releasing pixels needs the queue lock.
-        let mut cache = RasterCache::default();
+        // Split the retained SVG budget between the two lazy workers.
+        // Caches stay thread-local and are released when the last stream closes.
+        let mut cache = RasterCache::for_workers(if cfg!(feature = "molio") { 2 } else { 1 });
         while let Some(job) = self.next_job() {
             job(&mut cache);
         }
@@ -141,7 +160,7 @@ mod tests {
 
     #[test]
     fn starts_on_demand_and_keeps_only_the_latest_job_per_stream() {
-        let worker = Arc::new(RasterWorker::default());
+        let worker = RasterWorker::new("moli-raster");
         let first = worker.stream();
         let second = worker.stream();
         assert!(!worker.queue.lock().running);
@@ -177,9 +196,37 @@ mod tests {
         assert_eq!(completion_order.into_iter().collect::<Vec<_>>(), [1, 2]);
     }
 
+    #[cfg(feature = "molio")]
+    #[test]
+    fn visible_frames_do_not_wait_for_screenshot_work() {
+        let raster = RendererRasterStream::default();
+        let viewport = RendererRasterStream::viewport();
+        let (release, wait) = mpsc::channel();
+        let (entered, started) = mpsc::channel();
+        let busy = raster
+            .submit(move |_| {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+            .unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, ready) = mpsc::channel();
+        let frame = viewport
+            .submit(move |_| {
+                assert_eq!(thread::current().name(), Some("moli-viewport"));
+                done.send(()).unwrap();
+            })
+            .unwrap();
+        let completed = ready.recv_timeout(Duration::from_secs(5));
+        release.send(()).unwrap();
+        completed.unwrap();
+        frame.blocking_recv().unwrap();
+        busy.blocking_recv().unwrap();
+    }
+
     #[test]
     fn closing_a_stream_releases_its_pending_job() {
-        let worker = Arc::new(RasterWorker::default());
+        let worker = RasterWorker::new("moli-raster");
         let active_stream = worker.stream();
         let retired_stream = worker.stream();
         let (entered, wait_for_entry) = mpsc::channel();
