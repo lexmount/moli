@@ -63,6 +63,7 @@ pub(crate) struct ImageResponseDescriptor {
     pub(crate) height: u32,
     pub(super) decode_metadata: ImageDecodeMetadata,
     pub(super) readable_from_request_origin: bool,
+    pub(super) passed_cors: bool,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
     #[cfg(feature = "molio")]
     pub(crate) download: Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>>,
@@ -75,6 +76,7 @@ impl ImageResponseDescriptor {
             height: metadata.height,
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
             readable_from_request_origin: false,
+            passed_cors: false,
             svg_base_url: None,
             #[cfg(feature = "molio")]
             download: None,
@@ -88,6 +90,7 @@ impl ImageResponseDescriptor {
             height,
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
             readable_from_request_origin: false,
+            passed_cors: false,
             svg_base_url: None,
             #[cfg(feature = "molio")]
             download: None,
@@ -98,6 +101,19 @@ impl ImageResponseDescriptor {
         if matches!(self.decode_metadata, ImageDecodeMetadata::Svg(_)) && !url.cannot_be_a_base() {
             self.svg_base_url = Some(std::sync::Arc::new(url.clone()));
         }
+        self
+    }
+
+    /// A response that passed a CORS check does not taint a canvas.
+    pub(crate) fn with_passed_cors(mut self, passed_cors: bool) -> Self {
+        self.passed_cors = passed_cors;
+        self
+    }
+
+    /// The loader of an image decides this, because a `blob:null/…` URL does not
+    /// name its origin.
+    pub(crate) fn with_blob_readback(mut self, readable: bool) -> Self {
+        self.readable_from_request_origin = readable;
         self
     }
 

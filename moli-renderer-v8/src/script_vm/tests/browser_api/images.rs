@@ -20,12 +20,21 @@ const FOREIGN_OBJECT_IMAGE: &str = r#"
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
 #[tokio::test]
-async fn canvas_draw_image_reads_same_origin_http_pixels() {
+async fn canvas_draw_image_taints_the_canvas_with_foreign_http_pixels() {
     const RED_PIXEL_GIF: &[u8] =
         b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
-    for same_origin in [true, false] {
+    for (same_origin, uses_cors, expected) in [
+        (true, false, "[1,255,0,0,255]"),
+        (false, false, "[1,\"SecurityError\"]"),
+        (false, true, "[1,255,0,0,255]"),
+    ] {
+        let content_type = if uses_cors {
+            "image/gif\r\nAccess-Control-Allow-Origin: *"
+        } else {
+            "image/gif"
+        };
         let (url, _, server) =
-            spawn_image_response_server("200 OK", "image/gif", RED_PIXEL_GIF).await;
+            spawn_image_response_server("200 OK", content_type, RED_PIXEL_GIF).await;
         let document_url = if same_origin {
             url::Url::parse(&url).unwrap().join("/page.html").unwrap()
         } else {
@@ -40,15 +49,19 @@ async fn canvas_draw_image_reads_same_origin_http_pixels() {
             r#"
             globalThis.__canvasImageResult = null;
             const image = new Image();
+            if ({uses_cors}) image.crossOrigin = 'anonymous';
             image.onload = () => {{
                 const strip = new OffscreenCanvas(1, 1);
                 strip.getContext('2d').drawImage(image, 0, 0);
                 const canvas = document.createElement('canvas').getContext('2d');
                 canvas.drawImage(strip, 0, 0);
-                globalThis.__canvasImageResult = JSON.stringify([
-                    image.naturalWidth,
-                    ...canvas.getImageData(0, 0, 1, 1).data,
-                ]);
+                let color;
+                try {{
+                    color = [...canvas.getImageData(0, 0, 1, 1).data];
+                }} catch (error) {{
+                    color = [error.name];
+                }}
+                globalThis.__canvasImageResult = JSON.stringify([image.naturalWidth, ...color]);
             }};
             image.onerror = () => {{ globalThis.__canvasImageResult = "image load failed"; }};
             image.src = {url:?};
@@ -65,13 +78,270 @@ async fn canvas_draw_image_reads_same_origin_http_pixels() {
         .await;
         assert_eq!(
             vm.eval("__canvasImageResult").unwrap(),
-            if same_origin {
-                "[1,255,0,0,255]"
-            } else {
-                "[1,0,0,0,0]"
-            },
+            expected,
+            "same origin: {same_origin}, CORS: {uses_cors}"
         );
         server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn canvas_draw_image_reads_blob_pixels() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://canvas-blob.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        globalThis.__blobImageResult = null;
+        const bytes = atob('R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=');
+        const image = new Image();
+        image.onload = () => {
+            const context = document.createElement('canvas').getContext('2d');
+            context.drawImage(image, 0, 0);
+            globalThis.__blobImageResult = context.getImageData(0, 0, 1, 1).data.join();
+        };
+        image.onerror = () => { globalThis.__blobImageResult = 'image load failed'; };
+        image.src = URL.createObjectURL(
+            new Blob([Uint8Array.from(bytes, byte => byte.charCodeAt(0))], { type: 'image/gif' }));
+        "#,
+    )
+    .unwrap();
+
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__blobImageResult)",
+        "255,0,0,255",
+        "a drawn blob image should keep its pixels",
+    )
+    .await;
+}
+
+/// Creates the URL of a red image and reads an image back through a canvas.
+const BLOB_IMAGE_FUNCTIONS: &str = r#"
+    const createImageUrl = () => {
+        const bytes = atob('R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=');
+        return URL.createObjectURL(
+            new Blob([Uint8Array.from(bytes, byte => byte.charCodeAt(0))], { type: 'image/gif' }));
+    };
+    const readImage = (url, report) => {
+        const image = new Image();
+        image.onload = () => {
+            const context = document.createElement('canvas').getContext('2d');
+            context.drawImage(image, 0, 0);
+            try {
+                report(context.getImageData(0, 0, 1, 1).data.join());
+            } catch (error) {
+                report(error.name);
+            }
+        };
+        image.onerror = () => report('image load failed');
+        image.src = url;
+    };
+"#;
+
+#[tokio::test]
+async fn canvas_draw_image_isolates_blob_pixels_of_opaque_origins() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://canvas-opaque-blob.test/",
+        &loader,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let functions = serde_json::to_string(BLOB_IMAGE_FUNCTIONS).unwrap();
+    vm.eval(&format!("globalThis.functions = {functions}; ''"))
+        .unwrap();
+
+    // The creator of the URL reads its own image. Then another frame tries, and
+    // then the next document in the frame of the creator.
+    vm.eval(
+        r#"
+        globalThis.results = [];
+        const [creator, other] = [1, 2].map(() => {
+            const frame = document.createElement('iframe');
+            frame.sandbox = 'allow-scripts';
+            return frame;
+        });
+        const run = (frame, script) => {
+            frame.srcdoc = `<script>${functions}${script}<\/script>`;
+            if (!frame.isConnected) document.body.append(frame);
+        };
+
+        let imageUrl;
+        addEventListener('message', ({ data }) => {
+            results.push(data.result);
+            imageUrl ??= data.url;
+            const nextFrame = [other, creator][results.length - 1];
+            if (nextFrame) {
+                run(nextFrame, `readImage('${imageUrl}',
+                    result => parent.postMessage({ result }, '*'));`);
+            }
+        });
+        run(creator, `
+            const url = createImageUrl();
+            readImage(url, color => parent.postMessage(
+                { url, result: url.split('/')[0] + ' ' + color }, '*'));
+        `);
+        "#,
+    )
+    .unwrap();
+
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(results.length)",
+        "3",
+        "all three documents should answer",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("results.slice(0, 2).join('|')").unwrap(),
+        "blob:null 255,0,0,255|SecurityError"
+    );
+    let after_navigation = vm.eval("results[2]").unwrap();
+    assert!(
+        ["SecurityError", "image load failed"].contains(&after_navigation.as_str()),
+        "{after_navigation}"
+    );
+}
+
+#[tokio::test]
+async fn canvas_draw_image_isolates_blob_pixels_of_storage_partitions() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    // Each page has a browser context of its own.
+    let new_page = || {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://canvas-blob-partition.test/",
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(&format!("{BLOB_IMAGE_FUNCTIONS} ''")).unwrap();
+        vm
+    };
+    let mut creator = new_page();
+    let mut other = new_page();
+    let url = creator.eval("createImageUrl()").unwrap();
+
+    for (vm, expected) in [(&mut other, "SecurityError"), (&mut creator, "255,0,0,255")] {
+        vm.eval(&format!(
+            "globalThis.result = 'pending';
+             readImage({url:?}, result => {{ globalThis.result = result; }});"
+        ))
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            vm,
+            &loader,
+            "String(result !== 'pending')",
+            "true",
+            "the blob image should be drawn",
+        )
+        .await;
+        assert_eq!(vm.eval("result").unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn canvas_draw_image_isolates_blob_pixels_that_stylesheets_share() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let functions = serde_json::to_string(BLOB_IMAGE_FUNCTIONS).unwrap();
+
+    for commands in [&["paint", "read"][..], &["read", "paint", "read"]] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://canvas-shared-blob.test/",
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(&format!("globalThis.functions = {functions}; ''"))
+            .unwrap();
+        vm.eval(
+            r#"
+            globalThis.messages = [];
+            addEventListener('message', ({ data }) => messages.push(data));
+            globalThis.addFrame = url => {
+                const frame = document.createElement('iframe');
+                frame.sandbox = 'allow-scripts';
+                frame.srcdoc = `<body><script>${functions}
+                    const url = ${url};
+                    addEventListener('message', ({ data }) => {
+                        if (data === 'paint') {
+                            document.body.style.background = 'url(' + url + ')';
+                        } else {
+                            readImage(url, result => parent.postMessage(result, '*'));
+                        }
+                    });
+                    parent.postMessage(url, '*');
+                <\/script>`;
+                document.body.append(frame);
+            };
+            globalThis.sendToLastFrame = command => {
+                [...document.querySelectorAll('iframe')].at(-1)
+                    .contentWindow.postMessage(command, '*');
+            };
+            "#,
+        )
+        .unwrap();
+
+        // The first document creates the URL, the second one only gets its text.
+        let mut url_expression = "createImageUrl()".to_owned();
+        for (painted_documents, expected) in [(1, "255,0,0,255"), (2, "SecurityError")] {
+            vm.eval(&format!("addFrame({url_expression:?})")).unwrap();
+            let url = take_frame_message(&mut vm, &loader).await;
+            url_expression = format!("'{url}'");
+
+            for command in commands {
+                vm.eval(&format!("sendToLastFrame('{command}')")).unwrap();
+                if *command == "paint" {
+                    wait_for_ready_css_images(&mut vm, &loader, painted_documents).await;
+                } else {
+                    assert_eq!(
+                        take_frame_message(&mut vm, &loader).await,
+                        expected,
+                        "document {painted_documents}, {commands:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+async fn take_frame_message(
+    vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) -> String {
+    advance_page_task_executor_until_eval_equals(
+        vm,
+        loader,
+        "String(messages.length)",
+        "1",
+        "the frame should answer",
+    )
+    .await;
+
+    vm.eval("messages.pop()").unwrap()
+}
+
+async fn wait_for_ready_css_images(
+    vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+    count: usize,
+) {
+    loop {
+        vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(800, 600, 1.0))
+            .unwrap()
+            .unwrap();
+        let (_, _, ready, _, _) = vm.css_image_resource_observability_for_test();
+        if ready == count {
+            return;
+        }
+
+        wait_for_one_selected_page_task_executor_test_turn(vm, loader)
+            .await
+            .unwrap();
     }
 }
 

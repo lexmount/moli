@@ -57,8 +57,12 @@ pub(crate) fn start_stylesheet_subresource_fetch(
                     .parkable_image_manager(&runner)
                     .from_frozen_bytes(response.take_body_bytes());
                 if let Some(identity) = identity {
-                    let descriptor = crate::network_host::image_response_descriptor_from_parkable(
-                        &response, &encoded,
+                    let descriptor = super::image::local_image_response_descriptor(
+                        host,
+                        owner,
+                        &request_url,
+                        &response,
+                        &encoded,
                     );
                     let _ = host.complete_stylesheet_css_image_response(
                         &identity,

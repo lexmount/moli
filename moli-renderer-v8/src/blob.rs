@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use super::{
     resource_owner::{ResourceOwnerId, current_resource_owner_id},
     runtime::RendererStoragePartitionIdentity,
+    structured_clone::RuntimeMessageOpaqueOrigin,
 };
 
 pub(crate) mod read;
@@ -23,6 +24,9 @@ pub(crate) use reading::{BlobReadTask, stream_blob};
 struct ObjectUrlAccessKey {
     partition: RendererStoragePartitionIdentity,
     storage_key: moli_storage_key::MoliStorageKey,
+    /// The nonce in the storage key stays with a frame when it navigates to
+    /// another Document with an opaque origin. This identity does not.
+    opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
 }
 
 type RendererBlobStore =
@@ -92,18 +96,10 @@ pub(super) fn create_object_url_for_object<'s>(
     storage_key: moli_storage_key::MoliStorageKey,
 ) -> Option<String> {
     let blob_id = blob_id_from_object(scope, object)?;
-    let partition = current_blob_storage_partition_identity(scope)?;
-    let owner_id = current_resource_owner_id(scope);
     let origin = storage_key.origin().to_owned();
-    blob_store().create_object_url_with_access_key(
-        owner_id,
-        blob_id,
-        &origin,
-        Some(ObjectUrlAccessKey {
-            partition,
-            storage_key,
-        }),
-    )
+    let access_key = current_object_url_access_key(scope, storage_key)?;
+    let owner_id = current_resource_owner_id(scope);
+    blob_store().create_object_url_with_access_key(owner_id, blob_id, &origin, Some(access_key))
 }
 
 pub(super) fn revoke_object_url(
@@ -111,16 +107,37 @@ pub(super) fn revoke_object_url(
     url: &str,
     storage_key: moli_storage_key::MoliStorageKey,
 ) {
-    let Some(partition) = current_blob_storage_partition_identity(scope) else {
+    let Some(access_key) = current_object_url_access_key(scope, storage_key) else {
         return;
     };
-    blob_store().revoke_object_url_with_access_key(
-        url,
-        &ObjectUrlAccessKey {
-            partition,
-            storage_key,
-        },
-    );
+    blob_store().revoke_object_url_with_access_key(url, &access_key);
+}
+
+fn current_object_url_access_key(
+    scope: &mut v8::PinScope<'_, '_>,
+    storage_key: moli_storage_key::MoliStorageKey,
+) -> Option<ObjectUrlAccessKey> {
+    Some(ObjectUrlAccessKey {
+        partition: current_blob_storage_partition_identity(scope)?,
+        storage_key,
+        opaque_origin: current_opaque_origin(scope),
+    })
+}
+
+fn current_opaque_origin(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> Option<Arc<RuntimeMessageOpaqueOrigin>> {
+    if let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) {
+        let host = unsafe { &*host_ptr };
+        let identity = host.current_runtime_window_execution_context_identity(scope)?;
+        return host
+            .window_message_source_security(identity.dispatch_scope())?
+            .opaque_origin();
+    }
+    crate::worker::get_worker_state(scope)?
+        .borrow()
+        .message_source_security
+        .opaque_origin()
 }
 
 pub(crate) fn object_url_download_data(
@@ -128,11 +145,34 @@ pub(crate) fn object_url_download_data(
     handle: crate::document_runtime::DomHandle,
     url: &str,
 ) -> Option<(BlobData, String)> {
-    use crate::native_bridge::OwnerDispatchScope;
-
     // The link's Document owns the request, even when click() is called from
     // another realm. Never authorize through the ambient JS context.
-    let context = match host.owner_dispatch_scope_for_node(handle)? {
+    let owner = host.owner_dispatch_scope_for_node(handle)?;
+    let key = object_url_access_key(host, owner)?;
+    blob_store().object_url_data_with_access_key(url, &key)
+}
+
+/// Whether the Document has the origin and partition of the URL's creator. The
+/// URL itself cannot tell, because every opaque origin is `null` in it.
+pub(crate) fn document_can_read_object_url(
+    host: &mut crate::native_bridge::PageScriptHost,
+    owner: crate::native_bridge::OwnerDispatchScope,
+    url: &str,
+) -> bool {
+    object_url_access_key(host, owner).is_some_and(|key| {
+        blob_store()
+            .object_url_data_with_access_key(url, &key)
+            .is_some()
+    })
+}
+
+fn object_url_access_key(
+    host: &mut crate::native_bridge::PageScriptHost,
+    owner: crate::native_bridge::OwnerDispatchScope,
+) -> Option<ObjectUrlAccessKey> {
+    use crate::native_bridge::OwnerDispatchScope;
+
+    let context = match owner {
         OwnerDispatchScope::Top => host.top_document_storage_context(),
         OwnerDispatchScope::Child(handle) => {
             host.storage_context_for_child_browsing_context(handle)?
@@ -141,11 +181,13 @@ pub(crate) fn object_url_download_data(
             host.storage_context_for_lightweight_popup(id)?
         }
     };
-    let key = ObjectUrlAccessKey {
+    Some(ObjectUrlAccessKey {
         partition: host.browser_context_runtime().storage_partition_identity(),
         storage_key: context.storage_key().clone(),
-    };
-    blob_store().object_url_data_with_access_key(url, &key)
+        opaque_origin: host
+            .window_message_source_security(owner)
+            .and_then(|security| security.opaque_origin()),
+    })
 }
 
 pub(super) fn object_url_body_and_type(url: &str) -> Option<(String, String)> {
