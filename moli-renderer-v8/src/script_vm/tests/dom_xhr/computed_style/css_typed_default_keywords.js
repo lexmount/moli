@@ -102,6 +102,24 @@ JSON.stringify((() => {
       opaque(connected.computedStyleMap().getAll('will-change'), source, source + ': computed will-change');
     } catch (e) { failures.push(source + ': will-change: ' + e); }
   }
+  for (const [source, name] of [
+    ['none', 'none'], ['all', 'all'], ['width', 'width'], ['WIDTH', 'width'],
+    ['foo', 'foo'], ['--my-prop', '--my-prop'],
+    ['foo\\2e bar', 'foo.bar'], ['--foo\\2e bar', '--foo.bar']
+  ]) {
+    try {
+      connected.style.cssText = 'transition-property: ' + source;
+      const values = connected.computedStyleMap().getAll('transition-property');
+      check(values.length === 1 && values[0] instanceof CSSKeywordValue && values[0].value === name &&
+        String(values[0]) === connected.style.getPropertyValue('transition-property'), source + ': computed identifier value and serialization');
+    } catch (e) { failures.push(source + ': computed identifier: ' + e); }
+  }
+  for (const source of ['width, height', 'foo, bar', '--a, --b', 'width, foo']) {
+    try {
+      connected.style.cssText = 'transition-property: ' + source;
+      opaque(connected.computedStyleMap().getAll('transition-property'), connected.style.getPropertyValue('transition-property'), source + ': computed opaque list');
+    } catch (e) { failures.push(source + ': computed list: ' + e); }
+  }
   owner.remove(); connected.remove(); svg.remove();
   return {checks, cases, failures};
 })())
