@@ -131,7 +131,8 @@ pub struct FetchArgs {
     /// Evaluate once after page readiness, await the result and follow pending
     /// navigation (including form submissions) with or without --dump.
     /// Print the original value as text or JSON, or use --dump to export
-    /// the resulting page.
+    /// the resulting page. To log followed main-document requests, use
+    /// --log-level warn without --dump or --log-level info with --dump.
     #[arg(long, value_name = "EXPRESSION", conflicts_with = "eval_file")]
     pub eval: Option<String>,
 
@@ -780,6 +781,9 @@ pub struct CommonArgs {
     #[arg(short = 'L', long, value_enum)]
     pub log_level: Option<LogLevel>,
 
+    /// Limit --log-level output to comma-separated Moli targets. Use
+    /// navigation for main-document requests followed after evaluation,
+    /// or http for all moli_fetch logs. An empty list selects all targets.
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
     pub log_filter_scopes: Option<String>,
 

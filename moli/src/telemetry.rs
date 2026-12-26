@@ -7,22 +7,40 @@ use tracing_subscriber::{
 const DEFAULT_LOG_LEVEL: LevelFilter = LevelFilter::INFO;
 const FIRST_PARTY_TARGET_PREFIX: &str = "moli";
 
-fn first_party_filter(log_level: &str) -> Targets {
+fn first_party_filter(log_level: &str, scopes: Option<&str>) -> Targets {
     let level = log_level
         .parse::<LevelFilter>()
         .unwrap_or(DEFAULT_LOG_LEVEL);
-    Targets::new()
-        .with_default(LevelFilter::OFF)
-        .with_target(FIRST_PARTY_TARGET_PREFIX, level)
+    let filter = Targets::new().with_default(LevelFilter::OFF);
+    // Targets are prefix matches. A scope can narrow the first-party
+    // filter, but must never enable a dependency's diagnostics.
+    let mut scopes = scopes
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    if scopes.peek().is_none() {
+        return filter.with_target(FIRST_PARTY_TARGET_PREFIX, level);
+    }
+    filter.with_targets(scopes.map(|scope| {
+        let target = match scope {
+            "navigation" => "moli_fetch::navigation".to_owned(),
+            "http" => "moli_fetch".to_owned(),
+            name if name.starts_with(FIRST_PARTY_TARGET_PREFIX) => name.to_owned(),
+            name => format!("moli_{name}"),
+        };
+        (target, level)
+    }))
 }
 
 pub fn init(log_filter: &str) {
-    // Rust crate targets use underscores, and Targets matches prefixes, so
-    // this includes every moli workspace crate but no dependency.
-    let filter = first_party_filter(log_filter);
+    init_with_scopes(log_filter, None);
+}
 
+pub(crate) fn init_with_scopes(log_filter: &str, scopes: Option<&str>) {
     let _ = tracing_subscriber::registry()
-        .with(filter)
+        .with(first_party_filter(log_filter, scopes))
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(false)
@@ -43,6 +61,22 @@ mod tests {
     use tracing_subscriber::{fmt::MakeWriter, layer::SubscriberExt};
 
     use super::first_party_filter;
+
+    #[test]
+    fn scopes_narrow_the_first_party_filter_without_changing_the_level() {
+        use tracing::Level;
+        let navigation = "moli_fetch::navigation";
+        let filter = first_party_filter("info", Some("http, moli_parser, dependency"));
+        assert!(filter.would_enable(navigation, &Level::INFO));
+        assert!(!filter.would_enable(navigation, &Level::DEBUG));
+        assert!(filter.would_enable("moli_parser", &Level::WARN));
+        assert!(!filter.would_enable("moli_core", &Level::ERROR));
+        assert!(!filter.would_enable("dependency", &Level::ERROR));
+        assert!(
+            !first_party_filter("off", Some("navigation")).would_enable(navigation, &Level::WARN)
+        );
+        assert!(first_party_filter("info", Some("")).would_enable("moli_core", &Level::INFO));
+    }
 
     #[derive(Clone, Default)]
     struct SharedWriter(Arc<Mutex<Vec<u8>>>);
@@ -78,7 +112,7 @@ mod tests {
     fn first_party_filter_excludes_dependency_and_lower_level_logs() {
         let writer = SharedWriter::default();
         let subscriber = tracing_subscriber::registry()
-            .with(first_party_filter("info"))
+            .with(first_party_filter("info", None))
             .with(
                 tracing_subscriber::fmt::layer()
                     .without_time()
@@ -103,7 +137,7 @@ mod tests {
     fn non_level_filter_falls_back_to_first_party_info() {
         let writer = SharedWriter::default();
         let subscriber = tracing_subscriber::registry()
-            .with(first_party_filter("info,dependency=trace"))
+            .with(first_party_filter("info,dependency=trace", None))
             .with(
                 tracing_subscriber::fmt::layer()
                     .without_time()
@@ -194,7 +228,7 @@ mod tests {
                 .unwrap_or(DEFAULT_LOG_LEVEL);
             let previous = EnvFilter::new(format!("off,{FIRST_PARTY_TARGET_PREFIX}={level}"));
             let expected = render_filter(previous);
-            let actual = render_filter(first_party_filter(log_level));
+            let actual = render_filter(first_party_filter(log_level, None));
             assert_eq!(actual, expected, "log level {log_level:?}");
             if level == LevelFilter::OFF {
                 assert!(actual.is_empty());
