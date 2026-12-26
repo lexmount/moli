@@ -86,6 +86,13 @@
     equal(String(result), text, 'opaque serialization');
     equal(parseAll(property, text).length, 1, 'opaque property remains one value');
   }
+  const map = document.createElement('div').attributeStyleMap;
+  for (const value of [parse('-WEBKIT-BORDER-RADIUS', '3px'),
+                       ...parseAll('BORDER-RADIUS', '3px')]) {
+    map.set('border-radius', value);
+    equal(String(map.get('-webkit-border-radius')), '3px', 'parsed alias shares the canonical property');
+    throws(() => map.set('padding', value), TypeError, 'opaque association stays property-specific');
+  }
   const durations = parseAll('transition-duration', '1s, 2s, 3s');
   equal(Array.isArray(durations), true, 'parseAll sequence is array');
   equal(durations.map(String).join('|'), '1s|2s|3s', 'property-specific list');

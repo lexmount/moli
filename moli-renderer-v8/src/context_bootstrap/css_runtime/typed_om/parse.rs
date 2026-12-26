@@ -86,10 +86,15 @@ fn parse_values<'s>(
         return None;
     };
 
-    let name = map::canonical_map_property_name(property).unwrap_or_else(|| property.to_owned());
+    let name = parsed
+        .property()
+        .non_custom_id()
+        .map(moli_css_parse::style_map_property_name)
+        .filter(|name| css_style_declaration_exposes_property_name(name))
+        .unwrap_or(property);
     let mut result = Vec::new();
     let visited = parsed.visit_style_values(&mut |item| {
-        let value = values::bind(scope, item, &name);
+        let value = values::bind(scope, item, name);
         let Some(value) = value else {
             return ControlFlow::Break(());
         };
@@ -105,7 +110,7 @@ fn parse_values<'s>(
     }
     // Shorthands with no independent Typed OM representation stay whole.
     if result.is_empty() {
-        result.push(values::bind(scope, StyleMapValue::Opaque(parsed.value()?), &name)?.into());
+        result.push(values::bind(scope, parsed.shorthand_style_value()?, name)?.into());
     }
     Some(result)
 }

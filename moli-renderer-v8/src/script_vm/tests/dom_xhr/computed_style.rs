@@ -78,6 +78,7 @@ mod nested_document_invalidation;
 mod properties_and_selectors;
 mod stylesheet_and_document_lifecycle;
 mod typed_om_has;
+mod typed_om_opaque;
 
 mod cssom_arguments;
 mod cssom_write_conversion;

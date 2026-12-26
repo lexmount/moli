@@ -1,4 +1,4 @@
-use style::properties::PropertyId;
+use style::properties::{NonCustomPropertyId, PropertyId};
 
 /// Map a CSSOM property spelling that the underlying property parser does not
 /// yet recognize. Keep custom properties and the caller's whitespace intact.
@@ -53,13 +53,18 @@ pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> 
 }
 
 fn css_spelling(property: &str) -> String {
-    let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
+    style_map_spelling(property).to_ascii_lowercase()
+}
+
+fn style_map_spelling(property: &str) -> &str {
     // Stylo models these prefixed grammars as shorthands, while CSSOM
     // accessors have historically addressed the longhand.
-    match lowered.as_str() {
-        "-webkit-transform" => "transform".into(),
-        "-webkit-perspective" => "perspective".into(),
-        _ => lowered,
+    if property.eq_ignore_ascii_case("-webkit-transform") {
+        "transform"
+    } else if property.eq_ignore_ascii_case("-webkit-perspective") {
+        "perspective"
+    } else {
+        cssom_property_name_for_stylo(property)
     }
 }
 
@@ -76,13 +81,21 @@ fn canonical_name(name: String) -> String {
     }
 }
 
+fn canonical_alias(id: NonCustomPropertyId) -> Option<NonCustomPropertyId> {
+    (id.as_alias().is_some() && may_have_cssom_alias(id.name())).then(|| id.unaliased())
+}
+
+/// Associate a parsed CSSStyleValue with the spelling used by StylePropertyMap
+/// without reparsing the property or changing its original parsing grammar.
+pub fn style_map_property_name(id: NonCustomPropertyId) -> &'static str {
+    style_map_spelling(canonical_alias(id).unwrap_or(id).name())
+}
+
 fn resolve_property(name: String) -> (String, Option<PropertyId>) {
     let id = PropertyId::parse_enabled_for_all_content(&name).ok();
     if let Some(PropertyId::NonCustom(id)) = id
-        && id.as_alias().is_some()
-        && may_have_cssom_alias(&name)
+        && let Some(canonical) = canonical_alias(id)
     {
-        let canonical = id.unaliased();
         return (
             canonical.name().to_owned(),
             Some(canonical.to_property_id()),
@@ -347,6 +360,19 @@ mod tests {
         assert_eq!(camel_to_kebab("WebkitTransition"), "webkit-transition");
         assert_eq!(decapitalize_ascii_head("Transition"), "transition");
         assert_eq!(decapitalize_ascii_head(""), "");
+    }
+
+    #[test]
+    fn parsed_value_names_match_style_map_spellings_without_reparsing() {
+        crate::ensure_stylo_browser_compat_prefs();
+        for spelling in crate::stylo_enabled_style_rule_property_names() {
+            let id = super::PropertyId::parse_enabled_for_all_content(spelling)
+                .unwrap()
+                .non_custom_id()
+                .unwrap();
+            let (expected, _) = super::parse_style_map_property(spelling).unwrap();
+            assert_eq!(super::style_map_property_name(id), expected, "{spelling}");
+        }
     }
 
     #[test]

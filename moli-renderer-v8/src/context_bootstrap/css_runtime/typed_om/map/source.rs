@@ -3,7 +3,7 @@ use crate::context_bootstrap::css_stylesheet_runtime as rules;
 use crate::native_bridge::element::{self, StyleMapEntries, StyleMapValue};
 use moli_css_parse::CssDeclarationBlock;
 use std::ops::ControlFlow;
-use style::{moli_declaration_block::CssomDeclaration, properties::PropertyId};
+use style::moli_declaration_block::CssomDeclaration;
 
 #[derive(Clone, Copy)]
 pub(super) enum MapSource<'s> {
@@ -46,18 +46,16 @@ impl<'s> MapSource<'s> {
             }
             Self::Declared(owner) => owner.read(scope, |block| {
                 let id = &property.id;
-                if let Some(values) = block.with_declarations(|decls| {
-                    decls
-                        .cssom_declaration(id)
-                        .map(|decl| snapshot(decls, decl, selection))
-                }) {
-                    return values;
-                }
-                // A shorthand has no independent declaration after expansion.
-                shorthand(block, id)
-                    .map(StyleMapValue::Opaque)
-                    .into_iter()
-                    .collect()
+                block.with_declarations(|decls| {
+                    if let Some(decl) = decls.cssom_declaration(id) {
+                        return snapshot(decls, decl, selection);
+                    }
+                    id.as_shorthand()
+                        .ok()
+                        .and_then(|shorthand| decls.shorthand_style_value(shorthand))
+                        .into_iter()
+                        .collect()
+                })
             }),
         }
     }
@@ -108,11 +106,6 @@ impl<'s> MapSource<'s> {
             }),
         }
     }
-}
-
-fn shorthand(block: &CssDeclarationBlock, id: &PropertyId) -> Option<String> {
-    let id = id.as_shorthand().ok()?;
-    block.with_declarations(|decls| decls.cssom_shorthand_value(id))
 }
 
 fn snapshot(
