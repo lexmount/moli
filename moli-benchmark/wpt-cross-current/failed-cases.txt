@@ -246,9 +246,6 @@ css/css-flexbox/scrollbars.html
 css/css-flexbox/table-as-item-fixed-min-width-3.html
 css/css-flexbox/table-as-item-stretch-cross-size-5.html
 css/css-flexbox/table-with-infinite-max-intrinsic-width.html
-css/css-forms/parsing/checkmark-pseudo-element.html
-css/css-forms/parsing/picker-icon-pseudo-element.html
-css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-002.html
 css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-001.html

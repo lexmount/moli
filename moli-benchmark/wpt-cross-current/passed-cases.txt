@@ -2213,6 +2213,9 @@ css/css-font-loading/nonexistent-file-url.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-computed.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-invalid.html
 css/css-forced-color-adjust/parsing/forced-color-adjust-valid.html
+css/css-forms/parsing/checkmark-pseudo-element.html
+css/css-forms/parsing/picker-icon-pseudo-element.html
+css/css-forms/parsing/picker-select-pseudo-element.html
 css/css-grid/abspos/absolute-positioning-changing-containing-block-001.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html
