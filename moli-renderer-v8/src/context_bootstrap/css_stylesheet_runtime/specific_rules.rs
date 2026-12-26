@@ -285,8 +285,7 @@ pub(crate) fn css_font_feature_values_rule_font_family_setter_callback<'s>(
     ) else {
         return;
     };
-    let (_, native_families) =
-        normalize_cssom_font_feature_values_families(&font_family).into_parts();
+    let native_families = normalize_cssom_font_feature_values_families(&font_family);
     if apply_css_font_feature_values_rule_font_family_mutation(
         scope,
         instance.target(),

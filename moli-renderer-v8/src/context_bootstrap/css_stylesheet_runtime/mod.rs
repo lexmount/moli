@@ -55,7 +55,6 @@ use crate::{
         serialize_v8_array, set_private_value,
     },
 };
-use cssparser::serialize_string;
 use moli_css_parse::{
     CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
     CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,

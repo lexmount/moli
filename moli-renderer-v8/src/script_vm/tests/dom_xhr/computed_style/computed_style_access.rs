@@ -890,14 +890,14 @@ fn computed_font_family_preserves_list_boundaries_and_literal_generics() {
         .eval(
             r##"(() => {
         const element = document.body.appendChild(document.createElement('span'));
-        element.style.fontFamily = '"New Century Schoolbook", "serif", "x,y", "34J", monospace';
+        element.style.fontFamily = '"New Century Schoolbook", "serif", "x,y", "34J", "--custom", "Foo -1", "-Valid 日本語", monospace';
         return getComputedStyle(element).fontFamily;
     })()"##,
         )
         .unwrap();
     assert_eq!(
         result,
-        r#"New Century Schoolbook, "serif", "x,y", "34J", monospace"#
+        r#"New Century Schoolbook, "serif", "x,y", "34J", "--custom", "Foo -1", -Valid 日本語, monospace"#
     );
 }
 
