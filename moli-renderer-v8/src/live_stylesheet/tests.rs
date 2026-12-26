@@ -257,7 +257,7 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
             QuirksMode::NoQuirks,
         ),
     );
-    let response = LiveStylesheetImportResponse {
+    let mut response = LiveStylesheetImportResponse {
         request_url: leaf_url.clone(),
         response_url: leaf_url,
         css_text: leaf_text.to_owned(),
@@ -265,6 +265,10 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
         successful: true,
         origin_clean: true,
     };
+    assert!(ServoArc::ptr_eq(
+        &parsed.snapshot().unwrap(),
+        &response.stylesheet_for_discovery(QuirksMode::NoQuirks),
+    ));
     let create_root = || {
         registry.create(
             "@import 'leaf.css' screen;",
@@ -306,6 +310,32 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
         .unwrap();
     assert!(serialized_stylesheet_text(&first).contains("first-only"));
     assert!(!serialized_stylesheet_text(&second).contains("first-only"));
+}
+
+#[test]
+fn import_discovery_requires_the_response_base_and_document_mode() {
+    let request_url = url::Url::parse("https://example.test/request.css").unwrap();
+    let mut response = LiveStylesheetImportResponse {
+        request_url: request_url.clone(),
+        response_url: request_url,
+        css_text: "@font-face {font-family: Demo; src: url(demo.woff)}".into(),
+        parsed_stylesheet: None,
+        successful: true,
+        origin_clean: true,
+    };
+    let before = response.stylesheet_for_discovery(QuirksMode::NoQuirks);
+    response.response_url = url::Url::parse("https://cdn.example.test/fonts/sheet.css").unwrap();
+    let redirected = response.stylesheet_for_discovery(QuirksMode::NoQuirks);
+    assert!(!ServoArc::ptr_eq(&before, &redirected));
+    let quirks = response.stylesheet_for_discovery(QuirksMode::Quirks);
+    assert!(!ServoArc::ptr_eq(&redirected, &quirks));
+    let transferred = LiveStylesheet::take_matching_parsed_stylesheet(
+        response.parsed_stylesheet.as_ref(),
+        &response.response_url,
+        QuirksMode::Quirks,
+    )
+    .unwrap();
+    assert!(ServoArc::ptr_eq(&transferred, &quirks));
 }
 
 #[test]

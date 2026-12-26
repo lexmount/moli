@@ -875,6 +875,41 @@ pub(crate) struct LiveStylesheetImportResponse {
     pub(crate) origin_clean: bool,
 }
 
+impl LiveStylesheetImportResponse {
+    /// Reuse the import scanner's parse. If it skipped a leaf, hand the
+    /// discovery parse to installation in the same one-shot slot.
+    pub(crate) fn stylesheet_for_discovery(
+        &mut self,
+        quirks_mode: QuirksMode,
+    ) -> moli_css_parse::CssNativeStylesheet {
+        if let Some(sheet) = self
+            .parsed_stylesheet
+            .as_ref()
+            .and_then(StylesheetImportParsedResponse::snapshot)
+            .filter(|sheet| matches_parse_context(sheet, &self.response_url, quirks_mode))
+        {
+            return sheet;
+        }
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+            &self.css_text,
+            &self.response_url,
+            quirks_mode,
+        );
+        self.parsed_stylesheet = Some(StylesheetImportParsedResponse::new(sheet.clone()));
+        sheet
+    }
+}
+
+fn matches_parse_context(
+    sheet: &moli_css_parse::CssNativeStylesheet,
+    base_url: &url::Url,
+    quirks_mode: QuirksMode,
+) -> bool {
+    let guard = sheet.shared_lock.read();
+    let contents = sheet.contents(&guard);
+    contents.quirks_mode == quirks_mode && contents.url_data.as_str() == base_url.as_str()
+}
+
 #[derive(Debug)]
 struct LiveStylesheetImportEdge {
     id: StylesheetImportEdgeId,
@@ -1164,11 +1199,7 @@ impl LiveStylesheet {
         base_url: &url::Url,
         quirks_mode: QuirksMode,
     ) -> Option<moli_css_parse::CssNativeStylesheet> {
-        parsed_stylesheet?.take_if(|sheet| {
-            let guard = sheet.shared_lock.read();
-            let contents = sheet.contents(&guard);
-            contents.quirks_mode == quirks_mode && contents.url_data.as_str() == base_url.as_str()
-        })
+        parsed_stylesheet?.take_if(|sheet| matches_parse_context(sheet, base_url, quirks_mode))
     }
 
     fn parse(

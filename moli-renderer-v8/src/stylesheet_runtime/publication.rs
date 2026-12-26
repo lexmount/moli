@@ -8,6 +8,7 @@ use crate::{
     context_bootstrap::{ResourcePerformanceEntry, record_resource_performance_entry},
     document_runtime::{ConnectedLoadNetworkResult, ConnectedStyleImportRoot},
     live_stylesheet::LiveStylesheetImportResponse,
+    protocol_types::OptionalResourceFetchMask,
     stylesheet_blocking::DocumentBlockingStylesheetSignature,
     types::SubresourceResourceType,
 };
@@ -88,10 +89,11 @@ impl DocumentRuntime {
             client_terminals,
             ready_import_graphs,
         } = publication;
-        let optional_resource_fetch_mask = self.current_document_resource_loader().map_or(
-            crate::protocol_types::OptionalResourceFetchMask::NONE,
-            |loader| loader.request_client().optional_resource_fetch_mask(),
-        );
+        let optional_resource_fetch_mask = self
+            .current_document_resource_loader()
+            .map_or(OptionalResourceFetchMask::NONE, |loader| {
+                loader.request_client().optional_resource_fetch_mask()
+            });
         let mut performance_entries = Vec::new();
         let mut css_subresources = Vec::new();
         let mut import_graph_results: Vec<(
@@ -158,15 +160,34 @@ impl DocumentRuntime {
                             .unwrap_or_else(|| request_url.clone());
                         (String::new(), final_url)
                     });
+                // A stale completion remains observable as Network and
+                // Performance data, but cannot start new requests.
+                let font_document = if has_stylesheet_install_authority
+                    && validated_response.is_some()
+                    && optional_resource_fetch_mask.contains(OptionalResourceFetchMask::FONT)
+                {
+                    source_owners
+                        .first()
+                        .and_then(|owner| host.dom_host().owner_document_handle(*owner))
+                } else {
+                    None
+                };
+                let mut font_sheet = None;
                 if is_import_graph_result {
-                    let response = LiveStylesheetImportResponse {
+                    let mut response = LiveStylesheetImportResponse {
                         request_url: request_url.clone(),
-                        response_url: stylesheet_base_url.clone(),
-                        css_text: stylesheet_text.clone(),
-                        parsed_stylesheet: parsed_stylesheet.clone(),
+                        response_url: stylesheet_base_url,
+                        css_text: stylesheet_text,
+                        parsed_stylesheet,
                         successful: validated_response.is_some(),
                         origin_clean,
                     };
+                    if let Some(document) = font_document {
+                        font_sheet = Some(
+                            response
+                                .stylesheet_for_discovery(host.inline_style_quirks_mode(document)),
+                        );
+                    }
                     for root in import_roots {
                         if let Some((_, responses)) =
                             import_graph_results.iter_mut().find(|(candidate, _)| {
@@ -181,8 +202,7 @@ impl DocumentRuntime {
                             import_graph_results.push((root, vec![response.clone()]));
                         }
                     }
-                }
-                if !is_import_graph_result {
+                } else {
                     for owner in source_owners.iter().copied() {
                         let Some(prepared) = host.prepare_linked_stylesheet_resource(
                             owner,
@@ -194,6 +214,9 @@ impl DocumentRuntime {
                         ) else {
                             continue;
                         };
+                        if font_document.is_some() && font_sheet.is_none() {
+                            font_sheet = prepared.source().parsed_stylesheet();
+                        }
                         host.install_linked_stylesheet(
                             crate::document_runtime::InstallLinkedStylesheet::from_prepared(
                                 owner,
@@ -203,26 +226,18 @@ impl DocumentRuntime {
                         );
                     }
                 }
-                // A stale completion remains observable as Network and
-                // Performance data, but cannot derive new requests in the
-                // current document after its exact owner/root authority was
-                // revoked.
-                if has_stylesheet_install_authority && validated_response.is_some() {
-                    let document = source_owners
-                        .first()
-                        .and_then(|owner| host.dom_host().owner_document_handle(*owner));
+                if let (Some(document), Some(sheet)) = (font_document, font_sheet) {
                     for resource in
                         crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-                            &stylesheet_text,
-                            &stylesheet_base_url,
+                            &sheet,
                             optional_resource_fetch_mask,
                         )
                     {
-                        let Some(binding) = document.and_then(|document| {
-                            host.accept_current_stylesheet_subresource_load_delay_for_document(
+                        let Some(binding) = host
+                            .accept_current_stylesheet_subresource_load_delay_for_document(
                                 document,
                             )
-                        }) else {
+                        else {
                             tracing::debug!(
                                 url = ?resource.request_url(),
                                 kind = ?resource.kind(),
@@ -268,20 +283,24 @@ impl DocumentRuntime {
                 })
                 .collect::<Vec<_>>();
             successful &= !roots.is_empty() && roots.len() == expected_root_count;
-            let response_groups =
+            let mut response_groups =
                 crate::document_runtime::live_stylesheet_import_responses(graph.as_ref());
-            if let Some(document) = roots
-                .first()
-                .and_then(|root| host.dom_host().owner_document_handle(root.owner))
+            if optional_resource_fetch_mask.contains(OptionalResourceFetchMask::FONT)
+                && let Some(document) = roots
+                    .first()
+                    .and_then(|root| host.dom_host().owner_document_handle(root.owner))
             {
-                for response in response_groups.iter().flat_map(|(_, responses)| responses) {
+                let quirks_mode = host.inline_style_quirks_mode(document);
+                for response in response_groups
+                    .iter_mut()
+                    .flat_map(|(_, responses)| responses)
+                {
                     if !response.successful {
                         continue;
                     }
                     for resource in
                         crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-                            &response.css_text,
-                            &response.response_url,
+                            &response.stylesheet_for_discovery(quirks_mode),
                             optional_resource_fetch_mask,
                         )
                     {
