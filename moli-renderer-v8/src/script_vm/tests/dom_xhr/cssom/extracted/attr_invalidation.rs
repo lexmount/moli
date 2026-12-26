@@ -633,3 +633,46 @@ fn attr_custom_properties_serialize_typed_and_untyped_values() {
     assert_eq!(result["checks"], 9, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn typed_attr_image_values_serialize_before_property_substitution() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-security.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const source = 'https://attribute-value.test/private.png';
+  const url = 'url(' + source + ')';
+  const images = [
+    ['image URL', '<image>', url, 'url("' + source + '")'],
+    ['image set URL', '<image>', 'image-set(' + url + ' 1x)', 'image-set(url("' + source + '") 1x)'],
+    ['image list', '<image>#', 'linear-gradient(black, white), ' + url,
+     'linear-gradient(black, white), url("' + source + '")'],
+  ];
+  for (const [label, syntax, value, expected] of images) {
+    const element = document.createElement('div');
+    element.setAttribute('data-value', value);
+    document.body.appendChild(element);
+    element.style.setProperty('--probe', 'attr(data-value type(' + syntax + '))');
+    equal(getComputedStyle(element).getPropertyValue('--probe'), expected, label + ': valid image syntax');
+    element.style.setProperty('--probe', 'attr(data-value type(' + syntax + '), SAFE)');
+    equal(getComputedStyle(element).getPropertyValue('--probe'), expected, label + ': fallback not selected');
+    element.style.backgroundImage = 'var(--probe)';
+    equal(getComputedStyle(element).backgroundImage, 'none', label + ': image URL stays attr tainted');
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 9, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
