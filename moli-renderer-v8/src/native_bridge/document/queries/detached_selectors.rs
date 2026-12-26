@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 
 use percent_encoding::percent_decode_str;
 use style::context::QuirksMode;
-use url::Url;
 
 use super::super::{XHTML_NS, normalize_namespace};
 use super::*;
@@ -131,12 +130,6 @@ impl<'scope, 'pin, 'host> DetachedStyloSelectorHost
 
     fn namespace_uri(&mut self, node: Self::Node) -> Option<String> {
         detached_element_namespace_value(self.scope, node)
-    }
-
-    fn document_url(&mut self, root: Self::Node) -> Option<Url> {
-        let document = detached_query_document_for_root(self.scope, root);
-        let url = detached_document_state_string(self.scope, document, "url", "about:blank");
-        Url::parse(&url).ok()
     }
 
     fn quirks_mode(&mut self, root: Self::Node) -> QuirksMode {

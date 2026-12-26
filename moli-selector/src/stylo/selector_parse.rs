@@ -3,40 +3,17 @@ use selectors::parser::{
     Component, ParseRelative, Parser as SelectorParserTrait, Selector, SelectorList,
     SelectorParseErrorKind,
 };
-use style::{
-    selector_parser::{NonTSPseudoClass, PseudoElement, SelectorImpl, SelectorParser},
-    stylesheets::{Namespaces, Origin, UrlExtraData},
-};
+use style::selector_parser::{NonTSPseudoClass, PseudoElement, SelectorImpl, SelectorParser};
 use style_traits::{ParseError, StyleParseErrorKind};
-use url::Url;
 
-use crate::{SelectorError, dom::native::DomHost};
+use crate::{SelectorError, cssom_selector::standalone_selector_parser};
 
-pub(crate) type DomApiSelectorList = SelectorList<SelectorImpl>;
+type DomApiSelectorList = SelectorList<SelectorImpl>;
 
-pub(super) fn parse_dom_api_selector_list(
-    host: &DomHost,
+pub(crate) fn parse_dom_api_selector_list(
     selector: &str,
 ) -> Result<Option<DomApiSelectorList>, SelectorError> {
-    let url = host
-        .document_url()
-        .cloned()
-        .unwrap_or_else(|| Url::parse("about:blank").expect("about:blank is valid"));
-    parse_dom_api_selector_list_for_url(selector, url)
-}
-
-pub(crate) fn parse_dom_api_selector_list_for_url(
-    selector: &str,
-    url: Url,
-) -> Result<Option<DomApiSelectorList>, SelectorError> {
-    let url_data = UrlExtraData::from(url);
-    let namespaces = Namespaces::default();
-    let parser = DomSelectorParser(SelectorParser {
-        stylesheet_origin: Origin::Author,
-        namespaces: &namespaces,
-        url_data: &url_data,
-        for_supports_rule: false,
-    });
+    let parser = DomSelectorParser(standalone_selector_parser());
 
     // Only filter pseudo-element branches after the entire list has been validated.
     let parsed = DomApiSelectorList::parse(&parser, &mut Parser::new(selector), ParseRelative::No)

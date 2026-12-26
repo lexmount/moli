@@ -683,10 +683,7 @@ impl SelectorsElement for QueryElement<'_> {
     ) -> bool {
         self.element()
             .id()
-            .is_some_and(|actual| match case_sensitivity {
-                CaseSensitivity::CaseSensitive => actual == &**id,
-                CaseSensitivity::AsciiCaseInsensitive => actual.eq_ignore_ascii_case(id),
-            })
+            .is_some_and(|actual| case_sensitivity.eq(actual.as_bytes(), id.as_bytes()))
     }
 
     fn has_class(
@@ -697,10 +694,7 @@ impl SelectorsElement for QueryElement<'_> {
         self.element().attribute("class").is_some_and(|classes| {
             classes
                 .split_ascii_whitespace()
-                .any(|class| match case_sensitivity {
-                    CaseSensitivity::CaseSensitive => class == &**name,
-                    CaseSensitivity::AsciiCaseInsensitive => class.eq_ignore_ascii_case(name),
-                })
+                .any(|class| case_sensitivity.eq(class.as_bytes(), name.as_bytes()))
         })
     }
 
