@@ -10939,6 +10939,62 @@ fn exec_command_combines_legacy_font_attributes_and_reuses_inherited_color() {
 }
 
 #[test]
+fn editing_commands_use_the_mode_of_the_outermost_continuous_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing-mode.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const sel = getSelection();
+  for (const outerRich of [true, false]) {
+    editor.contentEditable = outerRich ? "true" : "plaintext-only";
+    for (const separate of [false, true]) {
+      const rich = separate ? !outerRich : outerRich;
+      const child = '<div contenteditable="' + (outerRich ? "plaintext-only" : "true") + '">abc</div>';
+      const setup = () => {
+        editor.innerHTML = separate ? '<div contenteditable="false">' + child + '</div>' : child;
+        const inner = editor.querySelector("div:not([contenteditable=false])");
+        sel.setBaseAndExtent(inner.firstChild, 2, inner.firstChild, 1);
+        return inner;
+      };
+      const label = [editor.contentEditable, separate].join("/");
+      const target = setup();
+      for (const command of ["bold", "createLink", "insertImage", "justifyRight", "indent"]) {
+        if (document.queryCommandEnabled(command) !== rich) return label + " " + command;
+      }
+      if (document.execCommand("bold") !== rich ||
+          target.innerHTML !== (rich ? "a<b>b</b>c" : "abc"))
+        return label + " bold " + target.innerHTML;
+
+      const insertion = setup();
+      if (!document.execCommand("insertHTML", false, "<i>X</i>") ||
+          insertion.innerHTML !== (rich ? "a<i>X</i>c" : "aXc"))
+        return label + " insertHTML " + insertion.innerHTML;
+    }
+  }
+
+  editor.contentEditable = "true";
+  editor.innerHTML = 'AB<div contenteditable="plaintext-only">CD</div>EF';
+  sel.setBaseAndExtent(editor.children[0].firstChild, 1, editor.firstChild, 1);
+  if (!document.execCommand("bold") || sel.getRangeAt(0).toString() !== "BC" ||
+      sel.direction !== "backward" ||
+      editor.innerHTML !== 'A<b>B</b><div contenteditable="plaintext-only"><b>C</b>D</div>EF')
+    return "mixed range " + editor.innerHTML;
+  const markup = '<span>A<span contenteditable="plaintext-only">B</span>C</span>';
+  editor.innerHTML = markup;
+  sel.selectAllChildren(editor);
+  if (!document.execCommand("createLink", false, "go") ||
+      editor.innerHTML !== '<a href="go">' + markup + '</a>')
+    return "link " + editor.innerHTML;
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_html_uses_the_native_editing_range() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-insert-html.test/",
@@ -12688,7 +12744,8 @@ fn exec_command_justify_preserves_selection_and_unrelated_styles() {
     && row.cells[1].firstChild.firstChild === text && selection.anchorNode === row
     && selection.anchorOffset === 1 && selection.focusNode === row && selection.focusOffset === 2;
 
-  editor.innerHTML = '<div contenteditable="plaintext-only">text</div>';
+  editor.contentEditable = "plaintext-only";
+  editor.innerHTML = '<div contenteditable="true">text</div>';
   selection.collapse(editor.firstChild.firstChild, 1);
   const disabled = !document.queryCommandEnabled("justifyRight")
     && !document.execCommand("justifyRight") && editor.firstChild.innerHTML === "text";
@@ -12811,7 +12868,8 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
     && editor.firstChild.style.marginLeft === "" && !editor.firstChild.hasAttribute("dir")
     && editor.firstChild.firstChild === paragraph && paragraph.nextSibling.localName === "blockquote";
 
-  editor.innerHTML = '<div contenteditable="plaintext-only">text</div>';
+  editor.contentEditable = "plaintext-only";
+  editor.innerHTML = '<div contenteditable="true">text</div>';
   selection.collapse(editor.firstChild.firstChild, 1);
   const disabled = !document.queryCommandEnabled("indent") && !document.execCommand("indent");
   const input = JSON.stringify(events) === JSON.stringify([

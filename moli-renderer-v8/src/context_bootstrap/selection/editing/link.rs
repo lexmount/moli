@@ -609,10 +609,7 @@ fn link_can_contain_subtree(dom: &DomHost, root: DomHandle) -> bool {
                 element.is_html_element("a")
                     || prohibits_link_wrapper(element)
                     || element.attribute("tabindex").is_some()
-                    || matches!(
-                        element.content_editable_state(),
-                        ContentEditableState::False | ContentEditableState::PlaintextOnly
-                    )
+                    || element.content_editable_state() == ContentEditableState::False
             })
         {
             return false;

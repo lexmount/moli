@@ -43,11 +43,12 @@ use crate::context_bootstrap::DragDataStoreMode;
 use crate::document_runtime::DomHandle;
 use crate::dom::{
     forms::{InputStepDirection, InputType},
-    native::{ContentEditableState, Node, SelectedFile},
+    native::{Node, SelectedFile},
 };
 use crate::native_bridge::document::editing_history::perform_history_shortcut;
 use crate::native_bridge::document::{
-    editing_host_for_input, perform_inline_style_shortcut, select_all_in_document,
+    editing_host_for_input, is_plaintext_editing_host, perform_inline_style_shortcut,
+    select_all_in_document,
 };
 use crate::native_bridge::element::{
     ClickEventSource, InputEventCoordinates, InputHit, InputHitTestMode, InputHitTestPolicy,
@@ -4193,13 +4194,7 @@ impl ScriptVm {
                 if is_character_phase
                     && let Some(editing_host) = editing_host_for_input(runtime, handle)
                 {
-                    let plaintext = runtime
-                        .dom_host()
-                        .node(editing_host)
-                        .and_then(Node::as_element)
-                        .is_some_and(|element| {
-                            element.content_editable_state() == ContentEditableState::PlaintextOnly
-                        });
+                    let plaintext = is_plaintext_editing_host(runtime, editing_host);
                     return Ok(input_dispatch_outcome(perform_text_input(
                         scope,
                         runtime_ptr,
