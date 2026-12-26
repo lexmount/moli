@@ -2325,6 +2325,7 @@ mod document_location_materialization;
 mod document_svg_root;
 mod reporting_observer;
 
+mod svg_hyperlinks;
 mod svg_length_native_receivers;
 
 mod gamepad_interfaces;
