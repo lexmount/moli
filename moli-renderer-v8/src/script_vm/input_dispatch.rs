@@ -3414,6 +3414,28 @@ impl ScriptVm {
                 ));
             }
 
+            if !target.is_text_control
+                && !ctrl
+                && !meta
+                && !alt
+                && matches!(
+                    key_lower.as_str(),
+                    "arrowleft" | "arrowright" | "left" | "right"
+                )
+                && let Some(editor) = contenteditable_editing_host(runtime, handle)
+                && crate::context_bootstrap::keyboard_selection::move_horizontal(
+                    scope,
+                    runtime_ptr,
+                    editor,
+                    matches!(key_lower.as_str(), "arrowright" | "right"),
+                    shift,
+                    text_boundaries::grapheme_boundary,
+                )
+                .is_some()
+            {
+                return Ok(input_dispatch_outcome(true));
+            }
+
             if target.is_text_control && matches!(key_lower.as_str(), "backspace" | "delete") {
                 return Ok(input_dispatch_outcome(replace_text_control_selection(
                     scope,

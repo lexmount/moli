@@ -1298,6 +1298,69 @@ globalThis.__readFixture = () => {
 
     assert_eq!(result, "math own|math ancestors||");
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_caret_rechecks_selection_after_selectstart() {
+    let mut vm = new_parsed_test_vm(
+        "https://extend-selection-listeners.test/",
+        "<!doctype html><div contenteditable>abcd</div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), sel = getSelection(), text = host.firstChild;
+        host.focus();
+        sel.collapse(text, 0);
+        const events = [];
+        document.addEventListener("selectstart", event => {
+          events.push(event.target === text && event.isTrusted && event.cancelable && !event.composed);
+          if (events.length === 1) event.preventDefault();
+          if (events.length === 2) sel.collapse(text, 2);
+          if (events.length === 3) text.data = "z";
+        });
+        const report = () => [events.length, events.every(Boolean), sel.isCollapsed, sel.focusOffset].join();
+        "#,
+    ).unwrap();
+    for (key, expected) in [
+        ("ArrowLeft", "0,true,true,0"),
+        ("ArrowRight", "1,true,true,0"),
+        ("ArrowRight", "2,true,true,2"),
+        ("ArrowRight", "3,true,true,0"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 8, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("report()").unwrap(), expected);
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn horizontal_arrows_use_utf16_clusters_and_collapse_the_live_editor_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://editable-arrow-clusters.test/",
+        "<!doctype html><div contenteditable>ab</div>",
+    );
+    vm.eval(
+        r#"const host=document.querySelector('div');host.textContent='a😀e\u0301b';
+ host.focus();const sel=getSelection(),text=host.firstChild;sel.collapse(text,1)"#,
+    )
+    .unwrap();
+    for (key, modifiers, expected) in [
+        ("ArrowRight", 0, "3/3"),
+        ("ArrowRight", 8, "3/5"),
+        ("ArrowLeft", 0, "3/3"),
+        ("ArrowLeft", 8, "3/1"),
+        ("ArrowRight", 0, "3/3"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("[sel.anchorOffset,sel.focusOffset].join('/')")
+                .unwrap(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn month_and_week_inputs_do_not_support_variable_length_selection() {
     let mut vm = new_storage_test_vm("https://forms-selection-temporal.test/");
