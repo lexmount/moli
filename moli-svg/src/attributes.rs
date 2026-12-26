@@ -179,17 +179,25 @@ impl SvgAttributeSpec {
                 .collect::<Vec<_>>()
                 .join(" "),
             Path(path) if valid_path_data(path) => path.to_string(),
-            TransformList(values) => {
-                let serialized = values
+            TransformList(values)
+                if values.iter().all(|value| {
+                    value.angle.is_finite()
+                        && value.rotation_center.0.is_finite()
+                        && value.rotation_center.1.is_finite()
+                        && value
+                            .matrix
+                            .to_affine()
+                            .as_coeffs()
+                            .into_iter()
+                            .all(f64::is_finite)
+                }) =>
+            {
+                values
                     .iter()
                     .copied()
                     .map(SvgTransform::serialize)
                     .collect::<Vec<_>>()
-                    .join(" ");
-                if parse_transform_attribute(&serialized).is_none() {
-                    return Err(SvgValueError::InvalidValue);
-                }
-                serialized
+                    .join(" ")
             }
             // SVGRect fields can be written individually even when the
             // resulting rectangle has an invalid size as a viewBox.

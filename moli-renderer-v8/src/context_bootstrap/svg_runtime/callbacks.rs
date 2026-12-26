@@ -834,9 +834,6 @@ pub(super) fn svg_transform_attribute_getter<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, slot) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_transform_list_from_owner_attribute(scope, object, owner, attribute);
-        }
         rv.set(value);
         return;
     }
@@ -3065,22 +3062,7 @@ fn prepare_transform_matrix_write<'s>(
         );
         return false;
     }
-    // A conversion hook may have replaced the attribute before the write.
-    if let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        && let Some(attribute) =
-            get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
-                .and_then(|value| value.to_string(scope))
-                .map(|value| value.to_rust_string_lossy(scope))
-    {
-        let raw = svg_owner_attribute_value(scope, owner, &attribute);
-        let value = raw.as_deref().unwrap_or_default();
-        if svg_transform_list_synced_attribute_value(scope, list).as_deref() != Some(value) {
-            let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
-            set_svg_transform_list_items(scope, list, items);
-            set_svg_transform_list_synced_attribute_value(scope, list, value);
-        }
-    }
+    sync_svg_transform_list(scope, list);
     true
 }
 
