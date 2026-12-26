@@ -300,6 +300,111 @@
               );
             },
           });
+        if (type === 'Length') {
+          tests['length/float'] = () => {
+            const { base } = setup(),
+              a = base[0];
+            a.valueInSpecifiedUnits = 0.1;
+            return (
+              a.valueInSpecifiedUnits === Math.fround(0.1) &&
+              throws(() => (a.valueInSpecifiedUnits = 1e40), realm.TypeError)
+            );
+          };
+          tests['length/new-units'] = () => {
+            const { base, anim } = setup(),
+              a = base[0];
+            a.newValueSpecifiedUnits(6, 0.1);
+            return (
+              a.valueInSpecifiedUnits === Math.fround(0.1) &&
+              a.unitType === 6 &&
+              anim[0].unitType === 6
+            );
+          };
+          tests['length/readonly-float-first'] = () => {
+            const { anim } = setup();
+            return (
+              throws(() => (anim[0].value = 1e40), realm.TypeError) &&
+              throws(() => anim[0].newValueSpecifiedUnits(5, 1e40), realm.TypeError)
+            );
+          };
+        }
+        if (type === 'Point') {
+          tests['point/own-reflection'] = () => {
+            const { base, anim } = setup(),
+              p = base[0];
+            p.z = 7;
+            p.w = 8;
+            p.x = 5;
+            return base[0] === p && p.z === 7 && p.w === 8 && anim[0].x === 5;
+          };
+          if (type !== 'Point')
+            Object.assign(tests, {
+              'mutation/append-detached': () => {
+                const { root, base } = setup(),
+                  a = detached(root);
+                return base.appendItem(a) === a && base[2] === a;
+              },
+              'mutation/insert-clamp': () => {
+                const { root, base } = setup(),
+                  a = detached(root);
+                return base.insertItemBefore(a, 0xffffffff) === a && base[2] === a;
+              },
+              'mutation/replace-detaches': () => {
+                const { root, base } = setup(),
+                  old = base[0],
+                  a = detached(root);
+                return (
+                  base.replaceItem(a, 0) === a && base[0] === a && (write(old, 9), value(a) === 5)
+                );
+              },
+              'mutation/index-replace': () => {
+                const { root, base } = setup(),
+                  a = detached(root);
+                base[0] = a;
+                return base[0] === a && base.length === 2;
+              },
+              'mutation/index-range': () => {
+                const { root, base } = setup();
+                return throws(
+                  () => (base[2] = detached(root)),
+                  window.DOMException,
+                  'IndexSizeError'
+                );
+              },
+              'cross-realm/detached-reuse': () => {
+                const { base } = setup(),
+                  otherRealm = realm === window ? child : window,
+                  root = otherRealm.document.createElementNS(ns, 'svg');
+                const item =
+                  type === 'Length'
+                    ? root.createSVGLength()
+                    : type === 'Number'
+                      ? root.createSVGNumber()
+                      : new otherRealm.DOMPoint(1, 2);
+                return (
+                  base.appendItem(item) === item &&
+                  Object.getPrototypeOf(item) === otherRealm[V].prototype
+                );
+              },
+              'readonly/index': () => {
+                const { root, anim } = setup();
+                return throws(
+                  () => (anim[0] = detached(root)),
+                  window.DOMException,
+                  'NoModificationAllowedError'
+                );
+              },
+            });
+          tests['point/extra-coordinate-copy'] = () => {
+            const a = setup(),
+              b = setup(),
+              p = a.base[0];
+            p.z = 7;
+            p.w = 8;
+            const copy = b.base.appendItem(p);
+            return copy !== p && copy.x === 10 && copy.y === 20 && copy.z === 7 && copy.w === 8;
+          };
+        }
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
     }
