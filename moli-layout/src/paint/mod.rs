@@ -5,6 +5,7 @@ mod cull;
 mod effects;
 pub(crate) mod filters;
 mod form_controls;
+mod gauge_controls;
 mod geometry;
 mod image;
 mod inline_boxes;
@@ -1149,7 +1150,13 @@ where
             snapshot,
         );
     }
-    project_form_control_appearance(layout_box, geometry.border_box, transform, snapshot);
+    project_form_control_appearance(
+        layout_box,
+        geometry.border_box,
+        geometry.content_box,
+        transform,
+        snapshot,
+    );
     Ok(())
 }
 

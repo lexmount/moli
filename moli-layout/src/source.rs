@@ -359,6 +359,8 @@ pub struct LayoutFormControlData {
     pub checked: bool,
     pub disabled: bool,
     pub multiple: bool,
+    /// Only for a range input, a `<progress>` or a `<meter>`.
+    pub gauge: Option<crate::LayoutGauge>,
 }
 
 impl Default for LayoutFormControlData {
@@ -373,6 +375,7 @@ impl Default for LayoutFormControlData {
             checked: false,
             disabled: false,
             multiple: false,
+            gauge: None,
         }
     }
 }
