@@ -44,6 +44,24 @@
             records.disconnect();
           }
         }
+
+        for (const method of ['setAttribute', 'setAttributeNS']) {
+          const element = doc.createElement('div');
+          const ordinalCount = method === 'setAttribute' ? 2 : 3;
+          for (let stop = -1; stop < ordinalCount; stop++) {
+            const log = [], sentinel = {};
+            const texts = method === 'setAttribute' ? ['data-order', 'value'] : ['urn:test', 'p:order', 'value'];
+            const args = texts.map((text, index) => ({toString() {log.push(index); if (index === stop) throw sentinel; return text;}}));
+            const error = capture(() => element[method](...args), sentinel);
+            const label = `${realmName}/${docName}/${method}/argument-${stop}`;
+            check(label, [log, error], [Array.from({length: stop < 0 ? ordinalCount : stop + 1}, (_, index) => index), stop < 0 ? null : 'sentinel']);
+          }
+          for (let count = 0; count < ordinalCount; count++) {
+            const log = [];
+            const args = Array.from({length: count}, () => ({toString() {log.push('unexpected'); return 'x y';}}));
+            check(`${realmName}/${docName}/${method}/arity-${count}`, [capture(() => element[method](...args)), log], ['TypeError', []]);
+          }
+        }
       }
     }
   } finally { frame.remove(); }
