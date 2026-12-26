@@ -73,6 +73,31 @@
           marker.orientAngle.baseVal.value = 45;
           return get(marker) === marker.getAttribute('orient') && marker.orientAngle.baseVal.value === 45;
         });
+        check(prefix + 'coercion-before-mutation', () => {
+          const marker = make(), calls = []; marker.setAttribute('orient', 'auto');
+          set(marker, {[Symbol.toPrimitive](hint) {
+            calls.push([hint, get(marker)]); return '45deg';
+          }});
+          return JSON.stringify(calls) === '[["string","auto"]]' && get(marker) === '45deg';
+        });
+        check(prefix + 'original-conversion-exception', () => {
+          const marker = make(), sentinel = {}; marker.setAttribute('orient', 'auto');
+          let thrown;
+          try { set(marker, {toString() { throw sentinel; }}); } catch (error) { thrown = error; }
+          return thrown === sentinel && get(marker) === 'auto';
+        });
+        check(prefix + 'Symbol-error-realm-and-no-mutation', () => {
+          const marker = make(); marker.setAttribute('orient', 'auto');
+          return raises(callee, () => set(marker, Symbol())) && get(marker) === 'auto';
+        });
+        check(prefix + 'bypass-author-methods-and-property', () => {
+          const marker = make(); let traps = 0;
+          for (const name of ['getAttribute', 'setAttribute', 'orient']) {
+            Object.defineProperty(marker, name, {get() { traps++; throw 42; }});
+          }
+          set(marker, '30deg');
+          return get(marker) === '30deg' && marker.orientAngle.baseVal.value === 30 && traps === 0;
+        });
       }
     }
   }
