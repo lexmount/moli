@@ -25,6 +25,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         prefix: usize,
         affected: &[LayoutBoxId],
         record_limit: usize,
+        stats: &mut PublicationProfile,
     ) -> Option<PlacementEdit> {
         let world = self.world;
         let scroll = previous.scroll_projection.as_deref()?;
@@ -65,10 +66,12 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             f64::from(reference.x) - f64::from(self.viewport_scroll.x),
             f64::from(reference.y) - f64::from(self.viewport_scroll.y),
         ];
+        let collecting = stats.start();
         let mut ids = HashSet::new();
         ids.insert(root.index());
         ids.extend(affected.iter().map(|&id| world.boxes.index_of(id)));
         ids.extend(prefix..world.len());
+        stats.candidates = ids.len();
         // Preserve the published scrollbar slots. Most scroll containers
         // have no controls and require only an offset check.
         ids.extend(previous.scrollbar_controls.iter().map(|c| c.owner.index()));
@@ -77,8 +80,11 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 return None;
             }
         }
+        stats.scroll_added = ids.len() - stats.candidates;
         ids.extend(scroll.sticky.values().map(|s| s.scroll_container.index()));
         ids.extend(scroll.sticky.keys().copied());
+        stats.sticky_added = ids.len() - stats.candidates - stats.scroll_added;
+        let before_placement = ids.len();
         let placement = |i: usize| {
             box_placement(
                 world,
@@ -106,6 +112,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 // One relocated sibling can move a whole subtree that never
                 // needed numeric layout. Bound staging before sorting records.
                 if ids.len() > record_limit {
+                    stats.reason = "placement_budget";
+                    stats.placement_added = ids.len() - before_placement;
+                    stats.collect_us = PublicationProfile::micros(collecting);
                     return None;
                 }
                 // Rows and cells follow their sticky section even though
@@ -135,6 +144,8 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 );
             }
         }
+        stats.placement_added = ids.len() - before_placement;
+        let before_ancestors = ids.len();
         let mut work: Vec<_> = ids.iter().copied().collect();
         while let Some(i) = work.pop() {
             if let Some(parent) = placement(i).0.parent
@@ -143,7 +154,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 work.push(parent.index());
             }
         }
+        stats.ancestors_added = ids.len() - before_ancestors;
+        stats.collect_us = PublicationProfile::micros(collecting);
         if ids.len() > record_limit {
+            stats.reason = "ancestor_budget";
             return None;
         }
         // Split inline geometry lists both continuations and promoted blocks
@@ -168,8 +182,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         {
             return None;
         }
+        let sorting = stats.start();
         let mut ids: Vec<_> = ids.into_iter().collect();
         ids.sort_unstable();
+        stats.sort_us = PublicationProfile::micros(sorting);
         let slot = |i: usize| ids.binary_search(&i).expect("closed numeric dependencies");
         let remap = |id: LayoutOutputBoxId| LayoutOutputBoxId::from_index(slot(id.index()));
         let mut edit = PlacementEdit {
@@ -214,6 +230,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 edit.frame_placements_changed = true;
             }
             self.build_record(i, LayoutPoint::ZERO, overflow, &offset);
+            stats.staged_boxes = self.boxes.len();
             edit.placements.push(placement(i).0);
             edit.origins.push(LayoutPoint::ZERO);
         }
@@ -463,6 +480,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 world.len(),
                 &changed,
                 usize::MAX,
+                &mut PublicationProfile::default(),
             )?;
             // This style-only path cannot notify the frame coordinator.
             if edit.frame_placements_changed {
