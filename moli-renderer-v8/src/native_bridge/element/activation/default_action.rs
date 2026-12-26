@@ -179,46 +179,6 @@ fn create_text_node<'s>(
         .and_then(|node| v8::Local::<v8::Object>::try_from(node).ok())
 }
 
-fn is_text_node(scope: &mut v8::PinScope<'_, '_>, node: v8::Local<'_, v8::Object>) -> bool {
-    object_number_property(scope, node, "nodeType") == Some(3.0)
-}
-
-fn text_insertion_target_at_range_start<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
-) -> Option<(v8::Local<'s, v8::Object>, u32)> {
-    let container = object_property_as_object(scope, range, "startContainer")?;
-    let offset = object_number_property(scope, range, "startOffset")?;
-    if !offset.is_finite() || offset < 0.0 || offset > u32::MAX as f64 {
-        return None;
-    }
-    let offset = offset as u32;
-    if is_text_node(scope, container) {
-        return Some((container, offset));
-    }
-
-    let child_nodes = object_property_as_object(scope, container, "childNodes")?;
-    let child_count = object_number_property(scope, child_nodes, "length")? as u32;
-    if offset < child_count {
-        let next = child_nodes.get_index(scope, offset)?;
-        let next = v8::Local::<v8::Object>::try_from(next).ok()?;
-        if is_text_node(scope, next) {
-            return Some((next, 0));
-        }
-    }
-    if offset == 0 || offset > child_count {
-        return None;
-    }
-    let previous = child_nodes.get_index(scope, offset - 1)?;
-    let previous = v8::Local::<v8::Object>::try_from(previous).ok()?;
-    if !is_text_node(scope, previous) {
-        return None;
-    }
-    let length = object_number_property(scope, previous, "length")?;
-    (length.is_finite() && length >= 0.0 && length <= u32::MAX as f64)
-        .then_some((previous, length as u32))
-}
-
 fn insert_text_into_text_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
@@ -256,7 +216,8 @@ fn replace_selected_dom_range<'s>(
         return false;
     }
     if mode == TextRangeInsertionMode::Typing
-        && let Some((target, offset)) = text_insertion_target_at_range_start(scope, range)
+        && let Some((target, offset)) =
+            crate::context_bootstrap::text_insertion_target_at_range_start(scope, range)
     {
         if !insert_text_into_text_node(scope, target, offset, replacement_text) {
             return false;

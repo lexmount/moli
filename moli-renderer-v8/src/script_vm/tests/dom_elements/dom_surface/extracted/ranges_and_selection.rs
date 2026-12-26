@@ -364,6 +364,59 @@ fn selection_collapse_focuses_contenteditable_editing_host() {
     );
 }
 #[test]
+fn insertion_at_a_child_boundary_prefers_the_next_native_text_node() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc';
+            el.focus();
+            const s = getSelection();
+
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            const first = el.firstChild;
+            const second = first.splitText(1);
+            s.collapse(el, 1);
+            Object.defineProperty(el, 'childNodes', {get: fail});
+            Object.defineProperty(s.getRangeAt(0), 'startContainer', {get: fail});
+            return document.execCommand('insertText', false, 'x') && first.data === 'a' &&
+                second.data === 'xbc' && s.anchorNode === second && s.anchorOffset === 1;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn insertion_after_a_text_child_reads_its_native_utf16_length() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '🌿';
+            el.focus();
+            const s = getSelection();
+            s.collapse(el, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            const text = el.firstChild;
+            Object.defineProperty(text, 'length', {get: fail});
+            return document.execCommand('insertText', false, 'x') && el.firstChild === text &&
+                text.data === '🌿x' && s.anchorOffset === 3;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn editable_character_moves_preserve_utf16_cluster_boundaries() {
     let mut vm = new_storage_html_test_vm("https://selection-grapheme-offsets.test/");
     let result = vm.eval(r##"
