@@ -344,8 +344,11 @@ impl TextCollector<'_> {
         // The CR has already contributed a normalized newline. An object
         // ends CRLF pairing before saving the surrounding text context.
         self.context.carriage_return = false;
-        if !out_of_flow && self.context.anonymous_role == AnonymousInlineRunRole::MixedFlow {
-            if floated || display.outside() == DisplayOutside::Inline {
+        if !out_of_flow
+            && !floated
+            && self.context.anonymous_role == AnonymousInlineRunRole::MixedFlow
+        {
+            if display.outside() == DisplayOutside::Inline {
                 self.flush_space();
                 self.context.line_has_content = true;
             } else {
