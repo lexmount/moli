@@ -163,6 +163,69 @@ function probe(owner, callee, kind, label) {
     paint(p);
     return pixel(0, 0) === '0,0,0,0';
   });
+  check('source checked before repetition', () => {
+    let converted = 0;
+    throws(callee.TypeError, () =>
+      create.call(
+        ctx,
+        {},
+        {
+          toString() {
+            converted++;
+            return 'repeat';
+          },
+        }
+      )
+    );
+    return converted === 0;
+  });
+  check('zero canvas before syntax validation', () => {
+    const empty = new owner.OffscreenCanvas(0, 1);
+    try {
+      create.call(ctx, empty, 'bad');
+    } catch (e) {
+      return e instanceof callee.DOMException && e.name === 'InvalidStateError';
+    }
+    return false;
+  });
+  check('repetition conversion may resize source', () => {
+    const empty = new owner.OffscreenCanvas(1, 1);
+    try {
+      create.call(ctx, empty, {
+        toString() {
+          empty.width = 0;
+          return 'repeat';
+        },
+      });
+    } catch (e) {
+      return e.name === 'InvalidStateError';
+    }
+    return false;
+  });
+  check('closed ImageBitmap', () => {
+    const bitmap = bitmapSource();
+    bitmap.close();
+    try {
+      create.call(ctx, bitmap, 'repeat');
+    } catch (e) {
+      return e.name === 'InvalidStateError';
+    }
+    return false;
+  });
+  check('repetition conversion may close bitmap', () => {
+    const bitmap = bitmapSource();
+    try {
+      create.call(ctx, bitmap, {
+        toString() {
+          bitmap.close();
+          return 'repeat';
+        },
+      });
+    } catch (e) {
+      return e.name === 'InvalidStateError';
+    }
+    return false;
+  });
   check('global alpha', () => {
     const p = pattern();
     ctx.reset();
