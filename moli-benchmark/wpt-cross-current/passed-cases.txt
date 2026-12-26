@@ -11724,6 +11724,7 @@ wasm/core/utf8-invalid-encoding.wast.js.html
 wasm/jsapi/functions/entry-different-function-realm.html
 wasm/jsapi/functions/entry.html
 wasm/jsapi/functions/incumbent.html
+wasm/jsapi/proto-from-ctor-realm.html
 wasm/serialization/module/broadcastchannel-success-and-failure.html
 wasm/serialization/module/broadcastchannel-success.html
 wasm/serialization/module/cross-origin-module-sharing-fails.html
