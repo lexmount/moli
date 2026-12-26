@@ -20,6 +20,7 @@ from wptrunner.executors.executorwebdriver import (
     WebDriverBidiProtocol,
     WebDriverCrashtestExecutor,
     WebDriverRefTestExecutor,
+    WebDriverSelectorProtocolPart,
     WebDriverTestharnessExecutor,
     WebDriverTestDriverProtocolPart,
     bidi_deserialize,
@@ -188,6 +189,24 @@ class MoliTestDriverProtocolPart(WebDriverTestDriverProtocolPart):
             self.result = None
 
 
+class MoliSelectorProtocolPart(WebDriverSelectorProtocolPart):
+    def elements_by_selector_array(self, selectors):
+        if not selectors:
+            return []
+        matches = self.elements_by_selector(selectors[0])
+        # Each further selector is scoped to the previous matches' shadow roots.
+        for selector in selectors[1:]:
+            descendants = []
+            for host in matches:
+                try:
+                    root = host.shadow_root
+                except classic_error.NoSuchShadowRootException:
+                    continue
+                descendants.extend(root.find_elements("css selector", selector))
+            matches = descendants
+        return matches
+
+
 class MoliProtocol(WebDriverBidiProtocol):
     # Keep upstream part order and prefer the BiDi WebExtensions part on
     # revisions that include both implementations with the same name.
@@ -195,6 +214,8 @@ class MoliProtocol(WebDriverBidiProtocol):
     for part in WebDriverBidiProtocol.implements:
         if part is WebDriverTestDriverProtocolPart:
             part = MoliTestDriverProtocolPart
+        elif part is WebDriverSelectorProtocolPart:
+            part = MoliSelectorProtocolPart
         if part.name not in {item.name for item in implements}:
             implements.append(part)
 
