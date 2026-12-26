@@ -3,7 +3,7 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::TextBaseline;
+use moli_canvas::{BitmapFont, TextBaseline};
 use moli_layout::LayoutTransform2D;
 use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -93,7 +93,9 @@ enum FontVariantCaps {
 }
 
 #[derive(Clone, Copy, Default)]
-struct TextRenderingHints {
+struct TextState {
+    font: BitmapFont,
+    baseline: TextBaseline,
     stretch: FontStretch,
     caps: FontVariantCaps,
     kerning: FontKerning,
@@ -105,16 +107,14 @@ struct DrawingState {
     saved: Vec<SavedDrawingState>,
     fill: CanvasStyle,
     stroke: CanvasStyle,
-    text_baseline: TextBaseline,
-    hints: TextRenderingHints,
+    text: TextState,
 }
 
 struct SavedDrawingState {
     transform: LayoutTransform2D,
     fill: CanvasStyle,
     stroke: CanvasStyle,
-    text_baseline: TextBaseline,
-    hints: TextRenderingHints,
+    text: TextState,
 }
 
 macro_rules! text_hint {
@@ -126,7 +126,7 @@ macro_rules! text_hint {
             mut rv: v8::ReturnValue<'_, v8::Value>,
         ) {
             let token: &'static str =
-                with_canvas_state(scope, instance.target(), |state| state.hints.$field.into());
+                with_canvas_state(scope, instance.target(), |state| state.text.$field.into());
             rv.set(crate::util::v8str(scope, token).into());
         }
 
@@ -139,7 +139,7 @@ macro_rules! text_hint {
             if let Some(value) = args.get(0).to_string(scope)
                 && let Ok(hint) = value.to_rust_string_lossy(scope).parse::<$ty>()
             {
-                with_canvas_state(scope, instance.target(), |state| state.hints.$field = hint);
+                with_canvas_state(scope, instance.target(), |state| state.text.$field = hint);
             }
         }
     };
@@ -249,8 +249,7 @@ fn with_canvas_state<'s, T>(
                 saved: Vec::new(),
                 fill: CanvasStyle::Color(AbsoluteColor::BLACK),
                 stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
-                text_baseline: TextBaseline::default(),
-                hints: TextRenderingHints::default(),
+                text: TextState::default(),
             }),
         )
     });
@@ -350,11 +349,21 @@ impl StyleSlot {
     }
 }
 
-pub(super) fn canvas_text_baseline<'s>(
+pub(super) fn canvas_font_and_baseline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> TextBaseline {
-    with_canvas_state(scope, context, |state| state.text_baseline)
+) -> (BitmapFont, TextBaseline) {
+    with_canvas_state(scope, context, |state| {
+        (state.text.font, state.text.baseline)
+    })
+}
+
+pub(super) fn set_canvas_font<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    font: BitmapFont,
+) {
+    with_canvas_state(scope, context, |state| state.text.font = font);
 }
 
 pub(super) fn set_canvas_text_baseline<'s>(
@@ -362,7 +371,7 @@ pub(super) fn set_canvas_text_baseline<'s>(
     context: v8::Local<'s, v8::Object>,
     baseline: TextBaseline,
 ) {
-    with_canvas_state(scope, context, |state| state.text_baseline = baseline);
+    with_canvas_state(scope, context, |state| state.text.baseline = baseline);
 }
 
 // Keep JS objects (including pattern wrappers) reachable only through the
@@ -401,8 +410,7 @@ pub(super) fn save_canvas_state<'s>(
             transform: state.path.borrow().transform(),
             fill: state.fill.clone(),
             stroke: state.stroke.clone(),
-            text_baseline: state.text_baseline,
-            hints: state.hints,
+            text: state.text,
         });
     });
 }
@@ -426,8 +434,7 @@ pub(super) fn restore_canvas_state<'s>(
         state.path.borrow_mut().set_transform(a, b, c, d, e, f);
         state.fill = saved.fill;
         state.stroke = saved.stroke;
-        state.text_baseline = saved.text_baseline;
-        state.hints = saved.hints;
+        state.text = saved.text;
     });
 }
 
@@ -442,8 +449,7 @@ pub(super) fn reset_canvas_state<'s>(
         with_canvas_state(scope, context, |state| {
             state.saved.clear();
             *state.path.borrow_mut() = Canvas2dPathState::default();
-            state.text_baseline = TextBaseline::default();
-            state.hints = TextRenderingHints::default();
+            state.text = TextState::default();
         });
     }
 }

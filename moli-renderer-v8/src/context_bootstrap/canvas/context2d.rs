@@ -11,8 +11,8 @@ use super::helpers::{DrawImageCoordinates, parse_draw_image_args};
 use super::path::{canvas_raster_region, stroke_raster_region};
 use super::path2d::path_2d_object;
 use super::state::{
-    CanvasStyle, StyleSlot, canvas_path_state, canvas_style, canvas_text_baseline,
-    set_canvas_text_baseline,
+    CanvasStyle, StyleSlot, canvas_font_and_baseline, canvas_path_state, canvas_style,
+    set_canvas_font, set_canvas_text_baseline,
 };
 use super::*;
 use crate::context_bootstrap::image_data::{
@@ -25,7 +25,7 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    CompositeOperation, DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline,
+    BitmapFont, CompositeOperation, DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline,
     blit_draw_image_composited, blit_image_data, byte_len, clear_transformed_rect,
     composite_rgba8_over, draw_text_composited, extract_image_data, measure_text_vertical_bounds,
     measure_text_width,
@@ -475,12 +475,12 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| "10px sans-serif".to_owned());
-    if let Some(value) = v8_string(scope, &value) {
-        rv.set(value.into());
-    } else {
-        rv.set(v8::String::empty(scope).into());
+    if let Some(value) = get_private_value(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
+        && value.is_string()
+    {
+        rv.set(value);
+    } else if let Some(default) = v8_string(scope, DEFAULT_FONT) {
+        rv.set(default.into());
     }
 }
 
@@ -496,7 +496,20 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    set_context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT, &font);
+    // Preserve the DOMString for reflection. Measurements and both painting
+    // paths share the scale saved and restored with the native drawing state.
+    if let Some(value) = v8_string(scope, &font) {
+        let bitmap = moli_css_parse::absolute_font_size_px(&font)
+            .map(BitmapFont::from_size_px)
+            .unwrap_or_default();
+        set_private_value(
+            scope,
+            instance.target(),
+            CANVAS_CONTEXT_FONT_SLOT,
+            value.into(),
+        );
+        set_canvas_font(scope, instance.target(), bitmap);
+    }
     rv.set_undefined();
 }
 
@@ -1938,9 +1951,7 @@ fn draw_canvas_context_text<'s>(
         }
         state.transform()
     };
-    let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, context);
+    let (font, baseline) = canvas_font_and_baseline(scope, context);
     let paint = context_paint(scope, context, style, transform);
     if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
         let rgba = paint.ink.components().map(clamp_unit_f32);
@@ -1952,7 +1963,7 @@ fn draw_canvas_context_text<'s>(
                 text,
                 x,
                 y,
-                &font,
+                font,
                 baseline,
                 rgba,
                 paint.operation,
@@ -1964,7 +1975,7 @@ fn draw_canvas_context_text<'s>(
     // Both text styles use the bitmap font's coverage. Transform the glyphs
     // with the CTM, but apply the pattern's own transform only when sampling.
     let mut glyphs = super::path::Canvas2dPathState::default();
-    moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
+    moli_canvas::visit_text_rects(text, x, y, font, baseline, |x, y, w, h| {
         glyphs.rect(x, y, w, h);
     });
     if glyphs.is_empty() {
@@ -1985,7 +1996,7 @@ pub(crate) fn canvas_context_text_baseline_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let baseline = canvas_text_baseline(scope, instance.target());
+    let (_, baseline) = canvas_font_and_baseline(scope, instance.target());
     rv.set(v8::String::new(scope, baseline.as_str()).unwrap().into());
 }
 
@@ -2380,13 +2391,11 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextMeasureTextArgs>(scope, &args) else {
         return;
     };
-    let font = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, instance.target());
+    let (font, baseline) = canvas_font_and_baseline(scope, instance.target());
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
-        measure_text_vertical_bounds(&parsed.text, &font, baseline);
+        measure_text_vertical_bounds(&parsed.text, font, baseline);
     let declaration = CanvasTextMetricsDeclaration {
-        width: measure_text_width(&parsed.text, &font),
+        width: measure_text_width(&parsed.text, font),
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
     };
