@@ -18,11 +18,7 @@ use crate::{
     style_engine::{StyleViewport, StyloStyleEnvironment},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct StylesheetFontFaceDescriptor {
-    family: StdArc<str>,
-    source: StdArc<str>,
-}
+pub(crate) type StylesheetFontFaceDescriptor = StdArc<style::font_face::Descriptors>;
 
 static EMPTY_STYLESHEET_FONT_FACES: LazyLock<StdArc<[StylesheetFontFaceDescriptor]>> =
     LazyLock::new(|| StdArc::from([]));
@@ -502,23 +498,6 @@ impl Hash for StyloStylesheetSource {
             }
             StyloStylesheetSourceContents::Live { .. } => 1_u8.hash(state),
         }
-    }
-}
-
-impl StylesheetFontFaceDescriptor {
-    pub(super) fn new(family: String, source: String) -> Self {
-        Self {
-            family: StdArc::from(family),
-            source: StdArc::from(source),
-        }
-    }
-
-    pub(crate) fn family(&self) -> &str {
-        self.family.as_ref()
-    }
-
-    pub(crate) fn source(&self) -> &str {
-        self.source.as_ref()
     }
 }
 

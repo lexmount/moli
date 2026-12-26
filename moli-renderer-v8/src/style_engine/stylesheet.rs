@@ -319,7 +319,7 @@ fn collect_font_face_rule_projections(
     }
 }
 
-fn native_font_sources(source_list: &SourceList) -> Vec<moli_css_parse::CssFontSource> {
+pub(crate) fn native_font_sources(source_list: &SourceList) -> Vec<moli_css_parse::CssFontSource> {
     source_list
         .0
         .iter()

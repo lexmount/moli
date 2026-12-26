@@ -1,8 +1,8 @@
-use super::super::object_string_property;
 use super::shared::{
     ADOPTED_STYLE_SHEETS_SLOT, FONT_FACE_SET_CONNECTED_FACES_SLOT,
     FONT_FACE_SET_CONNECTED_OWNER_FACES_SLOT, FONTS_SLOT,
 };
+use crate::context_bootstrap::font_face_matches_descriptor;
 use crate::{
     context_bootstrap::css_stylesheet_runtime::{
         private_string, private_u64, set_private_string, set_private_u64,
@@ -13,10 +13,7 @@ use crate::{
         StylesheetFontFaceDescriptor, StylesheetFontFaceProjection,
         StylesheetFontFaceRuleProjection,
     },
-    util::{
-        get_private_object, get_private_value, serialize_v8_iter_array, set_private_value,
-        v8_string,
-    },
+    util::{get_private_object, get_private_value, serialize_v8_iter_array, set_private_value},
 };
 use std::convert::TryFrom;
 use std::rc::Rc;
@@ -75,61 +72,6 @@ pub(super) fn owner_font_face_projection(
         .map(OwnerFontFaceProjection::Descriptors)
 }
 
-fn construct_font_face_from_parts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    family: &str,
-    source: &str,
-    rule: Option<&style::font_face::Descriptors>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let ctor =
-        crate::context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_constructor(
-            scope, "FontFace",
-        )
-        .ok()?;
-    let family = v8_string(scope, family)?;
-    let source = v8_string(scope, source)?;
-    let descriptors = v8::Object::new(scope);
-    descriptors
-        .set_prototype(scope, v8::null(scope).into())?
-        .then_some(())?;
-    if let Some(rule) = rule {
-        use style::font_face::DescriptorId;
-        for index in 0..rule.len() {
-            let id = rule.at(index)?;
-            let name = match id {
-                DescriptorId::FontStyle => "style",
-                DescriptorId::FontWeight => "weight",
-                DescriptorId::FontWidth => "stretch",
-                DescriptorId::FontFeatureSettings => "featureSettings",
-                DescriptorId::FontVariationSettings => "variationSettings",
-                DescriptorId::FontDisplay => "display",
-                DescriptorId::UnicodeRange => "unicodeRange",
-                DescriptorId::AscentOverride => "ascentOverride",
-                DescriptorId::DescentOverride => "descentOverride",
-                DescriptorId::LineGapOverride => "lineGapOverride",
-                DescriptorId::SizeAdjust => "sizeAdjust",
-                _ => continue,
-            };
-            let mut text = style_traits::CssStringWriter::new();
-            rule.get(id, &mut text).ok()?;
-            let value = v8_string(scope, &text)?;
-            // Define data properties rather than invoking author Object.prototype setters.
-            descriptors
-                .create_data_property(scope, crate::util::v8str(scope, name).into(), value.into())?
-                .then_some(())?;
-        }
-    }
-    ctor.new_instance(scope, &[family.into(), source.into(), descriptors.into()])
-        .map(Into::into)
-}
-
-fn construct_font_face<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    descriptor: &StylesheetFontFaceDescriptor,
-) -> Option<v8::Local<'s, v8::Value>> {
-    construct_font_face_from_parts(scope, descriptor.family(), descriptor.source(), None)
-}
-
 fn collect_font_face_objects<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Array>,
@@ -145,15 +87,6 @@ fn collect_font_face_objects<'s>(
         values.push(object);
     }
     values
-}
-
-fn font_face_matches_descriptor(
-    scope: &mut v8::PinScope<'_, '_>,
-    face: v8::Local<'_, v8::Object>,
-    descriptor: &StylesheetFontFaceDescriptor,
-) -> bool {
-    object_string_property(scope, face, "family").as_deref() == Some(descriptor.family())
-        && object_string_property(scope, face, "source").as_deref() == Some(descriptor.source())
 }
 
 fn font_face_matches_rule_projection<'s>(
@@ -243,7 +176,7 @@ fn set_owner_font_face_contribution<'s>(
     let faces = match projection {
         OwnerFontFaceProjection::Descriptors(descriptors) => {
             let mut used = vec![false; existing.len()];
-            let mut faces = Vec::with_capacity(descriptors.len());
+            let mut faces: Vec<v8::Local<v8::Value>> = Vec::with_capacity(descriptors.len());
             for descriptor in descriptors.iter() {
                 let mut face = None;
                 for (existing_index, existing_face) in existing.iter().enumerate() {
@@ -256,7 +189,14 @@ fn set_owner_font_face_contribution<'s>(
                     face = Some((*existing_face).into());
                     break;
                 }
-                if let Some(face) = face.or_else(|| construct_font_face(scope, descriptor)) {
+                if let Some(face) = face.or_else(|| {
+                    crate::context_bootstrap::new_stylesheet_font_face(
+                        scope,
+                        descriptor.clone(),
+                        None,
+                    )
+                    .map(Into::into)
+                }) {
                     faces.push(face);
                 }
             }
@@ -312,15 +252,26 @@ fn sync_stylesheet_font_face_wrappers<'s>(
             face = Some(*existing_face);
             break;
         }
-        let face = face.or_else(|| {
-            use style_traits::ToCss;
-            let face = construct_font_face_from_parts(
+        let load = rule
+            .resource
+            .as_ref()
+            .and_then(|resource| resource.web_font())
+            .map(|font| host.observe_document_font_face(document, font));
+        let face = if let Some(face) = face {
+            if let Some(load) = load
+                && !crate::context_bootstrap::bind_stylesheet_font_face(scope, face, load)
+            {
+                continue;
+            }
+            face
+        } else {
+            let Some(face) = crate::context_bootstrap::new_stylesheet_font_face(
                 scope,
-                &rule.descriptors.font_family.as_ref()?.name,
-                &rule.descriptors.src.as_ref()?.to_css_string(),
-                Some(&rule.descriptors),
-            )?;
-            let face = v8::Local::<v8::Object>::try_from(face).ok()?;
+                rule.descriptors.clone(),
+                load,
+            ) else {
+                continue;
+            };
             set_private_u64(
                 scope,
                 face,
@@ -339,23 +290,9 @@ fn sync_stylesheet_font_face_wrappers<'s>(
                 FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT,
                 &rule.rule_fingerprint,
             );
-            Some(face)
-        });
-        if let Some(face) = face {
-            if let Some(font) = rule
-                .resource
-                .as_ref()
-                .and_then(|resource| resource.web_font())
-            {
-                // The resource metadata retains the stylesheet parser's URLs
-                // and the same slot used by CSS resource admission.
-                let load = host.observe_document_font_face(document, font);
-                if !crate::context_bootstrap::bind_stylesheet_font_face(scope, face, load) {
-                    continue;
-                }
-            }
-            all_faces.push((rule.rule_identity, face));
-        }
+            face
+        };
+        all_faces.push((rule.rule_identity, face));
     }
     all_faces
 }

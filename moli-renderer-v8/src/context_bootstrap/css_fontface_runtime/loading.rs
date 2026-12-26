@@ -155,38 +155,26 @@ pub(super) fn status<'s>(
         .status()
 }
 
-pub(super) fn new_resource<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    face: v8::Local<'s, v8::Object>,
+pub(super) fn new_resource(
+    descriptor: moli_layout::WebFontFace,
     sources: Vec<moli_css_parse::CssFontSource>,
 ) -> FontFaceLoad {
     let id = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
-    FontFaceResource::new(
-        format!("js-font-face-{id}"),
-        descriptor(scope, face),
-        sources,
-    )
-}
-
-fn descriptor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    face: v8::Local<'s, v8::Object>,
-) -> moli_layout::WebFontFace {
-    crate::font_loading::script_font_descriptor(
-        &string_slot(scope, face, FONT_FACE_FAMILY_SLOT),
-        &string_slot(scope, face, FONT_FACE_WEIGHT_SLOT),
-        &string_slot(scope, face, FONT_FACE_STRETCH_SLOT),
-        &string_slot(scope, face, FONT_FACE_STYLE_SLOT),
-        &string_slot(scope, face, FONT_FACE_UNICODE_RANGE_SLOT),
-    )
+    FontFaceResource::new(format!("js-font-face-{id}"), descriptor, sources)
 }
 
 pub(super) fn update_descriptor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
+    family: Option<String>,
 ) {
     let load = super::state::get(scope, face).expect("FontFace has native state");
-    load.borrow_mut().set_descriptor(descriptor(scope, face));
+    let name = family.unwrap_or_else(|| load.borrow().descriptor().family_name().to_owned());
+    let descriptor = super::state::with_descriptors(scope, face, |descriptors| {
+        moli_layout::WebFontFace::new(name).with_font_face_descriptors(&descriptors.native)
+    })
+    .expect("FontFace has native descriptors");
+    load.borrow_mut().set_descriptor(descriptor);
     sync_owners(scope, face);
 }
 
@@ -194,9 +182,10 @@ pub(super) fn initialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
     resource: FontFaceLoad,
+    descriptors: super::state::FaceDescriptors,
     request_context: Option<crate::native_bridge::WindowExecutionContextIdentity>,
 ) {
-    super::state::initialize(scope, face, resource, request_context);
+    super::state::initialize(scope, face, resource, descriptors, request_context);
     publish_state(scope, face);
 }
 

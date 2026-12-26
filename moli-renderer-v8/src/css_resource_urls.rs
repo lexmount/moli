@@ -3,9 +3,8 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use cssparser::{Parser, UnicodeRange};
 use moli_crypto::sha256_hex;
-use moli_layout::{WebFontFace, WebFontUnicodeRange};
+use moli_layout::WebFontFace;
 use url::Url;
 
 use crate::protocol_types::OptionalResourceFetchMask;
@@ -307,17 +306,6 @@ pub(crate) fn stylesheet_web_font_resource_with_resolved_sources(
     ))
 }
 
-pub(crate) fn parse_font_unicode_ranges(value: &str) -> Option<Vec<WebFontUnicodeRange>> {
-    let input = value;
-    let mut input = Parser::new(input);
-    input
-        .parse_comma_separated(|input| {
-            let range = UnicodeRange::parse(input)?;
-            Ok::<_, cssparser::ParseError<()>>(WebFontUnicodeRange::new(range.start, range.end))
-        })
-        .ok()
-}
-
 /// The owning document's request client authorizes file access at load time.
 pub(crate) fn font_source_url_is_fetchable(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "data" | "blob" | "file")
@@ -326,7 +314,7 @@ pub(crate) fn font_source_url_is_fetchable(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moli_layout::WebFontStyle;
+    use moli_layout::{WebFontStyle, WebFontUnicodeRange};
 
     fn stylesheet_web_font_resource(
         css: &str,

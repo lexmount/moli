@@ -17,9 +17,18 @@ struct Observers {
     entries: HashMap<u64, Observer>,
 }
 
+#[derive(Default)]
+pub(super) struct FaceDescriptors {
+    pub(super) native: std::sync::Arc<style::font_face::Descriptors>,
+    // CSS Font Loading reflects invalid constructor members as empty strings.
+    // Omitted descriptors reflect their initial values.
+    pub(super) invalid: [bool; style::font_face::DescriptorId::COUNT],
+}
+
 struct Observer {
     wrapper: v8::Weak<v8::Object>,
     load: FontFaceLoad,
+    descriptors: FaceDescriptors,
     published: FontFaceStatus,
     request_context: Option<crate::native_bridge::WindowExecutionContextIdentity>,
 }
@@ -28,6 +37,7 @@ pub(super) fn initialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
     load: FontFaceLoad,
+    descriptors: FaceDescriptors,
     request_context: Option<crate::native_bridge::WindowExecutionContextIdentity>,
 ) {
     let store = if let Some(store) = scope.get_slot::<Store>() {
@@ -60,6 +70,7 @@ pub(super) fn initialize<'s>(
         Observer {
             wrapper,
             load,
+            descriptors,
             published: FontFaceStatus::Unloaded,
             request_context,
         },
@@ -92,6 +103,16 @@ pub(super) fn get<'s>(
             .load
             .clone(),
     )
+}
+
+pub(super) fn with_descriptors<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    face: v8::Local<'s, v8::Object>,
+    read: impl FnOnce(&mut FaceDescriptors) -> R,
+) -> Option<R> {
+    let id = id(scope, face)?;
+    let mut observers = scope.get_slot::<Store>()?.borrow_mut();
+    Some(read(&mut observers.entries.get_mut(&id)?.descriptors))
 }
 
 pub(super) fn request_context<'s>(
@@ -230,12 +251,13 @@ mod tests {
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
             let css_face = v8::Object::new(scope);
-            initialize(scope, css_face, css_load.clone(), None);
+            initialize(scope, css_face, css_load.clone(), Default::default(), None);
             let js_face = v8::Object::new(scope);
             initialize(
                 scope,
                 js_face,
                 FontFaceResource::new("js".into(), moli_layout::WebFontFace::new("JS"), Vec::new()),
+                Default::default(),
                 None,
             );
             Rc::downgrade(&get(scope, js_face).unwrap())

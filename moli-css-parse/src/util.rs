@@ -177,16 +177,13 @@ pub fn split_important_priority(value: &str) -> (String, bool) {
 }
 
 pub fn unquote_css_string(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.len() >= 2 {
-        let bytes = trimmed.as_bytes();
-        if (bytes[0] == b'"' && bytes[trimmed.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[trimmed.len() - 1] == b'\'')
-        {
-            return trimmed[1..trimmed.len() - 1].to_owned();
-        }
+    let mut parser = cssparser::Parser::new(value);
+    if let Ok(name) = parser.expect_string_cloned()
+        && parser.is_exhausted()
+    {
+        return name.to_string();
     }
-    trimmed.to_owned()
+    value.trim().to_owned()
 }
 
 pub fn escape_top_level_semicolons(value: &str) -> String {
