@@ -4273,6 +4273,39 @@ fn declarative_shadow_adopted_stylesheet_placeholder_survives_later_css_module_f
     assert_eq!(after, "1|0");
 }
 #[test]
+fn attach_internals_is_an_html_element_method() {
+    let mut vm = new_parsed_test_vm(
+        "https://attach-internals.test/",
+        "<!doctype html><body><iframe></iframe><svg></svg><math></math>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  for (const realm of [window, child]) {
+    const descriptor = Object.getOwnPropertyDescriptor(realm.HTMLElement.prototype, "attachInternals");
+    if (!descriptor?.enumerable || !descriptor.writable || !descriptor.configurable)
+      return "wrong descriptor";
+    const attach = descriptor.value;
+    if (attach.length !== 0 || attach.name !== "attachInternals") return "wrong method";
+    for (const receiver of [realm.Element.prototype, document.querySelector("svg"), document.querySelector("math")]) {
+      if ("attachInternals" in receiver) return "exposed on non-HTML element";
+      try { attach.call(receiver); return "accepted non-HTML receiver"; }
+      catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+    }
+    try { attach.call(document.body); return "accepted ordinary HTML element"; }
+    catch (error) { if (error.name !== "NotSupportedError") throw error; }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("attachInternals must distinguish non-HTML receivers from unsupported elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn declarative_shadow_root_slot_assignment_reflects_template_attribute() {
     let mut vm = new_storage_test_vm("https://shadow-root-slot-assignment.test/");
 
@@ -4327,8 +4360,8 @@ fn declarative_shadow_root_slot_assignment_reflects_template_attribute() {
     defaultHost.shadowRoot.slotAssignment,
     invalidHost.shadowRoot.slotAssignment,
     closedHost.shadowRoot === null,
-    typeof Element.prototype.attachInternals,
-    Element.prototype.attachInternals.length
+    typeof HTMLElement.prototype.attachInternals,
+    HTMLElement.prototype.attachInternals.length
   ].join('|');
 })()
 "#,
