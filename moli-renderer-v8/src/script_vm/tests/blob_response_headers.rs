@@ -129,6 +129,54 @@ async fn blob_url_fetch_and_xhr_require_the_creators_storage_key_and_partition()
     }
 }
 
+/// A Worker with a blob: script has the opaque origin of its creator. One with a
+/// data: script has an opaque origin of its own.
+#[tokio::test(flavor = "current_thread")]
+async fn blob_urls_follow_the_opaque_origin_of_a_worker() {
+    let loader = static_http_loader(std::iter::empty::<String>());
+    for (worker_url, expected) in [
+        (
+            "URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))",
+            "page,worker,worker",
+        ),
+        (
+            "'data:text/javascript,' + encodeURIComponent(source)",
+            "TypeError,worker,TypeError",
+        ),
+    ] {
+        let mut vm = new_page_task_executor_test_vm_with_loader("data:text/html,opaque", &loader);
+        vm.eval(&format!(
+            r#"
+            globalThis.blobReads = null;
+            const read = url => fetch(url).then(response => response.text(), error => error.name);
+            const pageUrl = URL.createObjectURL(new Blob(['page']));
+            const source = `
+                const read = ${{read}};
+                const workerUrl = URL.createObjectURL(new Blob(['worker']));
+                Promise.all([read('${{pageUrl}}'), read(workerUrl)])
+                    .then(reads => postMessage({{ workerUrl, reads }}));
+            `;
+            const worker = new Worker({worker_url});
+            worker.onmessage = async ({{ data }}) => {{
+                blobReads = [...data.reads, await read(data.workerUrl)].join();
+                worker.terminate();
+            }};
+            worker.onerror = event => {{ blobReads = event.message; }};
+            "#
+        ))
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "String(blobReads !== null)",
+            "true",
+            worker_url,
+        )
+        .await;
+        assert_eq!(vm.eval("blobReads").unwrap(), expected, "{worker_url}");
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn blob_url_subresources_use_the_top_level_site_but_navigation_does_not() {
     use crate::network_host::LocalUrlAccess;
@@ -150,6 +198,7 @@ async fn blob_url_subresources_use_the_top_level_site_but_navigation_does_not() 
                 site.into(),
                 None,
             ),
+            None,
         );
         LocalUrlAccess::Resource(Some(&key))
             .resolve(&url, "GET")

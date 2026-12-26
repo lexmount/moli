@@ -642,14 +642,18 @@ mod tests {
         drop(outcome);
         drop(load);
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
-        assert!(
-            resources
-                .canvas_image_source(
-                    element,
-                    &moli_url::WebOrigin::from_serialized("https://example.test")
-                )
-                .is_none()
-        );
+        let (_, _, is_readable) = resources
+            .canvas_image_source(
+                element,
+                &moli_url::WebOrigin::from_serialized("https://example.test"),
+            )
+            .and_then(|source| {
+                source
+                    .pixels(crate::native_bridge::CanvasImageSize::NaturalPixels)
+                    .ok()?
+            })
+            .expect("an unreadable image still has pixels to draw");
+        assert!(!is_readable);
         let ready = resources
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");
