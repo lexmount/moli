@@ -13,7 +13,26 @@ pub(in crate::context_bootstrap) fn range_extract_contents<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    process_contents(scope, RangeContentsAction::Extract, range)?
+    process_contents(
+        scope,
+        RangeContentsAction::Extract {
+            strip_partial_ids: false,
+        },
+        range,
+    )?
+}
+
+pub(in crate::context_bootstrap) fn range_extract_contents_for_editing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    process_contents(
+        scope,
+        RangeContentsAction::Extract {
+            strip_partial_ids: true,
+        },
+        range,
+    )?
 }
 
 pub(in crate::context_bootstrap) fn range_clone_contents<'s>(
@@ -73,17 +92,17 @@ pub(in crate::context_bootstrap) fn range_surround_contents<'s>(
 #[derive(Clone, Copy)]
 enum RangeContentsAction {
     Clone,
-    Extract,
+    Extract { strip_partial_ids: bool },
     Delete,
 }
 
 impl RangeContentsAction {
     fn produces_fragment(self) -> bool {
-        matches!(self, Self::Clone | Self::Extract)
+        matches!(self, Self::Clone | Self::Extract { .. })
     }
 
     fn mutates_range_contents(self) -> bool {
-        matches!(self, Self::Extract | Self::Delete)
+        matches!(self, Self::Extract { .. } | Self::Delete)
     }
 }
 
@@ -368,7 +387,7 @@ fn process_contents_between_offsets(
             let result_container = if action.produces_fragment() {
                 Some(match result_container {
                     Some(result_container) => result_container,
-                    None => clone_node_internal_handle(scope, container, false)?,
+                    None => clone_partial_container(scope, container, action)?,
                 })
             } else {
                 None
@@ -405,7 +424,7 @@ fn process_nodes(
             }
             Some(())
         }
-        RangeContentsAction::Extract => {
+        RangeContentsAction::Extract { .. } => {
             let new_container = new_container?;
             for node in nodes {
                 let _ = append_child_internal_handle(scope, new_container, node);
@@ -427,6 +446,26 @@ enum ContentsProcessDirection {
     Backward,
 }
 
+fn clone_partial_container(
+    scope: &mut v8::PinScope<'_, '_>,
+    original: DomHandle,
+    action: RangeContentsAction,
+) -> Option<DomHandle> {
+    let clone = clone_node_internal_handle(scope, original, false)?;
+    if matches!(
+        action,
+        RangeContentsAction::Extract {
+            strip_partial_ids: true
+        }
+    ) {
+        let host = context_host_ptr_from_global_bridge(scope)?;
+        unsafe { &mut *host }
+            .dom_host_mut()
+            .remove_attribute(clone, "id");
+    }
+    Some(clone)
+}
+
 fn process_ancestors_and_their_siblings(
     scope: &mut v8::PinScope<'_, '_>,
     action: RangeContentsAction,
@@ -439,7 +478,7 @@ fn process_ancestors_and_their_siblings(
     let mut cloned_ancestors = Vec::with_capacity(ancestors.len());
     if action.produces_fragment() {
         for ancestor in ancestors.iter().rev() {
-            cloned_ancestors.push(clone_node_internal_handle(scope, *ancestor, false)?);
+            cloned_ancestors.push(clone_partial_container(scope, *ancestor, action)?);
         }
         cloned_ancestors.reverse();
     }
@@ -503,7 +542,7 @@ fn process_siblings(
                     }
                 }
             }
-            RangeContentsAction::Extract => {
+            RangeContentsAction::Extract { .. } => {
                 let container = container?;
                 match direction {
                     ContentsProcessDirection::Forward => {
