@@ -35,8 +35,8 @@ use style_traits::{CssStringWriter, ParsingMode, ToCss};
 
 use moli_crypto::Sha256Context;
 use moli_css_parse::{
-    CssContainerConditionView, CssCounterStyleProperty, CssRuleInsertError,
-    StylesheetImportPlaceholderLoader, parse_page_selectors_with_stylo_context,
+    CssCounterStyleProperty, CssRuleInsertError, StylesheetImportPlaceholderLoader,
+    parse_page_selectors_with_stylo_context,
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
 use moli_stylesheet_blocking::StylesheetImportParsedResponse;
@@ -332,70 +332,16 @@ impl NativeStylesheetRule {
         Some(rule.read_with(&guard).selector.to_css_string())
     }
 
-    fn condition_rule_read(
-        &self,
-        shared_lock: &SharedRwLock,
-    ) -> Option<LiveStylesheetConditionRuleRead> {
-        let guard = shared_lock.read();
-        let read = match self {
-            Self::Css(CssRule::Media(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Media,
-                condition_text: rule.media_queries.read_with(&guard).to_css_string(),
-                container_conditions: Vec::new(),
-                scope_start: None,
-                scope_end: None,
-            },
-            Self::Css(CssRule::Supports(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Supports,
-                condition_text: rule.condition.to_css_string(),
-                container_conditions: Vec::new(),
-                scope_start: None,
-                scope_end: None,
-            },
-            Self::Css(CssRule::Container(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Container,
-                condition_text: rule.conditions.to_css_string(),
-                container_conditions: moli_css_parse::container_conditions_from_native(
-                    &rule.conditions,
-                ),
-                scope_start: None,
-                scope_end: None,
-            },
-            Self::Css(CssRule::Scope(rule)) => LiveStylesheetConditionRuleRead {
-                rule_type: CssRuleType::Scope,
-                condition_text: scope_rule_condition_text(rule),
-                container_conditions: Vec::new(),
-                scope_start: rule
-                    .bounds
-                    .start
-                    .as_ref()
-                    .map(cssparser::ToCss::to_css_string),
-                scope_end: rule
-                    .bounds
-                    .end
-                    .as_ref()
-                    .map(cssparser::ToCss::to_css_string),
-            },
+    fn condition_text(&self, shared_lock: &SharedRwLock) -> Option<String> {
+        Some(match self {
+            Self::Css(CssRule::Media(rule)) => rule
+                .media_queries
+                .read_with(&shared_lock.read())
+                .to_css_string(),
+            Self::Css(CssRule::Supports(rule)) => rule.condition.to_css_string(),
+            Self::Css(CssRule::Container(rule)) => rule.conditions.to_css_string(),
             _ => return None,
-        };
-        Some(read)
-    }
-
-    fn layer_rule_read(&self) -> Option<LiveStylesheetLayerRuleRead> {
-        let read = match self {
-            Self::Css(CssRule::LayerBlock(rule)) => LiveStylesheetLayerRuleRead {
-                rule_type: CssRuleType::LayerBlock,
-                name: rule.name.as_ref().map(ToCss::to_css_string),
-                names: Vec::new(),
-            },
-            Self::Css(CssRule::LayerStatement(rule)) => LiveStylesheetLayerRuleRead {
-                rule_type: CssRuleType::LayerStatement,
-                name: None,
-                names: rule.names.iter().map(ToCss::to_css_string).collect(),
-            },
-            _ => return None,
-        };
-        Some(read)
+        })
     }
 
     fn keyframes_name(&self, shared_lock: &SharedRwLock) -> Option<String> {
@@ -615,8 +561,24 @@ impl StylesheetRuleWrapperBinding {
         matches!(&self.rule, NativeStylesheetRule::Css(CssRule::Supports(rule)) if rule.enabled)
     }
 
-    pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
-        self.rule.condition_rule_read(&self.shared_lock)
+    pub(crate) fn condition_text(&self) -> Option<String> {
+        self.rule.condition_text(&self.shared_lock)
+    }
+
+    pub(crate) fn container_conditions(
+        &self,
+    ) -> &[style::stylesheets::container_rule::ContainerCondition] {
+        match &self.rule {
+            NativeStylesheetRule::Css(CssRule::Container(rule)) => &rule.conditions.0,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn scope_rule(&self) -> Option<&style::stylesheets::ScopeRule> {
+        let NativeStylesheetRule::Css(CssRule::Scope(rule)) = &self.rule else {
+            return None;
+        };
+        Some(rule)
     }
 
     pub(crate) fn custom_media_rule(&self) -> Option<&style::stylesheets::CustomMediaRule> {
@@ -626,8 +588,18 @@ impl StylesheetRuleWrapperBinding {
         Some(rule)
     }
 
-    pub(crate) fn layer_rule_read(&self) -> Option<LiveStylesheetLayerRuleRead> {
-        self.rule.layer_rule_read()
+    pub(crate) fn layer_block_name(&self) -> Option<String> {
+        let NativeStylesheetRule::Css(CssRule::LayerBlock(rule)) = &self.rule else {
+            return None;
+        };
+        rule.name.as_ref().map(ToCss::to_css_string)
+    }
+
+    pub(crate) fn layer_statement_names(&self) -> Vec<String> {
+        let NativeStylesheetRule::Css(CssRule::LayerStatement(rule)) = &self.rule else {
+            return Vec::new();
+        };
+        rule.names.iter().map(ToCss::to_css_string).collect()
     }
 
     pub(crate) fn font_palette_values_property(
@@ -691,39 +663,12 @@ fn serialize_page_rule_css_text(selector: &str, block: &str) -> String {
     }
 }
 
-fn scope_rule_condition_text(rule: &style::stylesheets::ScopeRule) -> String {
-    let mut components = Vec::new();
-    if let Some(start) = rule.bounds.start.as_ref() {
-        components.push(format!("({})", cssparser::ToCss::to_css_string(start)));
-    }
-    if let Some(end) = rule.bounds.end.as_ref() {
-        components.push(format!("to ({})", cssparser::ToCss::to_css_string(end)));
-    }
-    components.join(" ")
-}
-
 pub(crate) type StylesheetRuleWrapperLease = Rc<RefCell<Option<StylesheetRuleWrapperBinding>>>;
 
 #[derive(Debug, Default)]
 pub(crate) struct LiveStylesheetSelectorNamespaces {
     pub(crate) default_namespace_uri: Option<String>,
     pub(crate) namespace_prefixes: Vec<(String, String)>,
-}
-
-#[derive(Debug)]
-pub(crate) struct LiveStylesheetConditionRuleRead {
-    pub(crate) rule_type: CssRuleType,
-    pub(crate) condition_text: String,
-    pub(crate) container_conditions: Vec<CssContainerConditionView>,
-    pub(crate) scope_start: Option<String>,
-    pub(crate) scope_end: Option<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct LiveStylesheetLayerRuleRead {
-    pub(crate) rule_type: CssRuleType,
-    pub(crate) name: Option<String>,
-    pub(crate) names: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

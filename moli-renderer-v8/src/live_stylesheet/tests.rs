@@ -1435,8 +1435,7 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
         first
             .native_rule_at_path(&[1])
             .unwrap()
-            .condition_rule_read(&first.stylesheet.shared_lock)
-            .map(|view| view.condition_text)
+            .condition_text(&first.stylesheet.shared_lock)
             .as_deref(),
         Some("print and (min-width: 10px)")
     );
