@@ -351,7 +351,6 @@ pub(crate) use self::css_stylesheet_runtime::{
     set_css_style_sheet_owner_node, set_style_sheet_list_contents,
     sync_constructed_css_style_sheet_rules_from_text,
     sync_css_style_sheet_document_adopted_owner_tracking,
-    sync_css_style_sheet_media_list_from_owner,
     sync_css_style_sheet_shadow_root_adopted_owner_tracking,
 };
 pub(crate) use self::dom_rect::build_dom_rect_object;

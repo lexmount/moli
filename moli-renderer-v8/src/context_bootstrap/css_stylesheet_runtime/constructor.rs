@@ -37,10 +37,6 @@ fn construct_css_style_sheet<'s>(
     else {
         return;
     };
-    let media_text = match parsed.options.media {
-        CssStyleSheetMedia::Native(list) => media_list_native_text(scope, list),
-        CssStyleSheetMedia::Text(text) => text,
-    };
     initialize_css_style_sheet_object(scope, args.this());
     set_private_value(
         scope,
@@ -60,8 +56,15 @@ fn construct_css_style_sheet<'s>(
         );
     }
     sync_constructed_css_style_sheet_rules_from_text(scope, args.this(), "");
-    if !media_text.is_empty() {
-        sync_style_sheet_media_text(scope, args.this(), &media_text);
+    let media = match parsed.options.media {
+        CssStyleSheetMedia::Native(list) => with_media_list(scope, list, Clone::clone),
+        CssStyleSheetMedia::Text(text) if !text.is_empty() => {
+            Some(require_css_style_sheet_live_stylesheet(scope, args.this()).parse_media(&text))
+        }
+        _ => None,
+    };
+    if let Some(media) = media {
+        set_style_sheet_media(scope, args.this(), media);
     }
     if parsed.options.disabled {
         require_css_style_sheet_live_stylesheet(scope, args.this()).set_disabled(true);

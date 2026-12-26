@@ -3,8 +3,8 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_selector::StyleRuleNamespaceContext;
 pub use moli_webapi::css_stylesheet::{
-    CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_KIND_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT,
-    CSS_RULE_CONTAINER_RULE_TYPE, CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_FONT_FACE_RULE_TYPE,
+    CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT, CSS_RULE_CONTAINER_RULE_TYPE,
+    CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_FONT_FACE_RULE_TYPE,
     CSS_RULE_FONT_FEATURE_VALUES_RULE_TYPE, CSS_RULE_IMPORT_RULE_TYPE, CSS_RULE_KEYFRAME_RULE_TYPE,
     CSS_RULE_KEYFRAMES_RULE_TYPE, CSS_RULE_MARGIN_RULE_TYPE, CSS_RULE_MEDIA_RULE_TYPE,
     CSS_RULE_NAMESPACE_RULE_TYPE, CSS_RULE_PAGE_RULE_TYPE, CSS_RULE_PARENT_RULE_SLOT,
@@ -87,20 +87,11 @@ pub const CSS_IMPORT_RULE_MEDIA_LIST_SLOT: &str = "__moliCssImportRuleMediaList"
 
 pub const CSS_IMPORT_RULE_STYLE_SHEET_SLOT: &str = "__moliCssImportRuleStyleSheet";
 
-pub const CSS_MEDIA_LIST_LENGTH_SLOT: &str = "__moliCssMediaListLength";
-
 pub const CSS_RULE_LIST_MATERIALIZED_ITEMS_SLOT: &str = "__moliCssRuleListMaterializedItems";
 
 pub const CSS_RULE_LIST_PARENT_STYLE_SHEET_SLOT: &str = "__moliCssRuleListParentStyleSheet";
 
 pub const CSS_RULE_LIST_PARENT_RULE_SLOT: &str = "__moliCssRuleListParentRule";
-
-pub const CSS_MEDIA_LIST_OWNER_MEDIA_RULE: &str = "mediaRule";
-pub const CSS_MEDIA_LIST_OWNER_CUSTOM_MEDIA_RULE: &str = "customMediaRule";
-
-pub const CSS_MEDIA_LIST_OWNER_IMPORT_RULE: &str = "importRule";
-
-pub const CSS_MEDIA_LIST_OWNER_STYLE_SHEET: &str = "styleSheet";
 
 pub const ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT: &str =
     "__moliAdoptedStyleSheetsArrayTrackedSheets";

@@ -1370,7 +1370,10 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     ));
 
     first
-        .set_media_rule_media(&[1], "print and (min-width: 10px)")
+        .set_rule_media(
+            &[1],
+            moli_css_parse::parse_media_query_list("print and (min-width: 10px)"),
+        )
         .unwrap();
     first
         .set_style_rule_selector(&[1, 0], "svg|rect", CssRuleType::Media.bit(), None)
@@ -1629,8 +1632,11 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
 
     reset_live_stylesheet_mutation_metrics_for_test();
     let revision = root.contents_revision();
-    root.set_import_rule_media(&[0], "print and (width)")
-        .unwrap();
+    root.set_rule_media(
+        &[0],
+        moli_css_parse::parse_media_query_list("print and (width)"),
+    )
+    .unwrap();
 
     let imported_stylesheet = match root.native_rule_at_path(&[0]).unwrap() {
         NativeStylesheetRule::Css(CssRule::Import(rule)) => {
@@ -1670,7 +1676,9 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
         .retained_rule_wrapper_for_detach(lease_id)
         .unwrap()
         .for_detached_subtree();
-    detached.replace_media_text("speech").unwrap();
+    detached
+        .replace_media(detached.parse_media("speech"))
+        .unwrap();
     assert!(detached.css_text().ends_with(" speech;"));
     assert_eq!(
         original_import_rule.css_text(&root.stylesheet.shared_lock),

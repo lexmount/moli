@@ -704,3 +704,35 @@ fn media_query_matches_use_native_values_after_mutation_and_detachment() {
         .unwrap();
     assert_eq!(result, "true,true,false,true,true,true,true");
 }
+
+#[test]
+fn media_list_indexes_read_the_current_native_list_and_do_not_accept_overrides() {
+    let mut vm = new_storage_html_test_vm("https://media-list-native.test/");
+    let result = vm
+        .eval(
+            r#"
+        const sheet = new CSSStyleSheet({media: 'screen, print, screen'});
+        const list = sheet.media;
+        const descriptor = Object.getOwnPropertyDescriptor(list, '0');
+        const keys = Object.keys(list).join();
+        Reflect.set(list, 0, 'speech');
+        Reflect.deleteProperty(list, 1);
+        const copy = new CSSStyleSheet({media: list});
+        list.deleteMedium('screen');
+        list.appendMedium('speech');
+        sheet.replaceSync('@media print {}');
+        const rule = sheet.cssRules[0], linked = rule.media;
+        linked.appendMedium('screen');
+        sheet.deleteRule(0);
+        linked.deleteMedium('print');
+        [descriptor.value, descriptor.writable, descriptor.enumerable, keys,
+         copy.media.mediaText, list.mediaText, list.item(1), list[2] === undefined,
+         rule.conditionText, Array.from(linked).join(), rule.media === linked].join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "screen|false|true|0,1,2|screen, print, screen|print, speech|speech|true|screen|screen|true"
+    );
+}

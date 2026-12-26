@@ -88,6 +88,7 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         }
         "MediaList" => {
             MediaListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            indexed::configure::<MediaItems>(template.instance_template(scope));
         }
         "CSSRule" => {
             CssRuleConstantsDeclaration::initialize_template(scope, template);

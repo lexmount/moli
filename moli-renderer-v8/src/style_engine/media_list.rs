@@ -1,10 +1,5 @@
 use style::context::QuirksMode;
 
-pub(crate) use moli_css_parse::{
-    append_media_query_list_medium, delete_media_query_list_medium, media_query_list_items,
-    normalize_media_query_list, parse_media_query_list_with_context,
-};
-
 use super::stylesheet::new_style_device_with_viewport;
 use super::{StyleViewport, StyloStyleEnvironment};
 
@@ -70,6 +65,10 @@ pub(crate) fn evaluate_source_size_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moli_css_parse::{
+        append_media_query_list_medium as append, delete_media_query_list_medium as delete,
+        media_query_list_items, normalize_media_query_list, parse_media_query_list as parse,
+    };
 
     #[test]
     fn media_query_list_normalization_uses_stylo_serialization() {
@@ -92,18 +91,12 @@ mod tests {
 
     #[test]
     fn media_query_list_mutation_follows_cssom_order_and_lookup() {
-        assert_eq!(
-            append_media_query_list_medium("screen, print", "screen"),
-            None
-        );
-        assert_eq!(
-            delete_media_query_list_medium("screen, print", "screen")
-                .expect("screen query exists")
-                .as_deref(),
-            Some("print")
-        );
-        assert!(delete_media_query_list_medium("screen", "print").is_err());
-        assert!(append_media_query_list_medium("screen", "").is_none());
+        let mut list = parse("screen, print");
+        assert!(!append(&mut list, parse("screen")));
+        assert_eq!(delete(&mut list, parse("screen")), Ok(true));
+        assert_eq!(style_traits::ToCss::to_css_string(&list), "print");
+        assert!(delete(&mut list, parse("screen")).is_err());
+        assert!(!append(&mut list, parse("")));
     }
 
     #[test]

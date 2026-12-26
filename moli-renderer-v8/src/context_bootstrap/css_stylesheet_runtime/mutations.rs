@@ -654,12 +654,6 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
                 sync_css_page_rule_style_wrapper_from_current_rule(scope, rule, style);
             }
         }
-        CssRuleType::Media => {
-            if let Some(view) = css_rule_native_condition_read(scope, rule) {
-                sync_media_rule_media_list_slot(scope, rule, &view.condition_text);
-            }
-        }
-        CssRuleType::Import => sync_import_rule_media_list_slot_from_current_rule(scope, rule),
         _ => {}
     }
     reset_css_rule_children_after_replacement(scope, rule, rule_type);
@@ -858,64 +852,6 @@ pub(crate) fn initialize_native_css_rule_child_list<'s>(
 ) {
     let parent_style_sheet = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT);
     bind_css_rule_list_to_parent(scope, rules, parent_style_sheet, Some(rule));
-}
-
-pub(crate) fn apply_css_media_rule_media_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    media_text: &str,
-) -> bool {
-    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        return binding.replace_media_text(media_text).is_ok();
-    }
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
-    let Ok(()) = set_css_style_sheet_live_media_rule_media(
-        scope,
-        parent_style_sheet,
-        &rule_path,
-        media_text,
-    ) else {
-        return false;
-    };
-    sync_css_style_sheet_change(scope, parent_style_sheet);
-    true
-}
-
-pub(crate) fn apply_css_import_rule_media_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    media_text: &str,
-) -> bool {
-    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        return binding.replace_media_text(media_text).is_ok();
-    }
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
-    let Ok(()) = set_css_style_sheet_live_import_rule_media(
-        scope,
-        parent_style_sheet,
-        &rule_path,
-        media_text,
-    ) else {
-        return false;
-    };
-    sync_css_style_sheet_change(scope, parent_style_sheet);
-    true
 }
 
 fn edit_isolated_font_feature_values<'s>(

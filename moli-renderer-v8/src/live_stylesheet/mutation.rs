@@ -369,80 +369,26 @@ impl LiveStylesheet {
         Ok(())
     }
 
-    pub(crate) fn set_media_rule_media(
+    pub(crate) fn set_rule_media(
         &self,
         rule_path: &[usize],
-        media_text: &str,
+        media: MediaList,
     ) -> Result<(), CssRuleInsertError> {
-        if !matches!(
-            self.native_rule_at_path(rule_path),
-            Some(NativeStylesheetRule::Css(CssRule::Media(_)))
-        ) {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        }
-        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
-            media_text,
-            &self.base_url,
-            self.quirks_mode,
-        );
+        let rule = self
+            .native_rule_at_path(rule_path)
+            .filter(|rule| rule.media_list(&self.stylesheet.shared_lock).is_some())
+            .ok_or(CssRuleInsertError::HierarchyRequest)?;
+        let is_definition = rule.rule_type() == CssRuleType::CustomMedia;
         self.ensure_owned_contents_for_mutation();
         self.native_rule_at_path(rule_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?
             .replace_media(&self.stylesheet.shared_lock, media)?;
-        self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
-        Ok(())
-    }
-
-    pub(crate) fn set_custom_media_rule_query(
-        &self,
-        rule_path: &[usize],
-        media_text: &str,
-    ) -> bool {
-        let valid_rule = self.native_rule_at_path(rule_path).is_some_and(|rule| {
-            rule.rule_type() == CssRuleType::CustomMedia
-                && rule.media_list(&self.stylesheet.shared_lock).is_some()
-        });
-        if !valid_rule {
-            return false;
+        if is_definition {
+            // A definition can affect any @media rule which refers to it.
+            self.note_contents_mutation();
+        } else {
+            self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         }
-        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
-            media_text,
-            self.base_url(),
-            self.quirks_mode,
-        );
-        self.ensure_owned_contents_for_mutation();
-        if !self.native_rule_at_path(rule_path).is_some_and(|rule| {
-            rule.replace_media(&self.stylesheet.shared_lock, media)
-                .is_ok()
-        }) {
-            return false;
-        }
-        // A definition can affect any @media rule which refers to it.
-        self.note_contents_mutation();
-        true
-    }
-
-    pub(crate) fn set_import_rule_media(
-        &self,
-        rule_path: &[usize],
-        media_text: &str,
-    ) -> Result<(), CssRuleInsertError> {
-        if !matches!(
-            self.native_rule_at_path(rule_path),
-            Some(NativeStylesheetRule::Css(CssRule::Import(_)))
-        ) {
-            return Err(CssRuleInsertError::HierarchyRequest);
-        }
-        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
-            media_text,
-            &self.base_url,
-            self.quirks_mode,
-        );
-        self.ensure_owned_contents_for_mutation();
-        self.native_rule_at_path(rule_path)
-            .ok_or(CssRuleInsertError::HierarchyRequest)?
-            .replace_media(&self.stylesheet.shared_lock, media)?;
-        self.note_rule_value_mutation_at_path(rule_path, RuleChangeKind::Generic);
         Ok(())
     }
 

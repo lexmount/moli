@@ -175,13 +175,6 @@ pub(crate) fn css_rule_native_condition_read<'s>(
     with_css_rule_native_binding(scope, rule, |binding| binding.condition_rule_read())?
 }
 
-pub(super) fn css_rule_native_custom_media_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<moli_css_parse::CssCustomMediaRuleView> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.custom_media_rule_view())?
-}
-
 pub(crate) fn css_rule_native_layer_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -405,26 +398,6 @@ pub(crate) fn delete_css_style_sheet_live_keyframe_rule<'s>(
     index: usize,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).delete_keyframe_rule(parent_path, index)
-}
-
-pub(crate) fn set_css_style_sheet_live_media_rule_media<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    media_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_media_rule_media(rule_path, media_text)
-}
-
-pub(crate) fn set_css_style_sheet_live_import_rule_media<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    media_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_import_rule_media(rule_path, media_text)
 }
 
 pub(crate) fn set_css_style_sheet_live_font_feature_values_rule_font_family<'s>(
