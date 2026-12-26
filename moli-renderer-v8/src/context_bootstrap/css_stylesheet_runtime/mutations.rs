@@ -543,6 +543,9 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
         return;
     };
     match rule_type {
+        CssRuleType::Media | CssRuleType::Import | CssRuleType::CustomMedia => {
+            crate::live_stylesheet::invalidate_media_outputs();
+        }
         CssRuleType::FontFace => {
             if let Some(view) = css_rule_native_font_face_rule_read(scope, rule) {
                 sync_css_font_face_rule_style_wrapper_from_stylo_view(scope, rule, &view);
