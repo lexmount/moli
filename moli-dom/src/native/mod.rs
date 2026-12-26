@@ -39,8 +39,9 @@ pub use host::{
     html_auto_directionality_root,
 };
 pub use host::{
-    HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
-    ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy, SvgUseInstance,
+    HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot, ShadowRootInclusion,
+    ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
+    SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,
