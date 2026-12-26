@@ -106,8 +106,11 @@ impl TextEditInputType {
             Self::InsertFromDrop => Some(text),
             #[cfg(feature = "molio")]
             Self::DeleteByCut | Self::HistoryUndo | Self::HistoryRedo => None,
-            Self::None | Self::InsertLineBreak | Self::InsertParagraph => None,
-            Self::DeleteContentBackward | Self::DeleteContentForward => None,
+            Self::None
+            | Self::InsertLineBreak
+            | Self::InsertParagraph
+            | Self::DeleteContentBackward
+            | Self::DeleteContentForward => None,
         }
     }
 }

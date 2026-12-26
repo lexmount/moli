@@ -1,7 +1,5 @@
-use super::super::node::{
-    node_is_document, node_or_existing_detached_arg_handle,
-    node_runtime_and_handle_from_object_or_detached, remove_child_in_reaction_scope,
-};
+use super::super::node::{node_is_document, node_runtime_and_handle_from_object_or_detached};
+use super::delete::exec_command_delete;
 use super::insert_break::exec_command_insert_break;
 use super::insert_html::{exec_command_insert_html, insert_html_command_target};
 use super::insert_text::{editing_insertion_target, exec_command_insert_text};
@@ -11,19 +9,13 @@ use super::{
 use crate::dom::native::Node;
 use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::element::{
-    TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
-    is_text_control, is_text_control_user_editable, queue_text_control_selection_change_event,
-    text_control_value,
+    TextEditInputType, contenteditable_editing_host, is_text_control, text_control_value,
 };
 use crate::{
     custom_elements,
     document_runtime::DomHandle,
     dom::native::ParagraphSeparator,
-    util::{
-        call_object_method, node_wrapper_from_handle, utf16_next_scalar_boundary,
-        utf16_previous_scalar_boundary, utf16_replace_units_range_lossy,
-        utf16_scalar_boundary_at_or_after, utf16_units, v8_string, v8str,
-    },
+    util::{node_wrapper_from_handle, v8_string, v8str},
     webidl,
 };
 
@@ -518,13 +510,11 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let selected =
                 exec_command_select_all(scope, runtime_ptr, args.this(), document_handle);
             rv.set(v8::Boolean::new(scope, selected).into());
-            return;
         }
         EditingCommand::Copy => {
             let active =
                 unsafe { &*runtime_ptr }.document_has_transient_user_activation(document_handle);
             rv.set(v8::Boolean::new(scope, active).into());
-            return;
         }
         EditingCommand::InsertText => {
             let Some(value) = editing_command_value(scope, &args) else {
@@ -532,7 +522,6 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             };
             let inserted = exec_command_insert_text(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
-            return;
         }
         EditingCommand::InsertHtml => {
             let Some(value) = editing_command_value(scope, &args) else {
@@ -540,7 +529,6 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             };
             let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
-            return;
         }
         EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph => {
             let input_type = if matches!(command, EditingCommand::InsertParagraph) {
@@ -551,7 +539,6 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let inserted =
                 exec_command_insert_break(scope, runtime_ptr, document_handle, input_type);
             rv.set(v8::Boolean::new(scope, inserted).into());
-            return;
         }
         EditingCommand::DefaultParagraphSeparator => {
             let Some(value) = editing_command_value(scope, &args) else {
@@ -576,7 +563,6 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
                         true
                     });
             rv.set(v8::Boolean::new(scope, applied).into());
-            return;
         }
         EditingCommand::StyleWithCss | EditingCommand::UseCss => {
             let Some(value) = editing_command_value(scope, &args) else {
@@ -599,19 +585,17 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
                         true
                     });
             rv.set(v8::Boolean::new(scope, applied).into());
-            return;
         }
-        EditingCommand::Delete | EditingCommand::ForwardDelete => {}
+        EditingCommand::Delete | EditingCommand::ForwardDelete => {
+            let removed = exec_command_delete(
+                scope,
+                runtime_ptr,
+                document_handle,
+                matches!(command, EditingCommand::ForwardDelete),
+            );
+            rv.set(v8::Boolean::new(scope, removed).into());
+        }
     }
-    let command_name: &'static str = command.into();
-    let removed = exec_command_delete_selection(
-        scope,
-        runtime_ptr,
-        args.this(),
-        document_handle,
-        command_name,
-    );
-    rv.set(v8::Boolean::new(scope, removed).into());
 }
 
 pub(in crate::native_bridge) fn node_document_query_command_supported_callback<'s>(
@@ -667,15 +651,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             | EditingCommand::InsertText,
         ) => editing_insertion_target(runtime, document_handle).is_some(),
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete) => {
-            (runtime.document_is_fully_active(document_handle)
-                && runtime.document_design_mode_enabled(document_handle))
-                || super::active_command_element(runtime, document_handle).is_some_and(|active| {
-                    if is_text_control(runtime, active) {
-                        is_text_control_user_editable(runtime, active)
-                    } else {
-                        contenteditable_editing_host(runtime, active).is_some()
-                    }
-                })
+            editing_insertion_target(runtime, document_handle).is_some()
+                || (runtime.document_is_fully_active(document_handle)
+                    && runtime.document_design_mode_enabled(document_handle))
         }
         Ok(EditingCommand::InsertHtml) => {
             insert_html_command_target(runtime, document_handle).is_some()
@@ -917,328 +895,6 @@ fn editing_command_value<'s>(
         .map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn exec_command_delete_selection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    document: v8::Local<'s, v8::Object>,
-    owner: DomHandle,
-    command: &str,
-) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    if !runtime.document_is_fully_active(owner) {
-        return false;
-    }
-    let Some(context) =
-        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, owner)
-    else {
-        return false;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    if let Some(active) = super::active_command_element(runtime, owner)
-        && let Some(handled) = exec_command_delete_text_control(scope, runtime_ptr, active, command)
-    {
-        return handled;
-    }
-    let Some(snapshot) = runtime.document_selection_snapshot(owner) else {
-        return false;
-    };
-    // Selection.deleteFromDocument() also works on read-only content. An
-    // editing command must stay inside a single editable host, even at a caret.
-    let dom = runtime.dom_host().dom();
-    let parent = snapshot.start.container;
-    let Some(host) = dom.editing_host_including_design_mode(parent) else {
-        return false;
-    };
-    if dom.editing_host_including_design_mode(snapshot.end.container) != Some(host) {
-        return false;
-    }
-    if inert_ancestor_or_self(runtime, parent).is_some()
-        || inert_ancestor_or_self(runtime, snapshot.end.container).is_some()
-    {
-        if snapshot.start == snapshot.end {
-            return false;
-        }
-        let window = context.global(scope);
-        let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
-        else {
-            return false;
-        };
-        return exec_command_delete_inert_selection(scope, runtime_ptr, document, selection);
-    }
-    if snapshot.start != snapshot.end
-        || dom
-            .node(parent)
-            .is_some_and(|node| node.as_text().is_some())
-    {
-        let backward = command == "delete";
-        if host == owner {
-            return crate::context_bootstrap::delete_editing_host_selection(scope, host, backward)
-                .is_some();
-        }
-        let direction = if backward {
-            TextEditInputType::DeleteContentBackward
-        } else {
-            TextEditInputType::DeleteContentForward
-        };
-        return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
-            scope,
-            runtime_ptr,
-            host,
-            "",
-            direction,
-        );
-    }
-    let anchor_offset = snapshot.start.offset as usize;
-    let children = unsafe { &*runtime_ptr }
-        .dom_host()
-        .child_handles(parent)
-        .collect::<Vec<_>>();
-    let child = children.get(anchor_offset).copied().or_else(|| {
-        anchor_offset
-            .checked_sub(1)
-            .and_then(|index| children.get(index).copied())
-    });
-    let Some(child) = child else {
-        return false;
-    };
-    remove_child_in_reaction_scope(scope, runtime_ptr, parent, child)
-}
-
-fn exec_command_delete_text_control(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-    command: &str,
-) -> Option<bool> {
-    let runtime = unsafe { &*runtime_ptr };
-    if !is_text_control(runtime, handle) {
-        return None;
-    }
-    if !is_text_control_user_editable(runtime, handle) {
-        return Some(false);
-    }
-    let value = text_control_value(runtime, handle);
-    let value_units = utf16_units(&value);
-    let value_len = value_units.len() as u32;
-    let (start, end) = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.as_element())
-        .map(|element| {
-            let start = element.selection_start().min(value_len);
-            let end = element.selection_end().min(value_len);
-            if start <= end {
-                (start, end)
-            } else {
-                (end, start)
-            }
-        })
-        .unwrap_or((value_len, value_len));
-    // Selection APIs expose code units, but native editing first resolves both
-    // endpoints to caret positions that cannot split a surrogate pair.
-    let start = utf16_scalar_boundary_at_or_after(&value_units, start as usize) as u32;
-    let end = utf16_scalar_boundary_at_or_after(&value_units, end as usize) as u32;
-    let (from, to) = if start != end {
-        (start, end)
-    } else if command == "forwarddelete" {
-        (
-            start,
-            utf16_next_scalar_boundary(&value_units, start as usize) as u32,
-        )
-    } else {
-        (
-            utf16_previous_scalar_boundary(&value_units, start as usize) as u32,
-            start,
-        )
-    };
-    if from == to {
-        return Some(true);
-    }
-    let caret = from;
-
-    let next_value = utf16_replace_units_range_lossy(
-        &value_units,
-        from as usize,
-        to.saturating_sub(from) as usize,
-        &[],
-    );
-    let runtime = unsafe { &mut *runtime_ptr };
-    let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
-    if changed {
-        runtime.mark_text_control_change_pending(handle, &value);
-    }
-    let selection_changed =
-        runtime.set_selection_range_with_direction(handle, caret, caret, "none");
-    if changed {
-        let input_type = if command == "forwarddelete" {
-            TextEditInputType::DeleteContentForward
-        } else {
-            TextEditInputType::DeleteContentBackward
-        };
-        if let Some(event) = construct_input_event(scope, "input", input_type, None) {
-            let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
-        }
-    }
-    if selection_changed {
-        queue_text_control_selection_change_event(scope, runtime_ptr, handle);
-    }
-    Some(changed || selection_changed)
-}
-
-fn exec_command_delete_inert_selection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    document: v8::Local<'s, v8::Object>,
-    selection: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(anchor_node) = selection.get(scope, v8str(scope, "anchorNode").into()) else {
-        return false;
-    };
-    if anchor_node.is_null_or_undefined() {
-        return false;
-    }
-    let Some(focus_node) = selection.get(scope, v8str(scope, "focusNode").into()) else {
-        return false;
-    };
-    if focus_node.is_null_or_undefined() {
-        return false;
-    }
-    let Some(anchor_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, anchor_node)
-    else {
-        return false;
-    };
-    let Some(focus_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, focus_node)
-    else {
-        return false;
-    };
-
-    let runtime = unsafe { &*runtime_ptr };
-    if inert_ancestor_or_self(runtime, anchor_handle).is_some() {
-        return true;
-    }
-    let Some(protected_inert_root) = inert_ancestor_or_self(runtime, focus_handle) else {
-        return false;
-    };
-
-    let Some(range) = call_object_method(
-        scope,
-        selection,
-        "getRangeAt",
-        &[v8::Integer::new(scope, 0).into()],
-    )
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok()) else {
-        return false;
-    };
-    let Some(start_node) = range.get(scope, v8str(scope, "startContainer").into()) else {
-        return false;
-    };
-    let Some(end_node) = range.get(scope, v8str(scope, "endContainer").into()) else {
-        return false;
-    };
-    let Some(start_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, start_node)
-    else {
-        return false;
-    };
-    let Some(end_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, end_node)
-    else {
-        return false;
-    };
-    let start_offset = range
-        .get(scope, v8str(scope, "startOffset").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    let end_offset = range
-        .get(scope, v8str(scope, "endOffset").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-
-    if dom_descendant_or_self(runtime, protected_inert_root, start_handle) {
-        let Some((container_handle, offset)) =
-            boundary_after_protected_inert_root(runtime, protected_inert_root)
-        else {
-            return true;
-        };
-        let Some(container) = node_wrapper_from_handle(scope, container_handle) else {
-            return true;
-        };
-        return exec_command_delete_range_part(
-            scope, document, container, offset, end_node, end_offset,
-        );
-    }
-
-    if dom_descendant_or_self(runtime, protected_inert_root, end_handle) {
-        let Some((container_handle, offset)) =
-            boundary_before_protected_inert_root(runtime, protected_inert_root)
-        else {
-            return true;
-        };
-        let Some(container) = node_wrapper_from_handle(scope, container_handle) else {
-            return true;
-        };
-        return exec_command_delete_range_part(
-            scope,
-            document,
-            start_node,
-            start_offset,
-            container,
-            offset,
-        );
-    }
-
-    false
-}
-
-fn exec_command_delete_range_part<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    start_node: impl Into<v8::Local<'s, v8::Value>>,
-    start_offset: u32,
-    end_node: impl Into<v8::Local<'s, v8::Value>>,
-    end_offset: u32,
-) -> bool {
-    let Some(range) = call_object_method(scope, document, "createRange", &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return true;
-    };
-    let _ = call_object_method(
-        scope,
-        range,
-        "setStart",
-        &[
-            start_node.into(),
-            v8::Integer::new_from_unsigned(scope, start_offset).into(),
-        ],
-    );
-    let _ = call_object_method(
-        scope,
-        range,
-        "setEnd",
-        &[
-            end_node.into(),
-            v8::Integer::new_from_unsigned(scope, end_offset).into(),
-        ],
-    );
-    let _ = call_object_method(scope, range, "deleteContents", &[]);
-    true
-}
-
-fn inert_ancestor_or_self(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
-    let mut current = Some(handle);
-    while let Some(handle) = current {
-        if runtime
-            .dom_host()
-            .node(handle)
-            .and_then(|node| node.as_element())
-            .is_some_and(|element| element.attribute("inert").is_some())
-        {
-            return Some(handle);
-        }
-        current = runtime.dom_host().parent_node(handle);
-    }
-    None
-}
-
 fn dom_descendant_or_self(
     runtime: &PageScriptHost,
     ancestor: DomHandle,
@@ -1252,28 +908,4 @@ fn dom_descendant_or_self(
         current = runtime.dom_host().parent_node(handle);
     }
     false
-}
-
-fn boundary_before_protected_inert_root(
-    runtime: &PageScriptHost,
-    protected_inert_root: DomHandle,
-) -> Option<(DomHandle, u32)> {
-    let parent = runtime.dom_host().parent_node(protected_inert_root)?;
-    let index = runtime
-        .dom_host()
-        .child_index(parent, protected_inert_root)?;
-    let offset = u32::try_from(index).ok()?;
-    Some((parent, offset))
-}
-
-fn boundary_after_protected_inert_root(
-    runtime: &PageScriptHost,
-    protected_inert_root: DomHandle,
-) -> Option<(DomHandle, u32)> {
-    let parent = runtime.dom_host().parent_node(protected_inert_root)?;
-    let index = runtime
-        .dom_host()
-        .child_index(parent, protected_inert_root)?;
-    let offset = u32::try_from(index + 1).ok()?;
-    Some((parent, offset))
 }
