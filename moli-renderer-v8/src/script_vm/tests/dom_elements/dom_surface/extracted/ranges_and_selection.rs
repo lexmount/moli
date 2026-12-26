@@ -809,6 +809,35 @@ fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() 
 }
 
 #[test]
+fn deleting_a_whole_nested_line_keeps_only_plain_padding_breaks() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '<div><b>X</b><br></div>';
+            el.focus();
+            const s = getSelection();
+
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            const line = el.firstChild;
+            const br = line.lastChild;
+            s.selectAllChildren(line);
+            if (!document.execCommand('delete') || line.innerHTML !== '<br>' ||
+                line.firstChild !== br || s.anchorNode !== line || s.anchorOffset !== 0) return false;
+            line.innerHTML = 'a<br class="authored">';
+            s.selectAllChildren(line);
+            if (!document.execCommand('forwardDelete') || line.childNodes.length) return false;
+            line.innerHTML = '<b>a</b><br>tail';
+            s.setBaseAndExtent(line, 0, line, 2);
+            return document.execCommand('delete') && line.innerHTML === 'tail';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
     let mut vm = new_storage_html_test_vm("https://selection-boundary-nodes.test/");
     let result = vm.eval(r##"
