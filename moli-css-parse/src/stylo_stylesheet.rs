@@ -1,21 +1,17 @@
 //! CSSOM operations on native stylesheets and declarations.
 
-use std::borrow::Cow;
-
 use crate::{CssNativeStylesheet, CssRuleInsertError};
 use cssparser::Parser;
 use style::{
     context::QuirksMode,
-    custom_properties::AttrTaint,
     font_face::{DescriptorId, Descriptors},
+    moli_declaration_block::detached_rule_context,
     parser::{Parse, ParserContext},
     servo_arc::Arc,
     shared_lock::{SharedRwLock, ToCssWithGuard},
-    stylesheets::{
-        AllowImportRules, CssRuleType, Namespaces, Origin, PageSelectors, Stylesheet, UrlExtraData,
-    },
+    stylesheets::{AllowImportRules, CssRuleType, Origin, PageSelectors, Stylesheet, UrlExtraData},
 };
-use style_traits::{CssStringWriter, ParsingMode};
+use style_traits::CssStringWriter;
 
 /// Parses a sheet for a cascade whose owner supplies any imported sheets.
 pub fn parse_stylesheet_without_import_loader(
@@ -55,19 +51,7 @@ pub(crate) fn with_descriptor_declaration_context<R>(
     f: impl FnOnce(&ParserContext) -> R,
 ) -> R {
     crate::ensure_stylo_browser_compat_prefs();
-    let url_data = UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"));
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(rule_type),
-        ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
-        Cow::Owned(Namespaces::default()),
-        None,
-        None,
-        AttrTaint::default(),
-    );
-    f(&context)
+    f(&detached_rule_context(rule_type, QuirksMode::NoQuirks))
 }
 
 /// Serialize the top-level native rules directly, without building recursive
