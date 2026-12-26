@@ -1203,6 +1203,36 @@ fn resolved_percentage_lengths_clamp_non_finite_math_after_resolving_the_basis()
 }
 
 #[test]
+fn resolved_percentage_margins_clamp_non_finite_math_after_resolving_the_basis() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-margins.test/",
+        r#"<div style="width:200px"><div id="target"></div></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+                const target = document.getElementById('target');
+                const style = getComputedStyle(target);
+                const margin = value => {
+                    target.style.marginLeft = value;
+                    return parseFloat(style.marginLeft);
+                };
+                const negative = margin('calc(-infinity * 1%)');
+                const positive = margin('calc(infinity * 1%)');
+                return [
+                    Number.isFinite(negative) && negative < -1e6,
+                    Number.isFinite(positive) && positive > 1e6,
+                    margin('min(1px, -infinity * 1%)') === negative,
+                    margin('calc(NaN * 1%)'),
+                    margin('-10%')
+                ].join('|');
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|0|-20");
+}
+
+#[test]
 fn computed_used_size_clamps_infinite_negative_math_to_zero() {
     let mut vm = new_storage_test_vm("https://computed-used-size-infinity.test/");
 
