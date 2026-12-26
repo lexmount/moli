@@ -7,22 +7,11 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 pub(crate) use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT, CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
     CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
-    CANVAS_CONTEXT_LINE_CAP_SLOT, CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
-    CANVAS_CONTEXT_LINE_JOIN_SLOT, CANVAS_CONTEXT_LINE_WIDTH_SLOT, CANVAS_CONTEXT_MITER_LIMIT_SLOT,
-    DEFAULT_GLOBAL_ALPHA, DEFAULT_GLOBAL_COMPOSITE_OPERATION, DEFAULT_LINE_CAP,
-    DEFAULT_LINE_DASH_OFFSET, DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH, DEFAULT_MITER_LIMIT,
     OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT,
     build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
     offscreen_canvas_constructor_callback,
 };
-
-/// Composite operations accepted by the 2D context. Unrecognized or
-/// differently capitalized keywords leave the current value unchanged.
-pub(crate) fn canvas_composite_operation_canonical(value: &str) -> Option<&'static str> {
-    moli_canvas::CompositeOperation::parse(value).map(moli_canvas::CompositeOperation::as_str)
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLCanvasElement)]

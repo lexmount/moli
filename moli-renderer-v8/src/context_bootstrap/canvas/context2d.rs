@@ -11,8 +11,8 @@ use super::helpers::{DrawImageCoordinates, parse_draw_image_args};
 use super::path::{canvas_raster_region, stroke_raster_region};
 use super::path2d::path_2d_object;
 use super::state::{
-    CanvasStyle, StyleSlot, canvas_font, canvas_font_and_baseline, canvas_path_state, canvas_style,
-    set_canvas_font, set_canvas_text_baseline,
+    CanvasStyle, PaintState, StyleSlot, canvas_font, canvas_font_and_baseline, canvas_path_state,
+    set_canvas_font, set_canvas_text_baseline, with_paint_state,
 };
 use super::*;
 use crate::context_bootstrap::image_data::{
@@ -36,15 +36,12 @@ use moli_layout::{
 use moli_webapi::text_metrics::CanvasTextMetricsDeclaration;
 
 const DEFAULT_IMAGE_SMOOTHING_QUALITY: &str = "low";
-pub(super) const CANVAS_CONTEXT_LINE_DASH_SLOT: &str = "__moliCanvasContextLineDash";
 
 pub(super) fn reset_canvas_context_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) {
     super::helpers::init_canvas_like_context_object(scope, context);
-    let dash = v8::Array::new(scope, 0);
-    set_private_value(scope, context, CANVAS_CONTEXT_LINE_DASH_SLOT, dash.into());
     super::state::reset_canvas_state(scope, context);
 }
 
@@ -409,7 +406,9 @@ fn get_canvas_style<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     style: StyleSlot,
 ) {
-    let CanvasStyle::Color(color) = canvas_style(scope, context, style) else {
+    let CanvasStyle::Color(color) =
+        with_paint_state(scope, context, |state| state.style(style).clone())
+    else {
         if let Some(pattern) = style.pattern_object(scope, context) {
             rv.set(pattern.into());
         }
@@ -611,8 +610,7 @@ pub(crate) fn canvas_context_global_alpha_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_number_slot(scope, instance.target(), CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
-        .unwrap_or(DEFAULT_GLOBAL_ALPHA);
+    let value = with_paint_state(scope, instance.target(), |state| state.alpha);
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -631,27 +629,13 @@ fn canvas_context_global_alpha_assign<'s>(
     holder: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) {
-    // Per HTML spec: globalAlpha is an `unrestricted double`. The WebIDL
-    // conversion itself must throw TypeError on values that aren't
-    // convertible (e.g. Symbol) — only AFTER coercion succeeds do we
-    // silently ignore non-finite / out-of-range numbers per the canvas
-    // setter semantics.
-    let unrestricted = match webidl::convert::<webidl::UnrestrictedDouble>(
-        scope,
-        value,
-        webidl::Context::member("CanvasRenderingContext2D", "globalAlpha"),
-    ) {
-        Ok(value) => value,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
+    let Some(raw) = canvas_context_number(scope, value, "globalAlpha") else {
+        return;
     };
-    let raw = f64::from(unrestricted);
     if !raw.is_finite() || !(0.0..=1.0).contains(&raw) {
         return;
     }
-    set_context_number_slot(scope, holder, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT, raw);
+    with_paint_state(scope, holder, |state| state.alpha = raw);
 }
 
 pub(crate) fn canvas_context_global_composite_operation_getter_callback<'s>(
@@ -660,17 +644,8 @@ pub(crate) fn canvas_context_global_composite_operation_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_string_slot(
-        scope,
-        instance.target(),
-        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-    )
-    .unwrap_or_else(|| DEFAULT_GLOBAL_COMPOSITE_OPERATION.to_owned());
-    rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8::String::empty(scope))
-            .into(),
-    );
+    let value = with_paint_state(scope, instance.target(), |state| state.operation.as_str());
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(crate) fn canvas_context_global_composite_operation_setter_callback<'s>(
@@ -696,15 +671,9 @@ fn canvas_context_global_composite_operation_assign<'s>(
     ) else {
         return;
     };
-    let Some(canonical) = canvas_composite_operation_canonical(&string) else {
-        return;
-    };
-    set_context_string_slot(
-        scope,
-        holder,
-        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-        canonical,
-    );
+    if let Some(operation) = CompositeOperation::parse(&string) {
+        with_paint_state(scope, holder, |state| state.operation = operation);
+    }
 }
 
 fn context_string_slot<'s>(
@@ -725,14 +694,6 @@ fn context_bool_slot<'s>(
     get_private_value(scope, object, slot).map(|value| value.boolean_value(scope))
 }
 
-fn context_number_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<f64> {
-    get_private_value(scope, object, slot).and_then(|value| value.number_value(scope))
-}
-
 fn set_context_string_slot(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
@@ -751,16 +712,6 @@ fn set_context_bool_slot(
     value: bool,
 ) {
     let value = v8::Boolean::new(scope, value);
-    set_private_value(scope, object, slot, value.into());
-}
-
-fn set_context_number_slot(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-    slot: &'static str,
-    value: f64,
-) {
-    let value = v8::Number::new(scope, value);
     set_private_value(scope, object, slot, value.into());
 }
 
@@ -1317,8 +1268,7 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         };
         (path, current.transform())
     };
-    let paint = context_paint(scope, instance.target(), StyleSlot::Stroke, transform);
-    let stroke = context_stroke(scope, instance.target(), path, transform, paint.ink);
+    let (paint, stroke) = context_stroke(scope, instance.target(), path, transform);
     rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke), paint);
 }
 
@@ -1368,8 +1318,7 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     let Some((path, transform)) = path else {
         return;
     };
-    let paint = context_paint(scope, context, StyleSlot::Stroke, transform);
-    let stroke = context_stroke(scope, context, path, transform, paint.ink);
+    let (paint, stroke) = context_stroke(scope, context, path, transform);
     rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke), paint);
 }
 
@@ -1379,8 +1328,7 @@ pub(crate) fn canvas_context_line_width_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_number_slot(scope, instance.target(), CANVAS_CONTEXT_LINE_WIDTH_SLOT)
-        .unwrap_or(DEFAULT_LINE_WIDTH);
+    let value = with_paint_state(scope, instance.target(), |state| state.line_width);
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -1390,12 +1338,12 @@ pub(crate) fn canvas_context_line_width_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    canvas_context_positive_number_assign(
-        scope,
-        instance.target(),
-        args.get(0),
-        CANVAS_CONTEXT_LINE_WIDTH_SLOT,
-    );
+    if let Some(value) = canvas_context_number(scope, args.get(0), "lineWidth")
+        && value.is_finite()
+        && value > 0.0
+    {
+        with_paint_state(scope, instance.target(), |state| state.line_width = value);
+    }
     rv.set_undefined();
 }
 
@@ -1405,8 +1353,7 @@ pub(crate) fn canvas_context_miter_limit_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_number_slot(scope, instance.target(), CANVAS_CONTEXT_MITER_LIMIT_SLOT)
-        .unwrap_or(DEFAULT_MITER_LIMIT);
+    let value = with_paint_state(scope, instance.target(), |state| state.miter_limit);
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -1416,12 +1363,12 @@ pub(crate) fn canvas_context_miter_limit_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    canvas_context_positive_number_assign(
-        scope,
-        instance.target(),
-        args.get(0),
-        CANVAS_CONTEXT_MITER_LIMIT_SLOT,
-    );
+    if let Some(value) = canvas_context_number(scope, args.get(0), "miterLimit")
+        && value.is_finite()
+        && value > 0.0
+    {
+        with_paint_state(scope, instance.target(), |state| state.miter_limit = value);
+    }
     rv.set_undefined();
 }
 
@@ -1431,12 +1378,7 @@ pub(crate) fn canvas_context_line_dash_offset_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_number_slot(
-        scope,
-        instance.target(),
-        CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
-    )
-    .unwrap_or(DEFAULT_LINE_DASH_OFFSET);
+    let value = with_paint_state(scope, instance.target(), |state| state.dash_offset);
     rv.set(v8::Number::new(scope, value).into());
 }
 
@@ -1446,22 +1388,10 @@ pub(crate) fn canvas_context_line_dash_offset_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    // A non-finite value is ignored per the canvas setter semantics.
-    let value = webidl::convert::<webidl::UnrestrictedDouble>(
-        scope,
-        args.get(0),
-        webidl::Context::member("CanvasRenderingContext2D", "lineDashOffset"),
-    );
-    if let Ok(value) = value {
-        let value = f64::from(value);
-        if value.is_finite() {
-            set_context_number_slot(
-                scope,
-                instance.target(),
-                CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
-                value,
-            );
-        }
+    if let Some(value) = canvas_context_number(scope, args.get(0), "lineDashOffset")
+        && value.is_finite()
+    {
+        with_paint_state(scope, instance.target(), |state| state.dash_offset = value);
     }
     rv.set_undefined();
 }
@@ -1472,13 +1402,12 @@ pub(crate) fn canvas_context_line_cap_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_LINE_CAP_SLOT)
-        .unwrap_or_else(|| DEFAULT_LINE_CAP.to_owned());
-    rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8::String::empty(scope))
-            .into(),
-    );
+    let value = with_paint_state(scope, instance.target(), |state| match state.line_cap {
+        PaintLineCap::Butt => "butt",
+        PaintLineCap::Round => "round",
+        PaintLineCap::Square => "square",
+    });
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(crate) fn canvas_context_line_cap_setter_callback<'s>(
@@ -1487,13 +1416,17 @@ pub(crate) fn canvas_context_line_cap_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    canvas_context_enum_string_assign(
-        scope,
-        instance.target(),
-        args.get(0),
-        CANVAS_CONTEXT_LINE_CAP_SLOT,
-        &["butt", "round", "square"],
-    );
+    if let Some(value) =
+        canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", "lineCap")
+    {
+        let parsed = match value.as_str() {
+            "butt" => PaintLineCap::Butt,
+            "round" => PaintLineCap::Round,
+            "square" => PaintLineCap::Square,
+            _ => return,
+        };
+        with_paint_state(scope, instance.target(), |state| state.line_cap = parsed);
+    }
     rv.set_undefined();
 }
 
@@ -1503,13 +1436,12 @@ pub(crate) fn canvas_context_line_join_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_LINE_JOIN_SLOT)
-        .unwrap_or_else(|| DEFAULT_LINE_JOIN.to_owned());
-    rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8::String::empty(scope))
-            .into(),
-    );
+    let value = with_paint_state(scope, instance.target(), |state| match state.line_join {
+        PaintLineJoin::Miter => "miter",
+        PaintLineJoin::Round => "round",
+        PaintLineJoin::Bevel => "bevel",
+    });
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(crate) fn canvas_context_line_join_setter_callback<'s>(
@@ -1518,13 +1450,17 @@ pub(crate) fn canvas_context_line_join_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    canvas_context_enum_string_assign(
-        scope,
-        instance.target(),
-        args.get(0),
-        CANVAS_CONTEXT_LINE_JOIN_SLOT,
-        &["miter", "round", "bevel"],
-    );
+    if let Some(value) =
+        canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", "lineJoin")
+    {
+        let parsed = match value.as_str() {
+            "miter" => PaintLineJoin::Miter,
+            "round" => PaintLineJoin::Round,
+            "bevel" => PaintLineJoin::Bevel,
+            _ => return,
+        };
+        with_paint_state(scope, instance.target(), |state| state.line_join = parsed);
+    }
     rv.set_undefined();
 }
 
@@ -1546,39 +1482,21 @@ pub(crate) fn canvas_context_stroke_style_setter_callback<'s>(
     assign_canvas_style(scope, instance.target(), args, rv, StyleSlot::Stroke);
 }
 
-fn canvas_context_positive_number_assign<'s>(
+fn canvas_context_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    holder: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
-    slot: &'static str,
-) {
-    let value = webidl::convert::<webidl::UnrestrictedDouble>(
+    property: &'static str,
+) -> Option<f64> {
+    match webidl::convert::<webidl::UnrestrictedDouble>(
         scope,
         value,
-        webidl::Context::member("CanvasRenderingContext2D", slot),
-    );
-    if let Ok(value) = value {
-        let value = f64::from(value);
-        if value.is_finite() && value > 0.0 {
-            set_context_number_slot(scope, holder, slot, value);
+        webidl::Context::member("CanvasRenderingContext2D", property),
+    ) {
+        Ok(value) => Some(f64::from(value)),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            None
         }
-    }
-}
-
-fn canvas_context_enum_string_assign<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    holder: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-    slot: &'static str,
-    accepted: &[&'static str],
-) {
-    let Some(string) =
-        canvas_context_dom_string_value(scope, value, "CanvasRenderingContext2D", slot)
-    else {
-        return;
-    };
-    if accepted.contains(&string.as_str()) {
-        set_context_string_slot(scope, holder, slot, &string);
     }
 }
 
@@ -1603,26 +1521,28 @@ fn context_paint<'s>(
     slot: StyleSlot,
     ctm: PaintTransform2D,
 ) -> CanvasPaint {
-    let global_alpha = context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
-        .unwrap_or(DEFAULT_GLOBAL_ALPHA);
-    let (ink, pattern) = match canvas_style(scope, context, slot) {
+    with_paint_state(scope, context, |state| resolve_paint(state, slot, ctm))
+}
+
+fn resolve_paint(state: &PaintState, slot: StyleSlot, ctm: PaintTransform2D) -> CanvasPaint {
+    let (ink, pattern) = match state.style(slot) {
         CanvasStyle::Color(color) => {
-            let [r, g, b, a] = canvas_srgb_components(color);
+            let [r, g, b, a] = canvas_srgb_components(*color);
             (
-                PaintColor::new(r, g, b, (f64::from(a) * global_alpha) as f32),
+                PaintColor::new(r, g, b, (f64::from(a) * state.alpha) as f32),
                 None,
             )
         }
         // Only the alpha channel of a pattern's shape raster is used.
         CanvasStyle::Pattern(pattern) => (
-            PaintColor::new(0.0, 0.0, 0.0, global_alpha as f32),
+            PaintColor::new(0.0, 0.0, 0.0, state.alpha as f32),
             Some(pattern.sampler(ctm)),
         ),
     };
     CanvasPaint {
         ink,
         pattern,
-        operation: context_composite_operation(scope, context),
+        operation: state.operation,
     }
 }
 
@@ -1631,63 +1551,29 @@ fn context_stroke<'s>(
     context: v8::Local<'s, v8::Object>,
     path: moli_layout::PaintPath,
     transform: PaintTransform2D,
-    color: PaintColor,
-) -> PaintStroke {
-    let join = match context_string_slot(scope, context, CANVAS_CONTEXT_LINE_JOIN_SLOT).as_deref() {
-        Some("round") => PaintLineJoin::Round,
-        Some("bevel") => PaintLineJoin::Bevel,
-        _ => PaintLineJoin::Miter,
-    };
-    let cap = match context_string_slot(scope, context, CANVAS_CONTEXT_LINE_CAP_SLOT).as_deref() {
-        Some("round") => PaintLineCap::Round,
-        Some("square") => PaintLineCap::Square,
-        _ => PaintLineCap::Butt,
-    };
-    PaintStroke {
-        path,
-        color,
-        width: context_number_slot(scope, context, CANVAS_CONTEXT_LINE_WIDTH_SLOT)
-            .unwrap_or(DEFAULT_LINE_WIDTH) as f32,
-        join,
-        start_cap: cap,
-        end_cap: cap,
-        miter_limit: context_number_slot(scope, context, CANVAS_CONTEXT_MITER_LIMIT_SLOT)
-            .unwrap_or(DEFAULT_MITER_LIMIT) as f32,
-        dash_pattern: context_line_dash(scope, context),
-        dash_offset: context_number_slot(scope, context, CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT)
-            .unwrap_or(DEFAULT_LINE_DASH_OFFSET) as f32,
-        transform,
-    }
-}
-
-fn context_line_dash<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> Vec<f32> {
-    let Some(array) = get_private_value(scope, context, CANVAS_CONTEXT_LINE_DASH_SLOT)
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-    else {
-        return Vec::new();
-    };
-    (0..array.length())
-        .filter_map(|index| array.get_index(scope, index))
-        .filter_map(|value| value.number_value(scope))
-        .map(|value| value as f32)
-        .collect()
-}
-
-fn context_composite_operation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-) -> CompositeOperation {
-    context_string_slot(
-        scope,
-        context,
-        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-    )
-    .as_deref()
-    .and_then(CompositeOperation::parse)
-    .unwrap_or_default()
+) -> (CanvasPaint, PaintStroke) {
+    with_paint_state(scope, context, |state| {
+        let paint = resolve_paint(state, StyleSlot::Stroke, transform);
+        let stroke = PaintStroke {
+            path,
+            color: paint.ink,
+            width: state.line_width as f32,
+            join: state.line_join,
+            start_cap: state.line_cap,
+            end_cap: state.line_cap,
+            miter_limit: state.miter_limit as f32,
+            dash_pattern: state
+                .dash
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|&x| x as f32)
+                .collect(),
+            dash_offset: state.dash_offset as f32,
+            transform,
+        };
+        (paint, stroke)
+    })
 }
 
 fn rasterize_canvas_fragment<'s>(
@@ -2133,9 +2019,9 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         ScaleFilter::Nearest
     };
-    let operation = context_composite_operation(scope, instance.target());
-    let alpha = context_number_slot(scope, instance.target(), CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
-        .unwrap_or(1.0);
+    let (operation, alpha) = with_paint_state(scope, instance.target(), |state| {
+        (state.operation, state.alpha)
+    });
     let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
         // No V8 code runs while the source and destination slices are live.
         let canvas_source = canvas_pixels
@@ -2231,17 +2117,8 @@ pub(crate) fn canvas_context_set_line_dash_callback<'s>(
         let repeated = segments.clone();
         segments.extend(repeated);
     }
-    let values = segments
-        .into_iter()
-        .map(|segment| v8::Number::new(scope, segment).into())
-        .collect::<Vec<_>>();
-    let line_dash = v8::Array::new_with_elements(scope, &values);
-    set_private_value(
-        scope,
-        instance.target(),
-        CANVAS_CONTEXT_LINE_DASH_SLOT,
-        line_dash.into(),
-    );
+    let dash = (!segments.is_empty()).then(|| segments.into());
+    with_paint_state(scope, instance.target(), |state| state.dash = dash);
 }
 
 pub(crate) fn canvas_context_get_line_dash_callback<'s>(
@@ -2257,15 +2134,12 @@ pub(crate) fn canvas_context_get_line_dash_callback<'s>(
         );
         return;
     }
-    let Some(line_dash) =
-        get_private_value(scope, instance.target(), CANVAS_CONTEXT_LINE_DASH_SLOT)
-            .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-    else {
-        rv.set(v8::Array::new(scope, 0).into());
-        return;
-    };
-    let values = (0..line_dash.length())
-        .filter_map(|index| line_dash.get_index(scope, index))
+    let dash = with_paint_state(scope, instance.target(), |state| state.dash.clone());
+    let values = dash
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|&value| v8::Number::new(scope, value).into())
         .collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &values).into());
 }
