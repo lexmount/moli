@@ -45,6 +45,55 @@ fn css_style_value_parse_preserves_mixed_items_and_relative_transform_units() {
 }
 
 #[test]
+fn typed_om_preserves_object_operands_and_folds_property_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-operands.test/",
+        "<!doctype html><style>div {}</style><body><div id=target></div>",
+    );
+    let result = vm.eval(r#"(() => {
+        const rule = document.styleSheets[0].cssRules[0];
+        for (const [style, map] of [[target.style, target.attributeStyleMap], [rule.style, rule.styleMap]]) {
+            const first = CSS.px(1);
+            map.set('width', new CSSMathSum(first, CSS.px(2)));
+            first.value = 9;
+            const sum = map.get('width');
+            if (!(sum instanceof CSSMathSum) || sum.values.length !== 2 ||
+                sum.values[0].value !== 1 || sum.values[1].value !== 2 ||
+                style.width !== 'calc(3px)') return 'sum ' + sum + ' / ' + style.width;
+            map.set('width', 'calc(1px + 2px)');
+            const folded = map.get('width');
+            if (!(folded instanceof CSSUnitValue) || folded.value !== 3 ||
+                folded.unit !== 'px' || style.width !== 'calc(3px)') return 'text ' + folded;
+            map.set('width', new CSSMathSum(CSS.px(2), CSS.px(1)));
+            if (String(map.get('width')) !== 'calc(2px + 1px)') return 'replaced sum';
+            style.width = 'calc(1px + 2px)';
+            if (map.get('width').value !== 3) return 'CSSOM replacement';
+            for (const zero of [-0, 0, -0, 0]) {
+                map.set('width', CSS.px(zero));
+                if (!Object.is(map.get('width').value, zero)) return 'zero sign';
+            }
+            map.set('z-index', new CSSMathSum(2, 1));
+            if (String(map.get('z-index')) !== 'calc(2 + 1)') return 'integer sum';
+            map.set('order', new CSSMathSum(2));
+            if (map.get('order').value !== 2) return 'single integer';
+            map.set('order', CSS.number(2.1));
+            if (map.get('order').values[0].value !== 2.1) return 'deferred integer';
+            const shared = CSS.s(1.25);
+            map.set('transition-duration', 'calc(1s + 2s)', new CSSMathSum(shared, shared));
+            map.append('transition-duration', CSS.s(1.234567890123));
+            try { map.append('transition-duration', CSS.s(2), CSS.px(1)); return 'accepted length'; }
+            catch (error) { if (!(error instanceof TypeError)) throw error; }
+            const items = map.getAll('transition-duration');
+            if (items.length !== 3 || items[0].value !== 3 || items[2].value !== 1.234567890123 ||
+                !(items[1] instanceof CSSMathSum) || items[1].values.length !== 2 ||
+                items[1].values[0] !== items[1].values[1]) return 'list ' + items;
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_image_values_survive_frame_removal_and_write_as_native_layers() {
     let mut vm = new_parsed_test_vm(
         "https://typed-images.test/",
@@ -260,9 +309,14 @@ fn typed_om_scalar_variants_and_computed_ranges_share_the_native_grammar() {
                 return 'declared none';
         }
         specified.set('bookmark-level', 'calc(1.5)');
+        try { specified.set('bookmark-level', '1.5'); return 'accepted fractional level'; }
+        catch (error) { if (!(error instanceof TypeError)) throw error; }
+        const declared = specified.get('bookmark-level');
         const level = computed.get('bookmark-level');
-        if (!(level instanceof CSSUnitValue) || level.value !== 2 || level.unit !== 'number' ||
-            String(specified.get('bookmark-level')) !== 'calc(1.5)') return 'level ' + level;
+        if (!(declared instanceof CSSUnitValue) || declared.value !== 1.5 || declared.unit !== 'number' ||
+            target.style.getPropertyValue('bookmark-level') !== 'calc(1.5)' ||
+            !(level instanceof CSSUnitValue) || level.value !== 2 || level.unit !== 'number')
+            return 'level ' + declared + ' / ' + level;
         return 'ok';
     })()"#).unwrap();
     assert_eq!(result, "ok");
