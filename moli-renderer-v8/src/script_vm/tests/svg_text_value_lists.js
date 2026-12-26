@@ -208,6 +208,31 @@
             const { root, anim } = setup();
             return throws(() => (anim[0] = detached(root)), window.DOMException, 'NoModificationAllowedError');
           },
+          'cross-realm/attached-producer': () => {
+            const { base } = setup(),
+              item = base[0],
+              other = (realm === window ? child : window).document,
+              owner = other.createElementNS(ns, tag);
+            owner.setAttribute(attr, raw);
+            const dest = owner[attr].baseVal;
+            const copy = dest.appendItem(item),
+              otherRealm = realm === window ? child : window;
+            return copy !== item && Object.getPrototypeOf(copy) === otherRealm[V].prototype && value(copy) === 10;
+          },
+          'cross-realm/detached-reuse': () => {
+            const { base } = setup(),
+              otherRealm = realm === window ? child : window,
+              root = otherRealm.document.createElementNS(ns, 'svg');
+            const item = type === 'Length' ? root.createSVGLength() : root.createSVGNumber();
+            return base.appendItem(item) === item && Object.getPrototypeOf(item) === otherRealm[V].prototype;
+          },
+          'owner/clone-isolation': () => {
+            const { e, base } = setup(),
+              clone = e.cloneNode(false),
+              copy = clone[attr].baseVal;
+            copy.clear();
+            return base.length === 2 && copy.length === 0;
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
