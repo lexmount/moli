@@ -142,12 +142,13 @@ impl SvgBaseValueWrite<'_> {
             name.local_name,
             &self.serialized,
         );
-        // Numeric lengths may carry more precision than the reflected text.
+        // Numeric values may carry more precision than the reflected text.
         // Publish the new value before the caller dispatches mutation callbacks.
         if matches!(
             self.value,
             SvgValue::Length(_)
                 | SvgValue::LengthList(_)
+                | SvgValue::Orient(_)
                 | SvgValue::NumberList(_)
                 | SvgValue::Points(_)
         ) {

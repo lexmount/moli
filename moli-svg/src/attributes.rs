@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use svgtypes::{AspectRatio, PathParser};
+use svgtypes::{Angle, AngleUnit, AspectRatio, PathParser};
 
 use crate::{
     SvgLength, SvgTransform, parse_length, parse_length_list, parse_number, parse_number_list,
@@ -54,6 +54,7 @@ svg_properties! {
     RefY => ("", "refY"),
     MarkerWidth => ("", "markerWidth"),
     MarkerHeight => ("", "markerHeight"),
+    Orient => ("", "orient"),
     PathLength => ("", "pathLength"),
     D => ("", "d"),
     Points => ("", "points"),
@@ -75,6 +76,7 @@ svg_properties! {
 pub enum SvgAttributeGrammar {
     Length,
     LengthList,
+    Orient,
     Number,
     NumberList,
     Points,
@@ -129,6 +131,7 @@ impl SvgAttributeSpec {
             Grammar::LengthList => {
                 parse_length_list(raw).map(|values| SvgValue::LengthList(values.into()))
             }
+            Grammar::Orient => SvgMarkerOrient::parse(raw).map(SvgValue::Orient),
             Grammar::Number => parse_number(raw).map(SvgValue::Number),
             Grammar::NumberList => {
                 parse_number_list(raw).map(|values| SvgValue::NumberList(values.into()))
@@ -157,6 +160,11 @@ impl SvgAttributeSpec {
                 .map(|length| length.serialize())
                 .collect::<Vec<_>>()
                 .join(" "),
+            Orient(SvgMarkerOrient::Auto) => "auto".into(),
+            Orient(SvgMarkerOrient::AutoStartReverse) => "auto-start-reverse".into(),
+            Orient(SvgMarkerOrient::Angle(angle)) if angle.specified.is_finite() => {
+                angle.serialize()
+            }
             Number(value) if value.is_finite() => serialize_number(*value),
             NumberList(values) if values.iter().all(|value| value.is_finite()) => values
                 .iter()
@@ -219,6 +227,74 @@ fn serialize_aspect_ratio(value: AspectRatio) -> String {
     format!("{prefix}{align}{mode}")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SvgMarkerOrient {
+    Auto,
+    AutoStartReverse,
+    Angle(SvgAngleValue),
+}
+
+impl SvgMarkerOrient {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "auto" => Some(Self::Auto),
+            "auto-start-reverse" => Some(Self::AutoStartReverse),
+            _ => {
+                let raw = raw.trim_ascii();
+                let angle = raw.parse::<Angle>().ok()?;
+                if !(angle.number as f32).is_finite() {
+                    return None;
+                }
+                // svgtypes interprets bare numbers as degrees. SVGAngle exposes
+                // distinct unit codes for a number and an explicit deg suffix.
+                let unit = match angle.unit {
+                    AngleUnit::Degrees if parse_number(raw).is_some() => None,
+                    unit => Some(unit),
+                };
+                Some(Self::Angle(SvgAngleValue {
+                    unit,
+                    specified: angle.number,
+                }))
+            }
+        }
+    }
+
+    pub fn angle(self) -> SvgAngleValue {
+        match self {
+            Self::Angle(angle) => angle,
+            Self::Auto | Self::AutoStartReverse => SvgAngleValue::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgAngleValue {
+    pub unit: Option<AngleUnit>,
+    pub specified: f64,
+}
+
+impl SvgAngleValue {
+    pub fn degrees_per_unit(self) -> f64 {
+        Angle::new(1.0, self.unit.unwrap_or(AngleUnit::Degrees)).to_degrees()
+    }
+
+    pub fn degrees(self) -> f64 {
+        self.specified * self.degrees_per_unit()
+    }
+
+    pub fn serialize(self) -> String {
+        let mut text = moli_css_parse::format_css_numeric_literal(self.specified);
+        text.push_str(match self.unit {
+            Some(AngleUnit::Degrees) => "deg",
+            Some(AngleUnit::Radians) => "rad",
+            Some(AngleUnit::Gradians) => "grad",
+            Some(AngleUnit::Turns) => "turn",
+            None => "",
+        });
+        text
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SvgViewBox(pub [f32; 4]);
 
@@ -255,6 +331,7 @@ impl SvgViewBox {
 pub enum SvgValue {
     Length(SvgLength),
     LengthList(Arc<[SvgLength]>),
+    Orient(SvgMarkerOrient),
     Number(f64),
     NumberList(Arc<[f64]>),
     Points(Arc<[(f64, f64)]>),
@@ -271,6 +348,7 @@ impl SvgValue {
         match self {
             Self::Length(_) => Grammar::Length,
             Self::LengthList(_) => Grammar::LengthList,
+            Self::Orient(_) => Grammar::Orient,
             Self::Number(_) => Grammar::Number,
             Self::NumberList(_) => Grammar::NumberList,
             Self::Points(_) => Grammar::Points,

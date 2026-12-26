@@ -14,17 +14,17 @@ use crate::{
     webidl,
 };
 use moli_svg::{
-    self as svg_geometry, SvgGeometryBox, SvgGeometryElement, SvgGeometryPoint, SvgGeometrySegment,
-    SvgLength, SvgLengthUnit, SvgMatrixComponents, SvgTransform, SvgTransformKind,
+    self as svg_geometry, SvgAngleUnit, SvgAngleValue, SvgGeometryBox, SvgGeometryElement,
+    SvgGeometryPoint, SvgGeometrySegment, SvgLength, SvgLengthUnit, SvgMarkerOrient,
+    SvgMatrixComponents, SvgTransform, SvgTransformKind,
 };
 use moli_webapi::svg_values::constants::*;
 use moli_webapi::svg_values::matrix::{install_svg_matrix_bindings, svg_matrix_components};
 use moli_webapi::svg_values::{
-    SVG_ANGLE_READ_ONLY_SLOT, SVG_ANGLE_UNIT_TYPE_SLOT, SVG_ANGLE_VALUE_AS_STRING_SLOT,
-    SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT, SVG_ANGLE_VALUE_SLOT,
+    SVG_ANGLE_READ_ONLY_SLOT, SVG_ANGLE_UNIT_TYPE_SLOT, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT,
     SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT, SVG_ANIMATED_ANGLE_BASE_VAL_SLOT,
     SVG_ANIMATED_BOOLEAN_ANIM_VAL_SLOT, SVG_ANIMATED_BOOLEAN_BASE_VAL_SLOT,
-    SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT, SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT,
+    SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT, SVG_ANIMATED_ENUMERATION_PROPERTY_INDEX_SLOT,
     SVG_ANIMATED_INTEGER_ANIM_VAL_SLOT, SVG_ANIMATED_INTEGER_BASE_VAL_SLOT,
     SVG_ANIMATED_LENGTH_ANIM_VAL_SLOT, SVG_ANIMATED_LENGTH_BASE_VAL_SLOT,
     SVG_ANIMATED_LENGTH_LIST_ANIM_VAL_SLOT, SVG_ANIMATED_LENGTH_LIST_BASE_VAL_SLOT,
@@ -72,7 +72,6 @@ const SVG_MARKER_ORIENT_TYPE_SLOT: &str = "__moliSvgMarkerOrientType";
 const SVG_FIT_VIEW_BOX_SLOT: &str = "__moliSvgFitViewBox";
 const SVG_FIT_PRESERVE_ASPECT_RATIO_SLOT: &str = "__moliSvgFitPreserveAspectRatio";
 const SVG_ANGLE_OWNER_ELEMENT_SLOT: &str = "__moliSvgAngleOwnerElement";
-const SVG_ANGLE_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgAngleOwnerAttribute";
 const SVG_LENGTH_LIST_ITEMS_SLOT: &str = "__moliSvgLengthListItems";
 const SVG_LENGTH_OWNER_ELEMENT_SLOT: &str = "__moliSvgLengthOwnerElement";
 const SVG_LENGTH_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgLengthOwnerAttribute";
@@ -97,10 +96,6 @@ const SVG_VALUE_LIST_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgValueListOwnerAttrib
 const SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT: &str = "__moliSvgValueListItemOwnerList";
 const SVG_VALUE_LIST_READ_ONLY_SLOT: &str = "__moliSvgValueListReadOnly";
 const SVG_VALUE_LIST_REVISION_SLOT: &str = "__moliSvgValueListRevision";
-const SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT: &str =
-    "__moliSvgAnimatedEnumerationOwnerElement";
-const SVG_ANIMATED_ENUMERATION_PROPERTY_INDEX_SLOT: &str =
-    "__moliSvgAnimatedEnumerationPropertyIndex";
 const SVG_CLIP_PATH_UNITS_SLOT: &str = "__moliSvgClipPathUnits";
 const SVG_FILTER_UNITS_SLOT: &str = "__moliSvgFilterUnits";
 const SVG_PRIMITIVE_UNITS_SLOT: &str = "__moliSvgPrimitiveUnits";
@@ -161,18 +156,12 @@ enum SvgListKind {
 }
 
 #[derive(Clone, Copy)]
-enum SvgAnimatedEnumerationKind {
-    Keywords(&'static [(&'static str, u32)]),
-    MarkerOrient,
-}
-
-#[derive(Clone, Copy)]
 struct SvgAnimatedEnumerationProperty {
     index: usize,
     attribute: &'static str,
     cache_slot: &'static str,
     initial_value: u32,
-    kind: SvgAnimatedEnumerationKind,
+    values: &'static [(&'static str, u32)],
 }
 
 #[derive(Clone, Copy)]
@@ -396,6 +385,12 @@ const SVG_LENGTH_ADJUST_VALUES: &[(&str, u32)] = &[
     ("spacing", SVG_LENGTH_ADJUST_SPACING),
     ("spacingAndGlyphs", SVG_LENGTH_ADJUST_SPACING_AND_GLYPHS),
 ];
+// Non-keyword orient values default to ANGLE. Setting that enum writes a zero angle.
+const SVG_MARKER_ORIENT_VALUES: &[(&str, u32)] = &[
+    ("auto", SVG_MARKER_ORIENT_AUTO),
+    ("0", SVG_MARKER_ORIENT_ANGLE),
+    ("auto-start-reverse", SVG_MARKER_ORIENT_AUTO_START_REVERSE),
+];
 const SVG_MARKER_UNITS_VALUES: &[(&str, u32)] = &[
     ("userSpaceOnUse", SVG_MARKER_UNITS_USER_SPACE_ON_USE),
     ("strokeWidth", SVG_MARKER_UNITS_STROKE_WIDTH),
@@ -485,182 +480,182 @@ const SVG_ANIMATED_ENUMERATION_PROPERTIES: &[SvgAnimatedEnumerationProperty] = &
         attribute: "clipPathUnits",
         cache_slot: SVG_CLIP_PATH_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_USER_SPACE_ON_USE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 1,
         attribute: "filterUnits",
         cache_slot: SVG_FILTER_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_OBJECT_BOUNDING_BOX,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 2,
         attribute: "primitiveUnits",
         cache_slot: SVG_PRIMITIVE_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_USER_SPACE_ON_USE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 3,
         attribute: "gradientUnits",
         cache_slot: SVG_GRADIENT_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_OBJECT_BOUNDING_BOX,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 4,
         attribute: "spreadMethod",
         cache_slot: SVG_GRADIENT_SPREAD_METHOD_SLOT,
         initial_value: SVG_SPREAD_METHOD_PAD,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_SPREAD_METHOD_VALUES),
+        values: SVG_SPREAD_METHOD_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 5,
         attribute: "maskUnits",
         cache_slot: SVG_MASK_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_OBJECT_BOUNDING_BOX,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 6,
         attribute: "maskContentUnits",
         cache_slot: SVG_MASK_CONTENT_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_USER_SPACE_ON_USE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 7,
         attribute: "patternUnits",
         cache_slot: SVG_PATTERN_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_OBJECT_BOUNDING_BOX,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 8,
         attribute: "patternContentUnits",
         cache_slot: SVG_PATTERN_CONTENT_UNITS_SLOT,
         initial_value: SVG_UNIT_TYPE_USER_SPACE_ON_USE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_UNIT_TYPE_VALUES),
+        values: SVG_UNIT_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 9,
         attribute: "lengthAdjust",
         cache_slot: SVG_TEXT_CONTENT_LENGTH_ADJUST_SLOT,
         initial_value: SVG_LENGTH_ADJUST_SPACING,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_LENGTH_ADJUST_VALUES),
+        values: SVG_LENGTH_ADJUST_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 10,
         attribute: "markerUnits",
         cache_slot: SVG_MARKER_UNITS_SLOT,
         initial_value: SVG_MARKER_UNITS_STROKE_WIDTH,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_MARKER_UNITS_VALUES),
+        values: SVG_MARKER_UNITS_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 11,
         attribute: "orient",
         cache_slot: SVG_MARKER_ORIENT_TYPE_SLOT,
         initial_value: SVG_MARKER_ORIENT_ANGLE,
-        kind: SvgAnimatedEnumerationKind::MarkerOrient,
+        values: SVG_MARKER_ORIENT_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 12,
         attribute: "type",
         cache_slot: SVG_COMPONENT_TRANSFER_TYPE_SLOT,
         initial_value: SVG_COMPONENT_TRANSFER_TYPE_IDENTITY,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_COMPONENT_TRANSFER_TYPE_VALUES),
+        values: SVG_COMPONENT_TRANSFER_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 13,
         attribute: "mode",
         cache_slot: SVG_FE_BLEND_MODE_SLOT,
         initial_value: SVG_FE_BLEND_MODE_NORMAL,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_FE_BLEND_MODE_VALUES),
+        values: SVG_FE_BLEND_MODE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 14,
         attribute: "type",
         cache_slot: SVG_FE_COLOR_MATRIX_TYPE_SLOT,
         initial_value: SVG_FE_COLOR_MATRIX_TYPE_MATRIX,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_FE_COLOR_MATRIX_TYPE_VALUES),
+        values: SVG_FE_COLOR_MATRIX_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 15,
         attribute: "operator",
         cache_slot: SVG_FE_COMPOSITE_OPERATOR_SLOT,
         initial_value: SVG_FE_COMPOSITE_OPERATOR_OVER,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_FE_COMPOSITE_OPERATOR_VALUES),
+        values: SVG_FE_COMPOSITE_OPERATOR_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 16,
         attribute: "edgeMode",
         cache_slot: SVG_FE_CONVOLVE_MATRIX_EDGE_MODE_SLOT,
         initial_value: SVG_EDGE_MODE_DUPLICATE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_EDGE_MODE_VALUES),
+        values: SVG_EDGE_MODE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 17,
         attribute: "xChannelSelector",
         cache_slot: SVG_FE_DISPLACEMENT_MAP_X_CHANNEL_SLOT,
         initial_value: SVG_CHANNEL_A,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_CHANNEL_VALUES),
+        values: SVG_CHANNEL_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 18,
         attribute: "yChannelSelector",
         cache_slot: SVG_FE_DISPLACEMENT_MAP_Y_CHANNEL_SLOT,
         initial_value: SVG_CHANNEL_A,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_CHANNEL_VALUES),
+        values: SVG_CHANNEL_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 19,
         attribute: "operator",
         cache_slot: SVG_FE_MORPHOLOGY_OPERATOR_SLOT,
         initial_value: SVG_MORPHOLOGY_OPERATOR_ERODE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_MORPHOLOGY_OPERATOR_VALUES),
+        values: SVG_MORPHOLOGY_OPERATOR_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 20,
         attribute: "stitchTiles",
         cache_slot: SVG_FE_TURBULENCE_STITCH_TILES_SLOT,
         initial_value: SVG_STITCH_TYPE_NO_STITCH,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_STITCH_TYPE_VALUES),
+        values: SVG_STITCH_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 21,
         attribute: "type",
         cache_slot: SVG_FE_TURBULENCE_TYPE_SLOT,
         initial_value: SVG_TURBULENCE_TYPE_TURBULENCE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_TURBULENCE_TYPE_VALUES),
+        values: SVG_TURBULENCE_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 22,
         attribute: "method",
         cache_slot: SVG_TEXT_PATH_METHOD_SLOT,
         initial_value: SVG_TEXT_PATH_METHOD_TYPE_ALIGN,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_TEXT_PATH_METHOD_TYPE_VALUES),
+        values: SVG_TEXT_PATH_METHOD_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 23,
         attribute: "spacing",
         cache_slot: SVG_TEXT_PATH_SPACING_SLOT,
         initial_value: SVG_TEXT_PATH_SPACING_TYPE_EXACT,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_TEXT_PATH_SPACING_TYPE_VALUES),
+        values: SVG_TEXT_PATH_SPACING_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 24,
         attribute: "side",
         cache_slot: SVG_TEXT_PATH_SIDE_SLOT,
         initial_value: SVG_TEXT_PATH_SIDE_TYPE_LEFT,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_TEXT_PATH_SIDE_TYPE_VALUES),
+        values: SVG_TEXT_PATH_SIDE_TYPE_VALUES,
     },
     SvgAnimatedEnumerationProperty {
         index: 25,
         attribute: "edgeMode",
         cache_slot: SVG_FE_GAUSSIAN_BLUR_EDGE_MODE_SLOT,
         initial_value: SVG_EDGE_MODE_NONE,
-        kind: SvgAnimatedEnumerationKind::Keywords(SVG_EDGE_MODE_VALUES),
+        values: SVG_EDGE_MODE_VALUES,
     },
 ];
 

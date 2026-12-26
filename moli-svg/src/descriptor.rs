@@ -317,6 +317,7 @@ const RADIAL_GRADIENT: &[SvgAttributeSpec] = &[
     GRADIENT_TRANSFORM,
 ];
 const MARKER: &[SvgAttributeSpec] = &[
+    spec(Property::Orient, Grammar::Orient, None),
     length(Property::RefX, 0.0),
     length(Property::RefY, 0.0),
     length(Property::MarkerWidth, 3.0).non_negative(),
