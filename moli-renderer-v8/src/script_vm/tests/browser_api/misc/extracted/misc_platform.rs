@@ -419,6 +419,42 @@ fn hiding_auto_popover_restores_prior_focus() {
     assert_eq!(result, "true|true|true|false");
 }
 #[test]
+fn popover_show_rechecks_effective_mode_after_dismissal_callbacks() {
+    let mut vm = new_storage_html_test_vm("https://popover-mode-revalidation.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const make = () => {
+              const box = document.body.appendChild(document.createElement('div'));
+              box.popover = 'auto';
+              return box;
+            };
+            for (const method of ['showPopover','togglePopover']) {
+              const a = make(), b = make();
+              a.showPopover();
+              a.onbeforetoggle = e => { if (e.newState === 'closed') b.popover = 'manual'; };
+              let error;
+              try { b[method](); } catch (e) { error = e; }
+              if (error?.name !== 'InvalidStateError') return method;
+              if (a.matches(':popover-open') || b.matches(':popover-open')) return 'visible';
+              b.showPopover();
+              if (!b.matches(':popover-open')) return 'retry';
+              a.remove(); b.remove();
+            }
+            const a = make(), b = make();
+            a.showPopover();
+            a.onbeforetoggle = () => b.setAttribute('popover','AUTO');
+            b.showPopover();
+            return b.matches(':popover-open') ? 'ok' : 'same mode';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn showing_popover_throws_when_force_close_removes_opening_popover() {
     let mut vm = new_storage_test_vm("https://popover-side-effect-removal.test/");
 
