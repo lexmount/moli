@@ -2103,10 +2103,10 @@ fn resolve_inline_lines(
                     // An empty closing fragment has no font box only when
                     // its whole quirks line has no resolved vertical metrics.
                     // Content with zero height still retains the font box.
-                    let (top, height) = if context.uses_quirks_line_height
+                    let is_empty_quirks_line = context.uses_quirks_line_height
                         && !state.has_strut_content
-                        && root_bounds.is_none()
-                    {
+                        && root_bounds.is_none();
+                    let (top, height) = if phantom || is_empty_quirks_line {
                         (baseline, 0.0)
                     } else {
                         (
