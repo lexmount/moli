@@ -2,7 +2,7 @@ use super::*;
 use crate::native_bridge::element::StyleMapValue;
 use crate::native_value_slot::NativeValueSlot;
 use crate::web_api_interfaces;
-use style::moli_declaration_block::SpecifiedInput;
+use style::moli_declaration_block::{OpaqueValue, SpecifiedInput};
 use style::servo_arc::Arc;
 use style::typed_om::{ImageValue, NumericValue, TypedValue};
 use style_traits::ToCss;
@@ -19,19 +19,8 @@ struct CssImageValueObjectDeclaration {}
 pub(super) const IMAGE: NativeValueSlot<Arc<ImageValue>> =
     NativeValueSlot::new("__moliCssImageValue");
 
-const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
-
-pub(super) fn associated_property<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    let name = get_private_value(scope, object, ASSOCIATED_PROPERTY)?;
-    Some(
-        v8::Local::<v8::String>::try_from(name)
-            .ok()?
-            .to_rust_string_lossy(scope),
-    )
-}
+pub(super) const OPAQUE: NativeValueSlot<(style::Atom, Arc<OpaqueValue>)> =
+    NativeValueSlot::new("__moliOpaqueStyleValue");
 
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -56,10 +45,9 @@ pub(super) fn bind<'s>(
         }
         StyleMapValue::SpecifiedCalculation(value) => return math::from_calculation(scope, &value),
         StyleMapValue::Typed(value) => value,
-        StyleMapValue::Opaque(text) => {
-            let object = moli_webapi::css_values::new_style_value(scope, text);
-            let name = v8_string(scope, property)?;
-            set_private_value(scope, object, ASSOCIATED_PROPERTY, name.into());
+        StyleMapValue::Opaque(value) => {
+            let object = moli_webapi::css_values::new_style_value(scope);
+            OPAQUE.set(scope, object, (property.into(), Arc::new(value)));
             return Some(object);
         }
     };
@@ -133,6 +121,9 @@ pub(super) fn serialize<'s>(
     }
     if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
         return Some(IMAGE.get(scope, object)?.to_css_string());
+    }
+    if let Some((_, value)) = OPAQUE.get(scope, object) {
+        return value.css_text();
     }
     moli_webapi::css_values::serialize_style_value(scope, object)
 }

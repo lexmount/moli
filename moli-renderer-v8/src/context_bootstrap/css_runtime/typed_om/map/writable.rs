@@ -203,14 +203,12 @@ fn native_input<'s>(
         StyleValueOrString::String(text) => return Some(TypedInput::Text(text)),
         StyleValueOrString::Value(object) => object,
     };
-    if let Some(associated) = values::associated_property(scope, object) {
-        if associated != name {
+    if let Some((associated, value)) = values::OPAQUE.get(scope, object) {
+        if &*associated != name {
             throw_type_error(scope, "CSSStyleValue belongs to another property");
             return None;
         }
-        return Some(TypedInput::Text(
-            moli_webapi::css_values::serialize_style_value(scope, object)?,
-        ));
+        return Some(TypedInput::Opaque(value));
     }
     if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
         let value = values::css_unit_value_number(scope, object)?;

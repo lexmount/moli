@@ -5,7 +5,6 @@ use moli_v8_util::{
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
-const CSS_STYLE_VALUE_TEXT_SLOT: &str = "__moliCssStyleValueText";
 const CSS_KEYWORD_VALUE_VALUE_SLOT: &str = "__moliCssKeywordValueValue";
 const CSS_UNIT_VALUE_VALUE_SLOT: &str = "__moliCssUnitValueValue";
 const CSS_UNIT_VALUE_UNIT_SLOT: &str = "__moliCssUnitValueUnit";
@@ -19,10 +18,7 @@ pub use factories::install as install_numeric_factories;
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue)]
-struct CssStyleValueObjectDeclaration {
-    #[webapi(slot = CSS_STYLE_VALUE_TEXT_SLOT)]
-    text: String,
-}
+struct CssStyleValueObjectDeclaration {}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSKeywordValue)]
@@ -208,11 +204,9 @@ pub fn new_keyword_value<'s>(
         .expect("CSSKeywordValue declaration should bind")
 }
 
-pub fn new_style_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    text: String,
-) -> v8::Local<'s, v8::Object> {
-    CssStyleValueObjectDeclaration::new(text)
+/// Allocate the base wrapper. The renderer attaches its native snapshot.
+pub fn new_style_value<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    CssStyleValueObjectDeclaration::new()
         .bind(scope)
         .expect("CSSStyleValue declaration should bind")
 }
@@ -268,7 +262,7 @@ pub fn serialize_unit(value: f64, unit: &str) -> String {
     }
 }
 
-/// Read the internal scalar or serialized value without calling author code.
+/// Read an internal numeric or keyword value without calling author code.
 pub fn serialize_style_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -276,18 +270,10 @@ pub fn serialize_style_value<'s>(
     if let Some(text) = serialize_unit_value(scope, object) {
         return Some(text);
     }
-    if let Some(keyword) = css_keyword_value(scope, object) {
-        let mut text = String::with_capacity(keyword.len());
-        cssparser::serialize_identifier(&keyword, &mut text)
-            .expect("writing to a String cannot fail");
-        return Some(text);
-    }
-    let text = get_private_value(scope, object, CSS_STYLE_VALUE_TEXT_SLOT)?;
-    Some(
-        v8::Local::<v8::String>::try_from(text)
-            .ok()?
-            .to_rust_string_lossy(scope),
-    )
+    let keyword = css_keyword_value(scope, object)?;
+    let mut text = String::with_capacity(keyword.len());
+    cssparser::serialize_identifier(&keyword, &mut text).expect("writing to a String cannot fail");
+    Some(text)
 }
 
 fn css_style_value_to_string_callback<'s>(

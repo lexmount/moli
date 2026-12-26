@@ -1,5 +1,5 @@
 use std::ops::ControlFlow;
-use style::{properties::PropertyId, typed_om::StyleItem};
+use style::{moli_declaration_block::OpaqueValue, properties::PropertyId};
 
 use super::{
     ComputedStyleRead, StyloComputedStyleSnapshot, computed_style_applies_with_observation,
@@ -81,29 +81,35 @@ impl ComputedStyleRead<'_> {
         if let Some(snapshot) = style {
             let values = snapshot.computed_values_ref();
             let mut items = Vec::with_capacity(1);
-            let mut visit = |item: &dyn StyleItem| {
-                items.push(StyleMapValue::from_item(item));
+            let mut visit = |item| {
+                items.push(item);
                 match selection {
                     MapValueSelection::First => ControlFlow::Break(()),
                     MapValueSelection::All => ControlFlow::Continue(()),
                 }
             };
             if let Some(longhand) = id.longhand_id() {
-                let _ = values.visit_computed_items(longhand, &mut visit);
+                let _ = values.visit_computed_style_values(longhand, &mut visit);
                 return items;
             }
             if let PropertyId::Custom(name) = id {
                 if let Some(custom) = values.custom_properties().get_for_cssom(name) {
-                    let _ = custom.visit_computed_items(&mut visit);
+                    let _ = custom
+                        .visit_computed_items(&mut |item| visit(StyleMapValue::from_item(item)));
                 }
                 return items;
+            }
+            if let Ok(shorthand) = id.as_shorthand()
+                && let Some(value) = values.computed_shorthand_style_value(shorthand)
+            {
+                return vec![value];
             }
         }
         let text = self.map_serialization(property, id, style);
         if text.is_empty() && !is_enumerated_longhand(property) {
             return Vec::new();
         }
-        vec![StyleMapValue::Opaque(text)]
+        vec![StyleMapValue::Opaque(OpaqueValue::text(text))]
     }
 
     fn map_serialization(

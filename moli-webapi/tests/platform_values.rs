@@ -270,17 +270,17 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
         let numeric = css_values::new_unit_value(scope, 25., "px".into());
         let keyword = css_values::new_keyword_value(scope, "block".into());
-        let fallback = css_values::new_style_value(scope, "rgb(1, 2, 3)".into());
+        let base = css_values::new_style_value(scope);
         publish(scope, "parsedNumeric", numeric);
         publish(scope, "parsedKeyword", keyword);
-        publish(scope, "parsedFallback", fallback);
+        publish(scope, "baseValue", base);
         eval(
             scope,
             r#"(() => {
             check(parsedNumeric instanceof CSSUnitValue && parsedNumeric instanceof CSSStyleValue);
             check(parsedNumeric.value === 25 && parsedNumeric.unit === 'px' && String(parsedNumeric) === '25px');
             check(parsedKeyword instanceof CSSKeywordValue && parsedKeyword.value === 'block');
-            check(parsedFallback instanceof CSSStyleValue && String(parsedFallback) === 'rgb(1, 2, 3)');
+            check(Object.getPrototypeOf(baseValue) === CSSStyleValue.prototype);
             const unit = new CSSUnitValue(2, 'PX'); unit.value = 7;
             check(unit.unit === 'px' && String(unit) === '7px');
             const keyword = new CSSKeywordValue('auto'); keyword.value = 'none';

@@ -362,10 +362,6 @@ fn map_property(property: &str) -> Option<StyleMapProperty> {
         .then_some(StyleMapProperty { name, id })
 }
 
-pub(super) fn canonical_map_property_name(property: &str) -> Option<String> {
-    map_property(property).map(|property| property.name)
-}
-
 fn style_values_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     property: &str,

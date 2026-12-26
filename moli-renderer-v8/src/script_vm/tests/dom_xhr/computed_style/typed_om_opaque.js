@@ -1,0 +1,79 @@
+(() => {
+    const source = document.getElementById('source');
+    const target = document.getElementById('target');
+    const dest = target.attributeStyleMap;
+    const check = (v, msg) => { if (!v) throw new Error(msg); };
+    const equal = (actual, expected) => check(actual === expected, JSON.stringify({actual, expected}));
+    const rejects = op => {
+        try { op(); }
+        catch (e) { if (e instanceof TypeError) return; throw e; }
+        throw new Error('Expected a TypeError');
+    };
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div {}');
+    const rule = sheet.cssRules[0];
+    for (const [decl, map] of [[source.style, source.attributeStyleMap], [rule.style, rule.styleMap]]) {
+        decl.cssText = 'color: red; margin: 1px 3% !important; background-size: 4px 7px, auto, 30% 9px';
+        const color = map.get('color');
+        const margin = map.get('margin');
+        const layers = map.getAll('background-size');
+        decl.cssText = '';
+        equal(Object.getPrototypeOf(color), CSSStyleValue.prototype);
+        equal(String(color), 'red');
+        equal(String(margin), '1px 3%');
+        equal(layers.map(String).join('|'), '4px 7px|auto|30% 9px');
+        color.toString = margin.toString = () => { throw new Error('author toString called'); };
+        dest.set('color', color);
+        dest.set('margin', margin);
+        equal(target.style.color, 'red');
+        equal(target.style.margin, '1px 3%');
+        equal(target.style.getPropertyPriority('margin-top'), '');
+        dest.set('background-size', layers[2]);
+        dest.append('background-size', layers[0], layers[1]);
+        equal(dest.getAll('background-size').map(String).join('|'), '30% 9px|4px 7px|auto');
+        rejects(() => dest.set('padding', margin));
+        rejects(() => dest.set('background-size', layers[0], color));
+        equal(dest.getAll('background-size').map(String).join('|'), '30% 9px|4px 7px|auto');
+        map.set('margin', margin);
+        equal(decl.margin, '1px 3%');
+    }
+    source.style.cssText = 'color: red; margin: 5px 2%; background-size: 12px 14px, 5px 6px; text-shadow: 1px 2px';
+    const computed = source.computedStyleMap();
+    const saved = ['color', 'margin', 'text-shadow', 'background-size'].map(n => [n, computed.get(n)]);
+    source.style.cssText = 'color: blue';
+    for (const [name, value] of saved) dest.set(name, value);
+    equal(String(dest.get('color')), 'rgb(255, 0, 0)');
+    equal(String(dest.get('margin')), '5px 2%');
+    equal(String(dest.get('background-size')), '12px 14px');
+    equal(dest.getAll('background-size').length, 1);
+    check(String(dest.get('text-shadow')).includes('rgb(255, 0, 0)'), 'lost computed shadow color');
+    for (const [property, input] of [['transform','translateX(1px)'], ['perspective','2px']]) {
+        dest.set(property, CSSStyleValue.parse('-webkit-' + property, input));
+        equal(target.style.getPropertyValue(property), input);
+    }
+    const parsed = CSSStyleValue.parseAll('background-size', '2px 3px, 1% 4%');
+    dest.set('background-size', parsed[1], parsed[0]);
+    equal(dest.getAll('background-size').map(String).join('|'), '1% 4%|2px 3px');
+    dest.set('margin', CSSStyleValue.parse('margin', '4px 5px'));
+    equal(target.style.margin, '4px 5px');
+    source.style.font = 'small-caption';
+    const system = source.attributeStyleMap;
+    const size = system.get('font-size');
+    equal(String(size), '');
+    rejects(() => dest.set('font-size', size));
+    dest.set('font', system.get('font'));
+    equal(target.style.font, 'small-caption');
+    dest.set('font-variant', system.get('font-variant'));
+    equal(target.style.fontVariantCaps, 'normal');
+    equal(String(computed.get('transform-origin')), '50% 50% 0px');
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const bg = frame.contentWindow.CSSStyleValue.parse('background', 'url(a.png) no-repeat');
+    frame.remove();
+    const original = CSSStyleValue.prototype.toString.call(bg);
+    bg.toString = () => { throw new Error('coerced a detached value'); };
+    dest.set('background', bg);
+    equal(String(dest.get('background')), original);
+    equal(target.style.backgroundImage, 'url("a.png")');
+    return true;
+})()
