@@ -1,0 +1,58 @@
+(() => {
+  const checks = [];
+  const check = (name, run) => {
+    try { checks.push({name, passed: run() === true}); }
+    catch (error) { checks.push({name, passed: false, error: String(error)}); }
+  };
+  const same = (actual, expected) => actual.length === expected.length &&
+    actual.every((value, index) => value === expected[index]);
+  const SVG = 'http://www.w3.org/2000/svg';
+  const child = document.querySelector('iframe').contentWindow;
+  const surfaces = [
+    ['HTML class', null, 'div', 'classList', 'class'],
+    ['SVG class', SVG, 'g', 'classList', 'class'],
+    ['part', null, 'div', 'part', 'part'],
+    ['HTML rel', null, 'a', 'relList', 'rel'],
+    ['link rel', null, 'link', 'relList', 'rel'],
+    ['SVG rel', SVG, 'a', 'relList', 'rel'],
+    ['htmlFor', null, 'output', 'htmlFor', 'for'],
+    ['sizes', null, 'link', 'sizes', 'sizes'],
+  ];
+  const samples = ['\ufffd', '\ud83d\ude00',
+    'a\u0000b', 'a\u000bb', 'a\u00a0b', 'a\u0085b', 'a\u2003b', 'MiXeD'];
+  for (const [realmName, realm] of [['top', globalThis], ['child', child]]) {
+    const proto = realm.DOMTokenList.prototype;
+    const documents = [['live', realm.document],
+      ['windowless HTML', realm.document.implementation.createHTMLDocument('')],
+      ['XML', new realm.DOMParser().parseFromString(`<svg xmlns="${SVG}"/>`, 'image/svg+xml')]];
+    for (const [docName, doc] of documents) for (const [label, ns, tag, property, attr] of surfaces) {
+      const el = ns ? doc.createElementNS(ns, tag) : doc.createElementNS('http://www.w3.org/1999/xhtml', tag);
+      const list = el[property];
+      const prefix = `${realmName} ${docName} ${label}`;
+      const reset = value => value === null ? el.removeAttribute(attr) : el.setAttribute(attr, value);
+      const state = (value, tokens) => el.getAttribute(attr) === value && list.value === (value ?? '') &&
+        proto.toString.call(list) === (value ?? '') && list.length === tokens.length && same([...list], tokens);
+      check(`${prefix} native owner realm and SameObject`, () =>
+        Object.getPrototypeOf(list) === proto && el[property] === list);
+      for (const token of samples) {
+        const name = `${prefix} ${JSON.stringify(token)}`;
+        check(`${name} parse ordered set`, () => {
+          reset(`\t${token} \r\n${token}\f tail tail `);
+          return state(`\t${token} \r\n${token}\f tail tail `, [token, 'tail']);
+        });
+        check(`${name} item index and descriptor`, () => {
+          reset(`${token} tail`);
+          const d = Object.getOwnPropertyDescriptor(list, '0');
+          return list.item(0) === token && list[0] === token && d.value === token &&
+            !d.writable && d.enumerable && d.configurable && list.item(2) === null && list[2] === undefined;
+        });
+        check(`${name} contains distinguishes UTF16 identity`, () => {
+          reset(token);
+          return list.contains(token) && !list.contains(`${token}x`);
+        });
+      }
+    }
+  }
+  globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
+  return checks.every(row => row.passed);
+})();
