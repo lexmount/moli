@@ -401,3 +401,20 @@ fn current_child_isolated_world_can_post_messages_to_its_native_window() {
         "a current isolated global must resolve to the native child Window, despite having a distinct V8 proxy"
     );
 }
+
+#[test]
+fn inline_handlers_cache_and_replace_functions_in_the_owner_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-handlers.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(include_str!("inline_handler_identity.js")).unwrap();
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "20");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap()
+    );
+}
