@@ -21,9 +21,12 @@ fn automatic_fonts_end_crlf_pairing_at_rendered_inline_objects() {
         ("<img width='5' height='5'>", "loaded"),
         ("<input value='x'>", "loaded"),
         ("<select><option>x</option></select>", "loaded"),
-        ("<i style='float:left;width:5px;height:5px'></i>", "loaded"),
         // Out-of-flow objects and inline edges keep the first pending space's
         // font. Their LF still collapses with the CR's ordinary-font space.
+        (
+            "<i style='float:left;width:5px;height:5px'></i>",
+            "unloaded",
+        ),
         (
             "<i style='position:absolute;width:5px;height:5px'></i>",
             "unloaded",
