@@ -199,6 +199,13 @@ pub(super) struct HtmlTemplateElementPrototypeDeclaration {
     )]
     shadow_root_serializable: (),
     #[webapi(
+        accessor_property = "shadowRootReferenceTarget",
+        enumerable,
+        getter = template_shadow_root_reference_target_getter_function,
+        setter = template_shadow_root_reference_target_setter_function
+    )]
+    shadow_root_reference_target: (),
+    #[webapi(
         accessor_property = "shadowRootCustomElementRegistry",
         enumerable,
         getter = template_shadow_root_custom_element_registry_getter_function,

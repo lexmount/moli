@@ -720,6 +720,8 @@ use shadow_dom::{
     template_shadow_root_delegates_focus_getter_function,
     template_shadow_root_delegates_focus_setter_function,
     template_shadow_root_mode_getter_function, template_shadow_root_mode_setter_function,
+    template_shadow_root_reference_target_getter_function,
+    template_shadow_root_reference_target_setter_function,
     template_shadow_root_serializable_getter_function,
     template_shadow_root_serializable_setter_function,
     template_shadow_root_slot_assignment_getter_function,

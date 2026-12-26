@@ -4905,6 +4905,39 @@ fn child_document_snapshots_expose_declarative_shadow_roots() {
         "true|srcdoc|true||true|write|true||true|NoOpen|true|true|parser"
     );
 }
+
+#[test]
+fn template_shadow_root_reference_target_reflects_a_nullable_dom_string() {
+    let mut vm = new_storage_html_test_vm("https://template-reference-target.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const template = document.createElement('template');
+  const name = 'shadowrootreferencetarget';
+  template.setAttributeNS('urn:other', name, 'foreign');
+  if (template.shadowRootReferenceTarget !== null) return 'absent';
+  template.setAttributeNS(null, name, 'initial');
+  if (template.shadowRootReferenceTarget !== 'initial') return 'from attribute';
+  for (const value of ['', 'a&"雪', '\ud800']) {
+    template.shadowRootReferenceTarget = value;
+    if (template.getAttributeNS(null, name) !== value ||
+        template.shadowRootReferenceTarget !== value) return 'round trip';
+  }
+  for (const value of [null, undefined]) {
+    template.shadowRootReferenceTarget = 'target';
+    template.shadowRootReferenceTarget = value;
+    if (template.hasAttributeNS(null, name) ||
+        template.shadowRootReferenceTarget !== null) return 'removal';
+  }
+  return template.getAttributeNS('urn:other', name);
+})()
+"#,
+        )
+        .expect("template reference target should reflect only the unqualified attribute");
+    assert_eq!(result, "foreign");
+}
+
 #[test]
 fn declarative_shadow_root_reference_target_reflects_template_attribute() {
     let mut vm = new_streamed_parser_test_vm(

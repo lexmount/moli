@@ -1482,6 +1482,7 @@ fn specialized_structural_accessors_live_on_owner_prototypes() {
                 ["shadowRootDelegatesFocus", true],
                 ["shadowRootClonable", true],
                 ["shadowRootSerializable", true],
+                ["shadowRootReferenceTarget", true],
                 ["shadowRootCustomElementRegistry", true],
                 ["shadowRootSlotAssignment", true],
                 ["shadowRootAdoptedStyleSheets", true]

@@ -148,8 +148,8 @@ fn inspector_outer_html_uses_chromium_shadow_template_attributes() {
         Some(concat!(
             "<template shadowrootmode=\"open\" shadowrootdelegatesfocus=\"\" ",
             "shadowrootserializable=\"\" shadowrootslotassignment=\"manual\" ",
-            "shadowrootclonable=\"\" shadowrootcustomelementregistry=\"\" ",
-            "shadowrootreferencetarget=\"target&amp;name\" ",
+            "shadowrootclonable=\"\" shadowrootreferencetarget=\"target&amp;name\" ",
+            "shadowrootcustomelementregistry=\"\" ",
             "shadowrootadoptedstylesheets=\"sheet-a sheet-b\">",
             "<span>shadow &lt;value&gt;</span></template>light &amp; more"
         ))

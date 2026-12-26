@@ -318,15 +318,15 @@ impl<S: HtmlSerializationSink, const EMBEDDED: bool> HtmlEscapingWriter<'_, S, E
         if root.init.clonable() {
             self.push_str(" shadowrootclonable=\"\"");
         }
-        if root.registry_attribute {
-            self.push_str(" shadowrootcustomelementregistry=\"\"");
-        }
         if root.web_api
             && let Some(reference_target) = root.init.reference_target()
         {
             self.push_str(" shadowrootreferencetarget=\"");
             self.attribute_value(reference_target);
             self.push('"');
+        }
+        if root.registry_attribute {
+            self.push_str(" shadowrootcustomelementregistry=\"\"");
         }
         if root.web_api
             && root.include_style_sheets
