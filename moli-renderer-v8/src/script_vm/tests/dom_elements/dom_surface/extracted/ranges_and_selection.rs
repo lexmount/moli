@@ -443,6 +443,37 @@ fn selection_modify_extend_word_updates_focus_and_associated_range() {
     );
 }
 #[test]
+fn deletion_clips_inert_endpoints_without_calling_public_range_methods() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '<span>abc</span><span inert>def</span>';
+            el.focus();
+            const s = getSelection();
+
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            const first = el.firstChild.firstChild;
+            const second = el.lastChild.firstChild;
+            document.createRange = fail;
+            s.getRangeAt = fail;
+            Range.prototype.setStart = Range.prototype.setEnd = Range.prototype.deleteContents = fail;
+            s.setBaseAndExtent(first, 1, second, 2);
+            document.execCommand('delete');
+            if (first.data !== 'a' || second.data !== 'def') return false;
+            el.firstChild.inert = true;
+            el.lastChild.inert = false;
+            s.setBaseAndExtent(second, 2, first, 0);
+            document.execCommand('delete');
+            return first.data === 'a' && second.data === 'f';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text() {
     let mut vm = new_storage_test_vm("https://selection-modify-line-paragraph.test/");
 
