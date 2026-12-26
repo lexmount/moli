@@ -1460,6 +1460,32 @@ fn realtime_retains_stable_grid_and_table_box_branches() {
     }
 }
 
+// Taffy keeps at most 10,000 rows of a grid.
+#[test]
+fn tables_with_more_rows_than_a_grid_can_hold_keep_the_first_ones() {
+    let rows = "<tr><td></td></tr>".repeat(10_004);
+
+    for style in [
+        "table{border-collapse:collapse}",
+        "table{border-spacing:0}td{vertical-align:baseline}",
+    ] {
+        let mut vm = realtime_vm(&format!(
+            "<!doctype html><style>td{{padding:0;height:2px;font:1px/1px sans-serif}}{style}</style>\
+             <table id=long>{rows}<tr><td>x</td></tr></table>"
+        ));
+
+        assert_eq!(
+            vm.eval(
+                "JSON.stringify([long.rows.length, long.offsetHeight,
+                    long.rows[9999].getBoundingClientRect().top - long.getBoundingClientRect().top])"
+            )
+            .unwrap(),
+            "[10005,20010,19998]",
+            "{style}"
+        );
+    }
+}
+
 #[test]
 fn realtime_retains_blocks_promoted_out_of_an_inline() {
     let rows = "<tr><td>Diff line</td><td>More text</td></tr>".repeat(32);

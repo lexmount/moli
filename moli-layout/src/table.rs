@@ -1152,13 +1152,21 @@ fn apply_structural_layout<N>(
     let content_height = row_bounds.end - row_bounds.start;
     if context.collapsed_borders {
         // Empty-section tracks occupy space without adding conflict-grid rows.
+        // Taffy drops the tracks past its grid limit, so their rows collapse
+        // onto the last line.
+        let last_line = origin.y + content_height;
         let mut row_lines: Vec<_> = (0..context.structure.rows.len())
-            .map(|index| row_starts[context.grid_row(index)])
+            .map(|index| {
+                row_starts
+                    .get(context.grid_row(index))
+                    .copied()
+                    .unwrap_or(last_line)
+            })
             .collect();
         if let Some(first) = row_lines.first_mut() {
             *first = origin.y;
         }
-        row_lines.push(origin.y + content_height);
+        row_lines.push(last_line);
         let rtl = context.style.direction.is_rtl();
         let mut column_lines: Vec<_> = detailed
             .columns
