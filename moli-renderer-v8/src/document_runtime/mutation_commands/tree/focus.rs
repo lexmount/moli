@@ -6,12 +6,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct TreeFocusRemovalPlan {
     document_area: Option<(DomHandle, DomHandle)>,
-    active_element: Option<RemovedActiveElement>,
-}
-
-struct RemovedActiveElement {
-    handle: DomHandle,
-    document: DomHandle,
+    active_element: Option<DomHandle>,
 }
 
 impl DocumentRuntime {
@@ -63,10 +58,8 @@ impl DocumentRuntime {
             .map(|area| (document, area));
         let active_element = document_area.and_then(|_| {
             let handle = self.active_element_handle()?;
-            if !self.focus_is_in_changing_subtrees(host, roots, handle, document) {
-                return None;
-            }
-            Some(RemovedActiveElement { handle, document })
+            self.focus_is_in_changing_subtrees(host, roots, handle, document)
+                .then_some(handle)
         });
         TreeFocusRemovalPlan {
             document_area,
@@ -76,23 +69,26 @@ impl DocumentRuntime {
 
     pub(super) fn apply_tree_focus_removal_plan(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         plan: &TreeFocusRemovalPlan,
     ) {
-        let host = unsafe { &mut *host_ptr };
-        if let Some((document, area)) = plan.document_area {
-            host.clear_document_focused_area_for_fixup(document, area);
-        }
-        let Some(active) = &plan.active_element else {
+        let Some((document, area)) = plan.document_area else {
             return;
         };
-        if self.dom_host.active_element_raw() != Some(active.handle) {
-            return;
+        let host = unsafe { &mut *host_ptr };
+        host.clear_document_focused_area_for_fixup(document, area);
+        if let Some(active) = plan.active_element
+            && self.dom_host.active_element_raw() == Some(active)
+        {
+            // Removing steps designate the viewport without running the focus
+            // update steps or dispatching change, blur, or focusout events.
+            host.clear_element_focus(None);
+            host.set_focused_viewport_document(Some(document));
+            let _ = host.take_text_control_change_commit(active);
         }
-        // HTML removing steps designate the viewport directly. They do not run
-        // the focus update steps or dispatch change, blur, or focusout events.
-        host.clear_element_focus(None);
-        host.set_focused_viewport_document(Some(active.document));
-        let _ = host.take_text_control_change_commit(active.handle);
+        if host.document_has_focus(document) {
+            crate::observer_runtime::queue_focus_reset(scope, host_ptr, document);
+        }
     }
 }

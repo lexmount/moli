@@ -128,6 +128,7 @@ const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onbeforecopy",
     "onbeforecut",
     "onbeforepaste",
+    "onfocusreset",
     "onfreeze",
     ON_FULLSCREEN_CHANGE,
     ON_FULLSCREEN_ERROR,

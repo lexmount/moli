@@ -2403,6 +2403,112 @@ fn text_change_commit_can_redirect_a_pending_focus_transition() {
 }
 
 #[test]
+fn focusreset_coalesces_removals_after_mutation_observers_and_slotchange() {
+    let mut vm = new_parsed_test_vm(
+        "https://focusreset-order.test/",
+        "<!doctype html><div><button></button><input></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector('div');
+        const slot = host.attachShadow({mode: 'open'}).appendChild(document.createElement('slot'));
+        "#,
+    )
+    .unwrap();
+    let sync = vm
+        .eval(
+            r#"
+        const log = [];
+        new MutationObserver(() => log.push('observer')).observe(host, {childList: true});
+        slot.onslotchange = () => log.push('slot');
+        document.onfocusreset = e => {
+          log.push(e.type, e.target === document && e.constructor === Event && e.isTrusted &&
+                   !e.bubbles && !e.composed && !e.cancelable);
+        };
+        Promise.resolve().then(() => log.push('before'));
+        for (const el of [...host.children]) {
+          el.onblur = () => log.push('blur');
+          el.focus();
+          el.remove();
+        }
+        Promise.resolve().then(() => log.push('after'));
+        document.activeElement === document.body && log.length === 0
+        "#,
+        )
+        .unwrap();
+    assert_eq!(sync, "true");
+    assert_eq!(
+        vm.eval("log.join('|')").unwrap(),
+        "before|observer|slot|focusreset|true|after"
+    );
+}
+
+#[test]
+fn focusreset_is_cancelled_by_focus_updates_and_requeued_by_later_removals() {
+    let mut vm = new_parsed_test_vm(
+        "https://focusreset-cancel.test/",
+        "<!doctype html><button></button><button></button><button></button>",
+    );
+    vm.eval(
+        r#"
+        const [first, second, third] = document.querySelectorAll('button');
+        const log = [];
+        document.onfocusreset = () => log.push('reset');
+        new MutationObserver((records, observer) => {
+          observer.disconnect();
+          second.focus();
+          second.blur();
+          log.push('blurred');
+        }).observe(document.body, {childList: true});
+        first.focus();
+        first.remove();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "blurred");
+    vm.eval(
+        r#"
+        document.addEventListener('focusreset', () => {
+          third.focus();
+          third.remove();
+        }, {once: true});
+        second.focus();
+        second.remove();
+        Promise.resolve().then(() => log.push('between'));
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("log.join('|')").unwrap(),
+        "blurred|reset|between|reset"
+    );
+}
+
+#[test]
+fn focusreset_uses_the_document_realm_and_skips_retired_frames() {
+    let mut vm = new_parsed_test_vm("https://focusreset-frame.test/", "<!doctype html><body>");
+    vm.eval(
+        r#"
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const child = frame.contentDocument;
+        const log = [];
+        document.onfocusreset = () => log.push('parent');
+        child.onfocusreset = e => log.push('child', e.constructor === frame.contentWindow.Event);
+        const removeFocused = () => {
+          const input = child.body.appendChild(child.createElement('input'));
+          input.focus();
+          input.remove();
+        };
+        removeFocused();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "child|true");
+    vm.eval("removeFocused(); frame.remove()").unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "child|true|parent");
+}
+
+#[test]
 fn child_viewport_focus_is_retired_when_its_container_is_removed() {
     let mut vm = new_storage_test_vm("https://focus-viewport-retirement.test/");
     let result = vm

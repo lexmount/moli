@@ -185,7 +185,7 @@ impl DocumentRuntime {
             if !effects.did_change() {
                 continue;
             }
-            self.apply_tree_focus_removal_plan(host_ptr, &removal_plan.focus_removal);
+            self.apply_tree_focus_removal_plan(scope, host_ptr, &removal_plan.focus_removal);
             self.apply_tree_removal_node_iterator_plan_if_changed(
                 host_ptr,
                 &removal_plan,
@@ -341,7 +341,7 @@ impl DocumentRuntime {
             self.remove_child_effects_in_structural_scope(parent, child)
         };
         if effects.did_change() {
-            self.apply_tree_focus_removal_plan(host_ptr, &removal_plan.focus_removal);
+            self.apply_tree_focus_removal_plan(scope, host_ptr, &removal_plan.focus_removal);
         }
         if source_profile.suppresses_observers() {
             effects.suppress_child_list_mutations_for_target(parent);

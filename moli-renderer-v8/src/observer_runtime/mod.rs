@@ -23,9 +23,10 @@ pub(crate) use dom_access::{
     ObserverStoreAccessToken, active_resize_observer_callbacks,
     coalesce_child_list_replacement_records, deliver_document_intersections,
     document_has_rendering_observers, flush_slotchange_microtask, observes_attribute_old_value,
-    queue_intersection_checks, queue_mutation_records, queue_resize_observer_rendering_updates,
-    queue_style_rendering_update, rendering_observer_documents, retire_context_token,
-    retire_execution_context_owner, update_document_intersections,
+    queue_focus_reset, queue_intersection_checks, queue_mutation_records,
+    queue_resize_observer_rendering_updates, queue_style_rendering_update,
+    rendering_observer_documents, retire_context_token, retire_execution_context_owner,
+    update_document_intersections,
 };
 pub(crate) use dom_access::{
     activate_resize_observer, begin_realtime_resize_observer_sampling, deactivate_resize_observer,
@@ -54,7 +55,7 @@ use crate::dom::native::{
     DomMutationRecordKind, NativeNodeId,
 };
 use crate::webidl;
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use moli_css_parse::ObserverMargin;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -106,6 +107,7 @@ pub(super) struct ObserverStore {
     next_mutation_observer_id: u32,
     mutation_observers: HashMap<u32, MutationObserverState>,
     pending_mutation_observers: HashSet<u32>,
+    pending_focus_resets: IndexMap<NativeNodeId, u64>,
     mutation_delivery_scheduled: bool,
     next_intersection_observer_id: u32,
     intersection_observers: HashMap<u32, IntersectionObserverState>,

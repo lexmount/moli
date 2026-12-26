@@ -227,16 +227,35 @@ pub(crate) fn coalesce_child_list_replacement_records(
     });
 }
 
+pub(crate) fn queue_focus_reset(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    document: NativeNodeId,
+) {
+    let mut access = ObserverHostAccess::new(host_ptr);
+    // Coalesce removals per document. A focus update, even one followed by
+    // blur, invalidates the reset unless a later removal replaces it.
+    let epoch = access.read(|host| host.focus_change_epoch(document));
+    access.store(|store| {
+        store.pending_focus_resets.insert(document, epoch);
+    });
+    request_task_with_access(&mut access, scope, ObserverTask::MutationDelivery);
+}
+
 pub(super) fn flush_mutation_observers(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
 ) {
     let mut access = ObserverHostAccess::new(host_ptr);
-    let observers = access.mutate(|host| {
+    let (observers, focus_resets) = access.mutate(|host| {
         host.begin_mutation_observer_delivery();
         let store = host.observers_mut(&OBSERVER_STORE_ACCESS);
         store.begin_task(ObserverTask::MutationDelivery);
-        store.take_mutation_notification_observers()
+        // Removals from callbacks belong to the next microtask.
+        (
+            store.take_mutation_notification_observers(),
+            std::mem::take(&mut store.pending_focus_resets),
+        )
     });
 
     for id in observers {
@@ -251,6 +270,28 @@ pub(super) fn flush_mutation_observers(
 
     access.mutate(PageScriptHost::end_mutation_observer_delivery);
     dispatch_pending_slotchange_events(&mut access, scope, host_ptr);
+    for (document, epoch) in focus_resets {
+        if !access.read(|host| {
+            host.document_has_focus(document)
+                && !host.focus_changed_since(document, epoch)
+                && host.document_focused_area(document).is_none()
+        }) {
+            continue;
+        }
+        let Some(event) = crate::native_bridge::element::construct_simple_event_for_target(
+            scope,
+            host_ptr,
+            document,
+            "focusreset",
+            false,
+            false,
+            false,
+        ) else {
+            continue;
+        };
+        let _ =
+            crate::native_bridge::element::dispatch_public_event(scope, host_ptr, document, event);
+    }
 }
 
 pub(crate) fn flush_slotchange_microtask(
