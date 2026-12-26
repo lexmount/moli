@@ -17,9 +17,9 @@ use crate::{
 };
 
 use super::{
-    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_image_scene,
-    collect_svg_input, collect_svg_input_reusing, gradient::gradient_brush, svg_element_bounds,
-    svg_text_character_count,
+    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgResources, SvgUseInstance, clip::ClipLayout,
+    collect_svg_image_scene, collect_svg_input, collect_svg_input_reusing,
+    gradient::gradient_brush, svg_element_bounds, svg_text_character_count,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -514,6 +514,72 @@ fn svg_solver_reads_gradient_inheritance_and_rejects_reference_cycles() {
 
     source.0[base.0].attributes.push(("href", "#alias"));
     assert!(gradient_brush(&source, alias, viewport, &geometry, 1.0).is_none());
+}
+
+#[test]
+fn svg_solver_counts_nested_resource_work_once_even_when_discarded() {
+    let mut resources = SvgResources::<TestId>::new();
+    let start = resources.remaining_bytes;
+    resources.charge(30).unwrap();
+    resources.charge_since(start, 50).unwrap();
+    assert_eq!(resources.remaining_bytes, start - 50);
+
+    // The outer node kept less than its children cost. No work is refunded.
+    resources.charge_since(start, 10).unwrap();
+    assert_eq!(resources.remaining_bytes, start - 50);
+    resources.charge(start - 50).unwrap();
+    assert_eq!(resources.remaining_bytes, 0);
+    assert!(resources.charge(1).is_none());
+}
+
+#[test]
+fn svg_solver_builds_a_clip_path_above_the_budget_only_once() {
+    use style::{url::CssUrl, values::computed::url::ComputedUrl};
+
+    let mut source = TestSource::default();
+    let clip = source.element(None, "clipPath", &[("id", "clip")]);
+    let polygon = source.element(
+        Some(clip),
+        "polygon",
+        &[("points", "0,0 8,0 8,2 6,2 6,4 4,4 4,6 0,6")],
+    );
+    let clipped = source.element(None, "rect", &[]);
+    let url = CssUrl::new_for_testing("https://example.test/#clip");
+    let reference = ComputedUrl::Valid(url.url().unwrap().clone());
+
+    let (layout, _) = ClipLayout::resolve(
+        &source,
+        clipped,
+        &source.0[clipped.0].style,
+        &reference,
+        SvgViewport::new(40.0, 20.0),
+        moli_svg::SvgGeometryBox {
+            x: 0.0,
+            y: 0.0,
+            width: 8.0,
+            height: 6.0,
+        },
+    )
+    .unwrap();
+    let solve = |resources: &mut SvgResources<TestId>| layout.build(&source, None, resources);
+
+    let mut resources = SvgResources::new();
+    let start = resources.remaining_bytes;
+    assert!(solve(&mut resources).is_some());
+    let bytes = start - resources.remaining_bytes;
+    assert!(bytes > 0);
+
+    // A second reference must also fit the shared allowance, down to the last byte.
+    resources.remaining_bytes = bytes - 1;
+    assert!(solve(&mut resources).is_none());
+    assert_eq!(resources.remaining_bytes, 0);
+    assert!(resources.clip_ancestors.is_empty());
+
+    // The source panics if another reference tries to rebuild the polygon.
+    source.1.set(Some(polygon));
+    assert!(solve(&mut resources).is_none());
+    source.1.set(None);
+    assert!(solve(&mut SvgResources::new()).is_some());
 }
 
 #[test]

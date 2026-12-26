@@ -36,7 +36,8 @@ use style::values::{
 };
 
 use super::{
-    SvgElement, SvgLayoutSource, SvgUseInstance,
+    MAX_RESOURCE_DEPTH, MAX_SVG_SCENE_BYTES, SvgElement, SvgLayoutSource, SvgResources,
+    SvgUseInstance,
     filter::svg_filter,
     geometry::{
         shape_geometry, svg_geometry_for_viewport, svg_nested_viewport, svg_use_placement,
@@ -52,8 +53,6 @@ use super::{
 
 mod resources;
 use resources::{ResourceCache, SceneInputs};
-
-const MAX_SVG_SCENE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SvgBoundsKind {
@@ -93,7 +92,14 @@ pub fn svg_element_bounds<S: SvgLayoutSource>(
     {
         return Some(rect_bounds(text.bounds));
     }
-    let mut collector = SvgCollector::new(source, element, text_services, SvgPurpose::Geometry);
+    let mut resources = SvgResources::new();
+    let mut collector = SvgCollector::new(
+        source,
+        element,
+        text_services,
+        SvgPurpose::Geometry,
+        &mut resources,
+    );
     match descriptor.kind {
         Svg | G | A | Switch | Symbol => {
             svg_children_bounds(&collector.children(element, viewport, 1, None, 0)?)
@@ -276,7 +282,8 @@ fn collect_svg_root<S: SvgLayoutSource>(
         root,
         SvgViewport::new(size.width.into(), size.height.into()),
     )?;
-    let mut collector = SvgCollector::new(reads, root, text_services, kind);
+    let mut resources = SvgResources::new();
+    let mut collector = SvgCollector::new(reads, root, text_services, kind, &mut resources);
     collector.reuse = reuse
         .filter(|reuse| reuse.previous.elements.first() == Some(&root))
         .map(|reuse| SvgReusableBranches::new(reads, reuse));
@@ -414,7 +421,7 @@ struct SvgCollector<'a, 'services, S: SvgLayoutSource> {
     reuse: Option<SvgReusableBranches<'a, S::NodeId>>,
     reused_ranges: Vec<(Range<usize>, usize)>,
     retained_bytes: usize,
-    resources: &'a [S::NodeId],
+    resources: &'a mut SvgResources<S::NodeId>,
     context_paint: Option<[PaintColor; 2]>,
 }
 
@@ -553,11 +560,16 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         root: S::NodeId,
         text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
         purpose: SvgPurpose,
+        resources: &'a mut SvgResources<S::NodeId>,
     ) -> Self {
         Self {
             reads,
             text_services,
-            elements: vec![root],
+            elements: if purpose == SvgPurpose::Resource {
+                Vec::new()
+            } else {
+                vec![root]
+            },
             embedded: Vec::new(),
             purpose,
             dom_metrics: Vec::new(),
@@ -569,7 +581,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             reuse: None,
             reused_ranges: Vec::new(),
             retained_bytes: 0,
-            resources: &[],
+            resources,
             context_paint: None,
         }
     }
@@ -628,7 +640,11 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         let previous = previous
             .zip(self.reuse.as_ref())
             .map(|(children, reuse)| reuse.branches(children));
+        let is_resource = self.purpose == SvgPurpose::Resource;
         for child in reads.children(parent) {
+            if is_resource {
+                self.resources.charge(size_of::<S::NodeId>())?;
+            }
             if switch.is_some_and(|selected| selected != Some(child)) {
                 continue;
             }
@@ -673,6 +689,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             }
             let element_index = self.elements.len();
             let before = self.retained_bytes;
+            let budget_before = self.resources.remaining_bytes;
             let metrics_before = self.dom_metrics.len();
             let dependencies_before = self.reference_dependencies.len();
             let reuse_before = self.reused_ranges.len();
@@ -704,6 +721,10 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             if let Some(dependencies) = dependencies {
                 self.reference_dependencies
                     .push((element_index, Arc::new(dependencies)));
+            }
+            if is_resource {
+                self.resources
+                    .charge_since(budget_before, self.retained_bytes - before)?;
             }
             let Some(node) = node else {
                 // A node without a usable scene must not suppress independent
@@ -1669,30 +1690,24 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         depth: usize,
         context_paint: Option<[PaintColor; 2]>,
     ) -> Option<Vec<SvgSceneNode>> {
-        if self.resources.contains(&target) || self.resources.len() >= 16 {
+        if self.resources.ancestors.len() >= MAX_RESOURCE_DEPTH
+            || self.resources.ancestors.contains(&target)
+            || self.resources.remaining_bytes == 0
+        {
             return None;
         }
-        let mut resources = self.resources.to_vec();
-        resources.push(target);
-        let mut content = SvgCollector {
-            reads: self.reads,
-            text_services: self.text_services,
-            elements: Vec::new(),
-            embedded: Vec::new(),
-            purpose: SvgPurpose::Resource,
-            dom_metrics: Vec::new(),
-            reference_dependencies: Vec::new(),
-            in_use_instance: false,
-            consumer: 0,
-            cache: None,
-            incomplete_bounds: 0,
-            reuse: None,
-            reused_ranges: Vec::new(),
-            retained_bytes: 0,
-            resources: &resources,
-            context_paint,
-        };
-        content.children(target, viewport, depth + 1, None, 0)
+        self.resources.ancestors.push(target);
+        let mut content = SvgCollector::new(
+            self.reads,
+            target,
+            self.text_services,
+            SvgPurpose::Resource,
+            self.resources,
+        );
+        content.context_paint = context_paint;
+        let result = content.children(target, viewport, depth + 1, None, 0);
+        self.resources.ancestors.pop();
+        result
     }
 }
 

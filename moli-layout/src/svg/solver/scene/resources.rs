@@ -122,7 +122,7 @@ impl<S: SvgLayoutSource> SvgCollector<'_, '_, S> {
             Some,
             |this| {
                 definition
-                    .build(this.reads, this.text_services)
+                    .build(this.reads, this.text_services, this.resources)
                     .map(Arc::new)
             },
         )?;
