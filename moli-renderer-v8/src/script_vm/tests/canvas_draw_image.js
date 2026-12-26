@@ -172,6 +172,61 @@
       near(pixel(ctx, 0, 0), colors[0]);
       near(pixel(ctx, 7, 7), colors[0]);
     });
+  check('numeric conversions precede CTM snapshot', () => {
+    const [, ctx] = make();
+    call(
+      ctx,
+      'drawImage',
+      source(),
+      {
+        valueOf() {
+          call(ctx, 'translate', 4, 3);
+          return 0;
+        },
+      },
+      0
+    );
+    near(pixel(ctx, 4, 3), colors[0]);
+    near(pixel(ctx, 0, 0), [0, 0, 0, 0]);
+  });
+  check('conversion exceptions do not paint', () => {
+    const [, ctx] = make();
+    red(ctx);
+    const sentinel = {};
+    let caught;
+    try {
+      call(
+        ctx,
+        'drawImage',
+        source(),
+        {
+          valueOf() {
+            call(ctx, 'translate', 4, 3);
+            return 0;
+          },
+        },
+        {
+          valueOf() {
+            throw sentinel;
+          },
+        }
+      );
+    } catch (error) {
+      caught = error;
+    }
+    assert(caught === sentinel);
+    near(pixel(ctx, 0, 0), colors[0]);
+    near(pixel(ctx, 7, 7), colors[0]);
+  });
+  check('drawing does not change the current path', () => {
+    const [, ctx] = make();
+    call(ctx, 'rect', 6, 6, 2, 2);
+    call(ctx, 'drawImage', source(), 0, 0);
+    ctx.fillStyle = 'blue';
+    call(ctx, 'fill');
+    near(pixel(ctx, 6, 6), [0, 0, 255, 255]);
+    near(pixel(ctx, 0, 0), colors[0]);
+  });
   check('bilinear sampling uses texel centers and full-image crop neighbors', () => {
     const [, ctx] = make();
     ctx.imageSmoothingEnabled = true;
