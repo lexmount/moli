@@ -18,7 +18,8 @@ use super::lazy::{
     image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
     lazy_image_is_revealed, revealed_lazy_image_handles,
 };
-use crate::style_engine::{StyleViewport, StyloStyleEnvironment};
+use crate::style_engine::{StyleViewport, StyloStyleEnvironment, media_list::DocumentMedia};
+use std::rc::Rc;
 use style::context::QuirksMode;
 
 #[derive(Clone, Copy)]
@@ -896,7 +897,7 @@ fn selected_srcset_candidate(
     }
 
     let source_size = if has_width {
-        source_size_for_sizes_attribute(sizes, auto_source_size, allows_auto_sizes, viewport)
+        source_size_for_sizes_attribute(sizes, auto_source_size, allows_auto_sizes, &viewport)
     } else {
         0.0
     };
@@ -959,8 +960,9 @@ fn image_source_is_fetchable(source: &str) -> bool {
     !source.is_empty() && source != "undefined"
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 struct ImageSelectionViewport {
+    media: Rc<DocumentMedia>,
     size: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,
@@ -971,13 +973,18 @@ fn image_selection_viewport(runtime: &PageScriptHost, handle: DomHandle) -> Imag
         .dom_host()
         .owner_document_handle(handle)
         .unwrap_or_else(|| runtime.document_handle());
-    let viewport = runtime.layout_viewport_for_document(document);
-    let size = StyleViewport::new(
-        Some(f64::from(viewport.css_width)),
-        Some(f64::from(viewport.css_height)),
-    )
-    .with_device_pixel_ratio(Some(f64::from(viewport.device_pixel_ratio)));
+    let mut size = crate::native_bridge::element::style_viewport_for_document(runtime, document);
+    // Fill only missing dimensions. An inferred child viewport can already carry
+    // the parent screen dimensions and DPR even when one axis isn't known yet.
+    size.width
+        .get_or_insert(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
+    size.height
+        .get_or_insert(DEFAULT_WINDOW_SURFACE_PROFILE.inner_height);
+    if size.device_pixel_ratio.is_none() && document != runtime.document_handle() {
+        size.device_pixel_ratio = runtime.style_viewport().device_pixel_ratio;
+    }
     ImageSelectionViewport {
+        media: runtime.document_media(document),
         size,
         environment: runtime.style_environment_for_document(document),
         quirks_mode: runtime
@@ -1010,7 +1017,7 @@ fn source_size_for_sizes_attribute(
     sizes: Option<&str>,
     auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
-    viewport: ImageSelectionViewport,
+    viewport: &ImageSelectionViewport,
 ) -> f64 {
     let Some(sizes) = sizes else {
         return viewport
@@ -1018,21 +1025,18 @@ fn source_size_for_sizes_attribute(
             .width
             .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
     };
-    if allows_auto_sizes {
-        let mut parser = cssparser::Parser::new(sizes);
-        if parser.expect_ident_matching("auto").is_ok()
-            && (parser.is_exhausted() || parser.expect_comma().is_ok())
-        {
-            // Measuring the parent can reenter style resolution.
-            return auto_source_size().unwrap_or(300.0).max(1.0);
-        }
+    let sizes = viewport.media.source_sizes(sizes, viewport.quirks_mode);
+    if allows_auto_sizes && sizes.leading_auto {
+        // Measuring the parent can reenter style resolution.
+        return auto_source_size().unwrap_or(300.0).max(1.0);
     }
-    crate::style_engine::media_list::evaluate_source_size_list(
-        sizes,
-        viewport.environment,
-        viewport.size,
-        viewport.quirks_mode,
-    )
+    let device = viewport
+        .media
+        .device(viewport.size, viewport.environment, viewport.quirks_mode);
+    sizes
+        .list
+        .evaluate(&device, viewport.quirks_mode)
+        .to_f64_px()
 }
 
 fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1094,6 +1098,7 @@ mod tests {
 
     fn test_viewport(dpr: f64) -> ImageSelectionViewport {
         ImageSelectionViewport {
+            media: Rc::default(),
             size: StyleViewport::new(Some(1280.0), Some(720.0)).with_device_pixel_ratio(Some(dpr)),
             environment: StyloStyleEnvironment::default(),
             quirks_mode: QuirksMode::NoQuirks,
@@ -1316,13 +1321,50 @@ mod tests {
     }
 
     #[test]
+    fn srcset_sizes_reselects_for_live_viewport_density_and_auto_eligibility() {
+        let mut viewport = test_viewport(1.0);
+        let text = "auto, (width < 500px) 100px, 50vw";
+        let pick = |view: &ImageSelectionViewport, sizes, auto| {
+            selected_srcset_candidate(
+                "small 200w, large 800w",
+                None,
+                Some(sizes),
+                || {
+                    // Auto can trigger another sizes evaluation during layout.
+                    assert_eq!(
+                        source_size_for_sizes_attribute(Some("25px"), || None, false, view),
+                        25.0
+                    );
+                    Some(100.0)
+                },
+                auto,
+                view.clone(),
+            )
+            .unwrap()
+            .url
+        };
+        assert_eq!(pick(&viewport, text, false), "large");
+        assert_eq!(pick(&viewport, text, true), "small");
+        assert_eq!(pick(&viewport, "150px", false), "small");
+        let syntax = viewport.media.source_sizes(text, viewport.quirks_mode);
+        viewport.size.width = Some(400.0);
+        assert_eq!(pick(&viewport, text, false), "small");
+        viewport.size.device_pixel_ratio = Some(3.0);
+        assert_eq!(pick(&viewport, text, false), "large");
+        assert!(Rc::ptr_eq(
+            &syntax,
+            &viewport.media.source_sizes(text, viewport.quirks_mode)
+        ));
+    }
+
+    #[test]
     fn srcset_sizes_evaluate_media_conditions_nested_functions_and_invalid_entries() {
         let size = |text, dpr| {
             source_size_for_sizes_attribute(
                 Some(text),
                 || panic!("unexpected auto measurement"),
                 false,
-                test_viewport(dpr),
+                &test_viewport(dpr),
             )
         };
         assert_eq!(
