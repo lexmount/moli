@@ -65,9 +65,13 @@ pub(super) fn moli_ua_stylesheet_base_url() -> &'static url::Url {
     &MOLI_UA_STYLESHEET_BASE_URL
 }
 
+/// Chromium's default for the setting `default_fixed_font_size`.
+const MONOSPACE_FONT_SIZE_PX: f32 = 13.0;
+
 #[derive(Debug)]
 struct HeadlessFontMetricsProvider {
     medium_font_size: f32,
+    monospace_font_size: f32,
 }
 
 pub(super) fn install_active_stylesheets(
@@ -385,7 +389,10 @@ pub(super) fn new_style_device_with_viewport(
         Size2D::<f32, CSSPixel>::new(width, height),
         Size2D::<f32, DevicePixel>::new(screen_width * ratio, screen_height * ratio),
         Scale::<f32, CSSPixel, DevicePixel>::new(ratio),
-        Box::new(HeadlessFontMetricsProvider { medium_font_size }),
+        Box::new(HeadlessFontMetricsProvider {
+            medium_font_size,
+            monospace_font_size: (MONOSPACE_FONT_SIZE_PX * scale).round(),
+        }),
         initial_style,
         environment.stylo_prefers_color_scheme(),
         PointerCapabilities::default(),
@@ -515,8 +522,11 @@ impl FontMetricsProvider for HeadlessFontMetricsProvider {
         metrics
     }
 
-    fn base_size_for_generic(&self, _generic: GenericFontFamily) -> Length {
-        Length::new(self.medium_font_size)
+    fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
+        Length::new(match generic {
+            GenericFontFamily::Monospace => self.monospace_font_size,
+            _ => self.medium_font_size,
+        })
     }
 }
 
