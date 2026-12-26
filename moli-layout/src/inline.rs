@@ -2697,7 +2697,7 @@ pub(crate) fn prepare_inline_contexts_with_retained_inputs<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
-    prepare_inline_contexts_for_boxes(world, services, retain_prepared, None)
+    prepare_inline_contexts_for_boxes(world, services, retain_prepared, None, &[])
 }
 
 pub(crate) fn prepare_inline_contexts_for_boxes<N>(
@@ -2705,6 +2705,7 @@ pub(crate) fn prepare_inline_contexts_for_boxes<N>(
     services: &mut DocumentLayoutServices,
     retain_prepared: bool,
     scope: Option<LayoutBoxId>,
+    local_lines: &[bool],
 ) -> usize
 where
     N: Copy + Debug + Eq + Hash,
@@ -2735,7 +2736,7 @@ where
             .collect::<Vec<_>>()
     });
     let reuse = &mut world.inline_numeric_reuse;
-    let mut reset = |id, layout_box: &mut LayoutBox<N>| {
+    let mut reset = |id, layout_box: &mut LayoutBox<N>, local: bool| {
         if layout_box
             .inline_layout
             .as_ref()
@@ -2749,7 +2750,7 @@ where
         if retain_prepared {
             if let Some(context) = layout_box.inline_layout.as_mut() {
                 let preserve_numeric = reuse.as_ref().is_some_and(|reuse| reuse.contains(id));
-                context.prepare_for_retention(keep_placements || preserve_numeric);
+                context.prepare_for_retention(keep_placements || local || preserve_numeric);
             }
         } else {
             layout_box.inline_layout = None;
@@ -2761,11 +2762,11 @@ where
     };
     if let Some(ids) = &scoped_boxes {
         for &id in ids {
-            reset(id, &mut world.boxes[id]);
+            reset(id, &mut world.boxes[id], false);
         }
     } else {
-        for (id, layout_box) in world.boxes.keyed_mut() {
-            reset(id, layout_box);
+        for (index, (id, layout_box)) in world.boxes.keyed_mut().enumerate() {
+            reset(id, layout_box, local_lines.get(index) == Some(&true));
         }
     }
 
@@ -3299,6 +3300,83 @@ fn inline_child_kind<N>(layout_box: &crate::LayoutBox<N>) -> InlineChildKind {
     } else {
         InlineChildKind::Object(InlineObjectRole::Atomic, InlineBoxKind::InFlow)
     }
+}
+
+/// Only a direct inline block or an absolute with an inset on each axis
+/// can carry its placement through reconnection without a static position
+/// or a fragment supplied by another formatting context.
+fn local_placement_role<N>(item: &LayoutBox<N>, parent: LayoutBoxId) -> Option<InlineObjectRole> {
+    use LayoutBoxKind::{PrincipalBlock, PrincipalInlineBlock, PseudoAfter, PseudoBefore};
+    if !matches!(
+        item.kind,
+        PrincipalBlock | PrincipalInlineBlock | PseudoBefore | PseudoAfter
+    ) || item.parent != Some(parent)
+        || item.structural_parent != Some(parent)
+        || item.layout_parent != Some(parent)
+        || item.inline_context_owner.is_some_and(|id| id != parent)
+        || item.inline_flattened
+        || !item.style.uses_horizontal_writing_mode()
+    {
+        return None;
+    }
+    match inline_child_kind(item) {
+        InlineChildKind::Object(InlineObjectRole::Atomic, _)
+            if item.style.display() == crate::LayoutDisplay::InlineBlock =>
+        {
+            Some(InlineObjectRole::Atomic)
+        }
+        InlineChildKind::Object(InlineObjectRole::OutOfFlow, _)
+            if item.style.is_absolute_positioned()
+                && !item.style.has_auto_inset_axis()
+                && item.positioned_containing_block == Some(parent) =>
+        {
+            Some(InlineObjectRole::OutOfFlow)
+        }
+        _ => None,
+    }
+}
+
+/// Box construction has already retired changed paragraphs. Match the
+/// surviving objects, in order, against both the current source children
+/// and the old numeric links. Only text may disappear through flattening.
+pub(crate) fn has_local_line_placements<N>(world: &LayoutWorld<N>, owner: LayoutBoxId) -> bool
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    let item = &world.boxes[owner];
+    let (Some(parent), Some(context)) = (item.parent, item.inline_layout.as_deref()) else {
+        return false;
+    };
+    let container = &world.boxes[parent];
+    if !item.inline_formatting_context
+        || context.laid_out.is_none()
+        || !matches!(
+            container.kind,
+            LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalInlineBlock
+        )
+        || container.layout_children.is_empty()
+        || !container.style.uses_horizontal_writing_mode()
+        || container.style.is_floated()
+        || local_placement_role(item, parent).is_none()
+        || item.layout_children.len() != context.objects.len()
+    {
+        return false;
+    }
+    let children = item
+        .children
+        .iter()
+        .copied()
+        .filter(|&id| !world.boxes[id].kind.is_text());
+    children.eq(item.layout_children.iter().copied())
+        && item
+            .layout_children
+            .iter()
+            .zip(&context.objects)
+            .all(|(&id, object)| {
+                object.box_id == id
+                    && object.ancestors.is_empty()
+                    && local_placement_role(&world.boxes[id], owner) == Some(object.role)
+            })
 }
 
 fn restore_inline_roles<N>(world: &mut LayoutWorld<N>, owner: LayoutBoxId)
