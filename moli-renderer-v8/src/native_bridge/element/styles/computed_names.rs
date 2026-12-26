@@ -18,7 +18,7 @@ pub(super) fn computed_property_count(
         return 0;
     }
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    computed_longhand_count() + read.custom_property_names().len()
+    computed_longhand_count() + read.custom_property_count()
 }
 
 pub(super) fn computed_property_name_at(

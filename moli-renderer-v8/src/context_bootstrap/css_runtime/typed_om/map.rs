@@ -195,11 +195,9 @@ fn style_property_map_size_getter_callback<'s>(
         throw_style_property_map_illegal_invocation(scope, "get size");
         return;
     };
-    let Some(names) = style.property_names(scope) else {
-        return;
-    };
-    let size = names.len().min(u32::MAX as usize) as u32;
-    rv.set(v8::Integer::new_from_unsigned(scope, size).into());
+    if let Some(size) = style.size(scope) {
+        rv.set_uint32(size.min(u32::MAX as usize) as u32);
+    }
 }
 
 fn style_property_map_entries_callback<'s>(
