@@ -105,7 +105,9 @@ pub use stylo_stylesheet::{
     parse_stylesheet_rule_snapshots_with_stylo, parse_stylesheet_rule_texts_with_stylo,
     refresh_native_stylesheet_namespaces_after_cssom_mutation, set_font_face_descriptor_with_stylo,
 };
-pub use transform::{CssTransformFunction, parse_transform_function_list};
+pub use transform::{
+    CssTransformFunction, parse_dom_transform_matrix, parse_transform_function_list,
+};
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
