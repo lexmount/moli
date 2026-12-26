@@ -37,26 +37,24 @@ impl<'s> MapSource<'s> {
     pub(super) fn values(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-        name: &str,
+        property: &StyleMapProperty,
         selection: MapValueSelection,
     ) -> Option<Vec<StyleMapValue>> {
         match self {
             Self::Computed(style) => {
-                computed_style_map_values_from_object(scope, style, name, selection)
+                computed_style_map_values_from_object(scope, style, property, selection)
             }
             Self::Declared(owner) => owner.read(scope, |block| {
-                let Ok(id) = PropertyId::parse_enabled_for_all_content(name) else {
-                    return vec![];
-                };
+                let id = &property.id;
                 if let Some(values) = block.with_declarations(|decls| {
                     decls
-                        .cssom_declaration(&id)
+                        .cssom_declaration(id)
                         .map(|decl| snapshot(decls, decl, selection))
                 }) {
                     return values;
                 }
                 // A shorthand has no independent declaration after expansion.
-                shorthand(block, &id)
+                shorthand(block, id)
                     .map(StyleMapValue::Opaque)
                     .into_iter()
                     .collect()
@@ -64,14 +62,16 @@ impl<'s> MapSource<'s> {
         }
     }
 
-    pub(super) fn has(self, scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<bool> {
+    pub(super) fn has(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        property: &StyleMapProperty,
+    ) -> Option<bool> {
         match self {
-            Self::Computed(style) => computed_style_map_has_from_object(scope, style, name),
+            Self::Computed(style) => computed_style_map_has_from_object(scope, style, property),
             Self::Declared(owner) => owner.read(scope, |block| {
-                PropertyId::parse_enabled_for_all_content(name).is_ok_and(|id| {
-                    block.with_declarations(|decls| decls.cssom_declaration(&id).is_some())
-                        || shorthand(block, &id).is_some()
-                })
+                block.with_declarations(|decls| decls.cssom_declaration(&property.id).is_some())
+                    || shorthand(block, &property.id).is_some()
             }),
         }
     }

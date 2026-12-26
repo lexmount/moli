@@ -95,7 +95,7 @@ pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;
 pub(crate) use drain::StyleInvalidationTurnExitBoundary;
 pub(crate) use mutation_effect::{StyleMutationEffect, normalized_style_attribute_name};
 pub(crate) use property_metadata::{
-    computed_longhand_count, computed_longhand_name_at, computed_longhands,
+    StyleMapProperty, computed_longhand_count, computed_longhand_name_at, computed_longhands,
     computed_property_is_queryable, is_enumerated_longhand, transition_property_order,
 };
 pub(crate) use registered_properties::{

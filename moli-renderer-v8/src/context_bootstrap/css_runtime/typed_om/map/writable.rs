@@ -138,7 +138,10 @@ fn delete_callback<'s>(
     if let Some((MapSource::Declared(owner), property)) =
         map_style_and_property(scope, args.this(), &args)
     {
-        owner.change(scope, Some(CssPropertyInput::cssom(&property, "", false)));
+        owner.change(
+            scope,
+            Some(CssPropertyInput::cssom(&property.name, "", false)),
+        );
     }
 }
 
@@ -171,7 +174,6 @@ fn mutate<'s>(
     if append && input.values.is_empty() {
         return;
     }
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
     // Web IDL has converted all user strings. Snapshot the native objects
     // before borrowing the live block, including for reentrant append calls.
     let Some(values) = input
