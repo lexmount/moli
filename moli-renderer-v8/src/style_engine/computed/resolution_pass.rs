@@ -476,6 +476,42 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         Some(data.styles.primary().clone())
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn inherits_cursor_from_root(&mut self, mut element: DomHandle) -> bool {
+        use style::properties::{LonghandId, PropertyDeclarationId};
+
+        let Some(root) = self
+            .host
+            .document_element_handle_for_document(self.document())
+        else {
+            return false;
+        };
+        while element != root {
+            let Some(style) = self.primary_style(element) else {
+                return false;
+            };
+            // A local declaration can have the same computed value as the root,
+            // including the UA's default cursor on labels and buttons.
+            if style.rules.as_ref().is_some_and(|rules| {
+                rules.self_and_ancestors().any(|rule| {
+                    let guard = rule.cascade_level().guard(&self.context.shared.guards);
+                    rule.style_source().is_some_and(|source| {
+                        source
+                            .read(guard)
+                            .contains(PropertyDeclarationId::Longhand(LonghandId::Cursor))
+                    })
+                })
+            }) {
+                return false;
+            }
+            let Some(parent) = self.host.flat_tree_parent(element) else {
+                return false;
+            };
+            element = parent;
+        }
+        true
+    }
+
     pub(crate) fn pseudo_style(
         &mut self,
         handle: DomHandle,
