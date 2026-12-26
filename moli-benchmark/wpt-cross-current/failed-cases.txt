@@ -1194,11 +1194,8 @@ css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-ste
 css/css-rhythm/computedstyle/inline-level-replaced-elements-not-affected-by-block-step-size.html
 css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
-css/css-shadow/has-slotted-manual-assignment.html
-css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
-css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-shadow/stylesheet-title-002.html
 css/css-sizing/aspect-ratio-automatic-minimum.html

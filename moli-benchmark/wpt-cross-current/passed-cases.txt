@@ -3294,6 +3294,8 @@ css/css-shadow/font-face-006.html
 css/css-shadow/font-face-007.html
 css/css-shadow/font-face-008.html
 css/css-shadow/font-face-009.html
+css/css-shadow/has-slotted-manual-assignment.html
+css/css-shadow/has-slotted-query-selector.html
 css/css-shadow/host-context-parsing.html
 css/css-shadow/host-descendant-invalidation.html
 css/css-shadow/host-dom-001.html
@@ -3360,6 +3362,7 @@ css/css-shadow/slotted-invalidation.html
 css/css-shadow/slotted-link.html
 css/css-shadow/slotted-matches.html
 css/css-shadow/slotted-nested.html
+css/css-shadow/slotted-parsing.html
 css/css-shadow/slotted-slot.html
 css/css-size-adjust/inheritance.html
 css/css-size-adjust/parsing/text-size-adjust-computed.html
