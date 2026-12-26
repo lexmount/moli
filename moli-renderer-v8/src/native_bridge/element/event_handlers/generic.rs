@@ -471,6 +471,28 @@ impl PageScriptHost {
             .body_or_frameset_handle(dom, document)
     }
 
+    pub(crate) fn has_pending_inline_handler(
+        &self,
+        target: EventTargetHandle,
+        event_type: &str,
+    ) -> bool {
+        if self.events.contains_target(target) {
+            return false;
+        }
+        let Some(element) = self
+            .handler_source(target)
+            .and_then(|handle| self.dom_host().node(handle))
+            .and_then(|node| node.as_element())
+        else {
+            return false;
+        };
+        element.attributes().iter().any(|attr| {
+            attr.namespace().is_empty()
+                && inline_handler_event_type(element, attr.local_name(), target.is_window())
+                    == Some(event_type)
+        })
+    }
+
     pub(crate) fn ensure_inline_handlers(&mut self, target: EventTargetHandle) {
         if self.events.contains_target(target) {
             return;
