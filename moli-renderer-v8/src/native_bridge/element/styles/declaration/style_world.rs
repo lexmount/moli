@@ -147,15 +147,6 @@ pub(super) fn prepare_style_world_update(
     }
 }
 
-pub(super) fn stylesheet_query_fallback(
-    runtime: &PageScriptHost,
-    key: &StyleObservationKey,
-    context: StyleComputationContext,
-    environment: StyloStyleEnvironment,
-) -> Rc<FullStyleWorldSnapshot> {
-    complete_style_world_snapshot(runtime, key, context, environment)
-}
-
 pub(super) fn stylo_style_environment(
     runtime: &PageScriptHost,
     document: Option<DomHandle>,

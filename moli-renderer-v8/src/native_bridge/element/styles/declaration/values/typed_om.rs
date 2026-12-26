@@ -1,8 +1,5 @@
 use std::ops::ControlFlow;
-use style::{
-    properties::PropertyId,
-    typed_om::{StyleItem, TypedValue, UnparsedSegment},
-};
+use style::{properties::PropertyId, typed_om::StyleItem};
 
 use super::{
     ComputedStyleRead, StyloComputedStyleSnapshot, canonical_computed_cssom_query_property_name,
@@ -104,20 +101,6 @@ impl ComputedStyleRead<'_> {
             }
             if let PropertyId::Custom(name) = &id {
                 if let Some(custom) = values.custom_properties().get_for_cssom(name) {
-                    if let Some(value) = custom.as_universal()
-                        && let Some(text) = self.resolve_custom_functions(
-                            self.handle,
-                            property,
-                            Some(values),
-                            &value.css,
-                            |parts| parts.concat(),
-                        )
-                    {
-                        let segment = UnparsedSegment::String(text);
-                        return vec![StyleMapValue::Typed(TypedValue::Unparsed(
-                            std::iter::once(segment).collect(),
-                        ))];
-                    }
                     let _ = custom.visit_computed_items(&mut visit);
                 }
                 return items;

@@ -302,11 +302,7 @@ pub(crate) fn transition_endpoint(
     style: &ComputedValues,
 ) -> Option<AnimationValue> {
     if let PropertyDeclarationId::Custom(name) = property {
-        let custom = style.custom_properties();
-        custom
-            .inherited
-            .get(name)
-            .or_else(|| custom.non_inherited.get(name))?;
+        style.custom_properties().get_for_cssom(name)?;
     }
     AnimationValue::from_computed_values(property, style)
 }

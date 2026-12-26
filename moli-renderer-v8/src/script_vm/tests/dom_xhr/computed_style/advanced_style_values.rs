@@ -1909,7 +1909,7 @@ fn custom_function_scope_lookup_preserves_the_retained_style_world() {
 }
 
 #[test]
-fn raw_custom_function_scanner_respects_owner_media_changes() {
+fn custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-owner-media.test/",
         r#"<!doctype html>
@@ -1954,7 +1954,7 @@ fn raw_custom_function_scanner_respects_owner_media_changes() {
 }
 
 #[test]
-fn raw_custom_function_scanner_filters_shadow_owner_media() {
+fn custom_function_filters_shadow_owner_media() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-custom-function-owner-media.test/",
         "<!doctype html><body></body>",
@@ -2138,4 +2138,71 @@ fn relative_colors_preserve_none_when_origin_and_inheritance_change() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn nested_custom_functions_use_the_defining_tree_and_the_elements_variables() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-trees.test/",
+        r#"<!doctype html><div id=host></div>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const outer = host.attachShadow({mode: 'open'});
+          outer.innerHTML = `<style>
+            @function --a() { result: 24px; }
+            @function --b() { result: --a(); }
+            @function --c() { result: var(--local); }
+          </style><section></section>`;
+          const inner = outer.querySelector('section').attachShadow({mode:'open'});
+          inner.innerHTML = `<style>
+            @function --a() { result: --b(); }
+            @function --d() { result: inner; }
+            div { --sample: --b() --a() --c(); --local: --d(); width: --b(); }
+          </style><div></div>`;
+          const target = inner.querySelector("div");
+          const computed = getComputedStyle(target);
+          return [computed.getPropertyValue('--sample'), String(target.computedStyleMap().get('--sample')), computed.width].join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(result, "24px 24px inner|24px 24px inner|24px");
+}
+
+#[test]
+fn custom_function_rules_follow_native_cascade_and_live_cssom_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-rules.test/",
+        r#"<!doctype html><style id=owner>
+          @layer base, override;
+          @layer override { @function --answer() { result: override; } }
+          @layer base { @function --answer() { result: base; } }
+          @media print { @function --answer() { result: print; } }
+          @function --loop() { result: --loop(); }
+          @function --missing() {}
+          #target {
+            --value: var(--fallback, --answer());
+            --recursive: --loop();
+            --empty: --missing();
+            --valid: var(--recursive, safe) var(--empty, fallback);
+          }
+        </style><div id=target></div>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const sheet = owner.sheet;
+          const style = getComputedStyle(target);
+          const map = target.computedStyleMap();
+          const read = () => [style.getPropertyValue('--value'), String(map.get('--value'))].join('/');
+          const values = [read(), style.getPropertyValue('--valid')];
+          const index = sheet.insertRule('@function --answer() { result: new; }', sheet.cssRules.length);
+          values.push(sheet.cssRules[index].cssText, read());
+          sheet.deleteRule(index);
+          values.push(read());
+          return values.join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        "override/override|safe fallback|@function --answer() { result: new; }|new/new|override/override"
+    );
 }

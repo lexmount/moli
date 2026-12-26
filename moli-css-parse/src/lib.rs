@@ -21,7 +21,6 @@ mod stylo_prefs;
 mod stylo_stylesheet;
 mod transform;
 mod util;
-mod value;
 
 pub use color::{
     is_valid_css_color, parse_absolute_css_color, parse_canvas_color, parse_css_color_scheme_flags,
@@ -104,7 +103,6 @@ pub use util::{
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
     is_cssom_custom_property_name, unquote_css_string,
 };
-pub use value::{join_css_token_streams, serialize_unparsed_tokens};
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
 /// in an ordinary author style rule. Callers must install their Stylo

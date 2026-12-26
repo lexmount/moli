@@ -1067,11 +1067,6 @@ fn retired_document_world_releases_heavy_state_without_losing_its_generation_bar
             .stylesheet_resource_snapshot_for_document(document)
             .is_none()
     );
-    assert!(
-        engine
-            .retained_stylesheet_query_snapshot_for_document(document)
-            .is_none()
-    );
     assert_eq!(engine.active_document_style_world_count_for_test(), 0);
 
     assert_eq!(

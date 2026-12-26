@@ -994,9 +994,7 @@ fn realtime_cssom_inherited_zoom_refreshes_the_source_container_dependency() {
 }
 
 #[test]
-fn realtime_cssom_existing_custom_function_projection_refreshes_container_width() {
-    // Reuse the existing no-argument renderer @function projection; this does
-    // not assert new stylesheet container-query or arbitrary function support.
+fn realtime_cssom_custom_function_refreshes_container_width() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
         #container {container:--measure / size;width:100px;height:20px}

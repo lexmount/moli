@@ -74,29 +74,6 @@ pub(crate) struct StyloComputedStyleSnapshot {
 }
 
 impl MoliStyleEngine {
-    /// Evaluate against the same retained stylist, flat tree and size table
-    /// used for the element's cascade.
-    pub(crate) fn with_query_containers<R>(
-        &self,
-        host: &DomHost,
-        document: DomHandle,
-        handle: DomHandle,
-        sizes: Option<std::rc::Rc<moli_selector::QueryContainerSizes>>,
-        read: impl FnOnce(&style::stylist::Stylist, moli_selector::StyloElement<'_>) -> R,
-    ) -> Option<R> {
-        let world = self.world_for_document(document);
-        self.dom_adapter.with_bound_host(host, |adapter| {
-            let _thread = moli_selector::StyloLayoutThreadGuard::enter();
-            let element = adapter.element(host, handle)?;
-            if let Some(sizes) = sizes {
-                adapter.use_frozen_container_sizes(document, sizes);
-            }
-            world
-                .document_state
-                .try_with_retained_style_system(|retained| read(&retained.stylist, element))
-        })
-    }
-
     /// The validated Stylo path includes slots and shadow hosts. It also
     /// covers ancestors whose CSS effects have not been observed yet.
     pub(crate) fn has_animated_ancestor(&self, document: DomHandle, handle: DomHandle) -> bool {
@@ -1430,21 +1407,8 @@ fn serialize_computed_custom_property(style: &ComputedValues, property: &str) ->
     let PropertyId::Custom(name) = PropertyId::parse_enabled_for_all_content(property).ok()? else {
         return None;
     };
-    let custom_properties = style.custom_properties();
-    custom_properties
-        .inherited
-        .get(&name)
-        .or_else(|| custom_properties.non_inherited.get(&name))?;
-    let property_id = PropertyId::Custom(name);
-    let mut context = resolved::Context {
-        style,
-        for_property: property_id.clone(),
-        current_longhand: None,
-    };
-    let mut serialized = String::new();
-    style
-        .computed_or_resolved_property_value(property_id, Some(&mut context), &mut serialized)
-        .ok()?;
+    style.custom_properties().get_for_cssom(&name)?;
+    let serialized = serialize_resolved_computed_property(style, PropertyId::Custom(name))?;
     if serialized.is_empty() {
         return Some(" ".to_owned());
     }

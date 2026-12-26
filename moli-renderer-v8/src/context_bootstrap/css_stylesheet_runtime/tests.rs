@@ -1,7 +1,6 @@
 use super::{normalize_cssom_font_feature_values_families, normalize_insert_rule_index};
-use crate::{
-    css_custom_function::css_function_rule_text_is_insertable,
-    live_stylesheet::{LiveStylesheetRef, LiveStylesheetRegistry, StylesheetRuleWrapperBinding},
+use crate::live_stylesheet::{
+    LiveStylesheetRef, LiveStylesheetRegistry, StylesheetRuleWrapperBinding,
 };
 use moli_css_parse::{
     CssRuleInsertError, parse_condition_rule_view_with_stylo,
@@ -407,9 +406,12 @@ fn inserted_at_rules_expose_the_native_rule_type() {
             .rule_type(),
         CssRuleType::CounterStyle
     );
-    assert!(css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; }"
-    ));
+    assert_eq!(
+        insert("@function --double() { result: 2px; }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Function
+    );
     assert!(insert(r#"@document url("https://example.test/") { body { color: red; } }"#).is_err());
 }
 
@@ -421,21 +423,16 @@ fn css_insert_rule_validation_rejects_block_at_rules_without_blocks() {
     assert!(insert("@import url(\"a.css\") {}").is_err());
     assert!(insert("@counter-style bad { system: cyclic; }").is_err());
     assert!(insert("@property --bad { syntax: \"<color>\"; inherits: false; }").is_err());
-    assert!(css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; }"
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function color() { result: red; }"
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double();"
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; } @function --again() {}"
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; } div {}"
-    ));
+    assert_eq!(
+        insert("@function --double() { result: 2px; }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Function
+    );
+    assert!(insert("@function color() { result: red; }").is_err());
+    assert!(insert("@function --double();").is_err());
+    assert!(insert("@function --double() { result: 2px; } @function --again() {}").is_err());
+    assert!(insert("@function --double() { result: 2px; } div {}").is_err());
 }
 
 #[test]

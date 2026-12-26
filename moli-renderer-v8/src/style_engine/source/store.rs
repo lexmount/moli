@@ -8,15 +8,9 @@ use std::{
 
 use style::{context::QuirksMode, media_queries::MediaList};
 
-use super::super::{
-    source_id::{StyleSourceId, StyleSourceKind},
-    source_key::StyleSourceKey,
-};
+use super::super::{source_id::StyleSourceId, source_key::StyleSourceKey};
 use super::shared_cache::{SharedStyleSourceContents, shared_style_source_contents};
-use crate::{
-    document_runtime::DomHandle,
-    style_engine::{StyleViewport, StyloStyleEnvironment},
-};
+use crate::document_runtime::DomHandle;
 
 pub(crate) type StylesheetFontFaceDescriptor = StdArc<style::font_face::Descriptors>;
 
@@ -176,13 +170,6 @@ impl StyloStylesheetSource {
         self
     }
 
-    /// Stylo discards @function rules. Only the original processing input
-    /// can contain definitions, never the serialization of a live rule tree.
-    pub(crate) fn custom_functions(&self) -> Option<&crate::css_custom_function::CustomFunctions> {
-        self.processing_contents()
-            .map(SharedStyleSourceContents::custom_functions)
-    }
-
     pub(crate) fn input_css_text(&self) -> Option<&str> {
         match &self.contents {
             StyloStylesheetSourceContents::Text { shared } => Some(shared.css_text()),
@@ -216,22 +203,6 @@ impl StyloStylesheetSource {
                 super::super::stylesheet::stylesheet_may_have_css_lifecycle(stylesheet)
             }),
         }
-    }
-
-    /// Whether this installed source's top-level media list is effective for
-    /// renderer extensions that are absent from the Stylo rule tree.
-    pub(crate) fn media_matches(
-        &self,
-        environment: StyloStyleEnvironment,
-        viewport: StyleViewport,
-        quirks: QuirksMode,
-    ) -> bool {
-        crate::style_engine::media_list::evaluate_parsed_media_list(
-            &self.media,
-            environment,
-            viewport,
-            quirks,
-        )
     }
 
     fn processing_contents(&self) -> Option<&SharedStyleSourceContents> {
@@ -401,16 +372,6 @@ impl StyloStylesheetSource {
 
     pub(in crate::style_engine) fn source_id(&self) -> Option<&StyleSourceId> {
         self.source_id.as_ref()
-    }
-
-    pub(crate) fn owner_style_sheet_owner(&self) -> Option<DomHandle> {
-        self.source_id.as_ref().and_then(|source_id| {
-            if let StyleSourceKind::OwnerStyleSheet { owner } = source_id.kind {
-                Some(owner)
-            } else {
-                None
-            }
-        })
     }
 
     pub(crate) fn adopted_client_id(&self) -> Option<u64> {
@@ -597,7 +558,12 @@ mod tests {
         let screen = StyloStylesheetSource::from_live_stylesheet(&sheet);
         assert_ne!(print, screen);
         let matches = |s: &StyloStylesheetSource| {
-            s.media_matches(Default::default(), Default::default(), QuirksMode::NoQuirks)
+            crate::style_engine::media_list::evaluate_parsed_media_list(
+                &s.media,
+                Default::default(),
+                Default::default(),
+                QuirksMode::NoQuirks,
+            )
         };
         assert!(!matches(&print));
         assert!(matches(&screen));

@@ -84,5 +84,31 @@ pub(in super::super) fn serialize<'s>(
             close_fallback: true,
         });
     }
-    Some(moli_css_parse::serialize_unparsed_tokens(&text))
+    Some(without_comments(&text, true))
+}
+
+// Reification exposes the concatenated string segments. Serializing an
+// author-created CSSUnparsedValue must also preserve CSS token boundaries.
+pub(super) fn without_comments(mut source: &str, separate: bool) -> String {
+    use cssparser::{Parser, Token, TokenSerializationType};
+    let mut output = String::with_capacity(source.len());
+    let mut previous = TokenSerializationType::Nothing;
+    // Include nested tokens and preserve their original spelling.
+    while !source.is_empty() {
+        let mut parser = Parser::new(source);
+        let Ok(token) = parser.next_including_whitespace_and_comments() else {
+            break;
+        };
+        let next = (!matches!(token, Token::Comment(_))).then(|| token.serialization_type());
+        let (raw, rest) = source.split_at(parser.position().byte_index());
+        source = rest;
+        if let Some(next) = next {
+            if separate && previous.needs_separator_when_before(next) {
+                output.push_str("/**/");
+            }
+            output.push_str(raw);
+            previous = next;
+        }
+    }
+    output
 }
