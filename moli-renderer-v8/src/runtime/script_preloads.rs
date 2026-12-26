@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 
 use crate::modulepreload::{
     ModulepreloadAsState, modulepreload_as_state_from_attribute,
-    modulepreload_media_attribute_matches, resolve_parser_network_resource_url,
+    resolve_parser_network_resource_url,
 };
 use crate::network::ResourceRequestClient;
 use crate::page_task_queue::RendererOwnerWakeSender;
@@ -888,7 +888,8 @@ struct BufferedPreloadScannerRequests {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum BufferedPreloadKey {
-    Script(BufferedScriptPreloadKey),
+    // Media only gates discovery. Matching candidates still share the Document's module map.
+    Script(BufferedScriptPreloadKey, Option<String>),
     Stylesheet(BufferedStylesheetPreloadKey),
     Image(Url),
 }
@@ -950,6 +951,7 @@ impl BufferedScriptPreloadDestination {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BufferedScriptPreloadRequest {
     pub(crate) url: Url,
+    pub(super) media: Option<String>,
     pub(super) initiator_url: Url,
     pub(super) kind_hint: crate::types::ScriptKind,
     pub(super) mode_hint: crate::types::ScriptMode,
@@ -1085,14 +1087,18 @@ fn admit_script_preloads(
     let discovered_count = requests.len();
     let mut admitted = Vec::with_capacity(discovered_count);
     let mut script_execution_disabled_count = 0_usize;
+    let mut media_mismatch_count = 0_usize;
     let mut fetch_interception_count = 0_usize;
     let mut content_security_policy_count = 0_usize;
     for request in requests {
-        match page_vm.admit_scanned_script_preload(&request.url, &request.fetch_metadata) {
+        match page_vm.admit_scanned_script_preload(&request) {
             ScannedScriptAdmission::Admitted => admitted.push(request),
             ScannedScriptAdmission::DeferredToParser(
                 ScannedScriptDeferral::ScriptExecutionDisabled,
             ) => script_execution_disabled_count += 1,
+            ScannedScriptAdmission::DeferredToParser(ScannedScriptDeferral::MediaMismatch) => {
+                media_mismatch_count += 1
+            }
             ScannedScriptAdmission::DeferredToParser(ScannedScriptDeferral::FetchInterception) => {
                 fetch_interception_count += 1
             }
@@ -1133,6 +1139,7 @@ fn admit_script_preloads(
             discovered_count,
             admitted_count,
             script_execution_disabled_count,
+            media_mismatch_count,
             fetch_interception_count,
             content_security_policy_count,
             elapsed_us = started.elapsed().as_micros(),
@@ -1499,7 +1506,7 @@ impl HtmlPreloadScannerSink {
         else {
             return;
         };
-        if requests.seen.insert(BufferedPreloadKey::Script(key)) {
+        if requests.seen.insert(BufferedPreloadKey::Script(key, None)) {
             let mode_hint = buffered_script_mode_hint_from_attrs(
                 kind_hint,
                 html_attr_present(&tag.attrs, "async"),
@@ -1507,6 +1514,7 @@ impl HtmlPreloadScannerSink {
             );
             requests.script_requests.push(BufferedScriptPreloadRequest {
                 url,
+                media: None,
                 initiator_url: self.final_url.clone(),
                 kind_hint,
                 mode_hint,
@@ -1542,9 +1550,6 @@ impl HtmlPreloadScannerSink {
         if !link_rel_includes_token(&rel, "modulepreload")
             || modulepreload_as_state_from_attribute(html_attr_value(&tag.attrs, "as").as_deref())
                 != ModulepreloadAsState::ScriptLike
-            || !modulepreload_media_attribute_matches(
-                html_attr_value(&tag.attrs, "media").as_deref(),
-            )
         {
             return;
         }
@@ -1568,10 +1573,17 @@ impl HtmlPreloadScannerSink {
         else {
             return;
         };
+        // The scanner can run before the destination Document has a viewport.
+        // Evaluate the condition when that Document admits the module request.
+        let media = html_attr_value(&tag.attrs, "media").filter(|value| !value.trim().is_empty());
         let mut requests = self.requests.borrow_mut();
-        if requests.seen.insert(BufferedPreloadKey::Script(key)) {
+        if requests
+            .seen
+            .insert(BufferedPreloadKey::Script(key, media.clone()))
+        {
             requests.script_requests.push(BufferedScriptPreloadRequest {
                 url,
+                media,
                 initiator_url: self.final_url.clone(),
                 kind_hint,
                 mode_hint,
