@@ -460,13 +460,6 @@ impl ResolvedLayoutTransform {
     };
 }
 
-/// The boxes inside a text input that show its text. Both keep it on one line.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TextFieldPart {
-    Editor,
-    Placeholder,
-}
-
 mod numeric;
 pub(crate) use numeric::{GridTrackList, GridTracks, LayoutStyleView, NumericStyle};
 
@@ -487,7 +480,6 @@ pub struct ResolvedLayoutStyle {
     include_used_font_metrics: bool,
     text_color: PaintColor,
     white_space_collapse: InlineWhiteSpaceCollapse,
-    text_field_part: Option<TextFieldPart>,
     text_transform: InlineTextTransform,
     text_align: parley::Alignment,
     direction: InlineDirection,
@@ -546,7 +538,6 @@ impl std::fmt::Debug for ResolvedLayoutStyle {
             .field("line_height", &self.line_height)
             .field("text_color", &self.text_color)
             .field("white_space_collapse", &self.white_space_collapse)
-            .field("text_field_part", &self.text_field_part)
             .field("text_transform", &self.text_transform)
             .field("text_align", &self.text_align)
             .field("direction", &self.direction)
@@ -831,7 +822,6 @@ impl ResolvedLayoutStyle {
             include_used_font_metrics,
             text_color,
             white_space_collapse,
-            text_field_part: None,
             text_transform,
             text_align,
             direction,
@@ -908,7 +898,6 @@ impl ResolvedLayoutStyle {
             include_used_font_metrics: false,
             text_color: PaintColor::BLACK,
             white_space_collapse: InlineWhiteSpaceCollapse::Collapse,
-            text_field_part: None,
             text_transform: InlineTextTransform::None,
             text_align: parley::Alignment::Start,
             direction: InlineDirection::Ltr,
@@ -1624,17 +1613,6 @@ impl ResolvedLayoutStyle {
         self.white_space_collapse
     }
 
-    /// Lays the text out as `white-space: pre`, whatever the author asked for,
-    /// as Blink's `TextControlInnerEditorElement::CreateInnerEditorStyle` does.
-    pub(crate) fn set_text_field_part(&mut self, part: TextFieldPart) {
-        self.text_field_part = Some(part);
-        self.white_space_collapse = InlineWhiteSpaceCollapse::Preserve;
-    }
-
-    pub(crate) const fn text_field_part(&self) -> Option<TextFieldPart> {
-        self.text_field_part
-    }
-
     pub(crate) fn text_transform(&self) -> InlineTextTransform {
         self.text_transform
     }
@@ -1734,14 +1712,7 @@ impl ResolvedLayoutStyle {
         &self,
     ) -> parley::TextStyle<'static, 'static, crate::stylo_to_parley::TextBrush> {
         if let Some(computed) = self.stylo_computed_values() {
-            let mut text_style = crate::stylo_to_parley::text_style(computed);
-            if self.text_field_part.is_some() {
-                text_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
-                text_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
-                text_style.overflow_wrap = parley::OverflowWrap::Normal;
-            }
-
-            return text_style;
+            return crate::stylo_to_parley::text_style(computed);
         }
         parley::TextStyle {
             font_size: self.font_size,
@@ -2021,7 +1992,6 @@ impl ResolvedLayoutStyle {
             include_used_font_metrics: parent.include_used_font_metrics,
             text_color: parent.text_color,
             white_space_collapse: parent.white_space_collapse,
-            text_field_part: parent.text_field_part,
             text_transform: parent.text_transform,
             text_align: parent.text_align,
             direction: parent.direction,
@@ -2087,7 +2057,6 @@ impl ResolvedLayoutStyle {
             include_used_font_metrics: parent.include_used_font_metrics,
             text_color: parent.text_color,
             white_space_collapse: parent.white_space_collapse,
-            text_field_part: parent.text_field_part,
             text_transform: parent.text_transform,
             text_align: parent.text_align,
             direction: parent.direction,

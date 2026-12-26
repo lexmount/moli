@@ -1303,8 +1303,7 @@ where
         };
         let box_id = self.world.boxes.id_at(index);
         let content_origin = self.world.inline_content_origin(box_id);
-        let form_content =
-            layout_box.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent);
+        let form_content = layout_box.is_form_control_content();
         let password_offsets = form_content
             .then_some(layout_box.owner)
             .flatten()

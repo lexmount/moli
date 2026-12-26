@@ -6,11 +6,10 @@ use taffy::Size;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    LayoutAnonymousReason, LayoutAnonymousStyleContext, LayoutBoxKind, LayoutDisplay,
-    LayoutElementCategory, LayoutElementSemantics, LayoutError, LayoutFormControlKind,
-    LayoutInputControlKind, LayoutStyleResolver, LayoutTextSelection, LayoutWorld,
-    ResolvedLayoutStyle, TextTransform, TextTransformState, replaced::ReplacedContext,
-    style::TextFieldPart,
+    LayoutAnonymousReason, LayoutAnonymousStyleContext, LayoutBoxKind, LayoutElementCategory,
+    LayoutElementSemantics, LayoutError, LayoutFormControlKind, LayoutInputControlKind,
+    LayoutStyleResolver, LayoutTextSelection, LayoutWorld, ResolvedLayoutStyle, TextTransform,
+    TextTransformState, replaced::ReplacedContext,
 };
 
 pub(crate) fn prepare_form_controls<N, R>(
@@ -22,81 +21,52 @@ where
     R: LayoutStyleResolver<N>,
 {
     world.password_offsets.clear();
-    let controls = (0..world.boxes.len())
-        .map(|index| world.boxes.id_at(index))
-        .filter_map(|id| {
-            let control = &world.boxes[id];
-            let mut password_offsets = PasswordOffsetMap::default();
-            form_control_texts(
-                &control.element_semantics,
-                control.style.text_transform(),
-                control.text_selection,
-                &mut password_offsets,
-            )
-            .map(|(texts, placeholder, selection)| {
-                (id, texts, placeholder, selection, password_offsets)
-            })
-        })
-        .filter(|(_, texts, _, selection, _)| !texts.is_empty() || selection.is_some())
-        .collect::<Vec<_>>();
-    for (control, mut texts, placeholder, selection, password_offsets) in controls {
-        let Some(owner) = world.boxes[control].source else {
+    // Only visit source boxes. The editor and placeholder created below never
+    // produce controls of their own.
+    for index in 0..world.boxes.len() {
+        let control = world.boxes.id_at(index);
+        let item = &world.boxes[control];
+        let Some(owner) = item.source else { continue };
+        let Some(semantics) = &item.element_semantics else {
             continue;
         };
-        if !password_offsets.0.is_empty() {
-            world.password_offsets.insert(owner, password_offsets);
-        }
-        let owner_label = world.boxes[control].source_label.clone();
-        let is_text_field =
-            world.boxes[control]
-                .element_semantics
-                .as_ref()
-                .is_some_and(|semantics| {
-                    matches!(
-                        semantics.category,
-                        LayoutElementCategory::FormControl(LayoutFormControlKind::Input(input))
-                            if input.is_text_field()
-                    )
-                });
-        let placeholder_style = if placeholder {
-            styles.placeholder_style(owner)?.map(|style| {
-                let mut style = style.into_style();
-                style.force_layout_display(LayoutDisplay::Block);
-                style
-            })
-        } else {
-            None
+        let LayoutElementCategory::FormControl(kind) = semantics.category else {
+            continue;
         };
-        let editor_style = styles.anonymous_style(
-            LayoutAnonymousStyleContext::from_parent(&world.boxes[control])
-                .expect("form control has a source owner"),
-            LayoutDisplay::Block,
-        )?;
-        if texts.is_empty() && selection.is_some() {
-            texts.push(Arc::from(""));
+        if !semantics.is_replaced() || semantics.is_select_listbox() {
+            continue;
         }
-        // Blink keeps the placeholder and inner editor as siblings. The
-        // placeholder precedes the empty editor, which retains its own
-        // font metrics and selection outside the placeholder's effect layers.
-        // Both remain descendants of the control's effects and clipping.
-        let contents = texts
-            .into_iter()
-            .map(|text| (text, placeholder))
+        let data = semantics.metadata.form_control.as_ref();
+        let mut offsets = PasswordOffsetMap::default();
+        let (text, placeholder, selection) = form_control_text_with_selection(
+            kind,
+            data.map_or("", |data| &data.value),
+            data.map_or("", |data| &data.placeholder),
+            item.style.text_transform(),
+            item.text_selection,
+            Some(&mut offsets),
+        );
+        if text.is_empty() && selection.is_none() {
+            continue;
+        }
+        if !offsets.0.is_empty() {
+            world.password_offsets.insert(owner, offsets);
+        }
+        let owner_label = item.source_label.clone();
+        // The placeholder precedes the empty editor. The editor keeps its
+        // own font metrics, selection and caret outside the hint's effects.
+        let contents = std::iter::once((Arc::<str>::from(text), placeholder))
             .chain(placeholder.then(|| (Arc::from(""), false)));
         for (row, (text, is_placeholder)) in contents.enumerate() {
-            let mut wrapper_style = if is_placeholder {
-                placeholder_style.as_ref().unwrap_or(&editor_style)
-            } else {
-                &editor_style
-            }
-            .clone();
-            if is_text_field {
-                wrapper_style.set_text_field_part(if is_placeholder {
-                    TextFieldPart::Placeholder
-                } else {
-                    TextFieldPart::Editor
-                });
-            }
+            let reason = match (kind.is_text_field(), is_placeholder) {
+                (true, true) => LayoutAnonymousReason::TextFieldPlaceholder,
+                (true, false) => LayoutAnonymousReason::TextFieldEditor,
+                (false, true) => LayoutAnonymousReason::TextAreaPlaceholder,
+                (false, false) => LayoutAnonymousReason::FormControlContent,
+            };
+            let wrapper_style =
+                LayoutAnonymousStyleContext::new(owner, &world.boxes[control].style)
+                    .block_style(styles, Some(reason))?;
             let text_style = ResolvedLayoutStyle::text_leaf_from(&wrapper_style);
             let selection = if is_placeholder { None } else { selection };
             let mut wrapper = LayoutWorld::new_box(
@@ -106,7 +76,7 @@ where
                 format!("form-content({owner_label})[{row}]"),
                 Some(owner_label.clone()),
                 None,
-                Some(LayoutAnonymousReason::FormControlContent),
+                Some(reason),
                 LayoutBoxKind::AnonymousBlock,
                 wrapper_style,
                 None,
@@ -123,7 +93,7 @@ where
                 None,
                 Some(LayoutAnonymousReason::FormControlContent),
                 LayoutBoxKind::Text,
-                text_style.clone(),
+                text_style,
                 Some(text),
             ));
             world.boxes[text_id].text_selection = selection;
@@ -132,44 +102,6 @@ where
         }
     }
     Ok(())
-}
-
-fn form_control_texts(
-    semantics: &Option<LayoutElementSemantics>,
-    text_transform: TextTransform,
-    selection: Option<LayoutTextSelection>,
-    password_offsets: &mut PasswordOffsetMap,
-) -> Option<(Vec<Arc<str>>, bool, Option<LayoutTextSelection>)> {
-    let semantics = semantics.as_ref()?;
-    let LayoutElementCategory::FormControl(kind) = semantics.category else {
-        return None;
-    };
-    if !semantics.is_replaced() || semantics.is_select_listbox() {
-        return None;
-    }
-    let data = semantics
-        .metadata
-        .form_control
-        .as_ref()
-        .cloned()
-        .unwrap_or_default();
-    let (text, placeholder, selection) = form_control_text_with_selection(
-        kind,
-        &data.value,
-        &data.placeholder,
-        text_transform,
-        selection,
-        Some(password_offsets),
-    );
-    Some((
-        if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![text.into()]
-        },
-        placeholder,
-        selection,
-    ))
 }
 
 /// Visible text and placeholder selection shared by resource discovery and
@@ -205,21 +137,22 @@ fn form_control_text_with_selection(
         }
         return (text, false, selection);
     }
-    let placeholder = value.is_empty()
-        && !placeholder_text.is_empty()
-        && matches!(
-            kind,
-            LayoutFormControlKind::TextArea
-                | LayoutFormControlKind::Input(
-                    LayoutInputControlKind::Text
-                        | LayoutInputControlKind::Search
-                        | LayoutInputControlKind::Email
-                        | LayoutInputControlKind::Telephone
-                        | LayoutInputControlKind::Password
-                        | LayoutInputControlKind::Url
-                        | LayoutInputControlKind::Number
-                )
-        );
+    if kind.is_text_field() {
+        let placeholder = value.is_empty() && !placeholder_text.is_empty();
+        // Strip CR/LF from the rendered hint. Preserve one UTF-16 unit for
+        // each mandatory break in a value so caret offsets still match.
+        let source = if placeholder { placeholder_text } else { value };
+        let text = source
+            .chars()
+            .filter_map(|c| match c {
+                '\r' | '\n' if placeholder => None,
+                '\r' | '\n' | '\u{c}' => Some('\u{200b}'),
+                '\u{2028}' | '\u{2029}' => Some(' '),
+                _ => Some(c),
+            })
+            .collect();
+        return (text, placeholder, selection);
+    }
     let text = match kind {
         LayoutFormControlKind::Input(input) => match input {
             LayoutInputControlKind::Button => value.to_string(),
@@ -285,6 +218,8 @@ fn form_control_text_with_selection(
         | LayoutFormControlKind::Progress
         | LayoutFormControlKind::Meter => String::new(),
     };
+    let placeholder =
+        kind == LayoutFormControlKind::TextArea && value.is_empty() && !text.is_empty();
     (text, placeholder, selection)
 }
 
@@ -383,7 +318,6 @@ pub(crate) fn form_control_context(
     let character_width = (font_size * 0.6).max(1.0);
     let single_line_height = line_height.max(font_size);
     let text_width = |characters: usize| characters as f32 * character_width;
-    let value_characters = data.value.chars().count();
     let size = match kind {
         LayoutFormControlKind::Input(input) => match input {
             LayoutInputControlKind::Checkbox | LayoutInputControlKind::Radio => Size {
@@ -408,7 +342,8 @@ pub(crate) fn form_control_context(
                     _ => unreachable!(),
                 };
                 Size {
-                    width: text_width(value_characters.max(default_label.len())).max(40.0),
+                    width: text_width(data.value.chars().count().max(default_label.len()))
+                        .max(40.0),
                     height: single_line_height,
                 }
             }
@@ -472,7 +407,7 @@ pub(crate) fn form_control_context(
         | LayoutFormControlKind::FieldSet
         | LayoutFormControlKind::Legend
         | LayoutFormControlKind::Output => Size {
-            width: text_width(value_characters).max(40.0),
+            width: text_width(data.value.chars().count()).max(40.0),
             height: single_line_height,
         },
     };
