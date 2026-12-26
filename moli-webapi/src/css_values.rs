@@ -25,13 +25,6 @@ struct CssStyleValueObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::CSSImageValue)]
-struct CssImageValueObjectDeclaration {
-    #[webapi(slot = CSS_STYLE_VALUE_TEXT_SLOT)]
-    text: String,
-}
-
-#[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSKeywordValue)]
 struct CssKeywordValueObjectDeclaration {
     #[webapi(slot = CSS_KEYWORD_VALUE_VALUE_SLOT)]
@@ -222,15 +215,6 @@ pub fn new_style_value<'s>(
     CssStyleValueObjectDeclaration::new(text)
         .bind(scope)
         .expect("CSSStyleValue declaration should bind")
-}
-
-pub fn new_image_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    text: String,
-) -> v8::Local<'s, v8::Object> {
-    CssImageValueObjectDeclaration::new(text)
-        .bind(scope)
-        .expect("CSSImageValue declaration should bind")
 }
 
 pub fn normalize_unit_name(unit: &str) -> Option<String> {

@@ -231,9 +231,7 @@ fn native_input<'s>(
         } else if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
             TypedInput::Transform(transforms::snapshot(scope, object)?)
         } else if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
-            TypedInput::Image(moli_webapi::css_values::serialize_style_value(
-                scope, object,
-            )?)
+            TypedInput::Image(values::IMAGE.get(scope, object)?)
         } else {
             throw_type_error(scope, "Invalid CSSStyleValue");
             return None;
