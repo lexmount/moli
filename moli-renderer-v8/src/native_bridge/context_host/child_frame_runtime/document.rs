@@ -283,20 +283,6 @@ impl PageScriptHost {
         }
     }
 
-    pub(in crate::native_bridge) fn navigate_child_document_from_open(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        frame: DomHandle,
-        raw_url: &str,
-    ) {
-        let target = if raw_url.trim().is_empty() {
-            Url::parse("about:blank").expect("static about:blank should parse")
-        } else {
-            self.resolve_child_browsing_context_url(frame, raw_url.trim())
-        };
-        let _ = self.navigate_child_browsing_context_to_url(scope, frame, target.as_str());
-    }
-
     /// A write supplies a chunk (possibly empty). Only close supplies EOF,
     /// and only to a stream opened by script.
     pub(in crate::native_bridge) fn update_child_document_stream(
@@ -333,6 +319,9 @@ impl PageScriptHost {
                     }
                 }
             } else {
+                if host.ignores_destructive_writes(document) {
+                    return;
+                }
                 let Some(context) =
                     Self::begin_child_document_stream_replacement(scope, host_ptr, frame, document)
                 else {

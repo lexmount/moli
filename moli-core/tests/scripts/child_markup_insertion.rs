@@ -275,3 +275,56 @@ async fn synthetic_unload_events_do_not_block_document_open() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_external_and_module_scripts_cannot_implicitly_replace_their_document() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const rows = [];
+        for (const kind of ['ordered', 'module', 'child']) {
+          const frame = kind === 'child' ? await loadFrame('text/html', '<main>child</main>') : null;
+          const doc = frame ? frame.contentDocument : document;
+          const original = doc.documentElement;
+          const script = doc.createElement('script');
+          if (kind === 'module') script.type = 'module';
+          script.async = kind === 'child';
+          const source = `
+            window.ranWriter = document.currentScript !== null;
+            if (document.currentScript) document.currentScript.removeAttribute('src');
+            document.writeln('<p>late</p>');
+          `;
+          script.src = 'data:text/javascript,' + encodeURIComponent(source);
+          await new Promise((resolve, reject) => {
+            script.onload = resolve;
+            script.onerror = () => reject(new Error('writer failed: ' + kind));
+            doc.head.append(script);
+          });
+          rows.push([kind, doc.defaultView.ranWriter, doc.documentElement === original, doc.readyState]);
+          if (frame) {
+            // Once the external script returns, an ordinary implicit open still works.
+            doc.write('<p>later</p>');
+            doc.close();
+            rows.push([doc.documentElement !== original, doc.body.textContent]);
+          }
+        }
+        const inner = await loadFrame('text/html',
+          '<main>original</main><script type="module">' +
+          'window.ranWriter = document.currentScript !== null; document.write("<p>late</p>");</script>');
+        rows.push(['child module', inner.contentWindow.ranWriter,
+          !!inner.contentDocument.querySelector('main'), inner.contentDocument.readyState]);
+        return rows;
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["ordered", true, true, "complete"],
+            ["module", false, true, "complete"],
+            ["child", true, true, "complete"],
+            [true, "later"],
+            ["child module", false, true, "complete"]
+        ])
+    );
+    Ok(())
+}

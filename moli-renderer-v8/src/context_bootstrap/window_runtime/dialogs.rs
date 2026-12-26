@@ -44,7 +44,7 @@ struct WindowPromptArgs {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Window.open")]
-struct WindowOpenArgs {
+pub(crate) struct WindowOpenArgs {
     #[webidl(default = "", converter = "usv_string")]
     raw_url: String,
     #[webidl(default = "")]
@@ -185,18 +185,29 @@ pub(crate) fn window_const_false_callback(
 pub(crate) fn window_open_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<WindowOpenArgs>(scope, &args) else {
         return;
     };
+    open_window(scope, args.this(), parsed, rv);
+}
+
+/// Both Window.open and the three-argument Document.open run the window open
+/// steps. The receiver selects the target, while URLs use the entry settings.
+pub(crate) fn open_window<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    parsed: WindowOpenArgs,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::null(scope).into());
         return;
     };
     let entered_window = {
         let host = unsafe { &*host_ptr };
-        window_open_entered_window(scope, host).unwrap_or_else(|| args.this())
+        window_open_entered_window(scope, host).unwrap_or(receiver)
     };
     let special_target = SpecialBrowsingContextTarget::parse(&parsed.target_name);
     let entered_base_url = {
@@ -241,9 +252,9 @@ pub(crate) fn window_open_callback<'s>(
     }
     if special_target == Some(SpecialBrowsingContextTarget::Current) {
         if parsed.raw_url.is_empty() {
-            rv.set(entered_window.into());
+            rv.set(receiver.into());
         } else {
-            navigate_window_open_self(scope, entered_window, url.as_str(), &mut rv);
+            navigate_window_open_self(scope, receiver, url.as_str(), &mut rv);
         }
         return;
     }
@@ -298,18 +309,8 @@ pub(crate) fn window_open_callback<'s>(
         target @ (SpecialBrowsingContextTarget::Parent | SpecialBrowsingContextTarget::Top),
     ) = special_target
     {
-        let source_window = if window_receiver_child_handle(scope, args.this()).is_some() {
-            args.this()
-        } else {
-            entered_window
-        };
         let navigation_url = if parsed.raw_url.is_empty() { "" } else { &url };
-        match navigate_existing_browsing_context_target(
-            scope,
-            source_window,
-            target,
-            navigation_url,
-        ) {
+        match navigate_existing_browsing_context_target(scope, receiver, target, navigation_url) {
             Some(window) => rv.set(window.into()),
             None => rv.set(v8::null(scope).into()),
         }
