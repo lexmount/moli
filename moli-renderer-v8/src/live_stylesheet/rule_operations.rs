@@ -373,6 +373,11 @@ pub(crate) fn parse_rule_selectors(
     context: &ParserContext<'_>,
     text: &str,
 ) -> Result<SelectorList<SelectorImpl>, CssRuleInsertError> {
+    // Keep the CSSOM terminal-pseudo check. Stylo handles the selector list,
+    // nesting and namespace validation in the destination context.
+    if moli_selector::selector_list_has_invalid_terminal_pseudo_element_chain(text) {
+        return Err(CssRuleInsertError::Syntax);
+    }
     let selector_parser = SelectorParser {
         stylesheet_origin: context.stylesheet_origin,
         namespaces: &context.namespaces,

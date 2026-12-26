@@ -1,6 +1,7 @@
 use super::*;
 use crate::web_api_interfaces;
 use crate::webidl;
+#[cfg(test)]
 use moli_selector::StyleRuleNamespaceContext;
 pub use moli_webapi::css_stylesheet::{
     CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT, CSS_RULE_CONTAINER_RULE_TYPE,
@@ -665,6 +666,7 @@ impl CssomSelectorNamespaceContext {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn style_rule_namespace_context(&self) -> StyleRuleNamespaceContext {
         StyleRuleNamespaceContext {
             default_namespace_uri: self.default_namespace_uri.clone(),

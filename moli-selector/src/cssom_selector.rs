@@ -560,7 +560,7 @@ pub(crate) fn dom_api_selector_list_has_only_known_pseudo_elements(selector_text
     (saw_any_selector || current_has_tokens) && current_ends_with_known_pseudo_element
 }
 
-pub(crate) fn selector_list_has_invalid_terminal_pseudo_element_chain(selector_text: &str) -> bool {
+pub fn selector_list_has_invalid_terminal_pseudo_element_chain(selector_text: &str) -> bool {
     let input = selector_text;
     let mut parser = Parser::new(input);
     let mut selector_has_terminal_pseudo_element = false;

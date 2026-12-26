@@ -1411,7 +1411,7 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
         .set_keyframe_rule_declarations(&[4], 1, "opacity: 0.5; transform: translateX(1px);")
         .unwrap();
     first
-        .set_keyframe_rule_selector(&[4], 1, "75%, to")
+        .set_keyframe_rule_selector(&[4], 1, super::parse_keyframe_selectors("75%, to").unwrap())
         .unwrap();
     first
         .set_nested_declarations_rule_declarations(&[5, 1], "padding: 1px 2px;")

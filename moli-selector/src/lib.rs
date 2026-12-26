@@ -8,7 +8,10 @@ mod detached_stylo;
 mod error;
 mod stylo;
 
-pub use cssom_selector::{GetComputedStylePseudoElement, get_computed_style_pseudo_element};
+pub use cssom_selector::{
+    GetComputedStylePseudoElement, get_computed_style_pseudo_element,
+    selector_list_has_invalid_terminal_pseudo_element_chain,
+};
 pub use detached_stylo::{
     DetachedStyloSelectorHost, detached_stylo_selector_matches,
     detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,

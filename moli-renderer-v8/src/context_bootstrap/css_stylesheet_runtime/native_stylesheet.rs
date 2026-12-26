@@ -461,12 +461,12 @@ pub(crate) fn set_css_style_sheet_live_keyframe_rule_selector<'s>(
     sheet: v8::Local<'s, v8::Object>,
     parent_path: &[usize],
     index: usize,
-    selector_text: &str,
+    selectors: style::stylesheets::keyframes_rule::KeyframeSelectors,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).set_keyframe_rule_selector(
         parent_path,
         index,
-        selector_text,
+        selectors,
     )
 }
 

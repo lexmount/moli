@@ -619,9 +619,6 @@ pub(crate) fn css_page_rule_selector_text_setter_callback<'s>(
     else {
         return;
     };
-    let Some(selector) = normalize_page_selector_text_with_stylo(&selector) else {
-        return;
-    };
     apply_css_page_rule_selector_mutation(scope, instance.target(), &selector);
 }
 
@@ -675,21 +672,6 @@ pub(crate) fn css_style_rule_selector_text_setter_callback<'s>(
         cssom_dom_string_property_value(scope, args.get(0), "CSSStyleRule", "selectorText")
     else {
         return;
-    };
-    let parent_rule = get_private_value(scope, instance.target(), CSS_RULE_PARENT_RULE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, parent_rule);
-    let selector_context = css_style_rule_selector_namespace_context(scope, instance.target());
-    let selector = match canonicalize_cssom_style_rule_selector_text(
-        &selector,
-        &selector_context.style_rule_namespace_context(),
-        style_rule_context,
-    ) {
-        Ok(selector) => selector,
-        Err(_) => {
-            rv.set_undefined();
-            return;
-        }
     };
     apply_css_style_rule_selector_mutation(scope, instance.target(), &selector);
     rv.set_undefined();
