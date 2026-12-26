@@ -152,10 +152,10 @@ unrelatedHost.attachShadow({ mode: 'open' }).innerHTML =
         ._context_host
         .borrow()
         .style_world_update_materializations_for_test();
-    let property_reads_before = vm
+    let full_snapshots_before = vm
         ._context_host
         .borrow()
-        .stylo_computed_style_property_reads_for_test();
+        .style_world_full_snapshots_for_test();
 
     let properties = vm
         .computed_style_properties_for_inspector_handle(target)
@@ -167,19 +167,19 @@ unrelatedHost.attachShadow({ mode: 'open' }).innerHTML =
         .borrow()
         .style_world_update_materializations_for_test()
         .saturating_sub(update_materializations_before);
-    let property_reads = vm
+    let full_snapshots = vm
         ._context_host
         .borrow()
-        .stylo_computed_style_property_reads_for_test()
-        .saturating_sub(property_reads_before);
+        .style_world_full_snapshots_for_test()
+        .saturating_sub(full_snapshots_before);
     assert_eq!(
         update_materializations, 1,
         "one inspector bulk read must materialize one style-world update"
     );
     assert!(properties.len() >= 267);
     assert!(
-        property_reads.saturating_mul(4) < properties.len() as u64,
-        "bulk serialization re-entered Stylo {property_reads} times for {} projected properties",
+        full_snapshots <= 1,
+        "bulk serialization took {full_snapshots} full snapshots for {} projected properties",
         properties.len(),
     );
     let properties = properties

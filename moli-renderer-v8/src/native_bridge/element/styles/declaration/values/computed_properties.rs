@@ -115,6 +115,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         .resolve_custom_functions(
             handle,
             property,
+            prepared_style.map(StyloComputedStyleSnapshot::computed_values_ref),
             &value,
             moli_css_parse::join_css_token_streams,
         )

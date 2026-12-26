@@ -1010,6 +1010,18 @@ impl MoliStyleEngine {
                 != Some(false)
     }
 
+    pub(crate) fn custom_property_scope(
+        &self,
+        host: &DomHost,
+        handle: DomHandle,
+        style: &style::properties::ComputedValues,
+        property: &str,
+    ) -> Option<DomHandle> {
+        let name = style::custom_properties::parse_name(property).ok()?;
+        self.dom_adapter
+            .custom_property_scope(host, handle, style, &style::Atom::from(name))
+    }
+
     #[cfg(test)]
     pub(crate) fn computed_style_property_value(
         &self,
@@ -1022,7 +1034,8 @@ impl MoliStyleEngine {
         viewport: impl Into<StyleViewport>,
     ) -> Option<String> {
         let owner_document = host.owner_document_handle(handle)?;
-        self.computed_style_property_value_with_document_context(
+        computed::computed_style_property_value(
+            self,
             host,
             document_url,
             handle,
@@ -1032,32 +1045,6 @@ impl MoliStyleEngine {
             StyleSourceDocumentContext::for_root_document(owner_document),
             owner_document,
             viewport.into(),
-        )
-    }
-
-    pub(crate) fn computed_style_property_value_with_document_context(
-        &self,
-        host: &DomHost,
-        document_url: &url::Url,
-        handle: DomHandle,
-        property: &str,
-        pseudo_element: Option<&str>,
-        inputs: &FullStyleWorldSnapshot,
-        document_context: StyleSourceDocumentContext<'_>,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<String> {
-        computed::computed_style_property_value(
-            self,
-            host,
-            document_url,
-            handle,
-            property,
-            pseudo_element,
-            inputs,
-            document_context,
-            read_document,
-            viewport,
         )
     }
 

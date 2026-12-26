@@ -1828,7 +1828,40 @@ fn computed_custom_functions_match_native_container_ranges_and_cascade_changes()
 }
 
 #[test]
-fn custom_function_provenance_probe_preserves_the_retained_style_world() {
+fn custom_functions_use_cascade_scope_for_identical_tokens_and_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-scope.test/",
+        r#"
+        <!doctype html><style>
+            @function --answer() { result: outer; }
+            #host { --x: --answer(); }
+        </style><div id="host"></div>
+    "#,
+    );
+    let result = vm.eval(r##"
+        (() => {
+          const host = document.querySelector("#host");
+          const root = host.attachShadow({mode: "open"});
+          root.innerHTML = '<style>@function --answer() { result: inner; } :host { --x: --answer(); } :host(.override) { --x: --answer() !important; }</style><span></span>';
+          const child = root.querySelector("span");
+          const read = el => [getComputedStyle(el).getPropertyValue("--x"), String(el.computedStyleMap().get("--x"))];
+          const results = [...read(host), ...read(child)];
+          host.className = "override";
+          results.push(...read(host), ...read(child));
+          host.className = "";
+          child.style.setProperty("--x", "--answer()");
+          results.push(...read(child));
+          return results.join("|");
+        })()
+    "##).unwrap();
+    assert_eq!(
+        result,
+        "outer|outer|outer|outer|inner|inner|inner|inner|inner|inner"
+    );
+}
+
+#[test]
+fn custom_function_scope_lookup_preserves_the_retained_style_world() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-retained-world.test/",
         r#"<!doctype html><style>
@@ -1850,27 +1883,27 @@ fn custom_function_provenance_probe_preserves_the_retained_style_world() {
         vm.eval(
             "getComputedStyle(document.getElementById('target')).getPropertyValue('--resolved')",
         )
-        .expect("custom function should resolve through the isolated provenance probe"),
+        .expect("custom function should resolve from the sampled rule tree"),
         "42px"
     );
     assert_eq!(
         vm.retained_stylist_identity_for_document_for_test(document),
         stylist_identity,
-        "a compatibility probe must not replace the Document Stylist"
+        "scope lookup must not replace the Document Stylist"
     );
     assert_eq!(
         vm.retained_style_system_rebuild_count_for_document_for_test(document),
         rebuilds,
-        "a compatibility probe must not rebuild the retained style world"
+        "scope lookup must not rebuild the retained style world"
     );
     assert_eq!(
         vm.retained_style_system_update_count_for_document_for_test(document),
         updates,
-        "a compatibility probe must not flush the retained style world"
+        "scope lookup must not flush the retained style world"
     );
     assert_eq!(
         vm.eval("getComputedStyle(document.getElementById('target')).color")
-            .expect("the retained world should remain readable after the probe"),
+            .expect("the retained world should remain readable after the lookup"),
         "rgb(1, 2, 3)"
     );
 }

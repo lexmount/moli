@@ -43,8 +43,7 @@ pub(crate) struct StyloStylesheetSource {
     /// Top-level media list attached by the stylesheet owner.
     ///
     /// Live stylesheets carry the same list in Stylo's `Stylesheet::media`.
-    /// Keeping the serialized value on the source also preserves it when a
-    /// live sheet is projected into an independently parsed test/query world.
+    /// The retained source uses this snapshot for owner media matching.
     media_text: StdArc<str>,
 }
 
@@ -167,11 +166,6 @@ impl StyloStylesheetSource {
         self
     }
 
-    fn with_media_text(mut self, media_text: StdArc<str>) -> Self {
-        self.media_text = media_text;
-        self
-    }
-
     pub(crate) fn input_css_text(&self) -> Option<&str> {
         match &self.contents {
             StyloStylesheetSourceContents::Text { shared } => Some(shared.css_text()),
@@ -219,29 +213,6 @@ impl StyloStylesheetSource {
             environment,
             viewport,
         )
-    }
-
-    /// Projects this source into an independently parsed text source.
-    ///
-    /// A live stylesheet is owned by the `SharedRwLock` of the retained style
-    /// world that parsed it. Passing that object to another `MoliStyleEngine`
-    /// would pair it with an unrelated guard. Compatibility probes that use an
-    /// isolated engine therefore serialize live sources at that boundary and
-    /// let the isolated engine parse its own stylesheet object.
-    pub(crate) fn independent_text_projection(&self) -> Self {
-        let StyloStylesheetSourceContents::Live { .. } = &self.contents else {
-            return self.clone();
-        };
-        let mut projection = Self::new(
-            self.serialized_css_text().to_string(),
-            self.base_url.as_ref().clone(),
-        )
-        .with_source_id(self.source_id.clone())
-        .with_origin_clean(self.origin_clean)
-        .with_sheet_url(self.sheet_url.as_ref().clone())
-        .with_media_text(StdArc::clone(&self.media_text));
-        projection.adopted_client_id = self.adopted_client_id;
-        projection
     }
 
     fn processing_contents(&self) -> Option<&SharedStyleSourceContents> {

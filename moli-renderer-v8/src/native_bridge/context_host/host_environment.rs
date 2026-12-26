@@ -1505,39 +1505,14 @@ impl PageScriptHost {
             .script_css_custom_property_registration_records_for_document(document)
     }
 
-    /// Runs a compatibility-only provenance probe against an isolated style
-    /// engine. The probe must never replace or flush the page's retained
-    /// Document style world.
-    pub(crate) fn computed_style_property_value_from_ephemeral_stylo(
+    pub(crate) fn custom_property_scope(
         &self,
         handle: DomHandle,
+        style: &style::properties::ComputedValues,
         property: &str,
-        inputs: &FullStyleWorldSnapshot,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<String> {
-        #[cfg(test)]
-        self.stylo_computed_style_property_reads.set(
-            self.stylo_computed_style_property_reads
-                .get()
-                .saturating_add(1),
-        );
-        let document_context = self.style_source_document_context_for_read_document(read_document);
-        let inputs = inputs.independent_style_engine_projection();
-        crate::style_engine::MoliStyleEngine::new_with_author_styles_disabled(
-            self.style_engine.author_styles_disabled(),
-        )
-        .computed_style_property_value_with_document_context(
-            self.dom_host(),
-            &self.document_url_for_handle(read_document),
-            handle,
-            property,
-            None,
-            &inputs,
-            document_context.as_ref(),
-            read_document,
-            viewport,
-        )
+    ) -> Option<DomHandle> {
+        self.style_engine
+            .custom_property_scope(self.dom_host(), handle, style, property)
     }
 
     fn style_source_document_context(&self) -> OwnedStyleSourceDocumentContext {
@@ -2045,11 +2020,6 @@ impl PageScriptHost {
             values,
             style_context,
         )
-    }
-
-    #[cfg(all(test, feature = "devtools"))]
-    pub(crate) fn stylo_computed_style_property_reads_for_test(&self) -> u64 {
-        self.stylo_computed_style_property_reads.get()
     }
 
     #[cfg(test)]
