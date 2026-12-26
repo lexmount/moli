@@ -3387,11 +3387,10 @@ impl ScriptVm {
                 let Some(next_index) = next_index else {
                     return Ok(input_dispatch_outcome(true));
                 };
-                for (index, option) in options.iter().copied().enumerate() {
-                    let _ =
-                        runtime.set_selected_state(scope, runtime_ptr, option, index == next_index);
+                let next = options[next_index];
+                if !runtime.pick_select_option(scope, runtime_ptr, handle, next) {
+                    return Ok(input_dispatch_outcome(true));
                 }
-                let _ = runtime.set_select_explicit_none(scope, runtime_ptr, handle, false);
                 runtime.set_user_validity(handle, true);
                 if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
                     let _ = dispatch_public_event(scope, runtime_ptr, handle, event);

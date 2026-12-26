@@ -7960,3 +7960,43 @@ fn registered_submit_events_retain_the_button_after_it_leaves_the_form() {
     })()"###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn picking_an_option_dirties_only_the_pick_even_on_reselection() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-pick.test/",
+        "<!doctype html><form><select size=3><option>one</option><option selected>two</option><option>three</option></select></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const select = document.querySelector('select');
+        const [first, second, third] = select.options;
+        const events = [];
+        select.oninput = select.onchange = e => events.push(e.type);
+        second.click();
+        second.defaultSelected = false;
+        const picked = select.value;
+        select.form.reset();
+        const reset = select.selectedIndex;
+        first.defaultSelected = true;
+        second.click();
+        third.defaultSelected = true;
+        const untouched = select.value;
+        first.defaultSelected = false;
+        first.defaultSelected = true;
+        select.focus();
+        JSON.stringify([picked, reset, untouched, select.value, events])
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["two",-1,"three","one",["input","change"]]"#);
+    vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("select.value").unwrap(), "two");
+    assert_eq!(
+        vm.eval("third.defaultSelected = false; third.defaultSelected = true; select.value")
+            .unwrap(),
+        "three"
+    );
+}

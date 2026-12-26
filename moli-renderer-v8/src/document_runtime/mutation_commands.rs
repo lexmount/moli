@@ -1763,6 +1763,35 @@ impl DocumentRuntime {
         !changed_handles.is_empty()
     }
 
+    /// Picking an option dirties it even if it was already selected. Peers
+    /// deselected as a consequence retain their own dirty flags.
+    pub(crate) fn pick_select_option(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        picked: DomHandle,
+    ) -> bool {
+        let previous = self.dom_host.select_selected_option_elements(select);
+        for &peer in &previous {
+            if peer != picked
+                && let Some(element) = self.dom_host.element(peer)
+                && element.selected()
+            {
+                self.set_selected_state_with_dirty(
+                    scope,
+                    host_ptr,
+                    peer,
+                    false,
+                    element.selected_dirty(),
+                );
+            }
+        }
+        self.set_selected_state_with_dirty(scope, host_ptr, picked, true, true);
+        self.set_select_explicit_none(scope, host_ptr, select, false);
+        previous.as_slice() != [picked]
+    }
+
     /// Apply a complete set of option states before notifying a select's listeners.
     /// Compare effective selection, since a single select can implicitly select
     /// its first option without an explicit selected state.
