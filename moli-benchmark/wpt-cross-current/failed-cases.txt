@@ -1768,7 +1768,6 @@ html/browsers/browsing-the-web/unloading-documents/002.html
 html/browsers/browsing-the-web/unloading-documents/003.html
 html/browsers/browsing-the-web/unloading-documents/004.html
 html/browsers/browsing-the-web/unloading-documents/005.html
-html/browsers/browsing-the-web/unloading-documents/prompt/001.html
 html/browsers/browsing-the-web/unloading-documents/unload/004.html
 html/browsers/browsing-the-web/unloading-documents/unload/007.html
 html/browsers/history/the-history-interface/001.html

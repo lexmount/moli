@@ -7238,6 +7238,7 @@ html/browsers/browsing-the-web/unloading-documents/navigation-during-beforeunloa
 html/browsers/browsing-the-web/unloading-documents/navigation-within-beforeunload.html
 html/browsers/browsing-the-web/unloading-documents/pagehide-on-history-forward.html
 html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-uncloseable.html
+html/browsers/browsing-the-web/unloading-documents/prompt/001.html
 html/browsers/browsing-the-web/unloading-documents/prompt/002.html
 html/browsers/browsing-the-web/unloading-documents/prompt/003.html
 html/browsers/browsing-the-web/unloading-documents/prompt/004.html
@@ -7392,6 +7393,8 @@ html/browsers/the-window-object/named-access-on-the-window-object/strict-mode-re
 html/browsers/the-window-object/named-access-on-the-window-object/window-named-properties.html
 html/browsers/the-window-object/named-access-on-the-window-object/window-null-names.html
 html/browsers/the-window-object/navigate-to-about-blank-while-initial-load-pending.html
+html/browsers/the-window-object/open-close/close_beforeunload.html
+html/browsers/the-window-object/open-close/close_pagehide.html
 html/browsers/the-window-object/open-close/closed-after-close.html
 html/browsers/the-window-object/open-close/creating_browsing_context_test_01.html
 html/browsers/the-window-object/open-close/open-features-is-popup-condition.html?combination
@@ -7417,6 +7420,7 @@ html/browsers/the-window-object/open-close/open-features-tokenization-screenx-sc
 html/browsers/the-window-object/open-close/open-features-tokenization-top-left.html
 html/browsers/the-window-object/open-close/open-features-tokenization-width-height.html
 html/browsers/the-window-object/open-close/open_initial_size.html
+html/browsers/the-window-object/open-close/script-closable.html
 html/browsers/the-window-object/proxy-getOwnPropertyDescriptor.html
 html/browsers/the-window-object/window-aliases.html
 html/browsers/the-window-object/window-indexed-access-vs-named-access.html
