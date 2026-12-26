@@ -57,22 +57,23 @@ use crate::{
         serialize_v8_array, set_private_value,
     },
 };
-use cssparser::{serialize_identifier, serialize_string};
+#[cfg(test)]
+use cssparser::serialize_identifier;
+use cssparser::serialize_string;
+#[cfg(test)]
 use moli_css_parse::{
-    CssDetachedRuleListMutation, CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView,
-    CssImportRuleView, CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,
-    CssRuleSnapshot, keyframe_selector_texts_match_with_stylo,
-    normalize_keyframe_selector_text_with_stylo, normalize_page_selector_text_with_stylo,
-    parse_nested_rule_block_snapshots_with_stylo,
+    CssDetachedRuleListMutation, CssKeyframesRuleView, CssPageRuleView, CssRuleSnapshot,
+    parse_condition_rule_view_with_stylo, parse_constructed_stylesheet_rule_snapshots_with_stylo,
+    parse_import_rule_view_with_stylo, parse_keyframes_rule_view_with_stylo,
+    parse_layer_rule_view_with_stylo, parse_namespace_rule_view_with_stylo,
+    parse_nested_rule_block_snapshots_with_stylo, parse_page_rule_view_with_stylo,
     parse_stylesheet_rule_snapshot_for_insert_with_stylo,
     parse_stylesheet_rule_snapshots_with_stylo,
 };
-#[cfg(test)]
 use moli_css_parse::{
-    CssKeyframesRuleView, CssPageRuleView, parse_condition_rule_view_with_stylo,
-    parse_constructed_stylesheet_rule_snapshots_with_stylo, parse_import_rule_view_with_stylo,
-    parse_keyframes_rule_view_with_stylo, parse_layer_rule_view_with_stylo,
-    parse_namespace_rule_view_with_stylo, parse_page_rule_view_with_stylo,
+    CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
+    CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,
+    normalize_keyframe_selector_text_with_stylo, normalize_page_selector_text_with_stylo,
 };
 use moli_selector::{StyleRuleSelectorContext, canonicalize_cssom_style_rule_selector_text};
 use moli_webapi_declare::WebApiFunctionTemplate;

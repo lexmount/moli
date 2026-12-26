@@ -2244,3 +2244,33 @@ fn cssom_pending_declarations_survive_compatibility_writes() {
     assert_eq!(result["checks"], 441, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn css_rule_css_text_replacement_rejects_wrong_kinds_and_multiple_rules() {
+    let mut vm = new_storage_test_vm("https://css-replacement-grammar.test/");
+    let result = vm.eval(r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('.a { color: red; } @media screen { .b { color: red; } } @keyframes k { from { opacity: 1; } }');
+  const [a, group, keys] = sheet.cssRules;
+  const b = group.cssRules[0], frame = keys.cssRules[0];
+  const styles = [a.style, b.style, frame.style];
+  const before = Array.from(sheet.cssRules, rule => rule.cssText).join();
+  group.cssText = '.x { color: red; }';
+  a.cssText = '@media print {}';
+  b.cssText = '@supports (width: 10px) {}';
+  frame.cssText = 'from { opacity: 0; } to { opacity: 1; }';
+  const unchanged = before === Array.from(sheet.cssRules, rule => rule.cssText).join();
+  frame.cssText = 'from { opacity: 0; }';
+  a.cssText = '.a { color: blue; }';
+  b.cssText = '.b { color: green; }';
+  return [unchanged, styles[0].color, styles[1].color, styles[2].opacity,
+          frame.keyText, frame.cssText, a.style === styles[0], b.style === styles[1],
+          keys.cssRules[0] === frame, frame.style === styles[2]].join('|');
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        "true|blue|green|0|0%|0% { opacity: 0; }|true|true|true|true"
+    );
+}
