@@ -1,7 +1,8 @@
 //! DOM and CSS ownership around the renderer-independent playback state.
 use crate::document_runtime::DomHandle;
 use moli_animation::{
-    AnimationState, CssTime, EffectProgress, EffectTiming, FillMode, PlaybackNotification,
+    AnimationState, CssTime, EffectProgress, EffectTiming, FillMode, PlaybackDirection,
+    PlaybackNotification,
 };
 use std::{
     cell::RefCell,
@@ -217,9 +218,7 @@ impl KeyframeEffect {
         update!(duration);
         update!(iterations);
         update!(fill);
-        if !self.timing_overrides.direction {
-            self.timing.direction.clone_from(&next.direction);
-        }
+        update!(direction);
     }
 }
 
@@ -239,7 +238,7 @@ pub(crate) struct CssTiming {
     pub(crate) paused: bool,
     pub(crate) fill: FillMode,
     pub(crate) easing: style::values::computed::TimingFunction,
-    pub(crate) direction: String,
+    pub(crate) direction: PlaybackDirection,
 }
 
 #[derive(Debug)]
