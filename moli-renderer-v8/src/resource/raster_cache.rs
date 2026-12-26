@@ -82,10 +82,14 @@ impl Index {
             _ => Some(key),
         });
         let Some(key) = key else { return false };
+        self.evict(key);
+        true
+    }
+
+    fn evict(&mut self, key: PixelKey) {
         self.entries.remove(&key);
         let usage = self.users.get_mut(&key.0).expect("live raster source");
         usage.variants.retain(|v| *v != key.1);
-        true
     }
 
     fn admit(
@@ -99,9 +103,7 @@ impl Index {
         ImageDecodedBytesPermit,
         Option<PixelLease>,
     )> {
-        if self.producers.len() >= IMAGE_DECODE_CONCURRENCY
-            || (self.entries.len() + self.producers.len() >= MAX_ENTRIES && !self.evict_one())
-        {
+        if self.producers.len() >= IMAGE_DECODE_CONCURRENCY {
             return None;
         }
         let original = if plan.can_reuse_original()
@@ -142,13 +144,32 @@ impl Index {
         budget: &SharedImageResourceBudget,
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
-        loop {
-            match budget.reserve_decoded(bytes) {
-                Ok(permit) => return Ok(permit),
-                Err(error) if !self.evict_one() => return Err(error),
-                Err(_) => {}
+        if let Ok(permit) = budget.reserve_decoded(bytes) {
+            return Ok(permit);
+        }
+        // All new decoded reservations hold the index lock. Concurrent drops
+        // can only increase headroom. Don't discard idle surfaces for a
+        // request that still couldn't fit alongside active leases.
+        let mut needed = bytes.saturating_sub(budget.decoded_headroom());
+        let mut victims = SmallVec::<[PixelKey; 1]>::new();
+        for (&key, entry) in &self.entries {
+            if needed == 0 {
+                break;
+            }
+            if let Pixels::Ready(pixels) = entry
+                && Arc::strong_count(pixels) == 1
+            {
+                victims.push(key);
+                needed = needed.saturating_sub(pixels.rgba.len());
             }
         }
+        if needed != 0 {
+            return Err(ImageResourceBudgetError::DecodedByteLimit);
+        }
+        for key in victims {
+            self.evict(key);
+        }
+        budget.reserve_decoded(bytes)
     }
 }
 
@@ -199,6 +220,14 @@ impl RasterCache {
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
         self.index.lock().reserve(&self.budget, bytes)
+    }
+
+    pub(crate) fn reserve_without_eviction(
+        &self,
+        bytes: usize,
+    ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
+        let _index = self.index.lock();
+        self.budget.reserve_decoded(bytes)
     }
 
     pub(crate) async fn reserve_for_svg(
@@ -508,7 +537,12 @@ impl RasterSource {
                 return Err(AcquisitionError::Busy(done.listen()));
             }
         }
-        let Some((plan, permit, original)) = index.admit(&cache.budget, plan, level, full) else {
+        let admission = index.admit(&cache.budget, plan, level, full);
+        // Only take a slot after the byte reservation succeeds. Evicting to
+        // make room for the pixels may already have freed one.
+        let Some((plan, permit, original)) = admission.filter(|_| {
+            index.entries.len() + index.producers.len() < MAX_ENTRIES || index.evict_one()
+        }) else {
             // Pins held by this very scene cannot be waited on. Only other
             // producers can finish independently and free a reservation.
             if index.producers.is_empty() {
@@ -683,6 +717,29 @@ mod tests {
         assert_eq!(manager.diagnostics().parked_count, 1);
         assert_eq!(source.pixels().unwrap().unwrap().image(), &image);
         assert_eq!(manager.diagnostics().parked_count, 1);
+    }
+
+    #[test]
+    fn an_impossible_reservation_preserves_every_idle_surface() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let _pressure = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 12)
+            .unwrap();
+        let [a, b, c] = [1, 2, 3].map(|red| source(&cache, red));
+        let pinned = a.pixels().unwrap().unwrap();
+        drop(b.pixels().unwrap());
+        drop(c.pixels().unwrap());
+
+        assert!(cache.reserve(12).is_err());
+        assert_eq!(cache.index.lock().entries.len(), 3);
+        drop(b.pixels().unwrap());
+        drop(c.pixels().unwrap());
+        assert_eq!(cache.budget.raster_stats().0, 3);
+
+        drop(pinned);
+        let _reservation = cache.reserve(12).unwrap();
+        assert!(cache.index.lock().entries.is_empty());
     }
 
     #[test]

@@ -98,6 +98,10 @@ impl SharedImageResourceBudget {
         })
     }
 
+    pub(super) fn decoded_headroom(&self) -> usize {
+        MAX_RETAINED_IMAGE_DECODED_BYTES - self.state.lock().decoded_bytes
+    }
+
     pub(crate) fn reserve_decoded(
         &self,
         decoded_bytes: usize,

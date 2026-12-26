@@ -342,7 +342,7 @@ impl ImageDecodeCoordinator {
                     let bytes = document.retained_byte_estimate(snapshot.len());
                     drop((snapshot, permit));
                     // No parsed tree crosses a task boundary without a charge.
-                    let admission = match worker.budget.reserve_decoded(bytes) {
+                    let admission = match worker.reserve_without_eviction(bytes) {
                         Ok(permit) => SvgAdmission::Ready(permit),
                         Err(_) => SvgAdmission::Waiting(
                             worker.budget.reserve_queued(bytes).map_err(|error| {
