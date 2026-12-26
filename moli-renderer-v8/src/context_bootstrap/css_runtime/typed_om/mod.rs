@@ -51,7 +51,6 @@ macro_rules! class_templates {
 }
 
 pub(in crate::context_bootstrap) mod math;
-mod opaque;
 mod parse;
 pub(in crate::context_bootstrap) mod transforms;
 mod unparsed;

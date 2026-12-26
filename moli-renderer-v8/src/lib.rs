@@ -90,6 +90,7 @@ mod module_script_continuation;
 mod modulepreload;
 mod mutation_coordinator;
 pub(crate) mod native_bridge;
+mod native_value;
 mod native_value_slot;
 pub mod network;
 mod network_host;

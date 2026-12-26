@@ -17,10 +17,6 @@ use factories::VALID_UNIT_NAMES;
 pub use factories::install as install_numeric_factories;
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::CSSStyleValue)]
-struct CssStyleValueObjectDeclaration {}
-
-#[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSKeywordValue)]
 struct CssKeywordValueObjectDeclaration {
     #[webapi(slot = CSS_KEYWORD_VALUE_VALUE_SLOT)]
@@ -202,13 +198,6 @@ pub fn new_keyword_value<'s>(
     CssKeywordValueObjectDeclaration::new(value)
         .bind(scope)
         .expect("CSSKeywordValue declaration should bind")
-}
-
-/// Allocate the base wrapper. The renderer attaches its native snapshot.
-pub fn new_style_value<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    CssStyleValueObjectDeclaration::new()
-        .bind(scope)
-        .expect("CSSStyleValue declaration should bind")
 }
 
 pub fn normalize_unit_name(unit: &str) -> Option<String> {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::css_style::CssPropertyInput;
+use crate::native_value::StyleSnapshot;
 use style::moli_declaration_block::TypedInput;
 
 const MAP_SLOT: &str = "__moliDeclaredStylePropertyMap";
@@ -209,13 +210,16 @@ fn native_input<'s>(
         StyleValueOrString::String(text) => return Some(TypedInput::Text(text)),
         StyleValueOrString::Value(instance) => instance,
     };
-    if let Some(value) = opaque::with_snapshot(scope, instance, |snapshot| {
-        (&*snapshot.property == name).then(|| snapshot.value.clone())
+    if let Some(value) = StyleSnapshot::with(scope, instance, |snapshot| match snapshot {
+        StyleSnapshot::Opaque { property, value } => {
+            (&**property == name).then(|| TypedInput::Opaque(value.clone()))
+        }
+        StyleSnapshot::Image(image) => Some(TypedInput::Image(image.clone())),
     }) {
         if value.is_none() {
             throw_type_error(scope, "CSSStyleValue belongs to another property");
         }
-        return value.map(TypedInput::Opaque);
+        return value;
     }
     let object = instance.target();
     if instance.implements(scope, web_api_interfaces::CSSUnitValue::DESCRIPTOR) {
@@ -238,8 +242,6 @@ fn native_input<'s>(
             TypedInput::Math(math::snapshot(scope, object)?)
         } else if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
             TypedInput::Transform(transforms::snapshot(scope, object)?)
-        } else if instance.implements(scope, web_api_interfaces::CSSImageValue::DESCRIPTOR) {
-            TypedInput::Image(values::IMAGE.get(scope, object)?)
         } else {
             throw_type_error(scope, "Invalid CSSStyleValue");
             return None;

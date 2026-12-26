@@ -19,6 +19,9 @@ fn typed_om_snapshots_follow_their_wrappers_across_gc() {
             const map = source.attributeStyleMap;
             globalThis.saved = map.get('color');
             globalThis.other = new WeakRef(map.get('color'));
+            globalThis.image = CSSStyleValue.parse('background-image', 'url("icon.png")');
+            Object.setPrototypeOf(image, CSSStyleValue.prototype);
+            Object.freeze(image);
             Object.freeze(saved);
             source.style.color = 'blue';
         })()"#,
@@ -36,7 +39,9 @@ fn typed_om_snapshots_follow_their_wrappers_across_gc() {
         r#"(() => {
             const target = document.createElement('div');
             target.attributeStyleMap.set('color', saved);
-            return other.deref() === undefined && String(saved) === 'red' && target.style.color === 'red';
+            target.attributeStyleMap.set('background-image', image);
+            return other.deref() === undefined && String(saved) === 'red' && target.style.color === 'red' &&
+                String(image) === 'url("icon.png")' && target.style.backgroundImage === String(image);
         })()"#,
     ).unwrap(), "true");
 }

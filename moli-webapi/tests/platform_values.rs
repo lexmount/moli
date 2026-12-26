@@ -270,7 +270,9 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
         let numeric = css_values::new_unit_value(scope, 25., "px".into());
         let keyword = css_values::new_keyword_value(scope, "block".into());
-        let base = css_values::new_style_value(scope);
+        let base = interfaces::CSSStyleValue::DESCRIPTOR
+            .new_instance(scope)
+            .unwrap();
         publish(scope, "parsedNumeric", numeric);
         publish(scope, "parsedKeyword", keyword);
         publish(scope, "baseValue", base);
