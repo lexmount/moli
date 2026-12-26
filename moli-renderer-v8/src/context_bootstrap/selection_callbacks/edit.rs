@@ -55,11 +55,21 @@ pub(crate) fn delete_editing_host_selection<'s>(
         return delete_selection_range(scope, selection, range);
     }
 
-    // At a caret delete one scalar, without exposing an expanded selection.
+    // Do not expose a temporary expanded selection while resolving a caret edit.
     dom.node(bounds.start.container)?.as_text()?;
     let units = host.character_data_utf16_units(bounds.start.container)?;
     let caret = utf16_scalar_boundary_at_or_after(&units, bounds.start.offset as usize);
-    let (start, end) = if backward {
+    let preserved_break = pre_line_break_span(&units, caret, backward).filter(|_| {
+        use crate::native_bridge::element::{StyleMode, style_property_value};
+        dom.parent_node(bounds.start.container)
+            .is_some_and(|parent| {
+                style_property_value(host, parent, StyleMode::Computed, "white-space-collapse")
+                    == "preserve-breaks"
+            })
+    });
+    let (start, end) = if let Some(span) = preserved_break {
+        span
+    } else if backward {
         (utf16_previous_scalar_boundary(&units, caret), caret)
     } else {
         (caret, utf16_next_scalar_boundary(&units, caret))
@@ -79,6 +89,36 @@ pub(crate) fn delete_editing_host_selection<'s>(
     );
     set_range_boundary(scope, deletion, RangeBoundarySide::End, node, end as u32);
     delete_selection_range(scope, selection, deletion)
+}
+
+// The spaces adjacent to a preserved newline in pre-line do not
+// occupy a separate caret position. Keep the range in UTF-16 units.
+fn pre_line_break_span(units: &[u16], caret: usize, backward: bool) -> Option<(usize, usize)> {
+    let space = |u: &u16| matches!(*u, 0x09 | 0x20);
+    let mut at = caret;
+    if backward {
+        while at > 0 && space(&units[at - 1]) {
+            at -= 1;
+        }
+        at = at.checked_sub(1)?;
+    } else {
+        while units.get(at).is_some_and(space) {
+            at += 1;
+        }
+    }
+    let (mut start, mut end) = match *units.get(at)? {
+        0x0d => (at, at + 1 + usize::from(units.get(at + 1) == Some(&0x0a))),
+        0x0a if at > 0 && units[at - 1] == 0x0d => (at - 1, at + 1),
+        0x0a => (at, at + 1),
+        _ => return None,
+    };
+    while start > 0 && space(&units[start - 1]) {
+        start -= 1;
+    }
+    while units.get(end).is_some_and(space) {
+        end += 1;
+    }
+    Some((start, end))
 }
 
 fn delete_selection_range<'s>(
