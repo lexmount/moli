@@ -11,6 +11,22 @@ pub struct PngEncodeOptions {
     pub optimize_for_speed: bool,
 }
 
+/// Straight-alpha samples in PNG scanline order. Sixteen-bit samples use
+/// network byte order, as required by the PNG encoder.
+#[derive(Clone, Copy, Debug)]
+pub enum PngRgba<'a> {
+    Unorm8(&'a [u8]),
+    Unorm16Be(&'a [u8]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PngColorSpace {
+    Srgb,
+    SrgbLinear,
+    DisplayP3,
+    DisplayP3Linear,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedPng {
     pub width: u32,
@@ -70,7 +86,29 @@ pub fn encode_png_rgba8_with_options(
     rgba: &[u8],
     options: PngEncodeOptions,
 ) -> Result<EncodedPng, PngEncodeError> {
-    let expected = checked_rgba_len(width, height)?;
+    encode_png_rgba(width, height, PngRgba::Unorm8(rgba), None, options)
+}
+
+/// Encode an RGBA surface without changing its color coordinates. Passing no
+/// color space preserves the untagged output of the RGBA8 entry points.
+pub fn encode_png_rgba(
+    width: u32,
+    height: u32,
+    samples: PngRgba<'_>,
+    color_space: Option<PngColorSpace>,
+    options: PngEncodeOptions,
+) -> Result<EncodedPng, PngEncodeError> {
+    let count = checked_rgba_len(width, height)?;
+    let (rgba, depth, expected) = match samples {
+        PngRgba::Unorm8(bytes) => (bytes, png::BitDepth::Eight, count),
+        PngRgba::Unorm16Be(bytes) => (
+            bytes,
+            png::BitDepth::Sixteen,
+            count
+                .checked_mul(2)
+                .ok_or(RgbaImageError::BufferLengthOverflow { width, height })?,
+        ),
+    };
     if rgba.len() != expected {
         return Err(PngEncodeError::InvalidInput(
             RgbaImageError::InvalidBufferLength {
@@ -83,12 +121,28 @@ pub fn encode_png_rgba8_with_options(
     let result = (|| {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_depth(depth);
+        // PNG 3 cICP uses H.273 primaries and transfer characteristics,
+        // followed by identity matrix coefficients and full-range RGB.
+        let cicp = match color_space {
+            None => None,
+            Some(PngColorSpace::Srgb) => {
+                encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
+                None
+            }
+            Some(PngColorSpace::SrgbLinear) => Some([1, 8, 0, 1]),
+            Some(PngColorSpace::DisplayP3) => Some([12, 13, 0, 1]),
+            Some(PngColorSpace::DisplayP3Linear) => Some([12, 8, 0, 1]),
+        };
         if options.optimize_for_speed {
             encoder.set_compression(png::Compression::Fast);
             encoder.set_filter(png::Filter::NoFilter);
         }
         let mut writer = encoder.write_header()?;
+        // png 0.18 reads cICP but does not emit it from the header.
+        if let Some(code_points) = cicp {
+            writer.write_chunk(png::chunk::cICP, &code_points)?;
+        }
         writer.write_image_data(rgba)?;
         writer.finish()?;
         Ok::<_, png::EncodingError>(())
@@ -180,6 +234,59 @@ pub(crate) fn png_metadata(bytes: &[u8]) -> Result<crate::RasterImageMetadata, P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_png_encoder_retains_native_samples_and_color_space() {
+        for (space, expected) in [
+            (PngColorSpace::Srgb, None),
+            (PngColorSpace::SrgbLinear, Some([1, 8, 0, 1])),
+            (PngColorSpace::DisplayP3, Some([12, 13, 0, 1])),
+            (PngColorSpace::DisplayP3Linear, Some([12, 8, 0, 1])),
+        ] {
+            let samples = [0x12, 0x34, 0x56, 0x78, 0xff, 0xff, 0x80, 0];
+            let encoded = encode_png_rgba(
+                1,
+                1,
+                PngRgba::Unorm16Be(&samples),
+                Some(space),
+                PngEncodeOptions::default(),
+            )
+            .unwrap();
+            let mut reader = ::png::Decoder::new(std::io::Cursor::new(encoded.bytes))
+                .read_info()
+                .unwrap();
+            let info = reader.info();
+            assert_eq!(info.bit_depth, ::png::BitDepth::Sixteen);
+            assert_eq!(info.srgb.is_some(), space == PngColorSpace::Srgb);
+            assert_eq!(
+                info.coding_independent_code_points.map(|c| [
+                    c.color_primaries,
+                    c.transfer_function,
+                    c.matrix_coefficients,
+                    u8::from(c.is_video_full_range_image),
+                ]),
+                expected
+            );
+            let mut actual = [0; 8];
+            reader.next_frame(&mut actual).unwrap();
+            assert_eq!(actual, samples);
+        }
+        assert!(matches!(
+            encode_png_rgba(
+                1,
+                1,
+                PngRgba::Unorm16Be(&[0; 4]),
+                None,
+                PngEncodeOptions::default()
+            ),
+            Err(PngEncodeError::InvalidInput(
+                RgbaImageError::InvalidBufferLength {
+                    expected: 8,
+                    actual: 4
+                }
+            ))
+        ));
+    }
 
     fn sample() -> RgbaImage {
         RgbaImage::try_new(
