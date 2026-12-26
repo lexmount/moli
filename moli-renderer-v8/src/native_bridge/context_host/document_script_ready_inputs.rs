@@ -463,6 +463,31 @@ impl PageScriptHost {
         true
     }
 
+    // A rejected script never starts a fetch or acquires a load delay. Its
+    // element event still belongs to the preparation Document's task queue.
+    pub(crate) fn queue_child_script_preparation_error(
+        &mut self,
+        child_handle: crate::document_runtime::DomHandle,
+        script_handle: crate::document_runtime::DomHandle,
+    ) {
+        let Some(owner) = self.current_child_document_task_owner(child_handle) else {
+            return;
+        };
+        let Some(request) =
+            self.request_child_frame_realm_materialization_for_owner(child_handle, owner)
+        else {
+            return;
+        };
+        let realm_id = request.realm_id();
+        let work = FrameDocumentScriptReadyTaskWork::PreparationError {
+            child_handle,
+            owner,
+            realm_id,
+            script_handle,
+        };
+        self.queue_child_document_script_ready_task_for_realm(work, realm_id);
+    }
+
     /// Append exact-Document script work behind its realm-materialization
     /// prerequisite in the single stable child-frame FIFO.
     pub(crate) fn queue_child_document_script_work_with_realm_prerequisite(

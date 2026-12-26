@@ -148,12 +148,30 @@ pub(crate) enum PendingChildDocumentScriptExecutionWork {
 pub(crate) enum FrameDocumentScriptReadyTaskWork {
     Scheduler(FrameDocumentScriptReadyWork),
     DocumentScriptExecution(Box<FrameDocumentRealmBoundScriptWork>),
+    PreparationError {
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        realm_id: FrameRealmId,
+        script_handle: DomHandle,
+    },
 }
 
 impl FrameDocumentScriptReadyTaskWork {
     pub(crate) fn route(&self) -> FrameDocumentReadyActionRoute {
         match self {
             Self::Scheduler(work) => work.dispatch_route(),
+            Self::PreparationError {
+                child_handle,
+                owner,
+                realm_id,
+                script_handle,
+            } => FrameDocumentReadyActionRoute::from_frame_document_parts(
+                Some(*child_handle),
+                *owner,
+                Some(*realm_id),
+                true,
+                *script_handle,
+            ),
             Self::DocumentScriptExecution(work) => match work.as_ref() {
                 FrameDocumentRealmBoundScriptWork::ExternalClassic(work) => work.dispatch_route(),
                 FrameDocumentRealmBoundScriptWork::JavascriptUrl(work) => {
