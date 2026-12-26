@@ -898,6 +898,16 @@ impl RendererPageCommand {
         }
     }
 
+    pub(crate) fn is_mouse_button_input(&self) -> bool {
+        matches!(
+            self,
+            Self::DevTools(RendererDevToolsPageCommand::DispatchMouseEventAtPoint {
+                event_name,
+                ..
+            }) if matches!(event_name.as_str(), "mousedown" | "mouseup")
+        )
+    }
+
     pub fn bind_inspector_attachment(&mut self, attachment: RendererAgentAttachmentId) {
         if let Self::DevTools(RendererDevToolsPageCommand::Native(command)) = self {
             command

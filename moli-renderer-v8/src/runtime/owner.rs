@@ -516,6 +516,22 @@ impl RenderRuntimePendingTurn {
     const fn is_owner_maintenance_turn(&self) -> bool {
         matches!(&self.turn, RenderRuntimeTurn::RunOwnerMaintenance { .. })
     }
+
+    const fn is_worker_service_lane_turn(&self) -> bool {
+        matches!(
+            &self.turn,
+            RenderRuntimeTurn::DrainSharedWorkerServiceLane
+                | RenderRuntimeTurn::DrainServiceWorkerServiceLane
+        )
+    }
+
+    /// A worker lane carries no client commands, so input can go before it while
+    /// it waits behind a page task. Once at the front, it runs without yielding.
+    const fn can_wait_for_input(&self) -> bool {
+        self.is_worker_service_lane_turn()
+            || (self.allow_command_overtake
+                && (self.is_page_owner_turn() || self.is_owner_maintenance_turn()))
+    }
 }
 
 #[derive(Default)]
@@ -543,6 +559,19 @@ impl RenderRuntimePendingTurnQueue {
         self.page_owner_turn_count -= usize::from(turn.is_page_owner_turn());
         self.owner_maintenance_turn_count -= usize::from(turn.is_owner_maintenance_turn());
         Some(turn)
+    }
+
+    fn can_all_wait_for_input(&self) -> bool {
+        self.turns
+            .iter()
+            .all(RenderRuntimePendingTurn::can_wait_for_input)
+    }
+
+    /// Puts the turns that were added behind the first `waiting_turn_count`
+    /// ones before them.
+    fn move_added_turns_to_front(&mut self, waiting_turn_count: usize) {
+        self.turns
+            .rotate_left(waiting_turn_count.min(self.turns.len()));
     }
 
     fn promote_phase_one_parser_continuation(&mut self, token: RendererPageToken) -> bool {
@@ -1745,6 +1774,55 @@ mod tests {
             "housekeeping may let one ready command overtake before it runs"
         );
         assert!(!pending.has_owner_maintenance_turn());
+    }
+
+    #[test]
+    fn input_goes_before_waiting_turns_and_keeps_their_order() {
+        let now = Instant::now();
+        let token = RendererPageToken::new_for_testing(PageId::new_for_testing(9));
+        let pending_turn = |turn, allow_command_overtake| RenderRuntimePendingTurn {
+            reply_tx: None,
+            turn,
+            allow_command_overtake,
+            command_admission_output_predecessor: None,
+        };
+
+        for first_turn in 0..4 {
+            let task = RendererPageOwnerMaintenanceResidence::new(now)
+                .claim_if_due(token, now)
+                .expect("maintenance deadline should be claimable");
+            let mut waiting = [
+                pending_turn(RenderRuntimeTurn::RunPageTurn { token }, true),
+                pending_turn(RenderRuntimeTurn::RunOwnerMaintenance { task }, true),
+                pending_turn(RenderRuntimeTurn::DrainSharedWorkerServiceLane, false),
+                pending_turn(RenderRuntimeTurn::DrainServiceWorkerServiceLane, false),
+            ];
+            waiting.rotate_left(first_turn);
+            let waiting_kinds = waiting
+                .each_ref()
+                .map(|pending| std::mem::discriminant(&pending.turn));
+
+            let mut pending = RenderRuntimePendingTurnQueue::default();
+            for turn in waiting {
+                pending.push_back(turn);
+            }
+            assert!(pending.can_all_wait_for_input());
+
+            let input = test_live_page_command_turn(token);
+            let input_kind = std::mem::discriminant(&input);
+            pending.push_back(pending_turn(input, true));
+            assert!(
+                !pending.can_all_wait_for_input(),
+                "a command that arrived earlier stays first"
+            );
+            pending.move_added_turns_to_front(waiting_kinds.len());
+
+            let kinds = std::iter::from_fn(|| pending.pop_front())
+                .map(|pending| std::mem::discriminant(&pending.turn))
+                .collect::<Vec<_>>();
+            assert_eq!(kinds[0], input_kind);
+            assert_eq!(kinds[1..], waiting_kinds);
+        }
     }
 
     #[test]

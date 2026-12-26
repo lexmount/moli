@@ -325,6 +325,10 @@ impl RendererDevToolsMainCommandEnvelope {
         )
     }
 
+    pub(crate) fn is_mouse_button_input(&self) -> bool {
+        self.payload.is_mouse_button_input()
+    }
+
     pub(crate) fn nested_dispatch(&self) -> RendererDevToolsMainNestedDispatch {
         self.payload.nested_dispatch()
     }

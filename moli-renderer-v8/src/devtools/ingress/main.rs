@@ -345,12 +345,22 @@ struct RendererInspectorMainShared {
 
 #[derive(Clone)]
 pub(crate) struct RendererInspectorMainOwnerWake {
-    route_id: RendererInspectorSessionExecutorRouteId,
+    ingress: RendererInspectorMainIngress,
 }
 
 impl RendererInspectorMainOwnerWake {
     pub(crate) fn route_id(&self) -> RendererInspectorSessionExecutorRouteId {
-        self.route_id
+        self.ingress.shared.route_id
+    }
+
+    /// Reads the lanes as they are now: one wake stands for all commands that
+    /// arrive until the owner admits it.
+    pub(crate) fn has_mouse_button_input(&self) -> bool {
+        self.ingress
+            .shared
+            .state
+            .lock()
+            .has_ready_mouse_button_input()
     }
 }
 
@@ -366,6 +376,12 @@ impl RendererInspectorMainState {
             command.cleanup_authority
                 || command.envelope.is_session_connection()
                 || command.connection.ready()
+        })
+    }
+
+    fn has_ready_mouse_button_input(&self) -> bool {
+        self.lanes.has_eligible(|command| {
+            command.connection.ready() && command.envelope.is_mouse_button_input()
         })
     }
 }
@@ -867,7 +883,7 @@ impl RendererInspectorMainIngress {
                 .is_ok()
             && owner_runtime
                 .enqueue_inspector_main_receiver_wake(RendererInspectorMainOwnerWake {
-                    route_id: self.shared.route_id,
+                    ingress: self.clone(),
                 })
                 .is_err()
         {
