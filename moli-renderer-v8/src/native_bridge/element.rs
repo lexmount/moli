@@ -2112,13 +2112,9 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
             element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };
-    if !element_reference_is_in_valid_scope(runtime, owner, candidate) {
-        return None;
-    }
-    runtime
-        .dom_host()
-        .resolve_reference_target_chain(candidate)
-        .map(|_| candidate)
+    // IDL getters reflect the host even if its shadow target is missing.
+    // Only actions that use the reference follow the target chain.
+    element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
 }
 
 pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_handle(
