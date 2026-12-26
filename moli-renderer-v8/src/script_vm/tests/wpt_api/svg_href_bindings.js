@@ -74,6 +74,26 @@
           () => invoke(getter, real) === value && value instanceof realm.SVGAnimatedString
         );
         check(prefix + '/stable-tear-off', () => invoke(getter, real) === invoke(getter, real));
+        check(
+          prefix + '/clone',
+          () => invoke(getter, real.cloneNode(false)) instanceof realm.SVGAnimatedString
+        );
+        check(
+          prefix + '/import',
+          () => invoke(getter, doc.importNode(real, false)) instanceof realm.SVGAnimatedString
+        );
+        check(prefix + '/bypass-author-property', () => {
+          const element = make(),
+            original = element.href;
+          let reads = 0;
+          Object.defineProperty(element, 'href', {
+            get() {
+              reads++;
+              throw 42;
+            },
+          });
+          return invoke(getter, element) === original && reads === 0;
+        });
       }
     }
   }
