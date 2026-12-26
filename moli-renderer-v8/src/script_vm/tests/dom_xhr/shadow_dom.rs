@@ -5037,7 +5037,7 @@ fn template_shadow_root_reference_target_reflects_a_nullable_dom_string() {
   if (template.shadowRootReferenceTarget !== null) return 'absent';
   template.setAttributeNS(null, name, 'initial');
   if (template.shadowRootReferenceTarget !== 'initial') return 'from attribute';
-  for (const value of ['', 'a&"雪']) {
+  for (const value of ['', 'a&"雪', '\ud800']) {
     template.shadowRootReferenceTarget = value;
     if (template.getAttributeNS(null, name) !== value ||
         template.shadowRootReferenceTarget !== value) return 'round trip';
