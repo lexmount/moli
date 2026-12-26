@@ -51,6 +51,48 @@ pub(crate) fn delete_editing_host_selection<'s>(
     {
         return None;
     }
+    if bounds.start.container == bounds.end.container
+        && bounds.start.offset.checked_add(1) == Some(bounds.end.offset)
+        && (dom.is_html_element_named(bounds.start.container, "ul")
+            || dom.is_html_element_named(bounds.start.container, "ol"))
+        && let Some(item) = dom
+            .child_ids(bounds.start.container)
+            .nth(bounds.start.offset as usize)
+        && dom.next_sibling(item).is_none()
+        && dom.is_html_element_named(item, "li")
+        && dom.contenteditable_editing_host(item) == Some(editing_host)
+        && let Some(text) = dom.first_child(item)
+        && dom.next_sibling(text).is_none()
+        && dom.node(text)?.as_text().is_some()
+    {
+        let item_node = crate::util::node_wrapper_from_handle(scope, item)?;
+        let document = selection_owner_document(scope, selection)?;
+        let contents = new_range_for_document(scope, document)?;
+        set_range_boundary(scope, contents, RangeBoundarySide::Start, item_node, 0);
+        set_range_boundary(scope, contents, RangeBoundarySide::End, item_node, 1);
+        delete_selection_range(scope, selection, contents)?;
+        let ptr = context_host_ptr_from_global_bridge(scope)?;
+        let runtime = unsafe { &mut *ptr };
+        if runtime.dom_host().parent_node(item) == Some(bounds.start.container)
+            && runtime.dom_host().first_child(item).is_none()
+            && runtime.dom_host().dom().contenteditable_editing_host(item) == Some(editing_host)
+            && let Some(owner) = runtime.dom_host().owner_document_handle(item)
+        {
+            let br = runtime
+                .dom_host_mut()
+                .create_element_without_attributes_for_document(
+                    owner,
+                    "br".to_owned(),
+                    crate::native_bridge::document::XHTML_NS.to_owned(),
+                    None,
+                );
+            if !runtime.append_child(scope, ptr, item, br) {
+                return None;
+            }
+        }
+        return Some(());
+    }
+
     if bounds.start.container != bounds.end.container || bounds.start.offset != bounds.end.offset {
         return delete_selection_range(scope, selection, range);
     }

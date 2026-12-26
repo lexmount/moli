@@ -2057,6 +2057,47 @@ fn select_all_start_honors_command_listeners() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_deletion_retains_the_selected_final_text_list_item() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://list.test/",
+            "<!doctype html><div contenteditable></div>",
+        );
+        vm.eval(
+            r#"
+        const host = document.querySelector("div");
+        host.innerHTML = "<ol><li>one</li><li value=4>two😀</li></ol>";
+        const last=host.querySelector('li:last-child');
+        const list=host.firstChild;
+        const s=getSelection();
+        host.focus();
+        s.setBaseAndExtent(list,2,list,1);
+        host.addEventListener("beforeinput",e=>e.preventDefault(),{once:true});
+        let inputs=0;
+        host.oninput=()=>inputs++;
+        "#,
+        )
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("last.textContent+'|'+inputs").unwrap(), "two😀|0");
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("[host.innerHTML,last.isConnected,s.anchorNode===last,s.anchorOffset,s.isCollapsed,inputs].join('|')").unwrap(),
+            r#"<ol><li>one</li><li value="4"><br></li></ol>|true|true|0|true|1"#);
+        vm.eval("s.setBaseAndExtent(list,0,list,1)").unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("list.firstChild===last && list.childNodes.length===1")
+                .unwrap(),
+            "true"
+        );
+    }
+}
+
 #[test]
 fn select_all_start_respects_control_selection() {
     let mut vm = new_parsed_test_vm(
