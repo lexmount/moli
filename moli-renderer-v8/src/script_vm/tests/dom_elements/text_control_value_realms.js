@@ -73,6 +73,13 @@
             checks.receiver &&= error instanceof other.TypeError;
           }
           checks.receiverOrder=receiverConversions===0 && traps===0;
+          node.value=null;
+          checks.nullValue=node.value==='';
+          node.value=undefined;
+          checks.undefinedValue=node.value==='undefined';
+          node.value=value;
+          node.value='plain';
+          checks.replacement=node.value==='plain';
           add(label,checks);
         }catch(error){errors.push({label,message:String(error)});}
         form.remove();
