@@ -1683,3 +1683,28 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
         r#"{"before":"unloaded","reactionRanBeforeAwait":false,"reactionRanAfterAwait":true,"returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
     );
 }
+
+#[test]
+fn font_face_source_preserves_script_input_and_detached_stylesheet_descriptors() {
+    let mut vm = new_storage_test_vm("https://font-face-source.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement("style");
+  style.textContent = '@font-face { font-family: LiveSource; src: local(First), url("second.woff2"); }';
+  const root = document.documentElement || document.appendChild(document.createElement("html"));
+  root.appendChild(style);
+  const face = [...document.fonts].find(f => f.family === 'LiveSource');
+  style.remove();
+  const authored = new FontFace("Manual", 'local(  First  )');
+  return [face.source, face.source, authored.source].join('|');
+})()
+"#,
+        )
+        .expect("both font sources should remain readable");
+    assert_eq!(
+        result,
+        r#"local(First), url("second.woff2")|local(First), url("second.woff2")|local(  First  )"#
+    );
+}
