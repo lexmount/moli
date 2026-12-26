@@ -51,6 +51,8 @@ use super::targets::{
     navigate_target_browsing_context, queue_top_level_location_navigation,
 };
 
+mod whitespace;
+
 fn call_node_contains(
     scope: &mut v8::PinScope<'_, '_>,
     target: v8::Local<'_, v8::Object>,
@@ -442,6 +444,23 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     };
     if !edited {
         return false;
+    }
+    if replacement_text.contains(' ')
+        && let Some(point) = unsafe { &*runtime_ptr }
+            .dom_host()
+            .owner_document_handle(handle)
+            .and_then(|document| unsafe { &*runtime_ptr }.document_selection_snapshot(document))
+            .filter(|s| s.start == s.end)
+            .map(|s| s.start)
+    {
+        whitespace::preserve_edited_text(
+            scope,
+            runtime_ptr,
+            point.container,
+            point.offset,
+            &utf16_units(replacement_text),
+            handle,
+        );
     }
     if let Some(event) = construct_input_event(
         scope,

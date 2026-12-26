@@ -1344,6 +1344,33 @@ fn month_and_week_inputs_do_not_support_variable_length_selection() {
     );
 }
 #[test]
+fn inserted_spaces_remain_visible_without_changing_event_data() {
+    let mut vm = new_storage_html_test_vm("https://editing-visible-space-runs.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection();let payload;
+            h.oninput=e=>payload=e.data;
+            for(const [before,at,spaces,after] of [
+                ['ab',1,'  ','a\u00a0 b'],['ab',2,' ','ab\u00a0'],
+                ['ab',0,' ','\u00a0ab'],['foo bar',4,' ','foo\u00a0 bar'],
+                ['ab',1,'   ','a\u00a0 \u00a0b'],['a b',2,'  ','a\u00a0 \u00a0b']
+            ]){
+                h.textContent=before;
+                const text=h.firstChild;
+                s.collapse(text,at);payload=null;
+                if(!document.execCommand('insertText',false,spaces)||h.textContent!==after||
+                    payload!==spaces||s.anchorNode!==text||s.anchorOffset!==at+spaces.length)return 'space at '+at;
+            }
+            h.style.whiteSpace='pre';h.textContent='x';s.collapse(h.firstChild,1);
+            return document.execCommand('insertText',false,'  ')&&h.textContent==='x  '?'ok':'pre';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn range_detach_is_a_no_op() {
     let mut vm = new_storage_test_vm("https://range-detach.test/");
     let result = vm
