@@ -17,7 +17,7 @@ use crate::{
     resource::{
         EncodedImage, ImageSource, SharedImageDecode,
         image_budget::{
-            IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageQueuedBytesPermit,
+            IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageInputPermit,
             ImageResourceBudgetError, SharedImageResourceBudget,
         },
         raster_cache::{RasterCache, RasterSource},
@@ -290,7 +290,7 @@ impl ImageDecodeCoordinator {
         descriptor: &ImageResponseDescriptor,
         encoded: moli_parkable_image::ParkableImage,
         route: Option<DecodeRoute>,
-        reservation: Option<ImageQueuedBytesPermit>,
+        reservation: Option<ImageInputPermit>,
     ) -> Result<Arc<ImageSource>, String> {
         let cache = self.inner.cache.clone();
         if let ImageDecodeMetadata::Raster(metadata) = descriptor.decode_metadata {
@@ -389,14 +389,14 @@ impl ImageDecodeCoordinator {
 
     fn svg_input_permit(
         &self,
-        reservation: Option<ImageQueuedBytesPermit>,
+        reservation: Option<ImageInputPermit>,
         bytes: usize,
-    ) -> Result<ImageQueuedBytesPermit, String> {
+    ) -> Result<ImageInputPermit, String> {
         match reservation {
             Some(permit) => Ok(permit),
             None => self
                 .budget()
-                .reserve_queued(bytes)
+                .reserve_input(bytes)
                 .map_err(|error| format!("encoded image budget rejected the resource: {error:?}")),
         }
     }
@@ -404,7 +404,7 @@ impl ImageDecodeCoordinator {
 
 enum SvgAdmission {
     Ready(ImageDecodedBytesPermit),
-    Waiting(ImageQueuedBytesPermit),
+    Waiting(ImageInputPermit),
 }
 
 fn parse_svg(

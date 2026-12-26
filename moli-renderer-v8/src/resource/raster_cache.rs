@@ -265,7 +265,7 @@ impl From<ImageUnavailable> for AcquisitionError {
 struct DecodeInput {
     digest: [u8; 32],
     snapshot: moli_parkable_image::ParkableImageSnapshot,
-    _permit: super::image_budget::ImageQueuedBytesPermit,
+    _permit: super::image_budget::ImageInputPermit,
 }
 
 type PixelCallback = Box<dyn FnOnce(bool) + Send>;
@@ -329,7 +329,7 @@ impl RasterSource {
         let permit = self
             .cache
             .budget
-            .reserve_queued(self.encoded.len())
+            .reserve_input(self.encoded.len())
             .map_err(|_| ImageUnavailable::Input)?;
         let (snapshot, digest) = self
             .encoded
@@ -938,7 +938,6 @@ mod tests {
 
     #[test]
     fn shared_backing_and_original_supply_levels_without_reading_encoded_bytes() {
-        use crate::resource::image_budget::MAX_QUEUED_IMAGE_BYTES;
         let cache = RasterCache::new(SharedImageResourceBudget::default());
         let image = RgbaImage::try_new(32, 32, (0..4096).map(|i| (i * 13 + i / 7) as u8).collect())
             .unwrap();
@@ -962,7 +961,10 @@ mod tests {
         assert!(encoded.cached_digest().is_some());
         manager.force_park_images();
         assert_eq!(manager.diagnostics().parked_count, 1);
-        let _pressure = cache.budget.reserve_queued(MAX_QUEUED_IMAGE_BYTES).unwrap();
+        let _pressure = cache
+            .budget
+            .reserve_input(crate::resource::image_budget::MAX_INPUT_BYTES)
+            .unwrap();
         let window = RasterRegion {
             divisor: 1,
             x: 2,

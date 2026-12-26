@@ -4,7 +4,11 @@ use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(crate) const IMAGE_DECODE_SLOTS: usize = 64;
-pub(crate) const MAX_QUEUED_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+pub(super) const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+// A full backlog must leave room to read one maximum-size input, including
+// the first digest lookup for an image whose pixels may already be cached.
+pub(crate) const MAX_QUEUED_IMAGE_BYTES: usize =
+    MAX_INPUT_BYTES - moli_image::MAX_ENCODED_IMAGE_BYTES;
 pub(crate) const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -24,6 +28,7 @@ impl Default for SharedImageResourceBudget {
 
 #[derive(Default)]
 struct ImageResourceBudgetState {
+    input_bytes: usize,
     queued_bytes: usize,
     decoded_bytes: usize,
     peak_decoded_bytes: usize,
@@ -59,20 +64,37 @@ impl SharedImageResourceBudget {
 
     pub(crate) fn reserve_queued(
         &self,
-        queued_bytes: usize,
-    ) -> Result<ImageQueuedBytesPermit, ImageResourceBudgetError> {
+        bytes: usize,
+    ) -> Result<ImageInputPermit, ImageResourceBudgetError> {
+        self.reserve_input_bytes(bytes, true)
+    }
+
+    pub(crate) fn reserve_input(
+        &self,
+        bytes: usize,
+    ) -> Result<ImageInputPermit, ImageResourceBudgetError> {
+        self.reserve_input_bytes(bytes, false)
+    }
+
+    fn reserve_input_bytes(
+        &self,
+        bytes: usize,
+        queued: bool,
+    ) -> Result<ImageInputPermit, ImageResourceBudgetError> {
         let mut state = self.state.lock();
-        let next_queued = state
-            .queued_bytes
-            .checked_add(queued_bytes)
-            .ok_or(ImageResourceBudgetError::QueueByteLimit)?;
-        if next_queued > MAX_QUEUED_IMAGE_BYTES {
+        if bytes > MAX_INPUT_BYTES - state.input_bytes
+            || (queued && bytes > MAX_QUEUED_IMAGE_BYTES - state.queued_bytes)
+        {
             return Err(ImageResourceBudgetError::QueueByteLimit);
         }
-        state.queued_bytes = next_queued;
-        Ok(ImageQueuedBytesPermit {
+        state.input_bytes += bytes;
+        if queued {
+            state.queued_bytes += bytes;
+        }
+        Ok(ImageInputPermit {
             budget: self.clone(),
-            queued_bytes,
+            bytes,
+            queued,
         })
     }
 
@@ -114,14 +136,14 @@ impl SharedImageResourceBudget {
 
 pub(crate) enum ImageDecodeJob {
     Active(OwnedSemaphorePermit),
-    Waiting(ImageQueuedBytesPermit),
+    Waiting(ImageInputPermit),
 }
 
 impl ImageDecodeJob {
-    pub(crate) async fn start(self) -> (OwnedSemaphorePermit, Option<ImageQueuedBytesPermit>) {
+    pub(crate) async fn start(self) -> (OwnedSemaphorePermit, Option<ImageInputPermit>) {
         match self {
             Self::Active(slot) => (slot, None),
-            Self::Waiting(reservation) => {
+            Self::Waiting(mut reservation) => {
                 let slot = reservation
                     .budget
                     .slots
@@ -129,20 +151,28 @@ impl ImageDecodeJob {
                     .acquire_owned()
                     .await
                     .expect("the image decoder never closes its semaphore");
+                // Transfer the existing charge without racing a new admission.
+                reservation.budget.state.lock().queued_bytes -= reservation.bytes;
+                reservation.queued = false;
                 (slot, Some(reservation))
             }
         }
     }
 }
 
-pub(crate) struct ImageQueuedBytesPermit {
+pub(crate) struct ImageInputPermit {
     budget: SharedImageResourceBudget,
-    queued_bytes: usize,
+    bytes: usize,
+    queued: bool,
 }
 
-impl Drop for ImageQueuedBytesPermit {
+impl Drop for ImageInputPermit {
     fn drop(&mut self) {
-        self.budget.state.lock().queued_bytes -= self.queued_bytes;
+        let mut state = self.budget.state.lock();
+        state.input_bytes -= self.bytes;
+        if self.queued {
+            state.queued_bytes -= self.bytes;
+        }
     }
 }
 
@@ -231,6 +261,27 @@ mod tests {
         ));
         drop(encoded);
         assert_eq!(budget.counters(), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn waiting_and_active_inputs_share_a_hard_limit_with_reader_headroom() {
+        let budget = SharedImageResourceBudget::default();
+        let mut busy = (0..IMAGE_DECODE_SLOTS)
+            .map(|_| budget.admit_job(0).unwrap())
+            .collect::<Vec<_>>();
+        let waiting = budget.admit_job(MAX_QUEUED_IMAGE_BYTES).unwrap();
+        assert!(budget.admit_job(1).is_err());
+        let input = budget
+            .reserve_input(moli_image::MAX_ENCODED_IMAGE_BYTES)
+            .unwrap();
+        assert!(budget.reserve_input(1).is_err());
+        drop(busy.pop());
+        let (slot, active) = waiting.start().await;
+        assert_eq!(budget.counters().1, 0);
+        assert!(budget.reserve_queued(1).is_err());
+        drop((slot, active, input, busy));
+        let _all = budget.reserve_input(MAX_INPUT_BYTES).unwrap();
+        assert!(budget.reserve_queued(1).is_err());
     }
 
     #[test]
