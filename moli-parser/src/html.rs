@@ -3124,6 +3124,47 @@ mod tests {
     }
 
     #[test]
+    fn content_patches_run_only_when_a_declarative_shadow_root_is_not_attached() {
+        let host = HtmlParser::SCRIPTING_ENABLED.parse_dom_host(
+            Url::parse("https://example.test/").unwrap(),
+            concat!(
+                "<!doctype html><a id=link><?marker name=\"x\">",
+                "<template shadowrootmode=open for=x>fallback</template></a>",
+                "<span id=host><?marker name=\"y\">",
+                "<template shadowrootmode=open for=y>shadow</template>",
+                "<template shadowrootmode=open for=y>light</template></span>",
+                "<a id=missing><template shadowrootmode=open for=z>kept</template></a>"
+            )
+            .to_owned(),
+        );
+        let link = host.element_handle_by_id("link").unwrap();
+        assert_eq!(host.inner_html(link).as_deref(), Some("fallback"));
+        let span = host.element_handle_by_id("host").unwrap();
+        let shadow = host.shadow_root_handle(span).unwrap();
+        assert_eq!(host.text_content(shadow).as_deref(), Some("shadow"));
+        assert_eq!(host.inner_html(span).as_deref(), Some("light"));
+        let missing = host.element_handle_by_id("missing").unwrap();
+        let templates = host.elements_by_tag_name(missing, "template", false);
+        assert_eq!(templates.len(), 1);
+        assert_eq!(host.inner_html(templates[0]).as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn disabled_declarative_shadow_roots_preserve_the_patch_target_namespace() {
+        let document = HtmlParser::SCRIPTING_ENABLED.parse_without_declarative_shadow_roots(
+            Url::parse("https://example.test/").unwrap(),
+            concat!(
+                "<!doctype html><div><svg><g><?marker name=\"x\"></g></svg>",
+                "<template shadowrootmode=closed for=x><rect/></template></div>"
+            )
+            .to_owned(),
+        );
+        let group = first_element_by_ns(&document, SVG_NS, "g");
+        let rect = first_element_by_ns(&document, SVG_NS, "rect");
+        assert_eq!(document.node(rect).unwrap().parent_node_id(), Some(group));
+    }
+
+    #[test]
     fn content_patches_use_the_target_namespace_until_the_template_closes() {
         let document = parse_test_document(concat!(
             "<!doctype html><div><svg><g><?start name=\"s\">old<?end></g></svg>",

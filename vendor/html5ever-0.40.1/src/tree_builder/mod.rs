@@ -1600,88 +1600,31 @@ where
         self.insert_element(PushFlag::Push, ns!(html), name, vec![], false)
     }
 
-    /// <https://html.spec.whatwg.org/multipage/parsing.html#insert-an-element-at-the-adjusted-insertion-location>
-    fn insert_foreign_element(
-        &self,
-        tag: Tag,
-        ns: Namespace,
-        only_add_to_element_stack: bool,
-    ) -> Handle {
-        let adjusted_insertion_location = self.appropriate_place_for_insertion(None);
-        let qname = QualName::new(None, ns, tag.name.clone());
-        self.prepare_element_insertion(&adjusted_insertion_location);
-        let elem =
-            create_element_with_flags(&self.sink, qname, tag.attrs, tag.had_duplicate_attributes);
-
-        if !only_add_to_element_stack {
-            self.insert_at(adjusted_insertion_location, AppendNode(elem.clone()));
-        }
-
-        self.push(&elem);
-
-        elem
-    }
     //§ END
 
     /// <https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead>
-    ///
-    /// A start tag whose tag name is "template"
-    fn should_attach_declarative_shadow(&self, tag: &Tag) -> bool {
-        let adjusted_insertion_location = self.appropriate_place_for_insertion(None);
-
-        let (intended_parent, _node2) = match adjusted_insertion_location {
-            InsertionPoint::LastChild(ref p)
-            | InsertionPoint::BeforeSibling { parent: ref p, .. } => {
-                (p.clone(), None)
-            },
-            InsertionPoint::TableFosterParenting {
-                ref element,
-                ref prev_element,
-            } => (element.clone(), Some(prev_element.clone())),
-        };
-
-        // Check if intended_parent's document allows declarative shadow roots
-        let allow_declarative_shadow_roots =
-            self.sink.allow_declarative_shadow_roots(&intended_parent);
-
-        // the adjusted current node is not the topmost element in the stack of open elements
-        let adjusted_current_node_not_topmost = match self.open_elems.borrow().first() {
-            // The stack grows downwards; the topmost node on the stack is the first one added to the stack
-            // The current node is the bottommost node in this stack of open elements.
-            //
-            // (1) The adjusted current node is the context element if the parser was created as part of the HTML fragment parsing algorithm
-            // and the stack of open elements has only one element in it (fragment case);
-            // (2) otherwise, the adjusted current node is the current node (the bottomost node)
-            //
-            // => adjusted current node != topmost element in the stack when the stack size > 1
-            Some(_) => self.open_elems.borrow().len() > 1,
-            None => true,
-        };
-
-        Self::template_has_shadow_root_mode(tag)
-            && allow_declarative_shadow_roots
-            && adjusted_current_node_not_topmost
-            && !self.has_sanitizer_redirect(&self.current_node())
-    }
-
-    fn template_has_shadow_root_mode(tag: &Tag) -> bool {
-        tag.attrs.iter().any(|attr| {
-            attr.name.local == local_name!("shadowrootmode")
-                && (attr.value.as_ref() == "open" || attr.value.as_ref() == "closed")
-        })
-    }
-
-    /// <https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead>
-    ///
-    /// A start tag whose tag name is "template"
-    fn attach_declarative_shadow(
+    fn declarative_shadow_host(
         &self,
         tag: &Tag,
-        shadow_host: &Handle,
-        template: &Handle,
-    ) -> bool {
-        self.sink
-            .attach_declarative_shadow(shadow_host, template, &tag.attrs)
+        location: &InsertionPoint<Handle>,
+    ) -> Option<Handle> {
+        // The root of the fragment cannot be a declarative shadow host.
+        if self.open_elems.borrow().len() <= 1
+            || !tag.attrs.iter().any(|attr| {
+                attr.name.local == local_name!("shadowrootmode")
+                    && matches!(attr.value.as_ref(), "open" | "closed")
+            })
+        {
+            return None;
+        }
+        let parent = match location {
+            InsertionPoint::LastChild(parent)
+            | InsertionPoint::BeforeSibling { parent, .. } => parent,
+            InsertionPoint::TableFosterParenting { element, .. } => element,
+        };
+        let host = self.current_node().clone();
+        (self.sink.allow_declarative_shadow_roots(parent) && !self.has_sanitizer_redirect(&host))
+            .then_some(host)
     }
 
     fn create_formatting_element_for(&self, tag: Tag) -> Handle {
