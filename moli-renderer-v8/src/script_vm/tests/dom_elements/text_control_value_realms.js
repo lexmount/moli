@@ -33,6 +33,7 @@
         const label=[realm,documentKind,type,valueIndex].join('/');
         try {
           if(tag==='input')node.type=type;
+          const selectable=type==='textarea' || ['text','search','tel','url','password'].includes(type);
           const desc=descriptor(other,other.document.createElement(tag),'value');
           const expected=sanitize(type,value);
           const checks={accessor:typeof desc?.get==='function' && typeof desc?.set==='function'};
@@ -49,6 +50,13 @@
           checks.import=imported.value===expected && imported.defaultValue===value;
           const adopted=other.document.adoptNode(clone);
           checks.adopt=adopted===clone && adopted.value===expected && adopted.defaultValue===value;
+          if(selectable){
+            node.setSelectionRange(0,node.value.length);
+            checks.selection=node.selectionStart===0 && node.selectionEnd===expected.length;
+            node.setRangeText(value,0,node.value.length,'end');
+            checks.rangeText=node.value===expected;
+            if(type==='textarea')checks.textLength=node.textLength===expected.length;
+          }
           add(label,checks);
         }catch(error){errors.push({label,message:String(error)});}
         form.remove();
