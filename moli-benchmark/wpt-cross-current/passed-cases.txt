@@ -8385,6 +8385,7 @@ html/semantics/embedded-content/the-img-element/usemap-casing.html
 html/semantics/embedded-content/the-object-element/block-object-with-ruby-crash.html
 html/semantics/embedded-content/the-object-element/document-getters-return-null-for-cross-origin.html
 html/semantics/embedded-content/the-object-element/historical.html
+html/semantics/embedded-content/the-object-element/object-attributes.html
 html/semantics/embedded-content/the-object-element/object-constraint-validation.html
 html/semantics/embedded-content/the-object-element/object-construct-in-document-with-null-browsing-context-crash.html
 html/semantics/embedded-content/the-object-element/object-events.html
