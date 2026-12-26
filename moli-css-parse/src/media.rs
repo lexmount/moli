@@ -8,78 +8,16 @@ use style::{
     device::Device,
     media_queries::MediaList,
     parser::ParserContext,
-    shared_lock::SharedRwLockReadGuard,
-    stylesheets::{
-        CssRule, CssRuleType, CustomMediaCondition, CustomMediaRule, Origin, UrlExtraData,
-    },
+    stylesheets::{CssRuleType, Origin, UrlExtraData},
 };
 use style_traits::{ParsingMode, ToCss};
 
-pub enum CssCustomMediaQuery {
-    Boolean(bool),
-    MediaList(String),
-}
-
-impl CssCustomMediaQuery {
-    pub fn as_css_text(&self) -> &str {
-        match self {
-            Self::Boolean(true) => "true",
-            Self::Boolean(false) => "false",
-            Self::MediaList(text) => text,
-        }
-    }
-}
-
-pub struct CssCustomMediaRuleView {
-    pub name: String,
-    pub query: CssCustomMediaQuery,
-}
-
-impl CssCustomMediaRuleView {
-    pub fn from_rule(rule: &CustomMediaRule, guard: &SharedRwLockReadGuard<'_>) -> Self {
-        let query = match &rule.condition {
-            CustomMediaCondition::True => CssCustomMediaQuery::Boolean(true),
-            CustomMediaCondition::False => CssCustomMediaQuery::Boolean(false),
-            CustomMediaCondition::MediaList(list) => {
-                CssCustomMediaQuery::MediaList(list.read_with(guard).to_css_string())
-            }
-        };
-        Self {
-            name: rule.name.0.to_string(),
-            query,
-        }
-    }
-
-    pub fn from_css_text(css_text: &str) -> Option<Self> {
-        let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(css_text);
-        let guard = sheet.shared_lock.read();
-        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
-        let [CssRule::CustomMedia(rule)] = rules.0.as_slice() else {
-            return None;
-        };
-        Some(Self::from_rule(rule, &guard))
-    }
-
-    pub fn css_text(&self) -> String {
-        let mut text = String::from("@custom-media ");
-        cssparser::serialize_identifier(&self.name, &mut text)
-            .expect("serializing a CSS identifier");
-        let query = self.query.as_css_text();
-        if !query.is_empty() {
-            text.push(' ');
-            text.push_str(query);
-        }
-        text.push(';');
-        text
-    }
-}
-
-pub fn normalize_media_query_list(media_text: &str) -> String {
-    parse_media_query_list(media_text).to_css_string()
-}
-
 pub fn parse_media_query_list(media_text: &str) -> MediaList {
-    with_stylo_media_context(|context| parse_stylo_media_list(context, media_text))
+    parse_media_query_list_with_context(
+        media_text,
+        &url::Url::parse("about:blank").expect("static URL"),
+        QuirksMode::NoQuirks,
+    )
 }
 
 pub fn parse_media_query_list_with_context(
@@ -87,19 +25,9 @@ pub fn parse_media_query_list_with_context(
     base_url: &url::Url,
     quirks_mode: QuirksMode,
 ) -> MediaList {
-    let url_data = UrlExtraData::from(base_url.clone());
-    let mut context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Media),
-        ParsingMode::DEFAULT,
-        quirks_mode,
-        Default::default(),
-        None,
-        None,
-        Default::default(),
-    );
-    parse_stylo_media_list(&mut context, media_text)
+    with_stylo_media_context(base_url, quirks_mode, |context| {
+        MediaList::parse(context, &mut Parser::new(media_text))
+    })
 }
 
 pub fn evaluate_media_query_list(
@@ -117,12 +45,15 @@ pub fn evaluate_media_query_list(
 /// media environment. Stylo handles invalid components and the 100vw fallback.
 pub fn evaluate_source_size_list(sizes: &str, device: &Device, quirks_mode: QuirksMode) -> f64 {
     use style::values::specified::source_size_list::SourceSizeList;
-    with_stylo_media_context(|context| {
-        context.quirks_mode = quirks_mode;
-        SourceSizeList::parse(context, &mut Parser::new(sizes))
-            .evaluate(device, quirks_mode)
-            .to_f64_px()
-    })
+    with_stylo_media_context(
+        &url::Url::parse("about:blank").expect("static URL"),
+        quirks_mode,
+        |context| {
+            SourceSizeList::parse(context, &mut Parser::new(sizes))
+                .evaluate(device, quirks_mode)
+                .to_f64_px()
+        },
+    )
 }
 
 /// Evaluates an un-emulated screen environment with explicit viewport and
@@ -157,16 +88,6 @@ pub fn screen_media_query_matches(
         &url::Url::parse("about:blank").expect("static URL"),
         quirks_mode,
     )
-}
-
-pub fn media_query_list_items(media_text: &str) -> Vec<String> {
-    with_stylo_media_context(|context| {
-        parse_stylo_media_list(context, media_text)
-            .media_queries
-            .iter()
-            .map(ToCss::to_css_string)
-            .collect()
-    })
 }
 
 /// CSSOM compares the serialization of individual queries. Preserve the
@@ -208,22 +129,18 @@ pub fn delete_media_query_list_medium(
     Ok(true)
 }
 
-fn parse_stylo_media_list(context: &mut ParserContext, media_text: &str) -> MediaList {
-    let input = media_text;
-    let mut parser = Parser::new(input);
-    MediaList::parse(context, &mut parser)
-}
-
-fn with_stylo_media_context<R>(f: impl FnOnce(&mut ParserContext) -> R) -> R {
-    let url_data = UrlExtraData::from(
-        url::Url::parse("about:blank").expect("static about:blank URL should parse"),
-    );
+fn with_stylo_media_context<R>(
+    base_url: &url::Url,
+    quirks_mode: QuirksMode,
+    f: impl FnOnce(&mut ParserContext) -> R,
+) -> R {
+    let url_data = UrlExtraData::from(base_url.clone());
     let mut context = ParserContext::new(
         Origin::Author,
         &url_data,
         Some(CssRuleType::Media),
         ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
+        quirks_mode,
         Default::default(),
         None,
         None,

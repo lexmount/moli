@@ -2,17 +2,12 @@ use cssparser::{Parser, Token};
 use style::{
     font_face::Source,
     moli_font_face::{parse_font_face_source_list, supports_font_source},
-    parser::Parse,
     properties::{CSSWideKeyword, shorthands::font},
     stylesheets::CssRuleType,
     values::{computed::font::SingleFontFamily, specified::font::FontFamily},
 };
 
-use style_traits::ToCss;
-
 use crate::{FontSelectionCapabilities, stylo_stylesheet::with_descriptor_declaration_context};
-
-pub use style::moli_font_face::{CssFontFace, normalize_font_face_src, parse_font_faces};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CssFontSource {
@@ -64,16 +59,6 @@ pub fn font_family_name_key(name: &str) -> String {
         .collect()
 }
 
-#[derive(Clone, Debug)]
-pub struct CssFontShorthand {
-    pub family_css: String,
-    pub families: Vec<CssFontFamily>,
-    pub size: String,
-    pub style: String,
-    pub weight: String,
-    pub stretch: String,
-}
-
 fn font_longhands(value: &str) -> Option<font::Longhands> {
     with_descriptor_declaration_context(CssRuleType::Style, |context| {
         Parser::new(value)
@@ -109,20 +94,7 @@ fn families(family: &FontFamily) -> Vec<CssFontFamily> {
         .collect()
 }
 
-/// CSS text projection for callers that need the individual longhands.
-pub fn parse_font_shorthand(value: &str) -> Option<CssFontShorthand> {
-    let font = font_longhands(value)?;
-    Some(CssFontShorthand {
-        families: families(&font.font_family),
-        family_css: font.font_family.to_css_string(),
-        size: font.font_size.to_css_string(),
-        style: font.font_style.to_css_string(),
-        weight: font.font_weight.to_css_string(),
-        stretch: font.font_width.to_css_string(),
-    })
-}
-
-pub fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
+fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
     let mut input = Parser::new(query);
     while let Ok(token) = input.next() {
         if let Token::Ident(value) = token
@@ -163,33 +135,24 @@ pub fn parse_font_load_query(query: &str) -> Option<FontLoadQuery> {
     })
 }
 
-pub fn font_load_query_is_valid(query: &str) -> bool {
-    parse_font_load_query(query).is_some()
-}
-
-/// Return the last fallback family of a shorthand or standalone family list.
-pub fn font_load_query_family(query: &str) -> Option<String> {
-    let FontFamily::Values(values) =
-        font_longhands(query)
-            .map(|font| font.font_family)
-            .or_else(|| {
-                with_descriptor_declaration_context(CssRuleType::Style, |context| {
-                    Parser::new(query)
-                        .parse_entirely(|input| FontFamily::parse(context, input))
-                        .ok()
-                })
-            })?
-    else {
-        return None;
-    };
-    Some(match values.list.last()? {
-        SingleFontFamily::FamilyName(name) => name.name.to_string(),
-        SingleFontFamily::Generic(generic) => generic.to_css_string(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use super::{
+        CssFontFamily, FontLoadQuery, FontSelectionCapabilities,
+        font_load_query_contains_css_wide_keyword, parse_font_load_query,
+    };
+    use style::{
+        moli_font_face::{normalize_font_face_src, parse_font_faces},
+        values::computed::font::GenericFontFamily,
+    };
+
+    fn authored_families(query: &str) -> Vec<CssFontFamily> {
+        let Some(FontLoadQuery::Authored { families, .. }) = parse_font_load_query(query) else {
+            panic!("expected an authored font query: {query}")
+        };
+        families
+    }
+
     #[test]
     fn font_name_keys_follow_chromium_case_folding_without_expansion_or_normalization() {
         use super::font_family_name_key;
@@ -280,43 +243,44 @@ mod tests {
 
     #[test]
     fn font_shorthand_distinguishes_quoted_and_escaped_generic_keywords() {
-        use super::{CssFontFamily, parse_font_shorthand};
-        use style::values::computed::font::GenericFontFamily;
         for keyword in ["serif", "SeRiF", r"s\65 rif"] {
-            let font = parse_font_shorthand(&format!("16px {keyword}")).unwrap();
-            assert_eq!(
-                font.families,
-                [CssFontFamily::Generic(GenericFontFamily::Serif)]
-            );
+            let families = authored_families(&format!("16px {keyword}"));
+            assert_eq!(families, [CssFontFamily::Generic(GenericFontFamily::Serif)]);
         }
         for name in [r#""serif""#, r#""s\65 rif""#, "Named serif"] {
-            let font = parse_font_shorthand(&format!("16px {name}")).unwrap();
+            let families = authored_families(&format!("16px {name}"));
             let expected = if name == "Named serif" {
                 "Named serif"
             } else {
                 "serif"
             };
-            assert_eq!(font.families, [CssFontFamily::Named(expected.into())]);
+            assert_eq!(families, [CssFontFamily::Named(expected.into())]);
         }
     }
 
     #[test]
     fn font_shorthand_uses_stylo_validation_and_keeps_all_families() {
-        let font =
-            super::parse_font_shorthand("italic bold 10.5px/1.2 \"A B\", Another Face, serif")
-                .unwrap();
+        let query = r#"italic bold 10.5px/1.2 "A B", Another Face, serif"#;
+        let Some(FontLoadQuery::Authored {
+            families,
+            selection,
+        }) = parse_font_load_query(query)
+        else {
+            panic!("font shorthand should parse");
+        };
         assert_eq!(
-            font.families,
+            families,
             [
-                super::CssFontFamily::Named("A B".into()),
-                super::CssFontFamily::Named("Another Face".into()),
-                super::CssFontFamily::Generic(
-                    style::values::computed::font::GenericFontFamily::Serif
-                ),
+                CssFontFamily::Named("A B".into()),
+                CssFontFamily::Named("Another Face".into()),
+                CssFontFamily::Generic(GenericFontFamily::Serif),
             ]
         );
-        assert_eq!(font.size, "10.5px");
-        assert_eq!(font.style, "italic");
+        assert_eq!(super::absolute_font_size_px(query), Some(10.5));
+        assert_eq!(
+            selection,
+            FontSelectionCapabilities::single(700., 100., 14.)
+        );
         for invalid in [
             "",
             "12px",
@@ -325,13 +289,9 @@ mod tests {
             "12px serif; color:red",
             "12px serif !important",
         ] {
-            assert!(super::parse_font_shorthand(invalid).is_none(), "{invalid}");
+            assert!(parse_font_load_query(invalid).is_none(), "{invalid}");
         }
     }
-    use super::{
-        font_load_query_contains_css_wide_keyword, font_load_query_family,
-        font_load_query_is_valid, normalize_font_face_src, parse_font_faces,
-    };
 
     #[test]
     fn font_face_parser_uses_cssparser_rule_boundaries() {
@@ -404,7 +364,7 @@ mod tests {
             "caption garbage",
             r#""caption""#,
         ] {
-            assert!(!font_load_query_is_valid(query), "{query}");
+            assert!(parse_font_load_query(query).is_none(), "{query}");
         }
         for query in [
             "12px serif",
@@ -422,7 +382,7 @@ mod tests {
             "caption/**/",
             "normal normal normal normal 12px serif",
         ] {
-            assert!(font_load_query_is_valid(query), "{query}");
+            assert!(parse_font_load_query(query).is_some(), "{query}");
         }
     }
 
@@ -466,7 +426,7 @@ mod tests {
             r"m\65 nu",
             "/*a*/ caption /**/",
         ] {
-            assert!(font_load_query_is_valid(name), "{name}");
+            assert!(parse_font_load_query(name).is_some(), "{name}");
         }
         for invalid in [
             "menu trailing",
@@ -475,7 +435,7 @@ mod tests {
             "caption, serif",
             "system-ui",
         ] {
-            assert!(!font_load_query_is_valid(invalid), "{invalid}");
+            assert!(parse_font_load_query(invalid).is_none(), "{invalid}");
         }
     }
 
@@ -506,9 +466,6 @@ mod tests {
 
     #[test]
     fn font_queries_use_decoded_families_and_computed_selection() {
-        use super::{
-            CssFontFamily, FontLoadQuery, FontSelectionCapabilities, parse_font_load_query,
-        };
         for (query, weight, width, slope) in [
             (
                 r"oblique .25turn bolder expanded 12px A\20 B",
@@ -533,10 +490,13 @@ mod tests {
             );
         }
         assert_eq!(
-            font_load_query_family(r#"12px A, Another\20 Long Family"#).as_deref(),
-            Some("Another Long Family")
+            authored_families(r"12px A, Another\20 Long Family"),
+            [
+                CssFontFamily::Named("A".into()),
+                CssFontFamily::Named("Another Long Family".into())
+            ]
         );
-        assert!(!font_load_query_is_valid("12px A revert-layer"));
+        assert!(parse_font_load_query("12px A revert-layer").is_none());
         assert!(matches!(
             parse_font_load_query("caption"),
             Some(FontLoadQuery::System)
@@ -552,12 +512,15 @@ mod tests {
             r#"16px "inheritance""#
         ));
         assert_eq!(
-            font_load_query_family(r#"italic small-caps bold 16px/2 "A B", serif"#).as_deref(),
-            Some("serif")
+            authored_families(r#"italic small-caps bold 16px/2 "A B", serif"#),
+            [
+                CssFontFamily::Named("A B".into()),
+                CssFontFamily::Generic(GenericFontFamily::Serif)
+            ]
         );
         assert_eq!(
-            font_load_query_family(r#""Standalone Family""#).as_deref(),
-            Some("Standalone Family")
+            authored_families(r#"12px "Standalone Family""#),
+            [CssFontFamily::Named("Standalone Family".into())]
         );
     }
 }

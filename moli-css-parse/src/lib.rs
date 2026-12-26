@@ -14,7 +14,6 @@ mod font_palette;
 mod font_selection;
 mod math;
 mod media;
-pub use media::MediaQueryNotFound;
 mod root_margin;
 mod stylesheet_imports;
 mod stylo_prefs;
@@ -30,33 +29,32 @@ pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
 pub use cssom_property::parse_typed_property;
 pub use declaration::{CssDeclaration, parse_inspector_declarations};
-pub use device::create_device as create_media_query_device;
 pub use font_face::{
-    CssFontFace, CssFontFamily, CssFontShorthand, CssFontSource, FontLoadQuery,
-    absolute_font_size_px, font_family_name_key, font_load_query_contains_css_wide_keyword,
-    font_load_query_family, font_load_query_is_valid, normalize_font_face_src,
-    parse_font_face_sources, parse_font_faces, parse_font_load_query, parse_font_shorthand,
+    CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
+    parse_font_face_sources, parse_font_load_query,
 };
-pub use font_palette::{
-    CssFontPaletteValuesProperty, parse_font_palette_values_property_with_stylo,
-};
+pub use font_palette::CssFontPaletteValuesProperty;
 pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
-pub use math::{
-    ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue, UnitlessAngle,
-    UnitlessLength, balanced_function_len, css_number_value_is_supported,
-    css_numeric_value_is_supported, css_time_value_is_supported, format_css_numeric_literal,
-    number_len, parse_angle_degrees, parse_number, parse_px_length, resolve_css_number,
-    resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
-    starts_with_supported_math_function,
-};
+pub use math::{balanced_function_len, format_css_numeric_literal, number_len};
 pub use media::{
-    CssCustomMediaQuery, CssCustomMediaRuleView, append_media_query_list_medium,
-    delete_media_query_list_medium, evaluate_media_query_list, evaluate_source_size_list,
-    media_query_list_items, normalize_media_query_list, parse_media_query_list,
+    MediaQueryNotFound, append_media_query_list_medium, delete_media_query_list_medium,
+    evaluate_media_query_list, evaluate_source_size_list, parse_media_query_list,
     parse_media_query_list_with_context, screen_media_query_matches,
 };
-pub use root_margin::{ObserverMargin, normalize_root_margin, root_margin_components};
+pub use root_margin::ObserverMargin;
 pub use style::moli_declaration_block::{CssRemoveResult, CssSetResult, ParsedCssomProperty};
+pub use style::moli_numeric::{
+    CssNumericContext, UnitlessAngle, UnitlessLength, parse_angle_degrees, parse_number,
+    parse_px_length, starts_with_supported_math_function,
+};
+pub use style::moli_rule_tree::{
+    CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
+    CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,
+    CssStylesheetRuleTree as CssNativeStylesheet,
+    font_face_descriptor_names as font_face_descriptor_property_names_with_stylo,
+    page_descriptor_names as page_descriptor_property_names_with_stylo,
+    refresh_stylesheet_namespaces_after_cssom_mutation as refresh_native_stylesheet_namespaces_after_cssom_mutation,
+};
 pub use stylesheet_imports::{
     StylesheetImportPlaceholderLoader, StylesheetImports,
     clone_detached_stylesheet_contents_with_stylo, native_stylesheet_import_rules,
@@ -65,43 +63,16 @@ pub use stylesheet_imports::{
     stylesheet_imports_from_native_with_stylo,
 };
 pub use stylo_prefs::ensure_stylo_browser_compat_prefs;
-pub use stylo_stylesheet::parse_stylesheet_without_import_loader;
 pub use stylo_stylesheet::{
-    CssConditionRuleView, CssDetachedRuleListMutation, CssFontFaceDescriptorEntryView,
-    CssFontFaceRuleView, CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView,
-    CssImportRuleView, CssKeyframesRuleView, CssLayerRuleView, CssMarginRuleView,
-    CssNamespaceRuleView, CssNativeStylesheet, CssPageDescriptorEntryView, CssPageRuleView,
-    CssParsedRuleText, CssPropertyRuleView, CssRuleInsertError, CssRuleSnapshot,
-    css_rule_snapshot_from_native_with_stylo, delete_detached_keyframe_rule_with_stylo,
-    delete_detached_nested_rule_with_stylo, font_face_descriptor_property_names_with_stylo,
-    insert_detached_keyframe_rule_with_stylo, insert_detached_nested_rule_with_stylo,
-    keyframe_rule_snapshot_from_native_with_stylo, keyframe_selector_texts_match_with_stylo,
-    native_stylesheet_css_text_with_stylo, native_stylesheet_font_face_rule_read_with_stylo,
-    native_stylesheet_font_feature_values_rule_read_with_stylo,
-    native_stylesheet_import_rule_read_with_stylo, native_stylesheet_margin_rule_read_with_stylo,
-    native_stylesheet_namespace_rule_read_with_stylo,
-    native_stylesheet_property_rule_read_with_stylo, normalize_keyframe_selector_text_with_stylo,
-    normalize_page_selector_text_with_stylo, page_descriptor_property_names_with_stylo,
-    parse_condition_rule_view_with_stylo, parse_constructed_stylesheet_rule_snapshots_with_stylo,
-    parse_font_face_cssom_rule_with_stylo_context, parse_font_face_descriptor_block_with_stylo,
-    parse_font_face_descriptor_entry_with_stylo, parse_font_face_rule_view_with_stylo,
-    parse_font_feature_values_rule_view_with_stylo, parse_import_rule_view_with_stylo,
-    parse_keyframes_rule_view_with_stylo, parse_layer_rule_view_with_stylo,
-    parse_namespace_rule_view_with_stylo, parse_nested_rule_block_snapshots_with_stylo,
-    parse_page_descriptor_block_with_stylo, parse_page_descriptor_entries_with_stylo,
-    parse_page_margin_descriptor_block_with_stylo, parse_page_margin_rule_view_with_stylo,
-    parse_page_rule_view_with_stylo, parse_page_selectors_with_stylo_context,
-    parse_property_rule_view_with_stylo, parse_stylesheet_rule_snapshot_for_insert_with_stylo,
-    parse_stylesheet_rule_snapshots_with_stylo, parse_stylesheet_rule_texts_with_stylo,
-    refresh_native_stylesheet_namespaces_after_cssom_mutation, set_font_face_descriptor_with_stylo,
+    CssContainerConditionView, container_conditions_from_native,
+    native_stylesheet_css_text_with_stylo, parse_page_selectors_with_stylo_context,
+    parse_stylesheet_without_import_loader, set_font_face_descriptor_with_stylo,
 };
-pub use transform::{
-    CssTransformFunction, parse_dom_transform_matrix, parse_transform_function_list,
-};
+pub use transform::parse_dom_transform_matrix;
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
-    is_cssom_custom_property_name, unquote_css_string,
+    is_cssom_custom_property_name, style_sheet_text_end_position, unquote_css_string,
 };
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
@@ -120,14 +91,6 @@ pub fn stylo_enabled_style_rule_property_names() -> Vec<&'static str> {
         .map(style::properties::NonCustomPropertyId::name)
         .collect()
 }
-
-pub use util::style_sheet_text_end_position;
-
-pub use stylo_stylesheet::{
-    CssContainerConditionView, container_conditions_from_native,
-    parse_container_conditions_with_stylo, parse_container_prelude,
-    parse_container_rule_condition_snapshot_with_stylo, parse_container_rule_with_stylo,
-};
 
 /// The common browser user-agent style sheet for HTML and SVG Documents.
 pub const BROWSER_UA_STYLESHEET: &str = include_str!("browser_ua.css");

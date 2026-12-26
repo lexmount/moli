@@ -39,7 +39,7 @@ pub(crate) fn with_initial_css_context<R>(compute: impl FnOnce(&Context<'_>) -> 
     })
 }
 
-pub fn create_device(
+pub(crate) fn create_device(
     media_type: MediaType,
     quirks_mode: QuirksMode,
     viewport: Size2D<f32, CSSPixel>,

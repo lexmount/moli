@@ -2,10 +2,7 @@ use super::{normalize_cssom_font_feature_values_families, normalize_insert_rule_
 use crate::live_stylesheet::{
     LiveStylesheetRef, LiveStylesheetRegistry, StylesheetRuleWrapperBinding,
 };
-use moli_css_parse::{
-    CssRuleInsertError, parse_condition_rule_view_with_stylo,
-    parse_stylesheet_rule_snapshots_with_stylo,
-};
+use moli_css_parse::CssRuleInsertError;
 use style::{
     context::QuirksMode,
     shared_lock::SharedRwLock,
@@ -119,11 +116,30 @@ fn css_style_sheet_rule_text_parser_keeps_escaped_namespace_attribute_selectors(
 }
 
 #[test]
+fn custom_media_rules_serialize_empty_and_nonempty_conditions() {
+    for (source, expected) in [
+        ("@custom-media --empty;", "@custom-media --empty;"),
+        ("@custom-media --first TRUE;", "@custom-media --first true;"),
+        (
+            "@custom-media --second false;",
+            "@custom-media --second false;",
+        ),
+        (
+            r"@custom-media --a\;b print,screen;",
+            r"@custom-media --a\;b print, screen;",
+        ),
+    ] {
+        let binding = insert(source).unwrap();
+        assert_eq!(binding.css_text(), expected);
+        assert_eq!(binding.snapshot().css_text, expected);
+    }
+}
+
+#[test]
 fn simple_style_rule_snapshot_fields_materialize_without_reparse() {
-    let rule_snapshots = parse_stylesheet_rule_snapshots_with_stylo(
-        ".one { color: red; background-image: url(icon.png); }",
-    );
-    let rule_snapshot = &rule_snapshots[0];
+    let rule_snapshot = insert(".one { color: red; background-image: url(icon.png); }")
+        .unwrap()
+        .snapshot();
     assert_eq!(rule_snapshot.rule_type, CssRuleType::Style);
     assert_eq!(rule_snapshot.selector_text.as_deref(), Some(".one"));
     assert_eq!(
@@ -139,10 +155,9 @@ fn simple_style_rule_snapshot_fields_materialize_without_reparse() {
 
 #[test]
 fn nested_style_rule_snapshot_fields_materialize_without_reparse() {
-    let rule_snapshots = parse_stylesheet_rule_snapshots_with_stylo(
-        ".host { color: red; & .child { color: blue; } --after: 1; }",
-    );
-    let rule_snapshot = &rule_snapshots[0];
+    let rule_snapshot = insert(".host { color: red; & .child { color: blue; } --after: 1; }")
+        .unwrap()
+        .snapshot();
     assert_eq!(rule_snapshot.rule_type, CssRuleType::Style);
     assert_eq!(rule_snapshot.selector_text.as_deref(), Some(".host"));
     assert!(!rule_snapshot.child_rules.is_empty());
@@ -164,9 +179,11 @@ fn nested_style_rule_snapshot_fields_materialize_without_reparse() {
 
 #[test]
 fn descriptor_rule_snapshots_expose_declaration_fields() {
-    let rule_snapshots = parse_stylesheet_rule_snapshots_with_stylo(
+    let sheet = sheet(
         r#"@font-face { font-family: Foo; src: local(Foo); } @page :first { margin-top: 1px; @top-left { content: "x"; } }"#,
     );
+    let rule_snapshots =
+        [0, 1].map(|index| sheet.rule_binding_at_path(vec![index]).unwrap().snapshot());
 
     assert_eq!(rule_snapshots[0].rule_type, CssRuleType::FontFace);
     assert_eq!(
@@ -607,8 +624,10 @@ fn scope_rule_css_text_is_canonicalized() {
         ),
         "@scope (.a) to (.b) {\n  div { display: block; }\n}"
     );
-    let view =
-        parse_condition_rule_view_with_stylo("@scope (.a) to (> .b) {}").expect("scope rule view");
+    let view = insert("@scope (.a) to (> .b) {}")
+        .unwrap()
+        .condition_rule_read()
+        .expect("scope rule view");
     assert_eq!(view.scope_start.as_deref(), Some(".a"));
     assert_eq!(view.scope_end.as_deref(), Some("> .b"));
 }
@@ -627,7 +646,7 @@ fn grouping_rule_css_text_canonicalizes_nested_style_rules() {
 #[test]
 fn grouping_rule_css_text_uses_stylo_rule_view_serialization() {
     let css_text = "@media screen { .one { margin: 0; } @supports (display: grid) { .two { display: grid; } } }";
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("media rule should parse")
@@ -661,7 +680,7 @@ fn starting_style_rule_accepts_an_empty_prelude_and_rejects_nonempty_preludes() 
 fn grouping_rule_css_text_uses_stylo_page_rule_child_serialization() {
     let css_text =
         r#"@media screen { @page :first { margin-top: 1px; @top-left { content: "x"; } } }"#;
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("media rule should parse")
@@ -744,7 +763,7 @@ fn descriptor_block_rule_css_text_is_single_line() {
 fn property_rule_css_text_uses_stylo_rule_view_serialization() {
     let css_text =
         r#"@property --accent { inherits: false; initial-value: red; syntax: "<color>"; }"#;
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("property rule should parse")
@@ -759,7 +778,7 @@ fn property_rule_css_text_uses_stylo_rule_view_serialization() {
 #[test]
 fn font_feature_values_rule_css_text_uses_stylo_rule_view_serialization() {
     let css_text = "@font-feature-values test_family { @annotation { the_first: 6; } @styleset { yo: 7; di: 10 9 4 5; } }";
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("font-feature-values rule should parse")

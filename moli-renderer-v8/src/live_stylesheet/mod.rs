@@ -39,12 +39,12 @@ use moli_css_parse::{
     StylesheetImportPlaceholderLoader, parse_page_selectors_with_stylo_context,
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
-#[cfg(test)]
-use moli_css_parse::{
-    CssRuleSnapshot, css_rule_snapshot_from_native_with_stylo,
-    keyframe_rule_snapshot_from_native_with_stylo,
-};
 use moli_stylesheet_blocking::StylesheetImportParsedResponse;
+#[cfg(test)]
+use style::moli_rule_tree::{
+    CssStylesheetRuleView as CssRuleSnapshot, keyframe_rule_view_from_native,
+    stylesheet_rule_view_from_native,
+};
 
 /// Exact mutation history is an optimization, not a correctness cache. A
 /// consumer older than this window detects the generation gap and performs a
@@ -278,8 +278,8 @@ impl NativeStylesheetRule {
         note_recursive_rule_snapshot_for_test();
         let guard = shared_lock.read();
         match self {
-            Self::Css(rule) => css_rule_snapshot_from_native_with_stylo(rule, &guard),
-            Self::Keyframe(rule) => keyframe_rule_snapshot_from_native_with_stylo(rule, &guard),
+            Self::Css(rule) => stylesheet_rule_view_from_native(rule, &guard),
+            Self::Keyframe(rule) => keyframe_rule_view_from_native(rule, &guard),
         }
     }
 
@@ -310,9 +310,6 @@ impl NativeStylesheetRule {
                     block.push_str(&child.to_css_string(&guard));
                 }
                 serialize_page_rule_css_text(&selector, &block)
-            }
-            Self::Css(CssRule::CustomMedia(rule)) => {
-                moli_css_parse::CssCustomMediaRuleView::from_rule(rule, &guard).css_text()
             }
             Self::Css(rule) => rule.to_css_string(&guard),
             Self::Keyframe(rule) => rule.read_with(&guard).to_css_string(&guard),

@@ -1,11 +1,3 @@
-pub use style::moli_numeric::{
-    ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue, UnitlessAngle,
-    UnitlessLength, css_number_value_is_supported, css_numeric_value_is_supported,
-    css_time_value_is_supported, parse_angle_degrees, parse_number, parse_px_length,
-    resolve_css_number, resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
-    starts_with_supported_math_function,
-};
-
 /// CSSOM's browser-compatible six-significant-digit numeric representation.
 /// Rust's exponent formatter rounds ties to even, without first scaling the
 /// double (which could overflow, underflow, or introduce another rounding).
@@ -115,12 +107,13 @@ pub fn number_len(value: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use super::{balanced_function_len, format_css_numeric_literal, number_len};
+    use style::moli_numeric::{
         ContainerQueryLengthContext, CssNumericContext, CssNumericKind, CssNumericValue,
-        UnitlessAngle, UnitlessLength, balanced_function_len, css_number_value_is_supported,
-        css_time_value_is_supported, format_css_numeric_literal, number_len, parse_angle_degrees,
-        parse_number, parse_px_length, resolve_css_number, resolve_css_numeric,
-        resolve_length_percentage, resolve_time_seconds, starts_with_supported_math_function,
+        UnitlessAngle, UnitlessLength, css_number_value_is_supported, css_time_value_is_supported,
+        parse_angle_degrees, parse_number, parse_px_length, resolve_css_number,
+        resolve_css_numeric, resolve_length_percentage, resolve_time_seconds,
+        starts_with_supported_math_function,
     };
 
     fn assert_close(actual: f64, expected: f64) {

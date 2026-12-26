@@ -1,4 +1,4 @@
-use style::stylesheets::{CssRule, font_palette_values_rule::FontPaletteValuesRule};
+use style::stylesheets::font_palette_values_rule::FontPaletteValuesRule;
 use style_traits::ToCss;
 
 /// Read-only CSSOM fields projected from a native font palette rule.
@@ -26,19 +26,4 @@ impl CssFontPaletteValuesProperty {
             Self::OverrideColors => rule.override_colors.to_css_string(),
         }
     }
-}
-
-/// Rehydrate a detached rule with the same parser used by live stylesheets.
-pub fn parse_font_palette_values_property_with_stylo(
-    css_text: &str,
-    property: CssFontPaletteValuesProperty,
-) -> Option<String> {
-    let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(css_text);
-    let guard = sheet.shared_lock.read();
-    let contents = sheet.contents.read_with(&guard);
-    let rules = contents.rules.read_with(&guard);
-    let [CssRule::FontPaletteValues(rule)] = rules.0.as_slice() else {
-        return None;
-    };
-    Some(property.read(rule))
 }

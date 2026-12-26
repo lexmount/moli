@@ -1,9 +1,8 @@
-pub use style::moli_transform::{CssTransformFunction, parse_transform_function_list};
-
 use cssparser::{ParseError, Parser};
 use euclid::default::Transform3D;
 use style::{
     moli_declaration_block::with_detached_style_context,
+    moli_transform::parse_transform_function_list,
     parser::Parse,
     values::{
         generics::transform::{PerspectiveFunction, ToAbsoluteLength, ToMatrix, ToRadians},
@@ -114,29 +113,30 @@ fn literal_numbers(input: &mut Parser<'_>) -> Result<Vec<f64>, ParseError<()>> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_transform_function_list;
+    use super::parse_dom_transform_matrix;
 
     #[test]
-    fn transform_functions_split_comma_and_whitespace_arguments() {
-        let functions =
-            parse_transform_function_list("translate(calc(10px + 2px) 20px) matrix(1 0 0 1 5 6)")
-                .unwrap();
-
-        assert_eq!(functions[0].name, "translate");
-        assert_eq!(functions[0].arguments, ["calc(10px + 2px)", "20px"]);
-        assert_eq!(functions[1].name, "matrix");
-        assert_eq!(functions[1].arguments, ["1", "0", "0", "1", "5", "6"]);
-
-        let comma = parse_transform_function_list("translate(10px, 20px)").unwrap();
-        assert_eq!(comma[0].arguments, ["10px", "20px"]);
+    fn dom_matrix_accepts_comma_and_whitespace_arguments() {
+        for text in [
+            "translate(calc(10px + 2px) 20px) matrix(1 0 0 1 5 6)",
+            "translate(calc(10px + 2px), 20px) matrix(1, 0, 0, 1, 5, 6)",
+        ] {
+            let (matrix, is_2d) = parse_dom_transform_matrix(text).unwrap();
+            assert!(is_2d);
+            assert_eq!(&matrix[12..14], &[17.0, 26.0]);
+        }
     }
 
     #[test]
-    fn transform_functions_reject_empty_or_mixed_argument_separators() {
-        assert!(parse_transform_function_list("").is_none());
-        assert!(parse_transform_function_list("/**/").is_none());
-        assert!(parse_transform_function_list("translate()").is_none());
-        assert!(parse_transform_function_list("translate(10px,)").is_none());
-        assert!(parse_transform_function_list("translate(10px 20px, 30px)").is_none());
+    fn dom_matrix_rejects_empty_or_mixed_argument_separators() {
+        for text in [
+            "",
+            "/**/",
+            "translate()",
+            "translate(10px,)",
+            "translate(10px 20px, 30px)",
+        ] {
+            assert!(parse_dom_transform_matrix(text).is_none(), "{text}");
+        }
     }
 }
