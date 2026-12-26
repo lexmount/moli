@@ -247,6 +247,7 @@ pub(super) use class_list::{
     html_rel_list_setter_function, link_sizes_getter_function, link_sizes_setter_function,
     output_html_for_getter_function, output_html_for_setter_function,
 };
+pub(in crate::native_bridge) use content::rendered_text_fragment;
 pub(super) use content::{
     node_direct_text_content, node_get_html_callback, node_inner_html_getter_function,
     node_inner_html_setter_function, node_inner_text_getter_function,
