@@ -445,9 +445,387 @@ async fn websocket_bidi_session_subscribe_replays_existing_script_realm_created(
         "expected session.subscribe response; observed={observed:?}"
     );
 
+    let replayed_realm = observed
+        .iter()
+        .find(|message| message["method"] == "script.realmCreated")
+        .expect("the first channel received its realm")["params"]["realm"]
+        .clone();
+    socket
+        .send(WsMessage::Text(
+            json!({
+                "id": 5_u64, "method": "session.subscribe", "goog:channel": "realm-peer",
+                "params": {"events": ["script.realmCreated"], "contexts": [context_id]},
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("subscribe a second channel to the same context");
+    let peer = recv_until_id(&mut socket, 5).await;
+    assert_eq!(peer.last().unwrap()["type"], "success");
+    let realms = peer
+        .iter()
+        .filter(|message| message["method"] == "script.realmCreated")
+        .map(|message| (&message["goog:channel"], &message["params"]["realm"]))
+        .collect::<Vec<_>>();
+    assert_eq!(realms, [(&json!("realm-peer"), &replayed_realm)]);
+
     let _ = socket.close(None).await;
     protocol_server.abort();
 }
+#[tokio::test]
+async fn websocket_bidi_subscribe_reconciles_live_realms_with_snapshot() {
+    use tokio::sync::Notify;
+
+    let held_evaluation = Arc::new(Notify::new());
+    let release_evaluation = Arc::new(Notify::new());
+    let held_navigation = Arc::new(Notify::new());
+    let release_navigation = Arc::new(Notify::new());
+    let fixture = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Html("<p>Initial page") }),
+        )
+        .route(
+            "/hold-evaluation",
+            get({
+                let held = held_evaluation.clone();
+                let release = release_evaluation.clone();
+                move || async move {
+                    held.notify_one();
+                    release.notified().await;
+                    "released"
+                }
+            }),
+        )
+        .route(
+            "/live-realm",
+            get({
+                let held = held_navigation.clone();
+                let release = release_navigation.clone();
+                move || async move {
+                    held.notify_one();
+                    release.notified().await;
+                    axum::response::Html("<script>console.log('live message')</script>")
+                }
+            }),
+        );
+    let (fixture_addr, _fixture_server) =
+        spawn_dedicated_fixture_server(fixture, "bidi-realm-replay");
+    let (server_addr, protocol_server) = spawn_test_protocol_server().await;
+    let (mut socket, _) = connect_async(format!("ws://{server_addr}/session"))
+        .await
+        .expect("connect to BiDi websocket");
+    assert_eq!(
+        send_bidi_command(&mut socket, 1, "session.new", json!({})).await["type"],
+        "success"
+    );
+    let blocked_context = send_bidi_command(
+        &mut socket,
+        2,
+        "browsingContext.create",
+        json!({"type": "tab"}),
+    )
+    .await["result"]["context"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let live_context = send_bidi_command(
+        &mut socket,
+        3,
+        "browsingContext.create",
+        json!({"type": "tab"}),
+    )
+    .await["result"]["context"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (id, context) in [(4, &blocked_context), (5, &live_context)] {
+        assert_eq!(
+            send_bidi_command(&mut socket, id, "browsingContext.navigate", json!({
+                "context": context, "url": format!("http://{fixture_addr}/"), "wait": "complete",
+            })).await["type"],
+            "success"
+        );
+    }
+    assert_eq!(
+        send_bidi_command_with_channel(
+            &mut socket,
+            6,
+            "session.subscribe",
+            json!({
+                "contexts": [live_context], "events": ["log.entryAdded"],
+            }),
+            "initial"
+        )
+        .await["type"],
+        "success"
+    );
+    socket
+        .send(WsMessage::Text(
+            json!({
+                "id": 7, "method": "script.evaluate",
+                "params": {"target": {"context": live_context}, "awaitPromise": false,
+                           "expression": "console.log('historical message')"},
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let initial_log = recv_until_match(&mut socket, |message| {
+        message["params"]["text"] == "historical message"
+    })
+    .await;
+    if !initial_log.iter().any(|message| message["id"] == 7) {
+        assert_eq!(
+            recv_until_id(&mut socket, 7).await.last().unwrap()["type"],
+            "success"
+        );
+    }
+
+    // The blocked Native evaluation keeps that context's Runtime listener
+    // initialization pending while the other context navigates.
+    socket.send(WsMessage::Text(json!({
+        "id": 8, "method": "script.evaluate",
+        "params": {"target": {"context": blocked_context}, "awaitPromise": false,
+                   "expression": "var req = new XMLHttpRequest(); req.open('GET', '/hold-evaluation', false); req.send(); 'done'"},
+    }).to_string().into())).await.unwrap();
+    timeout(Duration::from_secs(10), held_evaluation.notified())
+        .await
+        .expect("the first context must enter the blocked Native evaluation");
+    socket.send(WsMessage::Text(json!({
+        "id": 9, "method": "browsingContext.navigate",
+        "params": {"context": live_context, "url": format!("http://{fixture_addr}/live-realm"), "wait": "complete"},
+    }).to_string().into())).await.unwrap();
+    timeout(Duration::from_secs(10), held_navigation.notified())
+        .await
+        .expect("the live context must reach the controlled navigation response");
+    socket
+        .send(WsMessage::Text(
+            json!({
+                "id": 10, "method": "session.subscribe", "goog:channel": "replay",
+                "params": {"contexts": [blocked_context, live_context], "events": ["log.entryAdded", "script.realmCreated"]},
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let mut during_subscribe = recv_until_match(&mut socket, |message| {
+        message["id"] == 10
+            || (message["goog:channel"] == "replay"
+                && message["params"]["text"] == "historical message")
+    })
+    .await;
+    assert_eq!(
+        during_subscribe.last().unwrap()["params"]["text"],
+        "historical message"
+    );
+    release_navigation.notify_one();
+    let overlap = recv_until_match(&mut socket, |message| {
+        message["id"] == 10
+            || (message["goog:channel"] == "replay" && message["params"]["text"] == "live message")
+    })
+    .await;
+    release_evaluation.notify_one();
+    assert_eq!(overlap.last().unwrap()["params"]["text"], "live message");
+    during_subscribe.extend(overlap);
+    during_subscribe.extend(recv_until_id(&mut socket, 10).await);
+    assert_eq!(during_subscribe.last().unwrap()["type"], "success");
+    let realms = during_subscribe
+        .iter()
+        .filter(|message| {
+            message["method"] == "script.realmCreated"
+                && message["goog:channel"] == "replay"
+                && message["params"]["context"] == live_context
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        realms.len(),
+        1,
+        "live realm should only be delivered once: {during_subscribe:?}"
+    );
+    let logs = during_subscribe
+        .iter()
+        .filter(|message| {
+            message["method"] == "log.entryAdded"
+                && message["goog:channel"] == "replay"
+                && message["params"]["source"]["context"] == live_context
+        })
+        .map(|message| message["params"]["text"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(logs, ["historical message", "live message"]);
+    let _ = socket.close(None).await;
+    protocol_server.abort();
+}
+
+type SubscriptionTestSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct SubscriptionTestPage {
+    socket: SubscriptionTestSocket,
+    context: String,
+    _origin: DedicatedFixtureServer,
+    protocol_server: tokio::task::JoinHandle<()>,
+}
+
+impl SubscriptionTestPage {
+    async fn new() -> Self {
+        let fixture = Router::new().route(
+            "/",
+            get(|| async { axum::response::Html("<p>Subscription fixture") }),
+        );
+        let (origin_addr, origin) = spawn_dedicated_fixture_server(fixture, "bidi-realm-coverage");
+        let (server_addr, protocol_server) = spawn_test_protocol_server().await;
+        let (mut socket, _) = connect_async(format!("ws://{server_addr}/session"))
+            .await
+            .expect("connect to BiDi websocket");
+        assert_eq!(
+            send_bidi_command(&mut socket, 1, "session.new", json!({})).await["type"],
+            "success"
+        );
+        let context = send_bidi_command(
+            &mut socket,
+            2,
+            "browsingContext.create",
+            json!({"type":"tab"}),
+        )
+        .await["result"]["context"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            send_bidi_command(
+                &mut socket,
+                3,
+                "browsingContext.navigate",
+                json!({
+                    "context": context, "url": format!("http://{origin_addr}/"), "wait": "complete",
+                })
+            )
+            .await["type"],
+            "success"
+        );
+        Self {
+            socket,
+            context,
+            _origin: origin,
+            protocol_server,
+        }
+    }
+}
+
+impl Drop for SubscriptionTestPage {
+    fn drop(&mut self) {
+        self.protocol_server.abort();
+    }
+}
+
+async fn queue_subscription_test_commands(
+    socket: &mut SubscriptionTestSocket,
+    commands: impl IntoIterator<Item = serde_json::Value>,
+) {
+    for command in commands {
+        socket
+            .feed(WsMessage::Text(command.to_string().into()))
+            .await
+            .unwrap();
+    }
+    socket.flush().await.unwrap();
+}
+
+async fn receive_subscription_test_responses(
+    socket: &mut SubscriptionTestSocket,
+    ids: &[u64],
+) -> Vec<serde_json::Value> {
+    let mut expected = ids
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
+    recv_until_match(socket, |message| {
+        if message["id"]
+            .as_u64()
+            .is_some_and(|id| expected.remove(&id))
+        {
+            assert_eq!(message["type"], "success", "{message:?}");
+        }
+        expected.is_empty()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn websocket_bidi_realm_replay_preserves_continuous_channel_coverage() {
+    let mut page = SubscriptionTestPage::new().await;
+    let other = send_bidi_command(
+        &mut page.socket,
+        4,
+        "browsingContext.create",
+        json!({"type": "tab"}),
+    )
+    .await["result"]["context"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let realm_count = |messages: &[serde_json::Value], context: &str| {
+        messages
+            .iter()
+            .filter(|message| {
+                message["method"] == "script.realmCreated"
+                    && message["goog:channel"] == "overlap"
+                    && message["params"]["context"] == context
+            })
+            .count()
+    };
+    let subscribe = |id, contexts: Option<&str>| {
+        let mut params = json!({"events": ["script.realmCreated"]});
+        if let Some(context) = contexts {
+            params["contexts"] = json!([context]);
+        }
+        json!({"id": id, "method": "session.subscribe", "goog:channel": "overlap", "params": params})
+    };
+    let mut subscriptions = Vec::new();
+    for id in [10, 11] {
+        queue_subscription_test_commands(&mut page.socket, [subscribe(id, Some(&page.context))])
+            .await;
+        let messages = receive_subscription_test_responses(&mut page.socket, &[id]).await;
+        assert_eq!(realm_count(&messages, &page.context), usize::from(id == 10));
+        subscriptions.push(messages.last().unwrap()["result"]["subscription"].clone());
+    }
+    assert_ne!(subscriptions[0], subscriptions[1]);
+    let removed = send_bidi_command(
+        &mut page.socket,
+        12,
+        "session.unsubscribe",
+        json!({"subscriptions": [subscriptions[0]]}),
+    )
+    .await;
+    assert_eq!(removed["type"], "success");
+
+    queue_subscription_test_commands(&mut page.socket, [subscribe(13, None)]).await;
+    let expanded = receive_subscription_test_responses(&mut page.socket, &[13]).await;
+    assert_eq!(realm_count(&expanded, &other), 1, "{expanded:?}");
+    assert_eq!(realm_count(&expanded, &page.context), 0, "{expanded:?}");
+
+    // Leave the channel subscribed to the other context while coverage of
+    // this page lapses, then subscribe to the page again.
+    queue_subscription_test_commands(&mut page.socket, [subscribe(14, Some(&other))]).await;
+    receive_subscription_test_responses(&mut page.socket, &[14]).await;
+    let removed = send_bidi_command(
+        &mut page.socket,
+        15,
+        "session.unsubscribe",
+        json!({"subscriptions": [subscriptions[1], expanded.last().unwrap()["result"]["subscription"]]}),
+    )
+    .await;
+    assert_eq!(removed["type"], "success");
+    queue_subscription_test_commands(&mut page.socket, [subscribe(16, Some(&page.context))]).await;
+    let resumed = receive_subscription_test_responses(&mut page.socket, &[16]).await;
+    assert_eq!(realm_count(&resumed, &page.context), 1, "{resumed:?}");
+    assert_eq!(realm_count(&resumed, &other), 0, "{resumed:?}");
+}
+
 #[tokio::test]
 async fn websocket_bidi_session_subscribe_replays_existing_script_realm_created_by_user_context() {
     // Derived from Chromium/WPT
