@@ -1,6 +1,7 @@
 use moli_animation::{
     AdvanceMode, AnimationCommand as Command, AnimationEvent, AnimationState, CssTime,
-    EffectTiming, FillMode, PhaseEvent, PlayState, ReadyPromiseUpdate, SamplingMode,
+    EffectTiming, FillMode, PhaseEvent, PlayState, PlaybackDirection, ReadyPromiseUpdate,
+    SamplingMode,
 };
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
@@ -138,12 +139,15 @@ fn effect_endpoints_are_included_only_for_commit_sampling() {
 #[test]
 fn zero_duration_before_phase_uses_iteration_start_not_final_iteration() {
     let now = Instant::now();
-    for (iterations, direction) in [(0.5, "normal"), (1.0, "alternate")] {
+    for (iterations, direction) in [
+        (0.5, PlaybackDirection::Normal),
+        (1.0, PlaybackDirection::Alternate),
+    ] {
         let state = effect(now);
         state.effect().unwrap().borrow_mut().duration = Duration::ZERO.into();
         state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(1.0).unwrap();
         state.effect().unwrap().borrow_mut().iterations = iterations;
-        state.effect().unwrap().borrow_mut().direction = direction.into();
+        state.effect().unwrap().borrow_mut().direction = direction;
         state.effect().unwrap().borrow_mut().fill = FillMode::Both;
         assert_eq!(state.progress(now).unwrap().fraction, 0.0);
     }
@@ -155,8 +159,11 @@ fn the_steps_before_flag_follows_the_iteration_direction() {
     let state = effect(now);
     state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(1.0).unwrap();
     state.effect().unwrap().borrow_mut().fill = FillMode::Both;
-    for direction in ["reverse", "alternate-reverse"] {
-        state.effect().unwrap().borrow_mut().direction = direction.into();
+    for direction in [
+        PlaybackDirection::Reverse,
+        PlaybackDirection::AlternateReverse,
+    ] {
+        state.effect().unwrap().borrow_mut().direction = direction;
         assert!(!state.progress(now).unwrap().before);
         assert!(state.progress(now + Duration::from_secs(3)).unwrap().before);
     }

@@ -28,6 +28,40 @@ fn typed_css_timing_preserves_none_positions_and_cycles_each_list_independently(
 }
 
 #[test]
+fn animation_direction_survives_css_changes_after_a_script_override() {
+    assert_eq!(
+        sample(
+            "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } #box { animation: fade 1s linear 2 alternate-reverse paused }",
+            r#"(() => {
+                const el = document.getElementById('box');
+                const animation = el.getAnimations()[0];
+                const effect = animation.effect;
+                const read = () => {
+                    animation.currentTime = 250;
+                    const first = effect.getComputedTiming();
+                    animation.currentTime = 1250;
+                    return [effect.getTiming().direction, first.direction,
+                            first.progress, effect.getComputedTiming().progress];
+                };
+                const samples = [read()];
+                effect.updateTiming({direction: 'alternate'});
+                el.style.animationDirection = 'reverse';
+                samples.push(read());
+                try {
+                    effect.updateTiming({direction: 'Alternate', duration: 500});
+                    return 'accepted';
+                } catch (e) {
+                    if (!(e instanceof TypeError)) throw e;
+                }
+                samples.push(read());
+                return JSON.stringify(samples);
+            })()"#,
+        ),
+        r#"[["alternate-reverse","alternate-reverse",0.75,0.25],["alternate","alternate",0.25,0.75],["alternate","alternate",0.25,0.75]]"#,
+    );
+}
+
+#[test]
 fn css_keyframe_names_resolve_from_the_declaring_tree_and_its_ancestors() {
     assert_eq!(
         sample(

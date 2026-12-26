@@ -718,7 +718,7 @@ fn effect_timing_snapshot<'s>(
         };
         EffectTimingSnapshot::new(
             timing.delay.seconds() * 1000.0,
-            timing.direction.clone(),
+            timing.direction.as_str().to_owned(),
             duration,
             effect.easing.css_text().into_owned(),
             timing.end_delay.seconds() * 1000.0,
