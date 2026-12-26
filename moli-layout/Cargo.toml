@@ -28,10 +28,10 @@ unicode-segmentation = "1.13.2"
 wuff = { version = "0.2.9", default-features = false, features = ["z"] }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
-parley = "=0.11.0"
+parley = { version = "=0.11.0", features = ["complex-scripts"] }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-parley = { version = "=0.11.0", default-features = false, features = ["std"] }
+parley = { version = "=0.11.0", default-features = false, features = ["std", "complex-scripts"] }
 
 [lints]
 workspace = true
