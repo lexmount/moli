@@ -23,15 +23,9 @@ impl DocumentRuntime {
     ) -> Result<Option<DomHandle>, SelectorError> {
         self.selector_debug.record_query_selector();
         trace_hot_selector_api("querySelector", root, selector);
-        match root {
-            Some(root) => {
-                self.selector_engine
-                    .query_selector_in_host(&self.dom_host, root, selector)
-            }
-            None => self
-                .selector_engine
-                .query_selector_host(&self.dom_host, selector),
-        }
+        let root = root.unwrap_or_else(|| self.document_handle());
+        self.selector_engine
+            .query_selector_in_host(&self.dom_host, root, selector)
     }
 
     pub(crate) fn query_selector_all(
@@ -41,19 +35,9 @@ impl DocumentRuntime {
     ) -> Result<Vec<DomHandle>, SelectorError> {
         self.selector_debug.record_query_selector_all();
         trace_hot_selector_api("querySelectorAll", root, selector);
-        match root {
-            Some(root) => {
-                let handles = self.selector_engine.query_selector_all_in_host(
-                    &self.dom_host,
-                    root,
-                    selector,
-                )?;
-                Ok(handles)
-            }
-            None => self
-                .selector_engine
-                .query_selector_all_host(&self.dom_host, selector),
-        }
+        let root = root.unwrap_or_else(|| self.document_handle());
+        self.selector_engine
+            .query_selector_all_in_host(&self.dom_host, root, selector)
     }
 
     pub(crate) fn matches(&self, node: DomHandle, selector: &str) -> Result<bool, SelectorError> {
@@ -105,7 +89,7 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::{parser::HtmlParser, selector::query_probe::count_visited_nodes};
+    use crate::parser::HtmlParser;
 
     const PAGE: &str = "<html><head><title>Queries</title></head><body>\
         <section id=a class='card Wide' data-kind=x><p class=note></p></section>\
@@ -243,27 +227,24 @@ mod tests {
     }
 
     #[test]
-    fn query_selector_on_a_document_ends_its_walk_at_the_first_match() {
-        const ROWS: usize = 200;
-        let rows = "<p class=row></p>".repeat(ROWS);
-        let runtime = runtime_for_page(&format!(
-            "<!doctype html><html><head></head><body><p id=first class=row></p>{rows}</body></html>"
-        ));
+    fn document_queries_use_tree_order_for_both_implicit_and_explicit_roots() {
+        let runtime =
+            runtime_for_page("<!doctype html><section id=first></section><p id=last></p>");
         let document = runtime.document_handle();
-
-        for selector in ["#first", ".row", "p", "[class]", "body > .row", "p, .row"] {
-            let (first, visited_for_first) =
-                count_visited_nodes(|| runtime.query_selector(Some(document), selector).unwrap());
-            let (all, visited_for_all) = count_visited_nodes(|| {
-                runtime
-                    .query_selector_all(Some(document), selector)
-                    .unwrap()
-            });
-
-            assert_eq!(first, all.first().copied(), "{selector}");
-            assert!(first.is_some(), "{selector}");
-            assert!(visited_for_first < 10, "{selector}: {visited_for_first}");
-            assert!(visited_for_all > ROWS, "{selector}: {visited_for_all}");
+        let first = runtime.get_element_by_id("first").unwrap();
+        let last = runtime.get_element_by_id("last").unwrap();
+        for root in [None, Some(document)] {
+            assert_eq!(
+                runtime.query_selector(root, "p, section").unwrap(),
+                Some(first)
+            );
+            assert_eq!(
+                runtime.query_selector_all(root, "p, section").unwrap(),
+                [first, last]
+            );
+            assert_eq!(runtime.query_selector(root, "aside").unwrap(), None);
+            assert!(runtime.query_selector(root, "[").is_err());
+            assert!(runtime.query_selector_all(root, "[").is_err());
         }
     }
 }

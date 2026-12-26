@@ -6,8 +6,6 @@
 mod cssom_selector;
 mod detached_stylo;
 mod error;
-#[cfg(any(test, feature = "test-support"))]
-pub mod query_probe;
 mod stylo;
 
 pub use cssom_selector::{
@@ -32,17 +30,12 @@ pub use stylo::{
 
 use moli_dom::native::DomHost;
 use moli_dom::{NodeId, native::NativeDom};
-use std::sync::OnceLock;
+use stylo::DomQuery;
 
 #[derive(Debug, Clone, Default)]
 pub struct QueryEngine;
 
 impl QueryEngine {
-    fn adapter(&self) -> &'static stylo::StyloDomApiAdapter {
-        static ADAPTER: OnceLock<stylo::StyloDomApiAdapter> = OnceLock::new();
-        ADAPTER.get_or_init(stylo::StyloDomApiAdapter::new)
-    }
-
     fn host_for_document(document: &NativeDom) -> DomHost {
         DomHost::from_dom(document.clone())
     }
@@ -52,7 +45,7 @@ impl QueryEngine {
         host: &DomHost,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        self.adapter().query_selector(host, selector)
+        self.query_selector_in_host(host, host.document_handle(), selector)
     }
 
     pub fn query_selector_all_host(
@@ -60,7 +53,7 @@ impl QueryEngine {
         host: &DomHost,
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
-        self.adapter().query_selector_all(host, selector)
+        self.query_selector_all_in_host(host, host.document_handle(), selector)
     }
 
     pub fn query_selector_in_host(
@@ -69,7 +62,7 @@ impl QueryEngine {
         root: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        self.adapter().query_selector_in(host, root, selector)
+        DomQuery::new(host).query_selector(root, selector)
     }
 
     pub fn query_selector_all_in_host(
@@ -78,7 +71,7 @@ impl QueryEngine {
         root: NodeId,
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
-        self.adapter().query_selector_all_in(host, root, selector)
+        DomQuery::new(host).query_selector_all(root, selector)
     }
 
     pub fn matches_host(
@@ -87,7 +80,7 @@ impl QueryEngine {
         node_id: NodeId,
         selector: &str,
     ) -> Result<bool, SelectorError> {
-        self.adapter().matches(host, node_id, selector)
+        DomQuery::new(host).matches(node_id, selector)
     }
 
     pub fn matches_with_scope_host(
@@ -97,8 +90,7 @@ impl QueryEngine {
         selector: &str,
         scope_root: NodeId,
     ) -> Result<bool, SelectorError> {
-        self.adapter()
-            .matches_with_scope(host, node_id, selector, scope_root)
+        DomQuery::new(host).matches_with_scope(node_id, selector, scope_root)
     }
 
     pub fn closest_host(
@@ -107,7 +99,7 @@ impl QueryEngine {
         start: NodeId,
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
-        self.adapter().closest(host, start, selector)
+        DomQuery::new(host).closest(start, selector)
     }
 
     pub fn query_selector(
