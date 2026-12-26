@@ -1001,6 +1001,10 @@ fn exec_command_delete_text_control(
         } else {
             TextEditInputType::DeleteContentBackward
         };
+        let context =
+            crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, handle)
+                .unwrap_or_else(|| scope.get_current_context());
+        let scope = &mut v8::ContextScope::new(scope, context);
         if let Some(event) = construct_input_event(scope, "input", input_type, None) {
             let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
         }

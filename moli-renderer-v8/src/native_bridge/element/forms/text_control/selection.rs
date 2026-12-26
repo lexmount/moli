@@ -228,6 +228,12 @@ fn replace_text_control_selection_with_events(
         return false;
     }
 
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, handle)
+    else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if matches!(events, TextControlEditEvents::BeforeInputAndInput)
         && !dispatch_beforeinput(
             scope,

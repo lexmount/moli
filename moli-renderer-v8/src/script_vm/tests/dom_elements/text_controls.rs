@@ -1877,6 +1877,36 @@ fn exec_command_delete_reports_direction_in_text_controls() {
 }
 
 #[test]
+fn borrowed_editing_methods_create_input_events_in_the_control_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-editing-methods-create-input-events-in-the-control-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const frame = document.createElement('iframe');
+          document.body.append(frame);
+          function check(owner, caller) {
+            const field = owner.document.createElement('textarea');
+            owner.document.body.append(field);
+            field.focus();
+            for (const command of ['insertText', 'insertHTML', 'delete', 'forwardDelete']) {
+              field.value = 'abc';
+              field.setSelectionRange(1, 2);
+              const events = [];
+              field.oninput = event => events.push(event);
+              const ok = caller.Document.prototype.execCommand.call(owner.document, command, false, 'x');
+              if (!ok || events.length !== 1 || !(events[0] instanceof owner.InputEvent) ||
+                  events[0] instanceof caller.InputEvent || events[0].target !== field) return false;
+            }
+            return true;
+          }
+          return check(window, frame.contentWindow) && check(frame.contentWindow, window);
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_text_control_deletion_preserves_surrogate_pairs() {
     let mut vm = new_storage_test_vm("https://exec-command-surrogate-pairs.test/");
 
