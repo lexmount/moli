@@ -6,49 +6,6 @@ use indexed::IndexedList;
 use style::media_queries::MediaList;
 use style_traits::ToCss;
 
-const OUTPUTS_SLOT: &str = "__moliMediaListOutputs";
-const OUTPUT_REVISION_SLOT: &str = "__moliMediaListOutputRevision";
-
-// Cache only requested strings. The private map never supplies the length,
-// a matching input or mutation state. Invalid indices allocate no entries.
-fn media_output<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-    index: Option<u32>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let revision = crate::live_stylesheet::media_output_revision();
-    let key = match index {
-        Some(index) => v8::Integer::new_from_unsigned(scope, index),
-        None => v8::Integer::new(scope, -1),
-    };
-    let outputs = if private_u64(scope, list, OUTPUT_REVISION_SLOT) == Some(revision)
-        && let Some(outputs) = get_private_value(scope, list, OUTPUTS_SLOT)
-            .and_then(|value| v8::Local::<v8::Map>::try_from(value).ok())
-    {
-        if let Some(value) = outputs.get(scope, key.into())
-            && value.is_string()
-        {
-            return Some(value);
-        }
-        outputs
-    } else {
-        let outputs = v8::Map::new(scope);
-        set_private_value(scope, list, OUTPUTS_SLOT, outputs.into());
-        set_private_u64(scope, list, OUTPUT_REVISION_SLOT, revision);
-        outputs
-    };
-    let text = with_media_list(scope, list, |media| match index {
-        Some(index) => media
-            .media_queries
-            .get(index as usize)
-            .map(ToCss::to_css_string),
-        None => Some(media.to_css_string()),
-    })??;
-    let value = v8_dynamic_string_value(scope, &text);
-    outputs.set(scope, key.into(), value);
-    Some(value)
-}
-
 pub(super) struct MediaItems;
 
 impl IndexedList for MediaItems {
@@ -61,7 +18,13 @@ impl IndexedList for MediaItems {
         list: v8::Local<'s, v8::Object>,
         index: u32,
     ) -> Option<v8::Local<'s, v8::Value>> {
-        media_output(scope, list, Some(index))
+        let text = with_media_list(scope, list, |media| {
+            media
+                .media_queries
+                .get(index as usize)
+                .map(ToCss::to_css_string)
+        })??;
+        Some(v8_dynamic_string_value(scope, &text))
     }
 }
 
@@ -289,11 +252,9 @@ pub(crate) fn media_list_media_text_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(text) = media_output(scope, instance.target(), None) {
-        rv.set(text);
-    } else {
-        rv.set(v8::String::empty(scope).into());
-    }
+    let list = instance.target();
+    let media_text = with_media_list(scope, list, ToCss::to_css_string).unwrap_or_default();
+    rv.set(v8_dynamic_string_value(scope, &media_text));
 }
 
 pub(crate) fn media_list_media_text_setter_callback<'s>(

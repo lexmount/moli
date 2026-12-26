@@ -423,14 +423,8 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
     let Some(rule_type) = css_rule_native_rule_type(scope, rule) else {
         return;
     };
-    match rule_type {
-        CssRuleType::Media | CssRuleType::Import | CssRuleType::CustomMedia => {
-            crate::live_stylesheet::invalidate_media_outputs();
-        }
-        CssRuleType::FontFeatureValues => {
-            sync_css_font_feature_values_rule_slots_from_current_rule(scope, rule)
-        }
-        _ => {}
+    if rule_type == CssRuleType::FontFeatureValues {
+        sync_css_font_feature_values_rule_slots_from_current_rule(scope, rule);
     }
     reset_css_rule_children_after_replacement(scope, rule, rule_type);
 }
