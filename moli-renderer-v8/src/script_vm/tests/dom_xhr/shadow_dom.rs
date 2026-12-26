@@ -2847,7 +2847,7 @@ start.focus();
 }
 
 #[test]
-fn caret_position_get_client_rect_declared_prototype_method() {
+fn caret_position_get_client_rect_requires_a_caret_position() {
     let mut vm = new_storage_test_vm("https://caret-position-prototype.test/");
 
     let result = vm
@@ -2856,7 +2856,15 @@ fn caret_position_get_client_rect_declared_prototype_method() {
 (() => {
   const descriptor = Object.getOwnPropertyDescriptor(CaretPosition.prototype, "getClientRect");
   const value = descriptor && descriptor.value;
-  const rect = value.call({});
+  for (const receiver of [null, undefined, {}, document, CaretPosition.prototype,
+                          Object.create(CaretPosition.prototype)]) {
+    try {
+      value.call(receiver);
+      return "accepted an invalid receiver";
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
   return [
     typeof value,
     value && value.name,
@@ -2864,22 +2872,14 @@ fn caret_position_get_client_rect_declared_prototype_method() {
     descriptor && descriptor.enumerable,
     descriptor && descriptor.configurable,
     descriptor && descriptor.writable,
-    /\[native code\]/.test(String(value)),
-    rect instanceof DOMRect,
-    Number.isNaN(rect.x),
-    Number.isNaN(rect.y),
-    Number.isNaN(rect.width),
-    Number.isNaN(rect.height)
+    /\[native code\]/.test(String(value))
   ].join("|");
 })()
 "#,
         )
         .expect("CaretPosition prototype method shape should evaluate");
 
-    assert_eq!(
-        result,
-        "function|getClientRect|0|true|true|true|true|true|true|true|true|true"
-    );
+    assert_eq!(result, "function|getClientRect|0|true|true|true|true");
 }
 
 #[test]
@@ -3182,6 +3182,15 @@ fn child_document_caret_position_uses_srcdoc_geometry() {
   const h1 = frameDoc.querySelector('h1');
   const rect = h1.getBoundingClientRect();
   const pos = frameDoc.caretPositionFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  const childRect = pos.getClientRect();
+  const Rect = window.DOMRect;
+  window.DOMRect = class { constructor() { throw new Error("unexpected global lookup"); } };
+  const borrowedRect = CaretPosition.prototype.getClientRect.call(pos);
+  const secondRect = CaretPosition.prototype.getClientRect.call(pos);
+  if (!(childRect instanceof frame.contentWindow.DOMRect) || !(borrowedRect instanceof Rect) ||
+      borrowedRect === secondRect || borrowedRect.x !== childRect.x ||
+      borrowedRect.y !== childRect.y || borrowedRect.width !== childRect.width ||
+      borrowedRect.height !== childRect.height) return "wrong caret rectangle";
   return [
     rect.width > 0,
     rect.height > 0,
