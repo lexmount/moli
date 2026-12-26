@@ -978,3 +978,21 @@ fn assert_grid_overflow_after_scoped_edits(body: &str, edits: &[&str]) {
         .unwrap();
     }
 }
+
+#[test]
+fn realtime_repeated_grid_edits_discard_ignorable_whitespace() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><div style='display:grid;width:100px;height:100px'>\n  ",
+        "<div id=item></div>\n</div>",
+    ));
+    assert_eq!(
+        vm.eval(
+            r#"['auto', '0%', '100%', '200%', '300%', '400px', '500px'].map(min => {
+                item.style.minHeight = item.style.minWidth = min;
+                return getComputedStyle(item).width;
+            }).join(',')"#,
+        )
+        .unwrap(),
+        "100px,100px,100px,200px,300px,400px,500px"
+    );
+}
