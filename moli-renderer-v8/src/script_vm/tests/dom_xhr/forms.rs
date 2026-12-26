@@ -5795,6 +5795,51 @@ fn label_activation_uses_html_attributes_to_identify_interactive_children() {
 }
 
 #[test]
+fn summary_click_respects_interactive_descendants_before_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://summary-interactive.test/",
+        r#"<!doctype html><details><summary>
+          <textarea></textarea><img usemap><audio controls></audio>
+          <video controls><span>fallback</span></video><embed><span>title</span>
+        </summary></details>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const details = document.querySelector("details");
+        const summary = details.firstElementChild;
+        const opened = [];
+        let clicks = 0;
+        summary.addEventListener("click", () => ++clicks);
+        function click(selector, dispatch = false) {
+          details.open = false;
+          const target = summary.querySelector(selector);
+          if (dispatch) {
+            target.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+          } else {
+            target.click();
+          }
+          if (details.open) opened.push(selector);
+        }
+        click("textarea");
+        click("img", true);
+        click("audio");
+        click("embed", true);
+        const video = summary.querySelector("video");
+        video.addEventListener("click", () => video.removeAttribute("controls"), {once: true});
+        click("video span");
+        click("video span", true);
+        summary.querySelector("img").removeAttribute("usemap");
+        click("img");
+        click("summary > span", true);
+        [clicks, ...opened].join("|");
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "8|video span|img|summary > span");
+}
+
+#[test]
 fn area_link_descendants_do_not_activate_label_controls() {
     let mut vm = new_parsed_test_vm(
         "https://label-area-click.test/path/index.html",

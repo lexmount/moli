@@ -30,7 +30,8 @@ use moli_page_types::NavigationHistoryMutation;
 use super::super::super::PageScriptHost;
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    is_interactive_content, normalized_button_command, popover_command_action,
+    reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -759,6 +760,9 @@ fn click_handle_internal(
 
     let pending_child_navigations_before_click =
         unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
+    // Record interactivity before a click listener can change controls or usemap.
+    // Label associations and disabled state still resolve after dispatch.
+    let blocks_summary = interactive_before_summary(unsafe { &*runtime_ptr }, handle);
     if let Some(outcome) = dispatch_click_event(
         scope,
         runtime_ptr,
@@ -782,8 +786,9 @@ fn click_handle_internal(
             );
         }
         let mut pending_file_chooser = None;
+        let runtime = unsafe { &*runtime_ptr };
         let pending_download =
-            click_activation_default_action_handle(unsafe { &*runtime_ptr }, handle).and_then(
+            click_activation_default_action_handle(runtime, handle, blocks_summary).and_then(
                 |default_action| match default_action {
                     ClickActivationDefaultAction::Element(handle) => perform_click_default_action(
                         scope,
@@ -858,6 +863,7 @@ fn input_dispatch_outcome_after_click(
 fn click_activation_default_action_handle(
     runtime: &PageScriptHost,
     target: DomHandle,
+    blocks_summary: bool,
 ) -> Option<ClickActivationDefaultAction> {
     if let Some(control) = label_activation_control_handle(runtime, target) {
         return Some(ClickActivationDefaultAction::LabelControl(control));
@@ -869,6 +875,9 @@ fn click_activation_default_action_handle(
             return None;
         }
         if element_has_click_activation_behavior(runtime, handle) {
+            if blocks_summary && runtime.dom_host().is_html_element_named(handle, "summary") {
+                return None;
+            }
             return Some(ClickActivationDefaultAction::Element(handle));
         }
         current = runtime.dom_host().parent_node(handle);
@@ -879,6 +888,14 @@ fn click_activation_default_action_handle(
 enum ClickActivationDefaultAction {
     Element(DomHandle),
     LabelControl(DomHandle),
+}
+
+fn interactive_before_summary(runtime: &PageScriptHost, target: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    std::iter::successors(Some(target), |node| dom.flat_tree_parent(*node))
+        .filter_map(|node| dom.node(node).and_then(Node::as_element))
+        .take_while(|element| !element.is_html_element("summary"))
+        .any(is_interactive_content)
 }
 
 fn element_has_click_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -921,6 +938,10 @@ pub(crate) fn dispatched_click_activation_target(
             EventTargetHandle::Window
             | EventTargetHandle::ChildWindow(_)
             | EventTargetHandle::Node(_) => None,
+        })
+        .filter(|handle| {
+            !runtime.dom_host().is_html_element_named(*handle, "summary")
+                || !interactive_before_summary(runtime, target)
         })
 }
 
