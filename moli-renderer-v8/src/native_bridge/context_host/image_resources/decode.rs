@@ -129,9 +129,20 @@ impl DecodeRoute {
 
 impl Default for ImageDecodeCoordinator {
     fn default() -> Self {
+        Self::with_cache(RasterCache::for_page())
+    }
+}
+
+impl ImageDecodeCoordinator {
+    #[cfg(test)]
+    pub(super) fn isolated() -> Self {
+        Self::with_cache(RasterCache::new(Default::default()))
+    }
+
+    fn with_cache(cache: Arc<RasterCache>) -> Self {
         Self {
             inner: Arc::new(ImageDecodeCoordinatorInner {
-                cache: RasterCache::new(SharedImageResourceBudget::default()),
+                cache,
                 inputs: Mutex::default(),
             }),
         }
@@ -422,13 +433,6 @@ fn parse_svg(
 }
 
 #[cfg(test)]
-impl crate::native_bridge::PageScriptHost {
-    pub(crate) fn image_decode_budget_for_test(&self) -> SharedImageResourceBudget {
-        self.image_resources.decode.budget().clone()
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
@@ -463,7 +467,7 @@ mod tests {
     async fn image_decode_waits_for_a_slot_during_a_burst() {
         use crate::resource::image_budget::MAX_QUEUED_IMAGE_BYTES;
 
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let budget = coordinator.budget();
         let mut occupied: Vec<_> = (0..IMAGE_DECODE_SLOTS)
             .map(|_| budget.admit_job(1).unwrap())
@@ -520,7 +524,7 @@ mod tests {
             ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
         let manager = ParkableImageManager::default();
         let fresh = || EncodedImage::uncached(manager.from_frozen_bytes(bytes.clone()));
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let (a, b) = tokio::join!(
             decoded(&coordinator, descriptor.clone(), fresh()),
             decoded(&coordinator, descriptor, fresh()),
@@ -569,7 +573,7 @@ mod tests {
             payload: manager.from_frozen_bytes(bytes),
             image_decode: Some(Default::default()),
         };
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let (a, b) = tokio::join!(
             decoded(&coordinator, descriptor.clone(), encoded.clone()),
             decoded(&coordinator, descriptor.clone(), encoded.clone())
@@ -604,7 +608,7 @@ mod tests {
         let fresh = decoded(&coordinator, descriptor.clone(), encoded.clone()).await;
         warm(&fresh);
         assert_eq!(coordinator.budget().counters().2, 4);
-        let other = ImageDecodeCoordinator::default();
+        let other = ImageDecodeCoordinator::isolated();
         let separate = decoded(&other, descriptor, encoded).await;
         assert!(!Arc::ptr_eq(&fresh, &separate));
         warm(&separate);
@@ -613,7 +617,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn repeated_pixel_requests_share_one_job_even_when_the_source_retires() {
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
         for retired in [false, true] {
             let pixel = moli_image::RgbaImage::try_new(1, 1, vec![127; 4]).unwrap();
@@ -643,7 +647,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_decode_promises_share_one_surface_budget_and_hits_skip_the_queue() {
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         const SIZE: usize = 256 * 256 * 4;
         let _pressure = coordinator
             .budget()
@@ -692,7 +696,7 @@ mod tests {
     #[tokio::test]
     async fn embedded_svg_raster_pays_for_its_pixels_only_when_painted() {
         use base64::Engine;
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let pixels = moli_image::RgbaImage::try_new(256, 256, vec![255; 256 * 256 * 4]).unwrap();
         let png = moli_image::encode_png(&pixels).unwrap().bytes;
         let data = base64::engine::general_purpose::STANDARD.encode(png);
@@ -730,7 +734,7 @@ mod tests {
     #[tokio::test]
     async fn svg_without_a_page_route_can_reclaim_idle_raster_pixels() {
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let manager = ParkableImageManager::default();
         let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#;
         let need =
@@ -782,7 +786,7 @@ mod tests {
         let descriptor =
             ImageResponseDescriptor::svg(moli_image::probe_svg_image(bytes).unwrap()).unwrap();
         let encoded = ParkableImageManager::default().from_frozen_bytes(bytes.to_vec());
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let first = decoded(
             &coordinator,
             descriptor.clone(),
@@ -812,7 +816,7 @@ mod tests {
             payload: ParkableImageManager::default().from_frozen_bytes(bytes.to_vec()),
             image_decode: Some(Default::default()),
         };
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let first = descriptor
             .clone()
             .with_response_url(&url::Url::parse("https://image.test/img.svg#a").unwrap());
@@ -844,7 +848,7 @@ mod tests {
             payload: encoded.clone(),
             image_decode: Some(Default::default()),
         };
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
         let (complete_tx, complete_rx) = tokio::sync::oneshot::channel();
 

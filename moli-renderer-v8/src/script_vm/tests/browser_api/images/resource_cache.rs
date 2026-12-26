@@ -84,7 +84,10 @@ async fn check_replacement_at_limit(
         new_storage_page_task_executor_test_vm_with_loader("https://image-budget.test/", &loader);
     vm.set_layout_policy(policy);
     vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    let budget = vm
+        ._context_host
+        .borrow_mut()
+        .isolate_image_budget_for_test();
     let occupied = budget
         .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
         .unwrap();
@@ -169,7 +172,10 @@ async fn superseding_an_image_with_a_queued_completion_cannot_reclaim_its_succes
         );
         vm.set_layout_policy(policy);
         vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let budget = vm
+            ._context_host
+            .borrow_mut()
+            .isolate_image_budget_for_test();
         let occupied = budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
             .unwrap();
@@ -250,7 +256,10 @@ async fn svg_replacement_queues_the_measured_tree_while_waiting_for_the_old_disp
         new_storage_page_task_executor_test_vm_with_loader("https://image-budget.test/", &loader);
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
     vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    let budget = vm
+        ._context_host
+        .borrow_mut()
+        .isolate_image_budget_for_test();
     vm.eval(
         "globalThis.image = new Image(); document.body.append(image);
              globalThis.events = []; image.onload = image.onerror = e => events.push(e.type);
@@ -333,7 +342,10 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
         );
         vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
         vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let budget = vm
+            ._context_host
+            .borrow_mut()
+            .isolate_image_budget_for_test();
         let occupied = budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - width * 4)
             .unwrap();
@@ -649,7 +661,10 @@ async fn draw_image_never_bypasses_the_pixel_budget_for_inline_images() {
         let mut vm =
             new_storage_page_task_executor_test_vm_with_loader("https://draw-image.test/", &loader);
         vm.set_layout_policy(policy);
-        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let budget = vm
+            ._context_host
+            .borrow_mut()
+            .isolate_image_budget_for_test();
         let url = solid_image_url(16, 23, false);
         vm.eval(&format!("globalThis.image = new Image(); image.src='{url}'; globalThis.ctx = document.createElement('canvas').getContext('2d')")).unwrap();
         run_next_image_event_task(&mut vm, &loader, "data image ready").await;
@@ -680,7 +695,10 @@ async fn metadata_and_geometry_do_not_decode_hidden_images_or_offscreen_fragment
             &loader,
         );
         vm.set_layout_policy(policy);
-        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let budget = vm
+            ._context_host
+            .borrow_mut()
+            .isolate_image_budget_for_test();
         vm.eval(&format!(
             r#"
             globalThis.loaded = 0;
@@ -803,6 +821,10 @@ async fn full_decode_queue_leaves_room_for_canvas_to_read_an_independent_respons
         new_storage_page_task_executor_test_vm_with_loader("https://canvas.test/", &loader);
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    let budget = vm
+        ._context_host
+        .borrow_mut()
+        .isolate_image_budget_for_test();
     vm.eval(
         r#"
         globalThis.images = [new Image(), new Image()];
@@ -831,7 +853,6 @@ async fn full_decode_queue_leaves_room_for_canvas_to_read_an_independent_respons
         run_next_image_event_task(&mut vm, &loader, "independent image response").await;
     }
     assert_eq!(vm.eval("draw(0)").unwrap(), "23,30,40,255");
-    let budget = vm._context_host.borrow().image_decode_budget_for_test();
     let _busy = (0..IMAGE_DECODE_SLOTS)
         .map(|_| budget.admit_job(0).unwrap())
         .collect::<Vec<_>>();
@@ -839,6 +860,54 @@ async fn full_decode_queue_leaves_room_for_canvas_to_read_an_independent_respons
     assert!(budget.admit_job(1).is_err());
     assert_eq!(vm.eval("draw(1)").unwrap(), "23,30,40,255");
     assert_eq!(budget.raster_stats().0, 1);
+}
+
+#[tokio::test]
+async fn a_busy_peer_cannot_block_a_cold_decode_microtask_or_a_canvas_cache_hit() {
+    use crate::resource::{
+        image_budget::{IMAGE_DECODE_SLOTS, MAX_QUEUED_IMAGE_BYTES},
+        raster_cache::RasterCache,
+    };
+    let peer = RasterCache::for_page();
+    let _jobs = (0..IMAGE_DECODE_SLOTS)
+        .map(|_| peer.budget.admit_job(1).unwrap())
+        .collect::<Vec<_>>();
+    let _waiting = peer.budget.admit_job(MAX_QUEUED_IMAGE_BYTES).unwrap();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader("https://busy.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let url = solid_image_url(1, 173, false);
+    vm.eval(&format!(
+        "globalThis.image = new Image(); image.src='{url}'"
+    ))
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "cold 1x1 image").await;
+
+    let workers = peer.hold_workers().await;
+    vm.eval(
+        r#"
+        globalThis.events = [];
+        image.decode().then(() => events.push('decoded'), e => events.push(e.name));
+        queueMicrotask(() => events.push('alive'));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("events.join()").unwrap(), "alive");
+    drop(workers);
+    finish_image_decodes(&mut vm, &loader).await;
+    assert_eq!(vm.eval("events.join()").unwrap(), "alive,decoded");
+    assert_eq!(
+        vm.eval(
+            r#"
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        ctx.getImageData(0, 0, 1, 1).data.join()
+    "#
+        )
+        .unwrap(),
+        "173,30,40,255"
+    );
 }
 
 #[tokio::test]
@@ -907,7 +976,10 @@ async fn thumbnail_wall_only_decodes_the_requested_level_and_canvas_can_upgrade_
     let mut vm =
         new_storage_page_task_executor_test_vm_with_loader("https://thumbnail.test/", &loader);
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
-    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    let budget = vm
+        ._context_host
+        .borrow_mut()
+        .isolate_image_budget_for_test();
     vm.eval(&format!(r#"
         globalThis.loaded = 0;
         globalThis.failed = 0;
