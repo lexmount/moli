@@ -25,6 +25,12 @@ pub(crate) struct DocumentMedia {
     sizes: RefCell<SizesCache>,
 }
 
+impl std::fmt::Debug for DocumentMedia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentMedia").finish_non_exhaustive()
+    }
+}
+
 impl Default for DocumentMedia {
     fn default() -> Self {
         Self {
@@ -41,6 +47,11 @@ impl MoliStyleEngine {
 }
 
 impl DocumentMedia {
+    #[cfg(test)]
+    pub(crate) fn current_device_for_test(&self) -> Option<Rc<Device>> {
+        Some(self.snapshot.borrow().as_ref()?.device.clone())
+    }
+
     pub(super) fn clear(&self) {
         self.snapshot.take();
         self.sizes.borrow_mut().clear();
@@ -98,29 +109,16 @@ pub(crate) fn evaluate_media_query_list(
     environment: StyloStyleEnvironment,
     viewport: StyleViewport,
 ) -> bool {
-    evaluate_media_query_list_with_context(
-        media_text,
-        environment,
-        viewport,
-        &url::Url::parse("about:blank").expect("static URL"),
-        QuirksMode::NoQuirks,
-    )
-}
-
-pub(crate) fn evaluate_media_query_list_with_context(
-    media_text: &str,
-    environment: StyloStyleEnvironment,
-    viewport: StyleViewport,
-    base_url: &url::Url,
-    quirks_mode: QuirksMode,
-) -> bool {
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
     if media_text.is_empty() {
         return true;
     }
-
-    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
-    moli_css_parse::evaluate_media_query_list(media_text, &device, base_url, quirks_mode)
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    evaluate_parsed_media_list(
+        &moli_css_parse::parse_media_query_list(media_text),
+        environment,
+        viewport,
+        QuirksMode::NoQuirks,
+    )
 }
 
 pub(crate) fn evaluate_parsed_media_list(
