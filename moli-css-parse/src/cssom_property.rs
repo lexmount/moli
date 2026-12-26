@@ -4,20 +4,6 @@ use style::{
     stylesheets::UrlExtraData,
 };
 
-/// Parse a nonempty CSSOM setter value without a document base URL.
-pub fn parse_cssom_property_without_document(
-    name: &str,
-    value: &str,
-    important: bool,
-) -> Option<ParsedCssomProperty> {
-    if value.is_empty() {
-        return None;
-    }
-    with_detached_style_context(|context| {
-        ParsedCssomProperty::parse(name, value, important, context)
-    })
-}
-
 /// Parse a CSSStyleValue in its source URL context, retaining precise units.
 pub fn parse_typed_property(
     name: &str,
@@ -55,7 +41,10 @@ mod tests {
             (r#"url("data:image/svg+xml;a=b")"#, true),
         ] {
             assert_eq!(
-                parse_cssom_property_without_document("--token", value, false).is_some(),
+                with_detached_style_context(|context| {
+                    ParsedCssomProperty::parse("--token", value, false, context)
+                        .is_some_and(|parsed| !parsed.is_removal())
+                }),
                 valid,
                 "CSSOM {value:?}"
             );

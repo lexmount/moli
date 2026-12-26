@@ -23,12 +23,12 @@ mod transform;
 mod util;
 
 pub use color::{
-    is_valid_css_color, parse_absolute_css_color, parse_canvas_color, parse_css_color_scheme_flags,
+    is_valid_css_color, parse_canvas_color, parse_css_color_scheme_flags,
     parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
-pub use cssom_property::{parse_cssom_property_without_document, parse_typed_property};
+pub use cssom_property::parse_typed_property;
 pub use declaration::{CssDeclaration, parse_inspector_declarations};
 pub use device::create_device as create_media_query_device;
 pub use font_face::{
@@ -121,21 +121,6 @@ pub fn stylo_enabled_style_rule_property_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the pinned Stylo world currently enables this exact CSS name in an
-/// ordinary author style rule.
-pub fn stylo_style_rule_property_name_is_enabled(name: &str) -> bool {
-    use style::{
-        properties::PropertyId,
-        stylesheets::{CssRuleType, CssRuleTypes},
-    };
-
-    let Ok(PropertyId::NonCustom(property)) = PropertyId::parse_enabled_for_all_content(name)
-    else {
-        return false;
-    };
-    property.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
-}
-
 pub use util::style_sheet_text_end_position;
 
 pub use util::functional_pseudo_name;
@@ -151,9 +136,7 @@ pub const BROWSER_UA_STYLESHEET: &str = include_str!("browser_ua.css");
 
 #[cfg(test)]
 mod property_surface_tests {
-    use super::{
-        stylo_enabled_style_rule_property_names, stylo_style_rule_property_name_is_enabled,
-    };
+    use super::stylo_enabled_style_rule_property_names;
 
     #[test]
     fn style_rule_property_surface_excludes_page_only_descriptors() {
@@ -165,13 +148,6 @@ mod property_surface_tests {
         assert!(!names.contains(&"page-orientation"));
         assert!(!names.contains(&"-moz-box-sizing"));
         assert!(!names.contains(&"mask-position-x"));
-        assert!(stylo_style_rule_property_name_is_enabled("color"));
-        assert!(!stylo_style_rule_property_name_is_enabled(
-            "-moz-box-sizing"
-        ));
-        assert!(!stylo_style_rule_property_name_is_enabled("size"));
-        assert!(!stylo_style_rule_property_name_is_enabled(
-            "moli-not-a-property"
-        ));
+        assert!(!names.contains(&"moli-not-a-property"));
     }
 }

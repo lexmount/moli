@@ -2309,9 +2309,14 @@ mod tests {
         assert!(first.has_vertical_geometry_hint);
         assert!(!cache.inline_style_facts[&target].source.is_serialized());
 
+        let parsed = style::moli_declaration_block::with_detached_style_context(|context| {
+            crate::css_style::CssPropertyInput::cssom("overflow", "clip visible", false)
+                .parse(context, None)
+                .unwrap()
+        });
         host.edit_cssom_style_attribute(target, |state| {
-            state.block.set_property("overflow", "clip visible", false);
-            true
+            state.block.set_parsed_property(parsed)
+                == moli_css_parse::CssSetResult::ModifiedExisting
         });
         assert!(cache.inline_style_facts(&host, target).overflow_clips);
         assert!(!cache.inline_style_facts[&target].source.is_serialized());

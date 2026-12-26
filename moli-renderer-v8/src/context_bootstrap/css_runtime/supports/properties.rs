@@ -1,26 +1,35 @@
 use crate::detached_css_style::css_style_declaration_exposes_property_name;
+use moli_css_parse::{ParsedCssomProperty, canonical_style_property_name};
+use style::moli_declaration_block::with_detached_style_context;
 
-pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property_value(
-    property: &str,
-    value: &str,
-) -> bool {
-    if property.starts_with("--") {
-        return super::stylo_supports_property_value(property, value);
-    }
-
-    if property.is_empty()
-        || property.contains(char::is_whitespace)
-        || property.contains(':')
-        || property.contains('\\')
-    {
-        return false;
-    }
-    let canonical_property = moli_css_parse::canonical_style_property_name(property);
-    if !css_style_declaration_exposes_property_name(&canonical_property) {
+pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
+    // A CSSOM setter treats an empty string as removal, not a declaration.
+    if value.is_empty() {
         return false;
     }
 
-    super::stylo_supports_property_value(&canonical_property, value)
+    let canonical;
+    let name = if property.starts_with("--") {
+        property
+    } else {
+        if property.is_empty()
+            || property.contains(char::is_whitespace)
+            || property.contains(':')
+            || property.contains('\\')
+        {
+            return false;
+        }
+        canonical = canonical_style_property_name(property);
+        if !css_style_declaration_exposes_property_name(&canonical) {
+            return false;
+        }
+        &canonical
+    };
+
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    with_detached_style_context(|context| {
+        ParsedCssomProperty::parse(name, value, false, context).is_some()
+    })
 }
 
 #[cfg(test)]

@@ -151,9 +151,10 @@ pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let matches = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Supports)
-        .is_some_and(|view| css_supports_condition_text(&view.condition_text));
+    let matches = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.supports_rule_matches()
+    })
+    .unwrap_or(false);
     rv.set_bool(matches);
 }
 

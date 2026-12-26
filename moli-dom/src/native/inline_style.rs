@@ -237,7 +237,7 @@ pub fn mask_compat_property_name(property: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moli_css_parse::{CssDeclarationBlock, CssSetResult};
+    use moli_css_parse::{CssDeclarationBlock, CssSetResult, ParsedCssomProperty};
     use style::moli_declaration_block::with_detached_style_context;
 
     #[test]
@@ -280,8 +280,11 @@ mod tests {
         });
         assert!(!attribute.is_serialized());
         assert_eq!(attribute.serialized(), "padding-left: 10px !important;");
+        let parsed = with_detached_style_context(|context| {
+            ParsedCssomProperty::parse("padding-left", "0", false, context).unwrap()
+        });
         assert!(attribute.edit(|state| {
-            state.block.set_property("padding-left", "0", false) == CssSetResult::ModifiedExisting
+            state.block.set_parsed_property(parsed) == CssSetResult::ModifiedExisting
         }));
         assert!(!attribute.is_serialized());
         assert_eq!(attribute.serialized(), "padding-left: 0px;");
