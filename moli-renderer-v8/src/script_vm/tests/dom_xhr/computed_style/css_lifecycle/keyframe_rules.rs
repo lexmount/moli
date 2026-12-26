@@ -135,6 +135,37 @@ fn css_keyframes_are_resolved_in_the_elements_tree_scope() {
 }
 
 #[test]
+fn css_keyframe_functions_resolve_in_the_shadow_tree_during_sampling() {
+    assert_eq!(
+        sample(
+            r#"@property --length { syntax: "<length>"; inherits: false; initial-value: 0px }
+            @function --from() { result: 1000px; }
+            @function --to() { result: 2000px; }"#,
+            r#"JSON.stringify((() => {
+                const root = box.attachShadow({mode: 'open'});
+                root.innerHTML = `<style>
+                    @keyframes --anim {
+                        from { width: --from(); --length: --from(); --untyped: --from(); }
+                        to { width: --to(); --length: --to(); --untyped: --to(); }
+                    }
+                    @function --from() { result: 0px; }
+                    @function --to() { result: 100px; }
+                    div { animation: --anim 1s paused linear both; }
+                </style><div></div>`;
+                const target = root.querySelector('div');
+                const anim = target.getAnimations()[0];
+                return [400, 500].map(time => {
+                    anim.currentTime = time;
+                    const style = getComputedStyle(target);
+                    return [style.width, style.getPropertyValue('--length'), style.getPropertyValue('--untyped')];
+                });
+            })())"#,
+        ),
+        r#"[["40px","40px","0px"],["50px","50px","100px"]]"#,
+    );
+}
+
+#[test]
 fn css_keyframes_keep_per_property_easing_at_the_same_offset() {
     for first in [
         "opacity:0;animation-timing-function:steps(1,end)",

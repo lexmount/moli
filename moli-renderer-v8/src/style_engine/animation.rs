@@ -389,6 +389,8 @@ impl MoliStyleEngine {
             }
             world.document_state.with_retained_style_system(|retained| {
                 let _thread = moli_selector::StyloLayoutThreadGuard::enter();
+                // Function calls in keyframes are resolved when sampling their values.
+                adapter.use_shadow_cascades(&retained.shadow_cascade_data);
                 let stylist = &retained.stylist;
                 let device = inputs.device.unwrap_or_else(|| stylist.device());
                 let parent = adapter.element(host, handle).and_then(|e| {
