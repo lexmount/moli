@@ -201,6 +201,10 @@ where
         let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
         Some(LayoutScrollInput {
             source: layout_box.geometry_source?,
+            scrollport_size: unzoom.size(LayoutSize::new(
+                extent.scrollport.width,
+                extent.scrollport.height,
+            )),
             minimum_offset: unzoom.point(extent.minimum_offset),
             maximum_offset: unzoom.point(extent.maximum_offset),
             allows_user_scroll: [extent.allows_user_scroll_x, extent.allows_user_scroll_y],

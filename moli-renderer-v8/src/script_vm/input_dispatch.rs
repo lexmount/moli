@@ -14,6 +14,7 @@ mod boundary;
 mod cursor;
 mod document_selection;
 mod drag_source;
+mod keyboard_scroll;
 mod stationary;
 mod text_boundaries;
 mod text_control_selection;
@@ -24,6 +25,7 @@ use boundary::update_mouse_boundary;
 use document_selection::DocumentMouseSelection;
 pub(super) use document_selection::PendingSelectionCollapse;
 use drag_source::dispatch_drag_source_event;
+use keyboard_scroll::{keyboard_scroll_for_key, keyboard_scroll_for_text, scroll_by_key};
 use text_control_selection::TextControlMouseSelection;
 use touch_tap::dispatch_touch_tap_activation;
 
@@ -3137,6 +3139,7 @@ impl ScriptVm {
         let ctrl = modifiers & 2 == 2;
         let meta = modifiers & 4 == 4;
         let shift = modifiers & 8 == 8;
+        let key_modifiers = moli_input::InputModifiers::from_bits(modifiers);
         let canceled_raw_keydown = Cell::new(false);
 
         let result = self.with_native_callback_scope(|scope, runtime_ptr| {
@@ -3278,18 +3281,22 @@ impl ScriptVm {
                 {
                     return Ok(input_dispatch_outcome(true));
                 }
-                if target.is_text_control || contenteditable_editing_host(runtime, handle).is_some()
-                {
-                    return Ok(input_dispatch_outcome(perform_text_input(
+                let is_editor = target.is_text_control
+                    || contenteditable_editing_host(runtime, handle).is_some();
+                let has_inserted = is_editor
+                    && perform_text_input(
                         scope,
                         runtime_ptr,
                         handle,
                         text,
                         TextEditInputType::InsertText,
                         TextInputSource::Keyboard,
-                    )));
+                    );
+                if !has_inserted && let Some(scroll) = keyboard_scroll_for_text(text, key_modifiers)
+                {
+                    scroll_by_key(scope, runtime_ptr, handle, scroll)?;
                 }
-                return Ok(input_dispatch_outcome(true));
+                return Ok(input_dispatch_outcome(has_inserted || !is_editor));
             }
 
             if event_name == "keyup" && is_space_key(&key_lower) {
@@ -3308,23 +3315,24 @@ impl ScriptVm {
                 return Ok(input_dispatch_outcome(true));
             }
 
-            if target.is_radio
-                && matches!(
-                    key_lower.as_str(),
-                    "arrowdown"
-                        | "down"
-                        | "arrowright"
-                        | "right"
-                        | "arrowup"
-                        | "up"
-                        | "arrowleft"
-                        | "left"
-                )
-            {
-                let radios = radio_group_members(runtime, handle);
-                if radios.is_empty() {
-                    return Ok(input_dispatch_outcome(true));
-                }
+            let is_arrow_key = matches!(
+                key_lower.as_str(),
+                "arrowdown"
+                    | "down"
+                    | "arrowright"
+                    | "right"
+                    | "arrowup"
+                    | "up"
+                    | "arrowleft"
+                    | "left"
+            );
+            let radios = if target.is_radio && is_arrow_key {
+                radio_group_members(runtime, handle)
+            } else {
+                Vec::new()
+            };
+            // Without another button to move to, the arrows scroll.
+            if radios.len() > 1 {
                 let current_index = radios.iter().position(|candidate| *candidate == handle);
                 let delta = if matches!(
                     key_lower.as_str(),
@@ -3462,10 +3470,13 @@ impl ScriptVm {
                     runtime_ptr,
                     handle,
                     &key_lower,
-                    moli_input::InputModifiers::from_bits(modifiers),
+                    key_modifiers,
                 );
             }
 
+            if let Some(scroll) = keyboard_scroll_for_key(&key_lower, key_modifiers) {
+                scroll_by_key(scope, runtime_ptr, handle, scroll)?;
+            }
             Ok(input_dispatch_outcome(true))
         });
         if canceled_raw_keydown.get() {
