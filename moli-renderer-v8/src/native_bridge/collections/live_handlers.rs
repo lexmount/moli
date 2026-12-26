@@ -246,7 +246,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_query(
     if is_array_index_property_name(&key) || key == "length" {
         return v8::Intercepted::kNo;
     };
-    if named_item_matches(unsafe { &*runtime_ptr }, &descriptor, &key).is_empty() {
+    if !has_named_item(unsafe { &*runtime_ptr }, &descriptor, &key) {
         return v8::Intercepted::kNo;
     }
     // Direct writes to a supported name are rejected by the setter interceptor.
@@ -359,7 +359,7 @@ fn live_collection_has_named_property(
     let key = key.to_rust_string_lossy(scope);
     !is_array_index_property_name(&key)
         && key != "length"
-        && !named_item_matches(unsafe { &*runtime_ptr }, &descriptor, &key).is_empty()
+        && has_named_item(unsafe { &*runtime_ptr }, &descriptor, &key)
 }
 
 fn live_collection_named_value<'s>(
@@ -371,22 +371,13 @@ fn live_collection_named_value<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let context = receiver.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let runtime = unsafe { &mut *runtime_ptr };
-    let matches = named_item_matches(runtime, descriptor, &key);
-    if descriptor.collection_kind == CollectionKind::FormControlsCollection && matches.len() > 1 {
-        let live_descriptor = LiveCollectionDescriptor {
-            collection_kind: CollectionKind::RadioNodeList,
-            query_kind: LiveCollectionQueryKind::FormControlsByName,
-            root: descriptor.root,
-            query: Some(key),
-            include_root: false,
-            tag_name_html_document: None,
-            resolution_cache: Default::default(),
-        };
-        return Some(build_live_collection_wrapper(scope, runtime_ptr, live_descriptor).into());
-    }
-    let handle = matches.first().copied()?;
-    wrapped_handle_value(scope, runtime_ptr, handle)
+    named_item_value(
+        scope,
+        runtime_ptr,
+        descriptor,
+        key,
+        descriptor.collection_kind,
+    )
 }
 
 pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_getter<'s>(

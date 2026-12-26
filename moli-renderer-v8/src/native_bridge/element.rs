@@ -74,7 +74,7 @@ fn record_form_lookup_enumeration_for_test() {
 }
 
 #[cfg(test)]
-fn record_form_lookup_node_for_test() {
+pub(super) fn record_form_lookup_node_for_test() {
     FORM_LOOKUP_WORK.with(|work| {
         let mut current = work.get();
         current.inspected_nodes += 1;

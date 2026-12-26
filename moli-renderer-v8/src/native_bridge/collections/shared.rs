@@ -92,33 +92,58 @@ pub(in crate::native_bridge::collections) fn object_collection_id(
         .map_err(|_| "live collection descriptor field had invalid type".to_owned())
 }
 
-pub(super) fn matches_named_item(host: &PageScriptHost, handle: DomHandle, key: &str) -> bool {
+fn matches_named_item(host: &PageScriptHost, handle: DomHandle, key: &str) -> bool {
     host.dom_host()
         .node(handle)
         .and_then(Node::as_element)
         .is_some_and(|element| element.matches_named_item_key(key))
 }
 
-pub(in crate::native_bridge::collections) fn named_item_matches(
+pub(super) fn has_named_item(
     host: &PageScriptHost,
     descriptor: &LiveCollectionDescriptor,
     key: &str,
-) -> Vec<DomHandle> {
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
-        return Vec::new();
-    }
-
+) -> bool {
     descriptor
         .resolve(host)
         .iter()
-        .copied()
-        .filter(|handle| matches_named_item(host, *handle, key))
-        .collect()
+        .any(|&handle| matches_named_item(host, handle, key))
+}
+
+pub(super) fn named_item_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    descriptor: &LiveCollectionDescriptor,
+    key: String,
+    interface: CollectionKind,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let host = unsafe { &*runtime_ptr };
+    let handles = descriptor.resolve(host);
+    let mut matches = handles.iter().copied().filter(|&handle| {
+        #[cfg(test)]
+        if descriptor.collection_kind == CollectionKind::FormControlsCollection {
+            crate::native_bridge::element::record_form_lookup_node_for_test();
+        }
+        matches_named_item(host, handle, &key)
+    });
+    let first = matches.next()?;
+    // A borrowed HTMLCollection.namedItem still returns the first element.
+    // Only the form overload needs a second match to select a live list.
+    if interface == CollectionKind::FormControlsCollection && matches.next().is_some() {
+        return Some(
+            build_live_collection_for_node(
+                scope,
+                runtime_ptr,
+                descriptor.root,
+                CollectionKind::RadioNodeList,
+                LiveCollectionQueryKind::FormControlsByName,
+                Some(key),
+                false,
+            )
+            .into(),
+        );
+    }
+    wrapped_handle_value(scope, runtime_ptr, first)
 }
 
 pub(in crate::native_bridge::collections) fn named_item_property_names(
