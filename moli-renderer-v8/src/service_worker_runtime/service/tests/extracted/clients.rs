@@ -2579,15 +2579,21 @@ async fn late_registration_lookup_cannot_resurrect_an_unregistered_scope() {
         .await
         .unwrap()
         .unwrap();
+    // Hold the original lookup until the asynchronous unregister commits.
+    let lookup = service.take_completion_for_test();
     assert!(service.mark_registration_unregistered(&scope));
-    service.drain_service_lane();
-    if !page.has_ready_task() {
-        tokio::time::timeout(Duration::from_secs(5), wakes.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        service.drain_service_lane();
-    }
+    lookup(&service);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            service.drain_service_lane();
+            if page.has_ready_task() {
+                break;
+            }
+            wakes.recv().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
     let Some(RendererServiceWorkerInternalTask::Registration(completion)) = page.pop_internal()
     else {
         panic!("missing lookup reply");

@@ -1438,12 +1438,13 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
         return;
     };
     let host = unsafe { &*host_ptr };
-    match host.set_service_worker_navigation_preload_enabled(registration_id, enabled) {
-        Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Err(error) => reject_service_worker_navigation_preload_state_error(scope, resolver, error),
-    }
+    crate::context_bootstrap::start_navigation_preload_change(
+        scope,
+        resolver,
+        host.browser_context_runtime().service_worker_runtime(),
+        registration_id,
+        crate::service_worker_runtime::NavigationPreloadChange::Enabled(enabled),
+    );
 }
 
 fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
@@ -1491,12 +1492,13 @@ fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
         return;
     };
     let host = unsafe { &*host_ptr };
-    match host.set_service_worker_navigation_preload_header_value(registration_id, header_value) {
-        Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Err(error) => reject_service_worker_navigation_preload_state_error(scope, resolver, error),
-    }
+    crate::context_bootstrap::start_navigation_preload_change(
+        scope,
+        resolver,
+        host.browser_context_runtime().service_worker_runtime(),
+        registration_id,
+        crate::service_worker_runtime::NavigationPreloadChange::Header(header_value),
+    );
 }
 
 fn service_worker_navigation_preload_manager_get_state_callback<'s>(

@@ -8,7 +8,7 @@ use crate::service_worker_runtime::resource_store::{
     InstalledScript, InstalledScriptLookup, InstalledScriptSource,
 };
 
-fn service_worker_update_check_now_ms() -> u64 {
+pub(super) fn service_worker_update_check_now_ms() -> u64 {
     let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return 0;
     };
@@ -438,47 +438,39 @@ impl ServiceWorkerRuntimeService {
             .map_err(registration_error_for_resource_store_failure)
     }
 
-    pub(super) fn persist_registration_options_locked(
+    // Admit under the state lock, then publish only on the service lane.
+    // Even a closed database must settle the admitted job exactly once.
+    pub(super) fn submit_registration_write(
         &self,
-        registration: &ServiceWorkerRegistration,
-    ) -> Result<(), ServiceWorkerRegistrationError> {
-        if registration.pending_unregistration {
-            return Ok(());
+        key: ServiceWorkerRegistrationKey,
+        write: RegistrationWrite,
+        finish: impl FnOnce(&Self, anyhow::Result<()>) + Send + 'static,
+    ) {
+        let weak = self.downgrade();
+        let reply = Arc::new(parking_lot::Mutex::new(Some(finish)));
+        let complete = move |result| {
+            if let Some(finish) = reply.lock().take() {
+                weak.enqueue_service_lane_completion(move |service| finish(service, result));
+            }
+        };
+        if let Err(error) =
+            self.inner
+                .resource_store
+                .enqueue_registration_write(key, write, complete.clone())
+        {
+            complete(Err(error));
         }
-        self.inner
-            .resource_store
-            .update_registration_options(
-                registration.key(),
-                registration.update_via_cache,
-                &registration.navigation_preload_state,
-                registration.last_update_check_time_ms,
-            )
-            .map_err(registration_error_for_resource_store_failure)
-    }
-
-    pub(super) fn set_registration_unregistered_locked(
-        &self,
-        registration: &mut ServiceWorkerRegistration,
-        unregistered: bool,
-    ) -> Result<bool, ServiceWorkerRegistrationError> {
-        if registration.pending_unregistration == unregistered {
-            return Ok(false);
-        }
-        self.inner
-            .resource_store
-            .set_registration_unregistered(registration.key(), unregistered)
-            .map_err(registration_error_for_resource_store_failure)?;
-        registration.pending_unregistration = unregistered;
-        Ok(true)
     }
 
     pub(super) fn delete_registration_resources_for_key_locked(
         &self,
         key: &ServiceWorkerRegistrationKey,
     ) {
-        if let Err(error) = self.inner.resource_store.delete_registration(key) {
-            tracing::warn!(%error, "could not reap unregistered Service Worker resources");
-        }
+        self.submit_registration_write(key.clone(), RegistrationWrite::Delete, |_, result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not reap unregistered Service Worker resources");
+            }
+        });
     }
 
     pub(super) fn retire_version_resources(&self, version_id: ServiceWorkerVersionId) {

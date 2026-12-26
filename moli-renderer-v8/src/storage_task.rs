@@ -13,6 +13,7 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum StorageTaskResult {
+    Preload(Result<(), crate::runtime::ServiceWorkerNavigationPreloadStateError>),
     Opfs(OpfsTaskResult),
     CacheStorage(Result<CacheStorageResult, String>),
     StorageBucket(SqlBucketOperationResult),

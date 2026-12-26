@@ -270,6 +270,7 @@ impl ServiceWorkerResourceStore {
         })
     }
 
+    #[cfg(test)]
     fn mutate(
         &self,
         operation: impl FnOnce(&mut Connection) -> Result<()> + Send + 'static,
@@ -371,6 +372,62 @@ impl ServiceWorkerResourceStore {
         }))
     }
 
+    pub(in super::super) fn enqueue_registration_write(
+        &self,
+        key: ServiceWorkerRegistrationKey,
+        write: RegistrationWrite,
+        complete: impl FnOnce(Result<()>) + Send + 'static,
+    ) -> Result<()> {
+        #[cfg(test)]
+        let state = self.state.clone();
+        let operation = move |connection: &mut Connection| {
+            #[cfg(test)]
+            state.check_persist_failure()?;
+            let scope = key.scope_url.as_str();
+            match write {
+                RegistrationWrite::MarkUnregistered(value) => {
+                    connection.execute(
+                        "UPDATE registrations SET unregistered = ?3
+                        WHERE storage_key=?1 AND scope_url=?2",
+                        params![key.storage_key, scope, value],
+                    )?;
+                }
+                RegistrationWrite::Delete => {
+                    connection.execute(
+                        "DELETE FROM registrations
+                        WHERE storage_key=?1 AND scope_url=?2 AND unregistered=1",
+                        params![key.storage_key, scope],
+                    )?;
+                }
+                change => {
+                    // The owner may still be awaiting an earlier write. Patch only
+                    // this operation's fields on the latest committed options.
+                    let Some(mut options) = current_options(connection, &key.storage_key, scope)?
+                    else {
+                        return Ok(());
+                    };
+                    match change {
+                        RegistrationWrite::Preload(change) => {
+                            change.apply(&mut options.navigation_preload_state)
+                        }
+                        RegistrationWrite::Checked(mode, when) => {
+                            options.update_via_cache = mode.as_str().to_owned();
+                            options.last_update_check_time_ms = Some(when);
+                        }
+                        _ => unreachable!(),
+                    }
+                    connection.execute("UPDATE registrations SET options = ?3 WHERE storage_key = ?1 AND scope_url = ?2 AND unregistered = 0",
+                        params![key.storage_key,scope,serde_json::to_string(&options)?])?;
+                }
+            }
+            Ok(())
+        };
+        self.database
+            .submit(None, self.with_reap(operation), complete)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(in super::super) fn update_registration_options(
         &self,
         key: ServiceWorkerRegistrationKey,
@@ -390,21 +447,7 @@ impl ServiceWorkerResourceStore {
         })
     }
 
-    pub(in super::super) fn set_registration_unregistered(
-        &self,
-        key: ServiceWorkerRegistrationKey,
-        unregistered: bool,
-    ) -> Result<()> {
-        self.mutate(move |connection| {
-            connection.execute(
-                "UPDATE registrations SET unregistered = ?3
-                 WHERE storage_key=?1 AND scope_url=?2",
-                params![key.storage_key, key.scope_url.as_str(), unregistered],
-            )?;
-            Ok(())
-        })
-    }
-
+    #[cfg(test)]
     pub(in super::super) fn delete_registration(
         &self,
         key: &ServiceWorkerRegistrationKey,
@@ -451,6 +494,11 @@ impl ServiceWorkerResourceStore {
         self.state
             .pending_persist_failures
             .store(count, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn drain_writes_for_test(&self) {
+        self.database.drain().unwrap();
     }
 
     #[cfg(test)]
@@ -731,11 +779,20 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
         let mut waiting = super::tests::stored_registration();
         waiting.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
         let key = super::tests::registration_key_for(&waiting);
+        let mark_unregistered = |value| -> Result<()> {
+            let (send, receive) = std::sync::mpsc::channel();
+            store.enqueue_registration_write(
+                key.clone(),
+                RegistrationWrite::MarkUnregistered(value),
+                move |result| send.send(result).unwrap(),
+            )?;
+            receive.recv_timeout(std::time::Duration::from_secs(10))?
+        };
         store.store_installed_version(waiting.clone())?;
         check(normal)?;
-        store.set_registration_unregistered(key.clone(), true)?;
+        mark_unregistered(true)?;
         check(normal)?;
-        store.set_registration_unregistered(key.clone(), false)?;
+        mark_unregistered(false)?;
         store.promote_version(
             key.clone(),
             waiting.version_id,
@@ -748,7 +805,7 @@ fn service_worker_journal_follows_the_partition_lifetime() -> Result<()> {
         failed.version_id = store.next_version_id();
         failed.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
         store.store_installed_version(failed.clone())?;
-        store.set_registration_unregistered(key.clone(), false)?;
+        mark_unregistered(false)?;
         check(normal)?;
         let (send, receive) = std::sync::mpsc::channel();
         store.enqueue_retirement(failed.version_id, move |result| send.send(result).unwrap())?;
@@ -812,6 +869,20 @@ fn initialize(connection: &mut Connection) -> Result<u64> {
     Ok(u64::try_from(largest)? + 1)
 }
 
+fn current_options(
+    connection: &Connection,
+    key: &str,
+    scope: &str,
+) -> Result<Option<RegistrationOptions>> {
+    let encoded = connection.query_row(
+        "SELECT options FROM registrations WHERE storage_key=?1 AND scope_url=?2 AND unregistered=0",
+        params![key,scope], |row| row.get::<_, String>(0)
+    ).optional()?;
+    Ok(encoded
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?)
+}
+
 fn encode_registration_options(
     update_via_cache: ServiceWorkerUpdateViaCache,
     preload: &ServiceWorkerNavigationPreloadState,
@@ -854,9 +925,16 @@ fn write_registration(
         ServiceWorkerVersionLifecycleState::Activated => "active",
         _ => anyhow::bail!("only installed Service Worker versions can be persisted"),
     };
+    // A preload write may precede this install on the database FIFO while
+    // its acknowledgement is still waiting on the service lane.
+    let previous = current_options(connection, storage_key, scope)?;
     let options = encode_registration_options(
         registration.update_via_cache,
-        &registration.navigation_preload_state,
+        previous
+            .as_ref()
+            .map_or(&registration.navigation_preload_state, |value| {
+                &value.navigation_preload_state
+            }),
         registration.last_update_check_time_ms,
     )?;
     let version = serde_json::to_string(&StoredVersion {

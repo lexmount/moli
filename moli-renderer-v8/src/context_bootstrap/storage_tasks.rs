@@ -121,6 +121,64 @@ pub(super) fn dispatch_storage_promise<'s>(
     }
 }
 
+pub(crate) fn start_navigation_preload_change<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    runtime: crate::service_worker_runtime::ServiceWorkerRuntimeService,
+    registration: crate::runtime::ServiceWorkerRegistrationId,
+    change: crate::service_worker_runtime::NavigationPreloadChange,
+) {
+    let Some(key) = runtime.preload_storage_key(registration) else {
+        return settle_preload(
+            scope,
+            resolver,
+            Err(crate::runtime::ServiceWorkerNavigationPreloadStateError::InvalidState),
+        );
+    };
+    let Some(reply) = register_storage_promise(
+        scope,
+        resolver,
+        StorageBucketLocator::default_bucket(&key),
+        None,
+        None,
+    ) else {
+        return settle_preload(
+            scope,
+            resolver,
+            Err(crate::runtime::ServiceWorkerNavigationPreloadStateError::InvalidState),
+        );
+    };
+    runtime.change_navigation_preload(registration, change, move |result| {
+        reply.send(StorageTaskResult::Preload(result))
+    });
+}
+
+fn settle_preload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    result: Result<(), crate::runtime::ServiceWorkerNavigationPreloadStateError>,
+) {
+    use crate::runtime::ServiceWorkerNavigationPreloadStateError::{InvalidState, StorageFailure};
+    match result {
+        Ok(()) => {
+            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        }
+        Err(InvalidState) => {
+            let exception = new_dom_exception_value(
+                scope,
+                "Registration failed - no active Service Worker",
+                "InvalidStateError",
+            );
+            let _ = resolver.reject(scope, exception);
+        }
+        Err(StorageFailure) => {
+            let message = crate::util::v8str(scope, "Failed to persist navigation preload state.");
+            let error = v8::Exception::type_error(scope, message);
+            let _ = resolver.reject(scope, error);
+        }
+    }
+}
+
 impl PendingStorageTask {
     /// The caller has removed the entry from its owner before entering V8.
     pub(crate) fn settle(self, scope: &mut v8::PinScope<'_, '_>, result: StorageTaskResult) {
@@ -142,6 +200,7 @@ impl PendingStorageTask {
                 }
                 let resolver = v8::Local::new(scope, &resolver);
                 match result {
+                    StorageTaskResult::Preload(result) => settle_preload(scope, resolver, result),
                     StorageTaskResult::Opfs(result) => opfs::settle_opfs_task_result(
                         scope,
                         resolver,

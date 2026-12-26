@@ -799,12 +799,13 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
         );
         return;
     };
-    match runtime.set_navigation_preload_enabled_for_registration(registration_id, enabled) {
-        Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Err(error) => reject_worker_navigation_preload_state_error(scope, resolver, error),
-    }
+    crate::context_bootstrap::start_navigation_preload_change(
+        scope,
+        resolver,
+        runtime,
+        registration_id,
+        crate::service_worker_runtime::NavigationPreloadChange::Enabled(enabled),
+    );
 }
 
 pub(super) fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
@@ -850,14 +851,13 @@ pub(super) fn service_worker_navigation_preload_manager_set_header_value_callbac
         );
         return;
     };
-    match runtime
-        .set_navigation_preload_header_value_for_registration(registration_id, header_value)
-    {
-        Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
-        }
-        Err(error) => reject_worker_navigation_preload_state_error(scope, resolver, error),
-    }
+    crate::context_bootstrap::start_navigation_preload_change(
+        scope,
+        resolver,
+        runtime,
+        registration_id,
+        crate::service_worker_runtime::NavigationPreloadChange::Header(header_value),
+    );
 }
 
 pub(super) fn service_worker_navigation_preload_manager_get_state_callback<'s>(

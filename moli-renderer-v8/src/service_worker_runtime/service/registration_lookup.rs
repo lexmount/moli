@@ -322,62 +322,85 @@ impl ServiceWorkerRuntimeService {
             .map(|registration| registration.navigation_preload_state.clone())
     }
 
+    pub(crate) fn preload_storage_key(&self, id: ServiceWorkerRegistrationId) -> Option<String> {
+        self.inner
+            .state
+            .lock()
+            .registrations
+            .get(&id)
+            .map(|registration| registration.storage_key.clone())
+    }
+
+    pub(crate) fn change_navigation_preload(
+        &self,
+        id: ServiceWorkerRegistrationId,
+        change: NavigationPreloadChange,
+        complete: impl FnOnce(Result<(), ServiceWorkerNavigationPreloadStateError>) + Send + 'static,
+    ) {
+        use ServiceWorkerNavigationPreloadStateError::{InvalidState, StorageFailure};
+        let state = self.inner.state.lock();
+        let Some(registration) = state.registrations.get(&id).filter(|registration| {
+            !registration.pending_unregistration
+                && navigation_preload_version_id(&state, registration).is_some()
+        }) else {
+            drop(state);
+            return complete(Err(InvalidState));
+        };
+        self.submit_registration_write(
+            registration.key(),
+            RegistrationWrite::Preload(change.clone()),
+            move |service, result| {
+                let mut state = service.inner.state.lock();
+                let result = result.map_err(|_| StorageFailure).and_then(|()| {
+                    let registration = state
+                        .registrations
+                        .get_mut(&id)
+                        .filter(|registration| !registration.pending_unregistration)
+                        .ok_or(InvalidState)?;
+                    change.apply(&mut registration.navigation_preload_state);
+                    Ok(())
+                });
+                drop(state);
+                complete(result);
+            },
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_navigation_preload_enabled_for_registration(
         &self,
-        registration_id: ServiceWorkerRegistrationId,
+        id: ServiceWorkerRegistrationId,
         enabled: bool,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        self.update_navigation_preload_state_for_registration(registration_id, |state| {
-            state.enabled = enabled;
-        })
+        self.change_navigation_preload_for_test(id, NavigationPreloadChange::Enabled(enabled))
     }
 
+    #[cfg(test)]
     pub(crate) fn set_navigation_preload_header_value_for_registration(
         &self,
-        registration_id: ServiceWorkerRegistrationId,
-        header_value: String,
+        id: ServiceWorkerRegistrationId,
+        value: String,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        self.update_navigation_preload_state_for_registration(registration_id, |state| {
-            state.header_value = header_value;
-        })
+        self.change_navigation_preload_for_test(id, NavigationPreloadChange::Header(value))
     }
 
-    fn update_navigation_preload_state_for_registration(
+    #[cfg(test)]
+    fn change_navigation_preload_for_test(
         &self,
-        registration_id: ServiceWorkerRegistrationId,
-        update: impl FnOnce(&mut ServiceWorkerNavigationPreloadState),
+        id: ServiceWorkerRegistrationId,
+        change: NavigationPreloadChange,
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
-        let mut state = self.inner.state.lock();
-        if state
-            .registrations
-            .get(&registration_id)
-            .filter(|registration| !registration.pending_unregistration)
-            .and_then(|registration| navigation_preload_version_id(&state, registration))
-            .is_none()
-        {
-            return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
+        let (send, recv) = std::sync::mpsc::channel();
+        self.change_navigation_preload(id, change, move |result| send.send(result).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            self.drain_service_lane();
+            if let Ok(result) = recv.try_recv() {
+                return result;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
         }
-        let registration = state
-            .registrations
-            .get_mut(&registration_id)
-            .expect("registration was checked under the runtime lock");
-        let previous_state = registration.navigation_preload_state.clone();
-        update(&mut registration.navigation_preload_state);
-        if self
-            .inner
-            .resource_store
-            .update_registration_options(
-                registration.key(),
-                registration.update_via_cache,
-                &registration.navigation_preload_state,
-                registration.last_update_check_time_ms,
-            )
-            .is_ok()
-        {
-            return Ok(());
-        }
-        registration.navigation_preload_state = previous_state;
-        Err(ServiceWorkerNavigationPreloadStateError::StorageFailure)
     }
 
     #[cfg(test)]

@@ -51,6 +51,7 @@ fn unregister_queues_behind_installing_registration_job() {
         kind: ServiceWorkerLifecycleEventKind::Install,
         result: Ok(()),
     });
+    service.drain_registration_writes_for_test();
 
     let completion = pop_register_completion(&mut completion_queue);
     assert_eq!(completion.request_id, request_id_for_test(11));
@@ -861,6 +862,7 @@ fn force_update_page_load_install_reports_devtools_warning() {
             change: ServiceWorkerScriptUpdateCheckChange::ScriptComparisonSkipped,
         }),
     );
+    service.drain_registration_writes_for_test();
 
     let target_events = service.take_target_output_events_for_test();
     assert!(
@@ -978,6 +980,7 @@ fn identical_main_script_update_check_destroys_precreated_installing_version() {
         registration_id,
         Ok(test_update_check_result(&script_url, "abc", false)),
     );
+    service.drain_registration_writes_for_test();
 
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.version_count, 1);
@@ -1079,6 +1082,7 @@ fn imported_script_update_check_change_creates_installing_version() {
         registration_id,
         Ok(test_update_check_result(&script_url, "abc", true)),
     );
+    service.drain_registration_writes_for_test();
 
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.version_count, 2);

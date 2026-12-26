@@ -547,6 +547,15 @@ impl ServiceWorkerJobCoordinator {
         first
     }
 
+    pub(super) fn park_for_write(
+        &mut self,
+        key: &ServiceWorkerRegistrationKey,
+        job: ServiceWorkerQueuedJob,
+    ) {
+        assert!(self.scopes_waiting_for_store.insert(key.clone()));
+        self.queues.entry(key.clone()).or_default().push_front(job);
+    }
+
     pub(super) fn scope_waiting_for_store(&self, key: &ServiceWorkerRegistrationKey) -> bool {
         self.scopes_waiting_for_store.contains(key)
     }

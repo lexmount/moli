@@ -463,14 +463,29 @@ impl ServiceWorkerRuntimeService {
         registration_id: ServiceWorkerRegistrationId,
         result: ServiceWorkerScriptUpdateCheckCompletion,
     ) {
+        self.finish_checked_update(registration_id, result, None);
+    }
+
+    fn finish_checked_update(
+        &self,
+        registration_id: ServiceWorkerRegistrationId,
+        result: ServiceWorkerScriptUpdateCheckCompletion,
+        receipt: Option<(ServiceWorkerVersionId, anyhow::Result<u64>)>,
+    ) {
         let (launch, queue_progress) = {
             let mut state = self.inner.state.lock();
             let Some(pending_check) = state
                 .pending_main_script_update_checks
-                .remove(&registration_id)
+                .get(&registration_id)
             else {
                 return;
             };
+            if receipt
+                .as_ref()
+                .is_some_and(|(version, _)| *version != pending_check.new_version_id)
+            {
+                return;
+            }
             let diagnostic_script_url = pending_check.queued_job.script_url.to_string();
             let diagnostic_newest_version_id = pending_check.newest_version_id;
             let record_update_check =
@@ -492,7 +507,6 @@ impl ServiceWorkerRuntimeService {
                     );
                 };
             let new_version_id = pending_check.new_version_id;
-            let mut queued_job = pending_check.queued_job;
             let stale_error = || {
                 ServiceWorkerScriptUpdateCheckFailure::stale(
                     "service worker main script update check became stale".to_owned(),
@@ -528,6 +542,36 @@ impl ServiceWorkerRuntimeService {
                 .is_some_and(|resource| {
                     resource.metadata.body_sha256 == pending_check.newest_body_sha256
                 });
+            if result.is_ok()
+                && registration_is_current
+                && newest_resource_is_current
+                && receipt.is_none()
+            {
+                let registration = &state.registrations[&registration_id];
+                let when = super::registration_store::service_worker_update_check_now_ms().max(
+                    registration
+                        .last_update_check_time_ms
+                        .unwrap_or_default()
+                        .saturating_add(1),
+                );
+                self.submit_registration_write(
+                    registration.key(),
+                    RegistrationWrite::Checked(registration.update_via_cache, when),
+                    move |service, stored| {
+                        service.finish_checked_update(
+                            registration_id,
+                            result,
+                            Some((new_version_id, stored.map(|()| when))),
+                        );
+                    },
+                );
+                return;
+            }
+            let mut queued_job = state
+                .pending_main_script_update_checks
+                .remove(&registration_id)
+                .expect("update check is still current")
+                .queued_job;
             if !registration_is_current || !newest_resource_is_current {
                 let failure = stale_error();
                 let message = failure.message.clone();
@@ -562,59 +606,51 @@ impl ServiceWorkerRuntimeService {
                             main_script,
                             change,
                         } = update_check;
+                        let stored = receipt.expect("a successful check persists before publication").1
+                            .map_err(super::registration_store::registration_error_for_resource_store_failure);
+                        if let Ok(when) = &stored {
+                            state
+                                .registrations
+                                .get_mut(&registration_id)
+                                .unwrap()
+                                .last_update_check_time_ms = Some(*when);
+                        }
                         match change {
-                            ServiceWorkerScriptUpdateCheckChange::Identical => {
-                                bump_registration_last_update_check_time_locked(
-                                    &mut state,
-                                    registration_id,
-                                );
-                                match self.persist_registration_options_locked(
-                                    &state.registrations[&registration_id],
-                                ) {
-                                    Err(register_error) => {
-                                        let message = register_error.message.clone();
-                                        record_update_check(
-                                            &mut state,
-                                            "store-failed",
-                                            Some("abort"),
-                                            Some(message),
-                                            None,
-                                        );
-                                        let callbacks = std::mem::take(&mut queued_job.callbacks);
-                                        reject_update(&mut state, callbacks, register_error)
-                                    }
-                                    Ok(_) => {
-                                        record_update_check(
-                                            &mut state,
-                                            "identical",
-                                            None,
-                                            None,
-                                            None,
-                                        );
-                                        let mut queue_progress =
-                                            cleanup_precreated_version(&mut state);
-                                        let registration =
-                                            state.registrations.get(&registration_id).expect(
-                                                "current update check registration should exist",
-                                            );
-                                        let snapshot = service_worker_registration_snapshot(
-                                            &state,
-                                            registration,
-                                        );
-                                        let callbacks = std::mem::take(&mut queued_job.callbacks);
-                                        ServiceWorkerRegisterJob::publish_locked(
-                                            &mut state, callbacks, snapshot,
-                                        );
-                                        queue_progress.extend(
-                                            self.advance_registration_job_queue_locked(
-                                                &mut state,
-                                                registration_id,
-                                            ),
-                                        );
-                                        (None, queue_progress)
-                                    }
+                            ServiceWorkerScriptUpdateCheckChange::Identical => match stored {
+                                Err(register_error) => {
+                                    let message = register_error.message.clone();
+                                    record_update_check(
+                                        &mut state,
+                                        "store-failed",
+                                        Some("abort"),
+                                        Some(message),
+                                        None,
+                                    );
+                                    let callbacks = std::mem::take(&mut queued_job.callbacks);
+                                    reject_update(&mut state, callbacks, register_error)
                                 }
-                            }
+                                Ok(_) => {
+                                    record_update_check(&mut state, "identical", None, None, None);
+                                    let mut queue_progress = cleanup_precreated_version(&mut state);
+                                    let registration = state
+                                        .registrations
+                                        .get(&registration_id)
+                                        .expect("current update check registration should exist");
+                                    let snapshot =
+                                        service_worker_registration_snapshot(&state, registration);
+                                    let callbacks = std::mem::take(&mut queued_job.callbacks);
+                                    ServiceWorkerRegisterJob::publish_locked(
+                                        &mut state, callbacks, snapshot,
+                                    );
+                                    queue_progress.extend(
+                                        self.advance_registration_job_queue_locked(
+                                            &mut state,
+                                            registration_id,
+                                        ),
+                                    );
+                                    (None, queue_progress)
+                                }
+                            },
                             ServiceWorkerScriptUpdateCheckChange::ScriptComparisonSkipped
                             | ServiceWorkerScriptUpdateCheckChange::MainScriptDifferent
                             | ServiceWorkerScriptUpdateCheckChange::ImportedScriptDifferent {
@@ -642,13 +678,7 @@ impl ServiceWorkerRuntimeService {
                                         unreachable!("identical update check handled above")
                                     }
                                 };
-                                bump_registration_last_update_check_time_locked(
-                                    &mut state,
-                                    registration_id,
-                                );
-                                match self.persist_registration_options_locked(
-                                    &state.registrations[&registration_id],
-                                ) {
+                                match stored {
                                     Err(register_error) => {
                                         let message = register_error.message.clone();
                                         record_update_check(

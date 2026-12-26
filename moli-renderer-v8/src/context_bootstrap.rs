@@ -160,6 +160,7 @@ pub(crate) use self::opfs::{
     file_system_file_snapshot_clone_payload_from_object,
     file_system_handle_clone_payload_from_object, file_system_handle_durable_payload_from_object,
 };
+pub(crate) use storage_tasks::start_navigation_preload_change;
 mod performance_observer_runtime;
 mod reporting_observer;
 pub(crate) use reporting_observer::notify_report as notify_reporting_observers;

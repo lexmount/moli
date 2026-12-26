@@ -461,11 +461,13 @@ fn unregister_persists_removal_before_releasing_controlled_scripts() {
         ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
     );
     resource_store.fail_next_persist_for_test();
-    let ServiceWorkerUnregisterStart::Completed(Err(error)) =
-        service.start_unregistration_job(&scope_url, key.storage_key.clone(), None)
-    else {
-        panic!("a failed durable unregister must reject the job");
-    };
+    let mut replies = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
+    assert_eq!(
+        service.start_unregistration(&scope_url, request_id_for_test(31), 1, replies.sender()),
+        ServiceWorkerUnregisterStart::Queued
+    );
+    service.wait_for_scope_write(&key);
+    let error = pop_unregister_completion(&mut replies).result.unwrap_err();
     assert_eq!(error.kind.dom_exception_name(), "AbortError");
     assert!(
         service

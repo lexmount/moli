@@ -190,7 +190,11 @@ impl ServiceWorkerRuntimeService {
         let Some(registration) = state.registrations.get(&registration_id) else {
             return Vec::new();
         };
-        if !registration_ready_to_delete_locked(state, registration) {
+        if state
+            .job_coordinator
+            .scope_waiting_for_store(&registration.key())
+            || !registration_ready_to_delete_locked(state, registration)
+        {
             return Vec::new();
         }
         let registration_key = registration.key();

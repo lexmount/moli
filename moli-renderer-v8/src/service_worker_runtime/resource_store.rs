@@ -16,6 +16,13 @@ use super::{
 };
 
 mod sqlite;
+
+pub(super) enum RegistrationWrite {
+    Preload(super::NavigationPreloadChange),
+    Checked(ServiceWorkerUpdateViaCache, u64),
+    MarkUnregistered(bool),
+    Delete,
+}
 pub use sqlite::ServiceWorkerResourceStore;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
