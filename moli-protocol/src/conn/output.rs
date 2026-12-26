@@ -1395,37 +1395,37 @@ impl ProtocolDeliveryEnvelope {
 
     pub(crate) fn console_message_added(
         session_id: Option<&str>,
-        source: &str,
-        level: &str,
-        text: &str,
-        url: &str,
+        source: impl Into<String>,
+        level: impl Into<String>,
+        text: impl Into<String>,
+        url: impl Into<String>,
     ) -> Self {
         Self::wrap_console_message_added(Box::new(BackgroundConsoleMessageAddedEvent {
             session_id: session_id.map(str::to_owned),
-            source: source.to_owned(),
-            level: level.to_owned(),
-            text: text.to_owned(),
-            url: url.to_owned(),
+            source: source.into(),
+            level: level.into(),
+            text: text.into(),
+            url: url.into(),
         }))
     }
 
     pub(crate) fn log_entry_added(
         session_id: Option<&str>,
-        source: &str,
-        level: &str,
-        text: &str,
-        url: &str,
+        source: impl Into<String>,
+        level: impl Into<String>,
+        text: impl Into<String>,
+        url: impl Into<String>,
         timestamp: f64,
-        network_request_id: Option<&str>,
+        network_request_id: Option<String>,
     ) -> Self {
         Self::wrap_log_entry_added(Box::new(BackgroundLogEntryAddedEvent {
             session_id: session_id.map(str::to_owned),
-            source: source.to_owned(),
-            level: level.to_owned(),
-            text: text.to_owned(),
-            url: url.to_owned(),
+            source: source.into(),
+            level: level.into(),
+            text: text.into(),
+            url: url.into(),
             timestamp,
-            network_request_id: network_request_id.map(str::to_owned),
+            network_request_id,
         }))
     }
 
