@@ -1592,6 +1592,48 @@ document.addEventListener("securitypolicyviolation", event => {
 }
 
 #[tokio::test]
+async fn local_dedicated_workers_inherit_csp_for_nested_worker_creation() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (policy, parent, child, outcome) in [
+        ("worker-src blob:", "blob", "data", "error"),
+        ("worker-src data:", "data", "blob", "error"),
+        ("worker-src blob: data:", "blob", "data", "ran"),
+    ] {
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://worker-csp.test/", &loader);
+        vm.set_response_content_security_policies(&[policy.to_owned()]);
+        vm.eval(&format!(r#"
+            globalThis.result = '';
+            globalThis.documentViolations = 0;
+            document.addEventListener('securitypolicyviolation', () => ++documentViolations);
+            const source = `
+                const violations = [];
+                addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+                const url = '{child}' === 'data' ? 'data:text/javascript,postMessage(1)'
+                    : URL.createObjectURL(new Blob(['postMessage(1)'], {{type:'text/javascript'}}));
+                const nested = new Worker(url);
+                nested.onmessage = () => postMessage('ran');
+                nested.onerror = () => postMessage('error:' + violations.join());
+            `;
+            const url = '{parent}' === 'data' ? 'data:text/javascript,' + encodeURIComponent(source)
+                : URL.createObjectURL(new Blob([source], {{type:'text/javascript'}}));
+            const worker = new Worker(url);
+            worker.onmessage = e => {{ result = e.data; worker.terminate(); }};
+            worker.onerror = () => result = 'parent failed';
+        "#)).unwrap();
+        let expected = if outcome == "error" {
+            "error:worker-src"
+        } else {
+            "ran"
+        };
+        advance_page_task_executor_until_eval_equals(&mut vm, &loader, "result", expected, policy)
+            .await;
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(vm.eval("documentViolations").unwrap(), "0");
+    }
+}
+
+#[tokio::test]
 async fn document_csp_decides_whether_a_dedicated_worker_starts() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     for (policy, is_report_only, outcomes, violations) in [

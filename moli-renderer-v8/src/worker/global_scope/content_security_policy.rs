@@ -98,6 +98,65 @@ fn create_worker_content_security_policy_violation_event<'s>(
     create_security_policy_violation_event(scope, &fields)
 }
 
+impl super::NestedWorkerContext {
+    pub(crate) fn check_script_csp(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        script_url: &Url,
+    ) -> Result<(), String> {
+        let csp = &self.creator_csp;
+        let mut blocked = false;
+        for (policies, disposition) in [
+            (&csp.report_only, ContentSecurityPolicyDisposition::Report),
+            (&csp.enforce, ContentSecurityPolicyDisposition::Enforce),
+        ] {
+            for policy in policies {
+                let Some(mut violation) =
+                    content_security_policy_url_violation_with_redirect_status_disposition_and_reporting_endpoints(
+                        std::slice::from_ref(policy),
+                        &self.base_url,
+                        script_url,
+                        ContentSecurityPolicyResourceKind::WorkerConstructor,
+                        ContentSecurityPolicyRedirectStatus::NoRedirect,
+                        disposition,
+                        &csp.endpoints,
+                    )
+                else {
+                    continue;
+                };
+                blocked |= disposition == ContentSecurityPolicyDisposition::Enforce;
+                if let Some((source, line, column)) =
+                    crate::content_security_policy::current_script_violation_location(scope)
+                {
+                    violation.source_file = source;
+                    violation.line_number = line;
+                    violation.column_number = column;
+                }
+                if let Some(state) = get_worker_state(scope) {
+                    queue_worker_csp_violation(&state, violation);
+                }
+            }
+        }
+        if blocked {
+            return Err("Failed to load worker script: blocked by the parent worker's Content Security Policy.".into());
+        }
+        Ok(())
+    }
+}
+
+fn queue_worker_csp_violation(
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    violation: ContentSecurityPolicyUrlViolation,
+) {
+    // Submit keepalive reports before a queued listener can close the worker.
+    send_worker_content_security_policy_reports_for_state(state, &violation);
+    let _ = state.borrow().worker_wake_tx.send(
+        crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
+            violation,
+        )),
+    );
+}
+
 fn send_worker_content_security_policy_reports_for_state(
     state: &Rc<RefCell<WorkerGlobalState>>,
     violation: &ContentSecurityPolicyUrlViolation,
@@ -407,13 +466,12 @@ fn worker_allows_compilation_by_csp(
     source: Option<&str>,
 ) -> Option<bool> {
     let state = get_worker_state(scope)?;
-    let (wake_tx, mut report_only_violations, mut enforce_violations) = {
+    let (mut report_only_violations, mut enforce_violations) = {
         let state = state.borrow();
         let Some(protected_url) = state.current_script_url.as_ref() else {
             return Some(true);
         };
         (
-            state.worker_wake_tx.clone(),
             worker_compilation_content_security_policy_violations(
                 &state,
                 protected_url,
@@ -446,14 +504,7 @@ fn worker_allows_compilation_by_csp(
     }
     let allowed = enforce_violations.is_empty();
     for violation in report_only_violations.into_iter().chain(enforce_violations) {
-        // A violation event can close the worker before later event tasks run.
-        // Submit each keepalive report while the compilation's worker is live.
-        send_worker_content_security_policy_reports_for_state(&state, &violation);
-        let _ = wake_tx.send(
-            crate::worker::handle::WorkerMessage::DispatchContentSecurityPolicyViolation(Box::new(
-                violation,
-            )),
-        );
+        queue_worker_csp_violation(&state, violation);
     }
     Some(allowed)
 }

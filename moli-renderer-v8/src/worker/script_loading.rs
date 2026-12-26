@@ -1,7 +1,38 @@
 use super::{WorkerGlobalKind, WorkerGlobalState, WorkerScriptResource, WorkerToParentMessage};
+use crate::content_security_policy::{
+    ContentSecurityPolicy, ContentSecurityPolicyReportingEndpoints,
+    content_security_policy_headers, content_security_policy_report_only_headers,
+    content_security_policy_reporting_endpoints_from_headers,
+};
 use moli_fetch::RedirectInfo;
 use std::{cell::RefCell, rc::Rc};
 use url::Url;
+
+/// The policy installed on a dedicated worker global. Local scripts inherit
+/// this from the creator. Network scripts use their own response headers.
+#[derive(Clone, Default)]
+pub(crate) struct WorkerScriptCsp {
+    pub(crate) enforce: Vec<ContentSecurityPolicy>,
+    pub(crate) report_only: Vec<ContentSecurityPolicy>,
+    pub(crate) endpoints: ContentSecurityPolicyReportingEndpoints,
+}
+
+impl WorkerScriptCsp {
+    pub(crate) fn from_response(headers: &[(String, Vec<u8>)], url: &Url) -> Self {
+        // Keep the original self origin and report URLs across local descendants.
+        let bind = |policies: Vec<ContentSecurityPolicy>| {
+            policies
+                .into_iter()
+                .map(|policy| policy.with_delivery_url(url))
+                .collect()
+        };
+        Self {
+            enforce: bind(content_security_policy_headers(headers)),
+            report_only: bind(content_security_policy_report_only_headers(headers)),
+            endpoints: content_security_policy_reporting_endpoints_from_headers(headers, url),
+        }
+    }
+}
 
 pub(crate) fn ensure_worker_script_redirect_chain_same_origin(
     initiator_url: &Url,

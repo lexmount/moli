@@ -9,6 +9,7 @@ mod indexed_db_gc;
 
 mod exception_constructor_strings;
 mod native_exception_data;
+mod nested_worker_csp;
 
 mod event_target_prototype;
 mod module_csp;

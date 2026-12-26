@@ -1283,17 +1283,11 @@ fn loaded_worker_script_from_navigation_response(
     {
         return Err(WorkerScriptLoadFailure::with_response(error, response));
     }
-    let content_security_policies =
-        crate::content_security_policy::content_security_policy_headers(&response.headers);
-    let content_security_report_only_policies =
-        crate::content_security_policy::content_security_policy_report_only_headers(
-            &response.headers,
-        );
-    let content_security_reporting_endpoints =
-        crate::content_security_policy::content_security_policy_reporting_endpoints_from_headers(
-            &response.headers,
-            &response.final_url,
-        );
+    let crate::worker::WorkerScriptCsp {
+        enforce: content_security_policies,
+        report_only: content_security_report_only_policies,
+        endpoints: content_security_reporting_endpoints,
+    } = crate::worker::WorkerScriptCsp::from_response(&response.headers, &response.final_url);
     let response_referrer_policy =
         crate::referrer_policy::response_referrer_policy_from_headers(&response.headers);
     let policy_context =

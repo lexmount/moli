@@ -1,7 +1,7 @@
 //! Nested worker ownership, creation snapshots and parent event delivery.
 
-use crate::content_security_policy::ContentSecurityPolicy;
 use crate::diagnostics::ErrorReportOutcome;
+use crate::worker::WorkerScriptCsp;
 use crate::worker::handle::{
     WorkerErrorPhase, WorkerErrorReport, WorkerMessage, WorkerToParentMessage,
 };
@@ -24,7 +24,7 @@ pub(crate) struct NestedWorkerContext {
     pub(crate) creator_message_security: crate::context_bootstrap::RuntimeMessageSourceSecurity,
     pub(crate) indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
     pub(crate) storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
-    pub(crate) module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
+    pub(crate) creator_csp: WorkerScriptCsp,
     pub(crate) require_trusted_types_for_script: bool,
     pub(crate) network_policy: crate::worker::handle::WorkerNetworkPolicy,
     pub(crate) policy_context: crate::types::SubresourcePolicyContext,
@@ -60,7 +60,11 @@ pub(crate) fn reserve_nested_worker_context(
         creator_message_security: state.message_source_security.clone(),
         indexed_db_manager: state.indexed_db_manager.clone(),
         storage_bucket_store: state.storage_bucket_store.clone(),
-        module_static_import_content_security_policies: state.content_security_policies.clone(),
+        creator_csp: WorkerScriptCsp {
+            enforce: state.content_security_policies.clone(),
+            report_only: state.content_security_report_only_policies.clone(),
+            endpoints: state.content_security_reporting_endpoints.clone(),
+        },
         require_trusted_types_for_script:
             crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
                 &state.content_security_policies,
