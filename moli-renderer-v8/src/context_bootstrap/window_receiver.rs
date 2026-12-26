@@ -99,12 +99,19 @@ pub(in crate::context_bootstrap) fn bound_callback_data<'s>(
     v8::Array::new_with_elements(scope, &[index, receiver.into(), detached_fallback]).into()
 }
 
+/// Keep the fallback and its storage together. A detached WindowProxy cannot
+/// be used to look up the registry of the original Window.
+pub(super) struct DetachedWindowFallback<'s> {
+    pub(super) data: v8::Local<'s, v8::Array>,
+    pub(super) value: v8::Local<'s, v8::Value>,
+}
+
 pub(in crate::context_bootstrap) fn bound_callback_data_item<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     items: &'static [&'static str],
     context: &'static str,
-) -> Option<(&'static str, Option<v8::Local<'s, v8::Value>>)> {
+) -> Option<(&'static str, Option<DetachedWindowFallback<'s>>)> {
     let data = v8::Local::<v8::Array>::try_from(args.data()).ok();
     let index = data
         .and_then(|data| data.get_index(scope, 0))
@@ -149,8 +156,14 @@ pub(in crate::context_bootstrap) fn bound_callback_data_item<'s>(
         throw_type_error(scope, &format!("Invalid callback data for {context}."));
         return None;
     };
-    let detached_fallback = (!live_receiver || original_retired_receiver)
-        .then(|| data.and_then(|data| data.get_index(scope, 2)))
-        .flatten();
+    let detached_fallback = if !live_receiver || original_retired_receiver {
+        let data = data?;
+        Some(DetachedWindowFallback {
+            data,
+            value: data.get_index(scope, 2)?,
+        })
+    } else {
+        None
+    };
     Some((item, detached_fallback))
 }

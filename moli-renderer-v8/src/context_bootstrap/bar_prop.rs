@@ -149,7 +149,7 @@ fn bar_getter<'s>(
         return;
     };
     let Some(cache) = get_private_value(scope, args.this(), WINDOW_CACHE_SLOT)
-        .or(detached_cache)
+        .or_else(|| detached_cache.map(|fallback| fallback.value))
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         return;
