@@ -89,6 +89,18 @@
     ['canvas', 'height'],
   ])
     add('numeric', tag, property, undefined, [11, '12', 1]);
+  for (const [tag, property, attribute, values] of [
+    ['form', 'method', 'method', ['post', 'invalid', 'get']],
+    ['form', 'autocomplete', 'autocomplete', ['off', 'invalid', 'on']],
+    ['button', 'type', 'type', ['reset', 'invalid', 'submit']],
+    ['input', 'type', 'type', ['checkbox', 'invalid', 'text']],
+    ['img', 'crossOrigin', 'crossorigin', [null, 'anonymous', 'use-credentials']],
+    ['link', 'crossOrigin', 'crossorigin', [null, 'anonymous', 'use-credentials']],
+    ['script', 'crossOrigin', 'crossorigin', [null, 'anonymous', 'use-credentials']],
+    ['video', 'crossOrigin', 'crossorigin', [null, 'anonymous', 'use-credentials']],
+    ['audio', 'crossOrigin', 'crossorigin', [null, 'anonymous', 'use-credentials']],
+  ])
+    add('enum', tag, property, attribute, values);
   const descriptor = (object, key) => {
     while (object) {
       const d = Object.getOwnPropertyDescriptor(object, key);
