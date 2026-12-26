@@ -74,7 +74,7 @@ fn selection_modify_target_in_editing_host<'s>(
 }
 
 // DOM offsets are UTF-16 code units, even for an extended grapheme.
-fn character_boundary(text: &str, offset: u32, forward: bool) -> Option<u32> {
+pub(super) fn character_boundary(text: &str, offset: u32, forward: bool) -> Option<u32> {
     use unicode_segmentation::UnicodeSegmentation;
 
     let mut start = 0;

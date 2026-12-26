@@ -1,9 +1,7 @@
 use super::*;
 use crate::context_bootstrap::range::{native_range_boundary_handles, set_range_boundary};
 use crate::document_runtime::DomHandle;
-use crate::util::{
-    utf16_next_scalar_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
-};
+use crate::util::{utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after};
 use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -55,14 +53,20 @@ pub(crate) fn delete_editing_host_selection<'s>(
         return delete_selection_range(scope, selection, range);
     }
 
-    // At a caret delete one scalar, without exposing an expanded selection.
+    // Expand a temporary range without exposing an intermediate selection.
     dom.node(bounds.start.container)?.as_text()?;
     let units = host.character_data_utf16_units(bounds.start.container)?;
     let caret = utf16_scalar_boundary_at_or_after(&units, bounds.start.offset as usize);
     let (start, end) = if backward {
         (utf16_previous_scalar_boundary(&units, caret), caret)
     } else {
-        (caret, utf16_next_scalar_boundary(&units, caret))
+        use crate::context_bootstrap::selection_modify::character_boundary;
+        // Segmentation is read-only. Delete on the original node so isolated
+        // UTF-16 surrogates outside the range survive unchanged.
+        let text = String::from_utf16_lossy(&units);
+        let end = character_boundary(&text, caret as u32, true)?;
+        let start = character_boundary(&text, end, false)?;
+        (start as usize, end as usize)
     };
     if start == end {
         return None;
