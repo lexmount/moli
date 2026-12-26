@@ -345,25 +345,25 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
     runtime: &PageScriptHost,
     handle: DomHandle,
     pseudo_element: &PseudoElement,
-    property: &str,
+    query: &StyleMapProperty,
     context: StyleComputationContext,
 ) -> String {
     if !computed_style_applies(runtime, handle) {
         return String::new();
     }
-    let property = canonical_style_property_name(property);
+    let property = &query.name;
     let value = normalized_stylo_computed_pseudo_style_value(
         runtime,
         handle,
         pseudo_element,
-        &property,
+        query,
         context,
     );
     match property.as_str() {
         "left" | "right" | "top" | "bottom" => value.unwrap_or_default(),
         "background-color" => value.unwrap_or_else(|| "rgba(0, 0, 0, 0)".to_owned()),
         "color" | "caret-color" | "outline-color" => value.unwrap_or_else(|| {
-            inherited_computed_style_value(runtime, handle, &property, "rgb(0, 0, 0)")
+            inherited_computed_style_value(runtime, handle, property, &query.id, "rgb(0, 0, 0)")
         }),
         "width"
         | "height"
@@ -389,7 +389,7 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
             }
             .to_owned()
         }),
-        _ if color_property_is_resolved_color(&property) => {
+        _ if color_property_is_resolved_color(property) => {
             value.unwrap_or_else(|| "rgb(0, 0, 0)".to_owned())
         }
         _ => value.unwrap_or_default(),

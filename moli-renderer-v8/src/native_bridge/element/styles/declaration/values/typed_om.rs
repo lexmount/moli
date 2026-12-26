@@ -117,6 +117,6 @@ impl ComputedStyleRead<'_> {
         style
             .and_then(|style| style.property_value_by_id(id))
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| self.serialize_property(property, style))
+            .unwrap_or_else(|| self.serialize_property(property, id, style))
     }
 }

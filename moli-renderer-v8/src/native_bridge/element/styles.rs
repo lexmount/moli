@@ -660,25 +660,25 @@ pub(crate) fn computed_style_property_values_for_document_snapshot(
     handles: impl IntoIterator<Item = DomHandle>,
     properties: &[String],
 ) -> Result<Vec<Vec<String>>, moli_layout::LayoutError> {
-    if host.layout_policy().is_realtime() {
+    let columns = declaration::SnapshotProperties::new(properties);
+    if host.layout_policy().is_realtime() && !properties.is_empty() {
         let handles = handles.into_iter().collect::<Vec<_>>();
-        public_layout::prepare_public_style_batch(host, &handles, properties)?;
-        return Ok(sample_style_property_values(host, handles, properties));
+        public_layout::prepare_public_style_batch(host, &handles, &columns)?;
+        return Ok(sample_style_property_values(host, handles, &columns));
     }
-    Ok(sample_style_property_values(host, handles, properties))
+    Ok(sample_style_property_values(host, handles, &columns))
 }
 
 #[cfg(any(feature = "devtools", test))]
 fn sample_style_property_values(
     host: &PageScriptHost,
     handles: impl IntoIterator<Item = DomHandle>,
-    properties: &[String],
+    columns: &declaration::SnapshotProperties,
 ) -> Vec<Vec<String>> {
-    let columns = declaration::SnapshotProperties::new(properties);
     map_document_snapshot_styles(
         host,
         handles,
-        || vec![String::new(); properties.len()],
+        || columns.empty_values(),
         |read| columns.values_for(read),
     )
 }

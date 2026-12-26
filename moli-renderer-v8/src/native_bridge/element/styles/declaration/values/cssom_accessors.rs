@@ -15,15 +15,6 @@ pub(in crate::native_bridge::element::styles) fn style_property_priority(
     }
 }
 
-pub(super) fn canonical_computed_cssom_query_property_name(property: &str) -> Option<String> {
-    if property.starts_with("--") {
-        return moli_css_parse::is_cssom_custom_property_name(property)
-            .then(|| property.to_owned());
-    }
-    let property = canonical_style_property_name(property);
-    computed_property_is_queryable(&property).then_some(property)
-}
-
 pub(in crate::native_bridge::element::styles) fn style_css_text_for_computed(
     runtime: &PageScriptHost,
     handle: DomHandle,
