@@ -147,6 +147,60 @@ fn document_resize_patches_geometry_without_a_numeric_boundary() {
 }
 
 #[test]
+fn dense_document_projection_uses_the_same_limit_before_and_after_expansion() {
+    let request = request(true).with_screen_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    for count in [58, 59, 60, 61, 62] {
+        let mut before = siblings();
+        before.set_size(2, 140., 30.);
+        // Put the untouched rows outside the changing containing block.
+        // Candidate density must not depend on how Taffy keys fixed leaves.
+        let siblings = before
+            .children
+            .get_mut(&2)
+            .unwrap()
+            .split_off(usize::from(count));
+        before.children.get_mut(&0).unwrap().extend(siblings);
+        for id in 3..3 + count {
+            before.styles.get_mut(&id).unwrap().1.size.width = Dimension::percent(0.5);
+        }
+        let mut previous = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.set_size(2, 142., 30.);
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            previous.take_retained_layout(),
+            Some(&[LayoutSourceChange::ElementStyle(2)]),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(measured.numeric_metrics.relayout_roots.is_empty());
+        let candidates = measured.numeric_metrics.affected_count;
+        assert_eq!(candidates, usize::from(count) + 2);
+        let update = finish_measured_screen_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+            |visit| visit(&previous.tree),
+        )
+        .unwrap()
+        .into_update();
+        // 103 boxes admit at most 61 candidates including the root and parent.
+        assert_eq!(update.is_err(), candidates <= 61);
+        let actual = match update {
+            Ok(complete) => complete,
+            Err(patch) => patch.commit(&mut previous.tree).unwrap(),
+        };
+        let cold = after.cold(&mut services, request);
+        assert_eq!(actual.boxes, cold.boxes);
+        assert!(actual.fragments.iter().eq(cold.fragments.iter()));
+    }
+}
+
+#[test]
 fn stacking_context_change_rebuilds_events_even_when_the_numeric_tree_survives() {
     struct Translucent<'a>(FixtureStyles<'a>);
     impl LayoutStyleResolver<u8> for Translucent<'_> {
