@@ -294,6 +294,35 @@ fn labels_follow_connected_controls_owner_document_across_child_frames() {
 }
 
 #[test]
+fn borrowed_validity_getters_use_the_control_realm_after_adoption() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-validity-getters-use-the-control-realm-after-adoption.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            for (const tag of ['input', 'textarea', 'button', 'select', 'output', 'fieldset', 'object']) {
+              const control = owner.document.createElement(tag);
+              const prototype = Object.getPrototypeOf(caller.document.createElement(tag));
+              const read = Object.getOwnPropertyDescriptor(prototype, 'validity').get;
+              caller.document.body.appendChild(control);
+              const initial = read.call(control);
+              if (!(initial instanceof owner.ValidityState) || initial instanceof caller.ValidityState) return false;
+              if (tag === 'input') {
+                control.setCustomValidity('invalid');
+                const current = read.call(control);
+                if (!(current instanceof owner.ValidityState) || current.valid || !current.customError) return false;
+              }
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn object_set_custom_validity_updates_validity_state() {
     let mut vm = new_storage_test_vm("https://object-custom-validity.test/");
 

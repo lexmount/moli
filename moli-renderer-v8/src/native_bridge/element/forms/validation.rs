@@ -198,6 +198,10 @@ pub(in crate::native_bridge) fn control_validity_getter_function<'s>(
         return;
     };
     let validity = control_validity(scope, runtime_ptr, handle);
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let object = build_validity_state_object(scope, validity);
     rv.set(object.into());
 }
