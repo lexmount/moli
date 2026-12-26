@@ -1,0 +1,81 @@
+(() => {
+  const checks = [];
+  const check = (name, callback) => {
+    try {
+      checks.push({ name, passed: callback() === true });
+    } catch (error) {
+      checks.push({ name, passed: false, error: String(error) });
+    }
+  };
+  const invoke = (getter, receiver) => Reflect.apply(getter, receiver, []);
+  const typeError = (getter, receiver, realm) => {
+    if (typeof getter !== 'function') return false;
+    try {
+      invoke(getter, receiver);
+    } catch (error) {
+      return error instanceof realm.TypeError;
+    }
+    return false;
+  };
+  const ns = 'http://www.w3.org/2000/svg';
+  const xlink = 'http://www.w3.org/1999/xlink';
+  const child = document.querySelector('iframe').contentWindow;
+  const definitions = [
+    ['a', 'SVGAElement', 'SVGAElement'],
+    ['image', 'SVGImageElement', 'SVGImageElement'],
+    ['use', 'SVGUseElement', 'SVGUseElement'],
+    ['textPath', 'SVGTextPathElement', 'SVGTextPathElement'],
+    ['pattern', 'SVGPatternElement', 'SVGPatternElement'],
+    ['script', 'SVGScriptElement', 'SVGScriptElement'],
+    ['linearGradient', 'SVGGradientElement', 'SVGLinearGradientElement'],
+    ['radialGradient', 'SVGGradientElement', 'SVGRadialGradientElement'],
+    ['filter', 'SVGFilterElement', 'SVGFilterElement'],
+    ['feImage', 'SVGFEImageElement', 'SVGFEImageElement'],
+    ['mpath', 'SVGMPathElement', 'SVGMPathElement'],
+  ];
+  for (const [world, realm] of [
+    ['main', globalThis],
+    ['child', child],
+  ]) {
+    for (const [documentKind, doc] of [
+      ['live', realm.document],
+      ['windowless-html', realm.document.implementation.createHTMLDocument('')],
+      ['windowless-xml', new realm.DOMParser().parseFromString('<root/>', 'application/xml')],
+    ]) {
+      for (const [tag, name, concrete] of definitions) {
+        const prefix = `${world}/${documentKind}/${tag}/href`;
+        const proto = realm[name].prototype;
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'href');
+        const getter = descriptor?.get;
+        const make = () => doc.createElementNS(ns, tag);
+        const real = make(),
+          value = real.href;
+        const other = realm === globalThis ? child : globalThis;
+        const foreign = Object.getOwnPropertyDescriptor(other[name].prototype, 'href')?.get;
+        const same = (animated, expected) =>
+          animated.baseVal === expected && animated.animVal === expected;
+        check(prefix + '/declaring-prototype', () => typeof getter === 'function');
+        check(prefix + '/concrete-placement', () =>
+          concrete === name
+            ? !!descriptor
+            : Object.getOwnPropertyDescriptor(realm[concrete].prototype, 'href') === undefined &&
+              !!descriptor
+        );
+        check(
+          prefix + '/readonly-descriptor',
+          () => descriptor.set === undefined && descriptor.enumerable && descriptor.configurable
+        );
+        check(
+          prefix + '/function-realm',
+          () => Object.getPrototypeOf(getter) === realm.Function.prototype
+        );
+        check(
+          prefix + '/valid-native-receiver',
+          () => invoke(getter, real) === value && value instanceof realm.SVGAnimatedString
+        );
+        check(prefix + '/stable-tear-off', () => invoke(getter, real) === invoke(getter, real));
+      }
+    }
+  }
+  globalThis.bindingChecks = checks;
+})();
