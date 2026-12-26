@@ -2,7 +2,10 @@ use crate::{
     LayoutPoint, LayoutSize, LayoutTransform2D,
     svg::{SvgViewport, resolve_svg_length, svg_stroke_width},
 };
-use moli_svg::{SvgAttributeState, SvgMarkerVertex, SvgMarkerVertexKind, SvgPropertyId, SvgValue};
+use moli_svg::{
+    SvgAttributeState, SvgMarkerOrient, SvgMarkerVertex, SvgMarkerVertexKind, SvgPropertyId,
+    SvgValue,
+};
 use style::properties::LonghandId;
 
 use super::{SvgElement, SvgLayoutSource, clips_svg_overflow, svg_viewport_mapping};
@@ -13,26 +16,18 @@ pub(super) struct MarkerLayout {
     pub mapping: LayoutTransform2D,
     pub clip: bool,
     reference: LayoutPoint,
-    orientation: MarkerOrient,
+    orientation: SvgMarkerOrient,
     scale: f64,
-}
-
-enum MarkerOrient {
-    Angle(f64),
-    Auto { reverse_start: bool },
 }
 
 impl MarkerLayout {
     pub fn placement(&self, vertex: &SvgMarkerVertex) -> LayoutTransform2D {
         let angle = match self.orientation {
-            MarkerOrient::Angle(angle) => angle,
-            MarkerOrient::Auto { reverse_start } => {
-                if reverse_start && vertex.kind == SvgMarkerVertexKind::Start {
-                    vertex.angle + std::f64::consts::PI
-                } else {
-                    vertex.angle
-                }
+            SvgMarkerOrient::Angle(angle) => angle.degrees().to_radians(),
+            SvgMarkerOrient::AutoStartReverse if vertex.kind == SvgMarkerVertexKind::Start => {
+                vertex.angle + std::f64::consts::PI
             }
+            SvgMarkerOrient::Auto | SvgMarkerOrient::AutoStartReverse => vertex.angle,
         };
         let (sin, cos) = angle.sin_cos();
         let a = cos * self.scale;
@@ -108,15 +103,13 @@ pub(super) fn svg_marker_layout<S: SvgLayoutSource>(
         reference(SvgPropertyId::RefX, "x")? as f32,
         reference(SvgPropertyId::RefY, "y")? as f32,
     ));
-    let orientation = match element.attribute("orient").map(str::trim) {
-        Some("auto") => MarkerOrient::Auto {
-            reverse_start: false,
-        },
-        Some("auto-start-reverse") => MarkerOrient::Auto {
-            reverse_start: true,
-        },
-        Some(value) => MarkerOrient::Angle(orient_angle(value)?),
-        None => MarkerOrient::Angle(0.0),
+    let orientation = match element.base_value(SvgPropertyId::Orient)? {
+        SvgAttributeState::Valid(SvgValue::Orient(value)) => value,
+        // Invalid orientations still paint the marker at the initial angle.
+        SvgAttributeState::Missing | SvgAttributeState::Invalid => {
+            SvgMarkerOrient::Angle(Default::default())
+        }
+        _ => return None,
     };
     let author_overflow = element.attribute("overflow").is_some()
         || [LonghandId::OverflowX, LonghandId::OverflowY]
@@ -134,27 +127,4 @@ pub(super) fn svg_marker_layout<S: SvgLayoutSource>(
         orientation,
         scale,
     })
-}
-
-fn orient_angle(value: &str) -> Option<f64> {
-    let mut css = cssparser::Parser::new(value);
-    let angle = match css.next().ok()? {
-        cssparser::Token::Number { value, .. } => f64::from(*value).to_radians(),
-        cssparser::Token::Dimension { value, unit, .. } => {
-            let value = f64::from(*value);
-            if unit.eq_ignore_ascii_case("deg") {
-                value.to_radians()
-            } else if unit.eq_ignore_ascii_case("grad") {
-                value * std::f64::consts::PI / 200.0
-            } else if unit.eq_ignore_ascii_case("rad") {
-                value
-            } else if unit.eq_ignore_ascii_case("turn") {
-                value * std::f64::consts::TAU
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    (css.is_exhausted() && angle.is_finite()).then_some(angle)
 }

@@ -212,11 +212,12 @@ fn filter_graph<S: SvgLayoutSource>(
             },
             _ => return None,
         };
-        let position = |name, axis, default, translate| -> Option<f32> {
-            let Some(raw) = primitive.attribute(name) else {
-                return Some(default);
+        let position = |property, axis, default, translate| -> Option<f32> {
+            let value = match primitive.base_value(property)? {
+                SvgAttributeState::Missing => return Some(default),
+                SvgAttributeState::Valid(SvgValue::Length(value)) => value,
+                _ => return None,
             };
-            let value = moli_svg::parse_length(raw)?;
             let length = match value.unit {
                 SvgLengthUnit::Percentage => value.value * units[axis] / 100.0,
                 SvgLengthUnit::Number => value.value * scale[axis],
@@ -238,10 +239,10 @@ fn filter_graph<S: SvgLayoutSource>(
             .flatten()
             .unwrap_or(region);
         let subregion = LayoutRect::new(
-            position("x", 0, default.x, true)?,
-            position("y", 1, default.y, true)?,
-            position("width", 0, default.width, false)?.max(0.0),
-            position("height", 1, default.height, false)?.max(0.0),
+            position(SvgPropertyId::X, 0, default.x, true)?,
+            position(SvgPropertyId::Y, 1, default.y, true)?,
+            position(SvgPropertyId::Width, 0, default.width, false)?.max(0.0),
+            position(SvgPropertyId::Height, 1, default.height, false)?.max(0.0),
         );
         let linear_rgb = !matches!(
             operation,
