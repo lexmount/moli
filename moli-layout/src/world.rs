@@ -185,6 +185,9 @@ pub enum LayoutAnonymousReason {
     MissingTableRow,
     MissingTableCell,
     FormControlContent,
+    TextFieldEditor,
+    TextFieldPlaceholder,
+    TextAreaPlaceholder,
     ListboxContent,
     OptgroupLabel,
     ImageFallbackContent,
@@ -201,7 +204,10 @@ impl LayoutAnonymousReason {
             Self::MissingTableRowGroup => "missing-table-row-group",
             Self::MissingTableRow => "missing-table-row",
             Self::MissingTableCell => "missing-table-cell",
-            Self::FormControlContent => "form-control-content",
+            Self::FormControlContent
+            | Self::TextFieldEditor
+            | Self::TextFieldPlaceholder
+            | Self::TextAreaPlaceholder => "form-control-content",
             Self::ListboxContent => "listbox-content",
             Self::OptgroupLabel => "optgroup-label",
             Self::ImageFallbackContent => "image-fallback-content",
@@ -592,6 +598,31 @@ impl<N> LayoutBox<N> {
         self.element_semantics
             .as_ref()
             .is_some_and(LayoutElementSemantics::is_select_listbox)
+    }
+
+    pub(crate) fn is_text_field_content(&self) -> bool {
+        matches!(
+            self.anonymous_reason,
+            Some(
+                LayoutAnonymousReason::TextFieldEditor
+                    | LayoutAnonymousReason::TextFieldPlaceholder
+            )
+        )
+    }
+
+    pub(crate) fn is_vertical_text_field_content(&self) -> bool {
+        self.is_text_field_content() && !self.style.uses_horizontal_writing_mode()
+    }
+
+    pub(crate) fn is_form_control_content(&self) -> bool {
+        self.is_text_field_content()
+            || matches!(
+                self.anonymous_reason,
+                Some(
+                    LayoutAnonymousReason::FormControlContent
+                        | LayoutAnonymousReason::TextAreaPlaceholder
+                )
+            )
     }
 
     pub(crate) fn is_text_area(&self) -> bool {
