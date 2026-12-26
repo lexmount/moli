@@ -1196,3 +1196,39 @@ fn canvas_stroke_batches_flush_for_consumers_and_discard_on_reset() {
         serde_json::to_string(&[red, blue, clear, red, clear, clear, clear, clear]).unwrap()
     );
 }
+
+#[test]
+fn canvas_stroke_batches_preserve_edges_and_dense_rows_in_the_same_group() {
+    let mut vm = new_storage_html_test_vm("https://batch.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            function draw(height) {
+                const ctx = new OffscreenCanvas(257, height).getContext('2d');
+                ctx.fillStyle = 'rgba(70,10,120,0.6)';
+                ctx.fillRect(0,0,257,200);
+                ctx.lineCap = 'round';
+                ctx.lineWidth = 1.5;
+                for (let i = 0; i < 400; ++i) {
+                    const y = 5 + (i * 7) % 160;
+                    ctx.strokeStyle = i % 2 ? 'red' : 'rgba(24,70,100,0.5)';
+                    ctx.beginPath();
+                    ctx.moveTo(-4, y);
+                    ctx.quadraticCurveTo(3.25, y + 9, 14.75, y + 5);
+                    ctx.moveTo(253, y);
+                    ctx.quadraticCurveTo(260.25, y + 9, 271.75, y + 5);
+                    if (i % 3 === 1) ctx.lineTo(32, y + 3);
+                    ctx.stroke();
+                }
+                return ctx.getImageData(0,0,257,200).data;
+            }
+            // 257 × 255 is one pixel below the batching threshold.
+            const expected = draw(255), actual = draw(256);
+            return actual.every((v,i) => v === expected[i]);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
