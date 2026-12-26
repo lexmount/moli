@@ -262,6 +262,34 @@ pub(super) fn try_start_crash_command_dispatch(
     })
 }
 
+/// Ends a page that reported its own crash the way `Page.crash` ends it.
+pub(in crate::domains) fn admit_renderer_page_crash(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    context: &mut crate::conn::CommandDispatchContext,
+) {
+    let Ok(prepared) = PreparedPageCrash::prepare(conn, owner, context) else {
+        tracing::debug!("the crashed page has no target any more");
+        return;
+    };
+
+    let target_id = prepared.action.target_id().to_owned();
+    let access = conn.protocol_state_access();
+    let workflow = crate::conn::PreparedCommandWorkflow::new(move |mut context| async move {
+        match prepared
+            .run(
+                &mut crate::conn::ProtocolWorkflowDriver::new(access),
+                &mut context,
+            )
+            .await
+        {
+            Ok(plan) => context.complete(plan.into_composite_command_prefix()),
+            Err(error) => context.fail(CommandOutputPlan::error(-32000, error)),
+        }
+    });
+    crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, Some(target_id));
+}
+
 pub(crate) struct PreparedPageCrash {
     cleanup: crate::domains::fetch::PreparedFetchCleanup,
     page: Option<moli_core::page::Page>,

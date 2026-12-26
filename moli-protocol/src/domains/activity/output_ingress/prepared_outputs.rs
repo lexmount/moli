@@ -279,6 +279,7 @@ impl PreparedProtocolOutputs {
             | RendererOwnerAction::Download(_)
             | RendererOwnerAction::Popup(_)
             | RendererOwnerAction::CloseAuxiliaryWindow(_)
+            | RendererOwnerAction::PageCrashed
             | RendererOwnerAction::NavigateAuxiliaryWindow { .. }
             | RendererOwnerAction::ViewportHistoryCommit { .. }
             | RendererOwnerAction::SessionHistoryUpdate { .. }

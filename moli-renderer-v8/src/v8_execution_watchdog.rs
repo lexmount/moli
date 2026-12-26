@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
+use crate::v8_heap_limit::V8HeapLimit;
+
 // Behavior tests use the production budget: native work such as CoreText's
 // first font scan can exceed a shorter test-only deadline. Runaway-script
 // tests select a short timeout explicitly with override_timeout_for_test.
@@ -343,7 +345,17 @@ impl V8ExecutionWatchdog {
         dispatch(scope)
     }
 
+    /// Whether the callbacks that remain in the dispatch must not run any more.
+    /// A page with a full heap has no time left either, because each further
+    /// callback could fill the headroom that is there for unwinding.
     pub(crate) fn callback_dispatch_has_timed_out(scope: &v8::PinScope<'_, '_>) -> bool {
+        let is_heap_exhausted = scope
+            .get_slot::<Rc<V8HeapLimit>>()
+            .is_some_and(|limit| limit.is_exhausted());
+        if is_heap_exhausted {
+            return true;
+        }
+
         scope
             .get_slot::<CallbackDispatchWatchdogs>()
             .is_some_and(|slot| {

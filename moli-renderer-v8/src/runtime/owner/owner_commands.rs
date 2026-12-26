@@ -100,6 +100,9 @@ impl RendererOwnerHandle {
             owner_local_host_id,
             layout_configuration: Mutex::new(None),
             context_shutdown_notify: tokio::sync::Notify::new(),
+            crashed_pages: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            document_isolate_heap_limit: Mutex::new(None),
             #[cfg(test)]
             command_dispatch_gate: Mutex::new(None),
             #[cfg(test)]
@@ -256,6 +259,16 @@ impl RendererOwnerHandle {
     }
 
     pub(super) fn publish_renderer_output(&self, output: RendererOutputPublication) {
+        if output.reports_page_crash()
+            && let RendererOutputResidenceIdentity::Page {
+                owner_local_host_id,
+                page_id,
+            } = output.cursor().stream().residence()
+            && let Ok(token) = self.page_command_token(owner_local_host_id, page_id)
+        {
+            self.state.crashed_pages.lock().push(token);
+        }
+
         if let Some(sender) = self
             .state
             .browser_context_runtime
@@ -473,6 +486,11 @@ impl RendererOwnerHandle {
             .page_table
             .terminate_and_cancel_all_contexts(RendererPageContextCancelReason::ContextDropped);
         self.state.context_shutdown_notify.notify_one();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limit_document_isolate_heaps_for_testing(&self, heap_limit: usize) {
+        *self.state.document_isolate_heap_limit.lock() = Some(heap_limit);
     }
 
     #[cfg(test)]

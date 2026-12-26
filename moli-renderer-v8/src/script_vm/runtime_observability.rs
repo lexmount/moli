@@ -240,6 +240,15 @@ impl ScriptVm {
             .pause_ref()
             .finish_owner_turn();
         let isolate = self.renderer_document_isolate.clone();
+        if self.renderer_page_script_environment.is_some() && isolate.take_heap_exhaustion() {
+            self.append_renderer_output_records([
+                crate::runtime::PendingRendererOutputRecord::owner_action(
+                    None,
+                    crate::runtime::RendererOwnerAction::PageCrashed,
+                ),
+            ]);
+        }
+
         isolate.with_renderer_document_isolate_and_inspector_mut(|_, _| {
             self.settle_renderer_output_prefix()
         })

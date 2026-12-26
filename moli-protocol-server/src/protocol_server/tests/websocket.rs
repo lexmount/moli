@@ -10,6 +10,7 @@ mod concurrent_frontends;
 mod dialog_sessions;
 mod document_response_chain;
 mod fetch_pause_removal;
+mod heap_limit;
 mod inspector_json;
 mod navigation_debugger;
 mod prepared_document_actions;

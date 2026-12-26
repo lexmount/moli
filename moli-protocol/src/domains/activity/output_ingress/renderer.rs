@@ -59,6 +59,7 @@ pub(super) fn admit_browser_owner_action(
                 cursor,
             );
         }
+        RendererOwnerAction::PageCrashed => page::admit_renderer_page_crash(conn, owner, context),
         RendererOwnerAction::NavigateAuxiliaryWindow {
             window,
             url,
