@@ -3,10 +3,7 @@ use crate::{
     {
         css_style::canonical_style_property_name,
         document_runtime::DomHandle,
-        native_bridge::element::geometry::{
-            ClientRect, observable_bounding_client_rects, observable_used_grid_tracks,
-            read_bounding_client_rect,
-        },
+        native_bridge::element::geometry::observable_used_grid_tracks,
         style_engine::{
             AnimationStyleContext, ComputedRenderedStyleFacts, StylesheetResourceSnapshot,
             StyloComputedStyleSnapshot, computed_property_is_queryable,
@@ -23,7 +20,7 @@ use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;
 use super::StyleMode;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
-use super::sizing::used_horizontal_margins_from_layout_snapshot;
+use super::sizing::with_layout_snapshot;
 
 fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
     use style::{

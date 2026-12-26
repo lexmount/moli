@@ -1,12 +1,11 @@
 use super::*;
 use style::computed_values::position::T as Position;
-use style::logical_geometry::{PhysicalAxis, PhysicalSide};
+use style::logical_geometry::PhysicalAxis;
 use style::values::computed::{
     CSSPixelLength, LengthPercentage,
     length::{Margin, Size},
     position::Inset,
 };
-use style::values::specified::box_::Display;
 
 pub(super) fn resolved_transform(
     runtime: &PageScriptHost,
@@ -178,8 +177,9 @@ pub(super) fn resolved_box_property(
             // layout distributed no free space.
             if (margin.is_auto()
                 || matches!(&margin, Margin::LengthPercentage(v) if v.has_percentage()))
-                && let Some((left, right)) =
-                    used_horizontal_margins_from_layout_snapshot(runtime, handle)
+                && let Some((left, right)) = with_layout_snapshot(runtime, handle, |tree| {
+                    tree.used_horizontal_margins_for_source(handle)
+                })
             {
                 let px = if property == "margin-left" {
                     left
@@ -544,109 +544,6 @@ pub(super) fn computed_direction_with_resolution(
         .to_owned()
 }
 
-fn computed_inset_containing_block_size(
-    runtime: &PageScriptHost,
-    resolution: StyleResolutionContext<'_>,
-    handle: DomHandle,
-    position: Position,
-    property: &str,
-) -> Option<f64> {
-    let containing_block = computed_inset_containing_block(runtime, handle, position, resolution)?;
-    let rect = computed_style_geometry_rect(runtime, containing_block)?;
-    let vertical = matches!(property, "top" | "bottom");
-    let mut size = if vertical { rect.height } else { rect.width };
-    if position == Position::Absolute
-        && !vertical
-        && let Some(inline_width) =
-            inline_text_containing_block_width(runtime, containing_block, resolution)
-        && inline_width > size
-    {
-        size = inline_width;
-    }
-    if matches!(position, Position::Relative | Position::Sticky) {
-        size -= resolution
-            .with_style(containing_block, |snapshot| {
-                let style = snapshot.computed_values_ref();
-                let sides = if vertical {
-                    [style.clone_padding_top(), style.clone_padding_bottom()]
-                } else {
-                    [style.clone_padding_left(), style.clone_padding_right()]
-                };
-                let basis = || {
-                    containing_block_dimension(
-                        runtime,
-                        containing_block,
-                        resolution.computation,
-                        resolution,
-                        PhysicalAxis::Horizontal,
-                        0,
-                    )
-                };
-                Some(
-                    sides
-                        .iter()
-                        .filter_map(|side| css_length(style, &side.0, basis))
-                        .sum::<f64>(),
-                )
-            })
-            .unwrap_or_default();
-    }
-    Some(size)
-}
-
-fn inline_text_containing_block_width(
-    runtime: &PageScriptHost,
-    containing_block: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    let style = resolution.sampled_values(containing_block)?;
-    if style.clone_display() != Display::Inline {
-        return None;
-    }
-    let text = runtime.dom_host().text_content(containing_block)?;
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return None;
-    }
-    let size = style.clone_font_size().computed_size().px();
-    let font_size = f64::from(style.effective_zoom.unzoom(size));
-    Some((collapsed.chars().count() as f64 + 1.0) * font_size)
-}
-
-fn computed_inset_containing_block(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    position: Position,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<DomHandle> {
-    let dom = runtime.dom_host();
-    let parent = dom.flat_tree_parent(handle);
-    if !matches!(
-        position,
-        Position::Absolute | Position::Fixed | Position::Sticky
-    ) {
-        return parent;
-    }
-    let ancestor = std::iter::successors(parent, |node| dom.flat_tree_parent(*node)).find(|node| {
-        resolution
-            .sampled_values(*node)
-            .is_some_and(|style| match position {
-                Position::Absolute => style.clone_position() != Position::Static,
-                Position::Fixed => !style.get_box().transform.0.is_empty(),
-                Position::Sticky => {
-                    style.clone_overflow_x().is_scrollable()
-                        || style.clone_overflow_y().is_scrollable()
-                }
-                _ => false,
-            })
-    });
-    if position == Position::Sticky {
-        ancestor.or(parent)
-    } else {
-        ancestor
-    }
-}
-
 fn resolve_computed_inset(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -654,163 +551,59 @@ fn resolve_computed_inset(
     style: &ComputedValues,
     resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
-    let (inset, opposite, axis) = match property {
-        "left" => (
-            style.clone_left(),
-            style.clone_right(),
-            PhysicalAxis::Horizontal,
-        ),
-        "right" => (
-            style.clone_right(),
-            style.clone_left(),
-            PhysicalAxis::Horizontal,
-        ),
-        "top" => (
-            style.clone_top(),
-            style.clone_bottom(),
-            PhysicalAxis::Vertical,
-        ),
-        "bottom" => (
-            style.clone_bottom(),
-            style.clone_top(),
-            PhysicalAxis::Vertical,
-        ),
-        _ => return None,
-    };
     let position = style.clone_position();
-    let basis =
-        || computed_inset_containing_block_size(runtime, resolution, handle, position, property);
-    match inset {
-        Inset::LengthPercentage(v) => {
-            return css_length(style, &v, || {
-                if position != Position::Static {
-                    basis()
-                } else {
-                    None
-                }
-            })
-            .map(format_css_px);
-        }
-        Inset::Auto if position == Position::Relative || position.is_absolutely_positioned() => {}
-        _ => return None,
-    }
-    if position == Position::Absolute
-        && property == "left"
-        && (!style.clone_grid_column_start().is_auto()
-            || !style.clone_grid_column_end().is_auto()
-            || computed_inset_containing_block(runtime, handle, position, resolution)
-                .and_then(|container| resolution.sampled_values(container))
-                .is_some_and(|style| style.clone_display() == Display::Grid))
+    if position.is_absolutely_positioned()
+        && let Some(used) =
+            with_layout_snapshot(runtime, handle, |tree| tree.used_insets_for_source(handle))
     {
-        return Some("0px".to_owned());
+        let value = match property {
+            "left" => used.left,
+            "right" => used.right,
+            "top" => used.top,
+            "bottom" => used.bottom,
+            _ => return None,
+        };
+        return Some(format_css_px(f64::from(value)));
     }
-    let v = match opposite {
-        Inset::Auto => {
-            return Some(resolve_computed_both_auto_inset(
-                runtime, handle, property, position, resolution,
-            ));
-        }
-        Inset::LengthPercentage(v) => v,
+
+    // Percentages require a real basis. Before publication and in mock mode,
+    // keep the computed percentage or auto instead of using synthetic geometry.
+    let (inset, opposite) = match property {
+        "left" => (style.clone_left(), style.clone_right()),
+        "right" => (style.clone_right(), style.clone_left()),
+        "top" => (style.clone_top(), style.clone_bottom()),
+        "bottom" => (style.clone_bottom(), style.clone_top()),
         _ => return None,
     };
-    if position == Position::Relative {
-        return css_length(style, &v, basis).map(|px| format_css_px(-px));
-    }
-    let size = basis()?;
-    let opposite = css_length(style, &v, || Some(size))?;
-    let own_size = used_dimension(runtime, handle, resolution, axis).unwrap_or(0.);
-    Some(format_css_px(size - opposite - own_size))
-}
-
-fn resolve_computed_both_auto_inset(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    position: Position,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    if position == Position::Relative {
-        return "0px".to_owned();
-    }
-    let Some(containing_block) =
-        computed_inset_containing_block(runtime, handle, position, resolution)
-    else {
-        return "0px".to_owned();
+    let basis = || {
+        if !matches!(position, Position::Relative | Position::Sticky) {
+            return None;
+        }
+        let size = with_layout_snapshot(runtime, handle, |tree| {
+            tree.in_flow_inset_basis_for_source(handle)
+        })?;
+        Some(f64::from(if matches!(property, "left" | "right") {
+            size.width
+        } else {
+            size.height
+        }))
     };
-    let Some(rect) = computed_style_geometry_rect(runtime, containing_block) else {
-        return "0px".to_owned();
+    let value = match inset {
+        Inset::LengthPercentage(v) => css_length(style, &v, basis)?,
+        Inset::Auto
+            if position == Position::Relative
+                && !style.clone_display().is_contents()
+                && !display_none_ancestor(runtime, handle, resolution) =>
+        {
+            match opposite {
+                Inset::Auto => 0.0,
+                Inset::LengthPercentage(v) => -css_length(style, &v, basis)?,
+                _ => return None,
+            }
+        }
+        _ => return None,
     };
-    let containing_block_size = if matches!(property, "top" | "bottom") {
-        rect.height
-    } else {
-        rect.width
-    };
-    let static_offset = static_position_offset(runtime, containing_block, property, position);
-    if inset_uses_start_static_position(resolution, containing_block, property) {
-        format_css_px(static_offset)
-    } else {
-        format_css_px(containing_block_size - static_offset)
-    }
-}
-
-fn static_position_offset(
-    runtime: &PageScriptHost,
-    containing_block: DomHandle,
-    property: &str,
-    position: Position,
-) -> f64 {
-    if let Some(offset) = runtime_static_position_offset(runtime, containing_block, property) {
-        return offset;
-    }
-    match (position, matches!(property, "top" | "bottom")) {
-        (Position::Fixed, _) => 0.0,
-        (_, true) => 15.0,
-        (_, false) => 30.0,
-    }
-}
-
-fn runtime_static_position_offset(
-    runtime: &PageScriptHost,
-    containing_block: DomHandle,
-    property: &str,
-) -> Option<f64> {
-    let parent = runtime
-        .dom_host()
-        .node(containing_block)
-        .and_then(Node::parent_node)?;
-    let rects = observable_bounding_client_rects(runtime, &[parent, containing_block]).ok()?;
-    let [parent_rect, containing_rect] = rects.as_slice() else {
-        return None;
-    };
-    Some(if matches!(property, "top" | "bottom") {
-        (containing_rect.top - parent_rect.top).abs()
-    } else {
-        (containing_rect.left - parent_rect.left).abs()
-    })
-    .filter(|offset| *offset > 0.0)
-}
-
-fn computed_style_geometry_rect(runtime: &PageScriptHost, handle: DomHandle) -> Option<ClientRect> {
-    read_bounding_client_rect(runtime, handle).ok()
-}
-
-fn inset_uses_start_static_position(
-    resolution: StyleResolutionContext<'_>,
-    containing_block: DomHandle,
-    property: &str,
-) -> bool {
-    let side = match property {
-        "top" => PhysicalSide::Top,
-        "right" => PhysicalSide::Right,
-        "bottom" => PhysicalSide::Bottom,
-        "left" => PhysicalSide::Left,
-        _ => return false,
-    };
-    let Some(style) = resolution.sampled_values(containing_block) else {
-        return matches!(side, PhysicalSide::Top | PhysicalSide::Left);
-    };
-    let mode = style.writing_mode;
-    side == mode.block_start_physical_side() || side == mode.inline_start_physical_side()
+    Some(format_css_px(value))
 }
 
 fn containing_block_dimension(
