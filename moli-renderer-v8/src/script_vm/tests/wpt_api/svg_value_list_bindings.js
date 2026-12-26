@@ -224,6 +224,56 @@
             );
           },
         };
+        if (type !== 'Point')
+          Object.assign(tests, {
+            'mutation/append-detached': () => {
+              const { root, base } = setup(),
+                a = detached(root);
+              return base.appendItem(a) === a && base[2] === a;
+            },
+            'mutation/insert-clamp': () => {
+              const { root, base } = setup(),
+                a = detached(root);
+              return base.insertItemBefore(a, 0xffffffff) === a && base[2] === a;
+            },
+            'mutation/replace-detaches': () => {
+              const { root, base } = setup(),
+                old = base[0],
+                a = detached(root);
+              return (
+                base.replaceItem(a, 0) === a && base[0] === a && (write(old, 9), value(a) === 5)
+              );
+            },
+            'mutation/index-replace': () => {
+              const { root, base } = setup(),
+                a = detached(root);
+              base[0] = a;
+              return base[0] === a && base.length === 2;
+            },
+            'mutation/index-range': () => {
+              const { root, base } = setup();
+              return throws(
+                () => (base[2] = detached(root)),
+                window.DOMException,
+                'IndexSizeError'
+              );
+            },
+            'cross-realm/detached-reuse': () => {
+              const { base } = setup(),
+                otherRealm = realm === window ? child : window,
+                root = otherRealm.document.createElementNS(ns, 'svg');
+              const item =
+                type === 'Length'
+                  ? root.createSVGLength()
+                  : type === 'Number'
+                    ? root.createSVGNumber()
+                    : new otherRealm.DOMPoint(1, 2);
+              return (
+                base.appendItem(item) === item &&
+                Object.getPrototypeOf(item) === otherRealm[V].prototype
+              );
+            },
+          });
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
     }
