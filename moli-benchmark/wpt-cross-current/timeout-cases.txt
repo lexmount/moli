@@ -30,11 +30,7 @@ fetch/api/abort/serviceworker-intercepted.https.html
 fetch/security/dangling-markup/option.html
 focus/hasfocus-different-site.html
 focus/hasfocus-same-site.html
-html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-navigation.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-with-redirect.html
-html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-reload-navigation.html
-html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-replace-navigation.html
-html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/resume-timer-on-history-back.html
 html/browsers/browsing-the-web/navigating-across-documents/009.html
 html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit-popup.html
 html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-closeable.html
@@ -62,7 +58,6 @@ html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_
 infrastructure/assumptions/allowed-to-play.html
 infrastructure/expected-fail/timeout.html
 navigation-api/navigate-event/intercept-cross-origin.html
-navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
 payment-method-basic-card/apply_the_modifiers.html
 payment-method-basic-card/steps_for_selecting_the_payment_handler.html

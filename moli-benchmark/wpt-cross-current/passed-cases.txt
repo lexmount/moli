@@ -7131,12 +7131,18 @@ html/browsers/browsing-the-web/history-traversal/hashchange-same-fragment-does-n
 html/browsers/browsing-the-web/history-traversal/hashchange_event.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigate-parent-while-child-loading.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigates-multiple-frames.html
+html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-navigation.html
+html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-reload-navigation.html
+html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-replace-navigation.html
+html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/resume-timer-on-history-back.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-basic.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-cross-origin.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-samedoc.html
 html/browsers/browsing-the-web/history-traversal/popstate_event.html
 html/browsers/browsing-the-web/history-traversal/same-url.html
 html/browsers/browsing-the-web/history-traversal/scroll-restoration-order.html
+html/browsers/browsing-the-web/history-traversal/srcdoc/consecutive-srcdoc.html
+html/browsers/browsing-the-web/history-traversal/srcdoc/srcdoc-history-entries.html
 html/browsers/browsing-the-web/history-traversal/window-name-after-same-origin-main-frame-navigation.html
 html/browsers/browsing-the-web/navigating-across-documents/003.html
 html/browsers/browsing-the-web/navigating-across-documents/004.html
@@ -7235,6 +7241,8 @@ html/browsers/history/the-history-interface/004.html
 html/browsers/history/the-history-interface/005.html
 html/browsers/history/the-history-interface/006.html
 html/browsers/history/the-history-interface/008.html
+html/browsers/history/the-history-interface/009.html
+html/browsers/history/the-history-interface/010.html
 html/browsers/history/the-history-interface/011.html
 html/browsers/history/the-history-interface/012.html
 html/browsers/history/the-history-interface/combination_history_001.html
@@ -7261,6 +7269,7 @@ html/browsers/history/the-history-interface/history_pushstate.html
 html/browsers/history/the-history-interface/history_pushstate_err.html
 html/browsers/history/the-history-interface/history_pushstate_nooptionalparam.html
 html/browsers/history/the-history-interface/history_pushstate_url.html
+html/browsers/history/the-history-interface/history_pushstate_url_rewriting.html
 html/browsers/history/the-history-interface/history_replacestate.html
 html/browsers/history/the-history-interface/history_replacestate_err.html
 html/browsers/history/the-history-interface/history_replacestate_nooptionalparam.html
@@ -7275,6 +7284,10 @@ html/browsers/history/the-history-interface/pushstate-replacestate-empty-string/
 html/browsers/history/the-history-interface/pushstate-replacestate-empty-string/replacestate.html
 html/browsers/history/the-history-interface/traverse-during-beforeunload.html
 html/browsers/history/the-history-interface/traverse-during-unload.html
+html/browsers/history/the-history-interface/traverse_the_history_2.html
+html/browsers/history/the-history-interface/traverse_the_history_3.html
+html/browsers/history/the-history-interface/traverse_the_history_4.html
+html/browsers/history/the-history-interface/traverse_the_history_5.html
 html/browsers/history/the-history-interface/traverse_the_history_write_after_load_2.html
 html/browsers/history/the-history-interface/traverse_the_history_write_onload_1.html
 html/browsers/history/the-history-interface/traverse_the_history_write_onload_2.html
@@ -7282,6 +7295,7 @@ html/browsers/history/the-location-interface/assign-replace-from-iframe.html
 html/browsers/history/the-location-interface/assign-replace-from-top-to-nested-iframe.html
 html/browsers/history/the-location-interface/assign-with-nested-iframe.html
 html/browsers/history/the-location-interface/assign_after_load.html
+html/browsers/history/the-location-interface/assign_before_load.html
 html/browsers/history/the-location-interface/document_location.html
 html/browsers/history/the-location-interface/location-non-configurable-toString-valueOf.html
 html/browsers/history/the-location-interface/location-pathname-setter-question-mark.html
@@ -7298,6 +7312,7 @@ html/browsers/history/the-location-interface/location-tojson.html
 html/browsers/history/the-location-interface/location-valueof.html
 html/browsers/history/the-location-interface/location_assign.html
 html/browsers/history/the-location-interface/location_assign_about_blank.html
+html/browsers/history/the-location-interface/location_hash.html
 html/browsers/history/the-location-interface/location_hash_set_empty_string.html
 html/browsers/history/the-location-interface/location_hashchange_infinite_loop.html
 html/browsers/history/the-location-interface/location_host.html
@@ -7310,11 +7325,16 @@ html/browsers/history/the-location-interface/location_protocol.html
 html/browsers/history/the-location-interface/location_reload.html
 html/browsers/history/the-location-interface/location_reload_javascript_url.html
 html/browsers/history/the-location-interface/location_replace.html
+html/browsers/history/the-location-interface/location_search.html
 html/browsers/history/the-location-interface/reload_document_open_write.html
 html/browsers/history/the-location-interface/reload_document_write.html
 html/browsers/history/the-location-interface/replace-with-nested-iframe.html
+html/browsers/history/the-location-interface/same-hash.html
+html/browsers/history/the-location-interface/scripted_click_assign_during_load.html
 html/browsers/history/the-location-interface/scripted_click_location_assign_during_load.html
+html/browsers/history/the-location-interface/scripted_form_submit_assign_during_load.html
 html/browsers/history/the-location-interface/security_location_0.htm
+html/browsers/history/the-session-history-of-browsing-contexts/navigation-in-onload.html
 html/browsers/origin/cross-origin-objects/cross-origin-objects-function-caching.html
 html/browsers/origin/cross-origin-objects/cross-origin-objects-function-length.html
 html/browsers/origin/cross-origin-objects/cross-origin-objects-function-name.html
@@ -9568,6 +9588,7 @@ navigation-api/navigate-event/navigate-form.html
 navigation-api/navigate-event/navigate-history-back-after-fragment.html
 navigation-api/navigate-event/navigate-history-back-after-pushState.html
 navigation-api/navigate-event/navigate-history-back-cross-document.html
+navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigate-event/navigate-history-go-0.html
 navigation-api/navigate-event/navigate-history-pushState.html
 navigation-api/navigate-event/navigate-history-replaceState.html
@@ -9614,6 +9635,7 @@ navigation-api/navigation-activation/activation-reload.html
 navigation-api/navigation-activation/activation-replace-cross-origin.html
 navigation-api/navigation-activation/activation-replace.html
 navigation-api/navigation-activation/activation-same-document-then-cross-document.html
+navigation-api/navigation-activation/activation-traverse-not-in-entries.html
 navigation-api/navigation-activation/activation-traverse-then-clobber.html
 navigation-api/navigation-activation/activation-traverse.html
 navigation-api/navigation-history-entry/after-detach.html
@@ -9756,6 +9778,7 @@ navigation-api/navigation-methods/sandboxing-navigate-sibling.html
 navigation-api/navigation-methods/traverseTo-after-adding-iframe.html
 navigation-api/navigation-methods/traverseTo-after-data-url.html
 navigation-api/navigation-methods/traverseTo-cross-document.html
+navigation-api/navigation-methods/traverseTo-detach-between-navigate-and-navigatesuccess.html
 navigation-api/navigation-methods/traverseTo-multiple-steps.html
 navigation-api/navigation-methods/traverseTo-same-document.html
 navigation-api/navigation-methods/traverseTo-with-cross-origin-in-history.html
