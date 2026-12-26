@@ -1,10 +1,11 @@
 //! Deferred Canvas 2D paths. The context owns one surface and lends its
 //! destination bytes only during playback. No script objects reach workers.
+use crate::layer::{CanvasLayer, covered};
 use crate::{Rgba8Rect, pixel::composite_pixel_over};
 use moli_layout::{PaintBrush, PaintFragment, PaintShape};
 use moli_paint::coverage::{Coverage, Draw, Path};
 use rayon::prelude::*;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 const COMMAND_BYTES: usize = 256 * 1024;
 const COVERAGE_BYTES: usize = 1024 * 1024;
@@ -53,6 +54,8 @@ pub struct CanvasSurface {
     width: u32,
     height: u32,
     pending: CommandBuffer,
+    defer_composite: bool,
+    layer: Option<Arc<CanvasLayer>>,
 }
 
 impl CanvasSurface {
@@ -61,11 +64,22 @@ impl CanvasSurface {
             width,
             height,
             pending: CommandBuffer::default(),
+            defer_composite: false,
+            layer: None,
         }
     }
 
+    /// Defer source-over work for canvases likely to feed a GPU texture.
+    /// Limit the full-size index to 4 MiB and both texture axes to 2048.
+    pub fn for_texture(width: u32, height: u32) -> Self {
+        let mut surface = Self::new(width, height);
+        surface.defer_composite =
+            width <= 2048 && height <= 2048 && (65536..=1024 * 1024).contains(&(width * height));
+        surface
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.pending.draws.is_empty()
+        self.pending.draws.is_empty() && self.layer.is_none()
     }
 
     /// Return the unmodified operation when the caller needs the general
@@ -121,7 +135,7 @@ impl CanvasSurface {
             || self.pending.commands + commands > COMMAND_BYTES
             || self.pending.coverage + coverage > COVERAGE_BYTES
         {
-            self.flush(pixels);
+            self.submit(pixels);
         }
         self.pending.commands += commands;
         self.pending.coverage += coverage;
@@ -136,34 +150,78 @@ impl CanvasSurface {
         None
     }
 
+    /// A snapshot borrows no Canvas bytes. The caller must also capture the
+    /// underlying bitmap after this call, since submission can drain a layer.
+    pub fn texture_layer(&mut self, pixels: &mut [u8]) -> Option<Arc<CanvasLayer>> {
+        if !self.defer_composite {
+            return None;
+        }
+        self.submit(pixels);
+        self.layer.clone()
+    }
+
+    fn resolve(&mut self, pixels: &mut [u8]) {
+        if let Some(layer) = self.layer.take() {
+            layer.composite(pixels);
+        }
+    }
+
     pub fn flush(&mut self, pixels: &mut [u8]) {
-        if self.is_empty() {
+        self.resolve(pixels);
+        self.play(pixels, None);
+    }
+
+    fn submit(&mut self, pixels: &mut [u8]) {
+        if self.pending.draws.is_empty() {
+            return;
+        }
+        // A previously submitted upload may still own the frozen image.
+        let layer = match self.layer.take().map(Arc::try_unwrap) {
+            Some(Ok(layer)) => Some(layer),
+            shared if self.defer_composite => {
+                if let Some(Err(image)) = shared {
+                    image.composite(pixels);
+                }
+                CanvasLayer::try_new(pixels.len() / 4)
+            }
+            _ => None,
+        };
+        self.play(pixels, layer);
+    }
+
+    fn play(&mut self, pixels: &mut [u8], mut layer: Option<CanvasLayer>) {
+        if self.pending.draws.is_empty() {
             return;
         }
         assert_eq!(crate::byte_len(self.width, self.height), Some(pixels.len()));
         let buffer = std::mem::take(&mut self.pending);
+        let stride = self.width as usize;
         let target = pixels.as_chunks_mut::<4>().0;
         for group in buffer.rasterize() {
-            composite(target, self.width as usize, &group);
+            if layer.is_some() {
+                // Once the layer is full, drain it in order and finish this
+                // batch on the CPU. The current sample has not been appended.
+                visit(&group, stride, |i, color, a| {
+                    if let Some(image) = &mut layer {
+                        if image.push(i, color, a) {
+                            return;
+                        }
+                        image.composite(target.as_flattened_mut());
+                        layer = None;
+                    }
+                    composite_pixel_over(&mut target[i], &covered(color, a));
+                });
+            } else {
+                visit(&group, stride, |i, color, a| {
+                    composite_pixel_over(&mut target[i], &covered(color, a));
+                });
+            }
         }
+        self.layer = layer.map(Arc::new);
     }
 }
 
-// Match the low-precision Vello pipeline on transparent black, including
-// its division by 256 rounded up. The destination uses straight alpha.
-#[inline]
-fn covered(color: [u8; 4], coverage: u8) -> [u8; 4] {
-    let mut source = color.map(|c| ((u16::from(c) * u16::from(coverage) + 255) >> 8) as u8);
-    let alpha = u16::from(source[3]);
-    if alpha != 0 && alpha != 255 {
-        for channel in &mut source[..3] {
-            *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha) as u8;
-        }
-    }
-    source
-}
-
-fn composite(pixels: &mut [[u8; 4]], stride: usize, coverage: &Coverage) {
+fn visit(coverage: &Coverage, stride: usize, mut emit: impl FnMut(usize, [u8; 4], u8)) {
     for run in coverage.runs() {
         let start = run.y as usize * stride + run.x as usize;
         let rows = usize::from(run.rows);
@@ -174,18 +232,14 @@ fn composite(pixels: &mut [[u8; 4]], stride: usize, coverage: &Coverage) {
                 }
                 for (y, &a) in column[..rows].iter().enumerate() {
                     if a != 0 {
-                        composite_pixel_over(
-                            &mut pixels[start + y * stride + x],
-                            &covered(run.premultiplied, a),
-                        );
+                        emit(start + y * stride + x, run.premultiplied, a);
                     }
                 }
             }
         } else {
-            let color = covered(run.premultiplied, 255);
-            for row in pixels[start..].chunks_mut(stride).take(rows) {
-                for dst in &mut row[..usize::from(run.width)] {
-                    composite_pixel_over(dst, &color);
+            for y in 0..rows {
+                for x in 0..usize::from(run.width) {
+                    emit(start + y * stride + x, run.premultiplied, 255);
                 }
             }
         }
@@ -309,5 +363,35 @@ mod tests {
         assert!(pixels.iter().all(|&c| c == 0));
         surface.flush(&mut pixels);
         assert!(pixels.iter().any(|&c| c != 0));
+    }
+    #[test]
+    fn texture_snapshot_is_immutable_and_resolves_on_cpu_access() {
+        let mut gpu = CanvasSurface::for_texture(256, 256);
+        let mut cpu = CanvasSurface::new(256, 256);
+        let mut pixels = vec![47; 256 * 256 * 4];
+        let mut expected = pixels.clone();
+        for i in 0..700 {
+            let bounds = Rgba8Rect::new((i % 223) as u32, (i % 231) as u32, 31, 21).unwrap();
+            assert!(gpu.record(&mut pixels, bounds, fragment(i)).is_none());
+            assert!(cpu.record(&mut expected, bounds, fragment(i)).is_none());
+        }
+        let first = gpu.texture_layer(&mut pixels).unwrap();
+        let mut base = pixels.clone();
+        cpu.flush(&mut expected);
+        let old = expected.clone();
+        // Exhaust the per-pixel depth during a second upload. The triggering
+        // sample and all subsequent samples must be composited exactly once.
+        for i in 0..360 {
+            let bounds = Rgba8Rect::new(3, 5, 31, 21).unwrap();
+            assert!(gpu.record(&mut pixels, bounds, fragment(i)).is_none());
+            assert!(cpu.record(&mut expected, bounds, fragment(i)).is_none());
+        }
+        let _ = gpu.texture_layer(&mut pixels);
+        gpu.flush(&mut pixels);
+        cpu.flush(&mut expected);
+        first.composite(&mut base);
+        assert!(old == base);
+        assert!(pixels == expected);
+        assert!(gpu.is_empty());
     }
 }

@@ -227,6 +227,16 @@ pub(super) fn convert<'s>(
                             w,
                             h,
                         )
+                    } else if webgl2
+                        && super::super::state::gpu_canvas_enabled()
+                        && !extended
+                        && matches!(m.op, TexImage2D | TexSubImage2D)
+                        && (web_api_interfaces::HTMLCanvasElement::is_instance(scope, obj)
+                            || web_api_interfaces::OffscreenCanvas::is_instance(scope, obj))
+                        && let Some(image) =
+                            super::super::backing_store::canvas_texture_layer(scope, obj, &mut c)
+                    {
+                        image
                     } else {
                         super::super::image_source::image_source_pixels(
                             scope,

@@ -118,21 +118,7 @@ impl Surface {
             let mut samples = 0;
             egl::eglGetConfigAttrib(display, s.config, 0x3031, &mut samples);
             cfg.antialias = samples > 0;
-            let attrs = [
-                0x3098,
-                i32::from(cfg.version) + 1,
-                0x33ac,
-                1, // EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE
-                0x3453,
-                1, // EGL_ROBUST_RESOURCE_INITIALIZATION_ANGLE
-                0x3452,
-                0, // EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE
-                0x3483,
-                0, // EGL_CONTEXT_OPENGL_BACKWARDS_COMPATIBLE_ANGLE
-                NONE,
-            ];
-            s.context = egl::eglCreateContext(display, s.config, null_mut(), attrs.as_ptr());
-            if s.context.is_null() || !s.resize(cfg.width, cfg.height) {
+            if !s.create_context(cfg.version, null_mut()) || !s.resize(cfg.width, cfg.height) {
                 return None;
             }
             // A wrong manifest or a loader fallback must not silently turn
@@ -152,6 +138,39 @@ impl Surface {
             }
             Some(s)
         }
+    }
+
+    fn create_context(&mut self, version: u8, share: Handle) -> bool {
+        let attrs = [
+            0x3098,
+            i32::from(version) + 1,
+            0x33ac,
+            1, // EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE
+            0x3453,
+            1, // EGL_ROBUST_RESOURCE_INITIALIZATION_ANGLE
+            0x3452,
+            0, // EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE
+            0x3483,
+            0, // EGL_CONTEXT_OPENGL_BACKWARDS_COMPATIBLE_ANGLE
+            NONE,
+        ];
+        // SAFETY: share is null or a live context on the same EGL display.
+        self.context =
+            unsafe { egl::eglCreateContext(self.display.0, self.config, share, attrs.as_ptr()) };
+        !self.context.is_null()
+    }
+
+    // Private companion of one WebGL2 device. No other client's context
+    // joins its object namespace. The caller restores the primary context.
+    pub(super) fn companion(&self) -> Option<Self> {
+        let mut s = Self {
+            gl: gl::Gles2,
+            display: self.display.clone(),
+            config: self.config,
+            context: null_mut(),
+            surface: null_mut(),
+        };
+        (s.create_context(2, self.context) && s.resize(1, 1)).then_some(s)
     }
 
     pub fn string(&self, key: u32) -> String {

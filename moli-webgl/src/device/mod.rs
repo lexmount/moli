@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_void};
 use std::ptr::{null, null_mut};
 use std::rc::Weak;
+mod canvas;
 mod pixels;
 mod query;
 
@@ -29,6 +30,8 @@ fn validate_extent(w: i32, h: i32, layers: i32) -> Result<(), u32> {
 
 pub(crate) struct Device {
     surface: Surface,
+    canvas: std::cell::OnceCell<Option<Surface>>,
+    pub(super) lost: bool,
     cfg: Config,
     errors: Vec<u32>,
     pack_snapshots: bool,
@@ -58,6 +61,8 @@ impl Device {
             pack_snapshots,
             snapshot_buffer: 0,
             surface,
+            canvas: std::cell::OnceCell::new(),
+            lost: false,
             cfg: *cfg,
             errors: Vec::new(),
             syncs: HashMap::new(),

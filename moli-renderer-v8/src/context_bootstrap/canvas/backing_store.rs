@@ -431,6 +431,30 @@ pub(super) fn canvas_like_pixels<'s>(
     Some(storage)
 }
 
+/// Capture the bitmap and the exact set of draws visible to this upload.
+/// Other sources and tainted canvases go through image_source_pixels, which
+/// handles exceptions and any required conversion.
+#[cfg(feature = "webgl")]
+pub(super) fn canvas_texture_layer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    call: &mut moli_webgl::Call,
+) -> Option<(Vec<u8>, u32, u32)> {
+    canvas_2d_context(scope, canvas)?;
+    let storage = canvas_storage(scope, canvas, false)?;
+    if !canvas_like_origin_clean(scope, canvas) {
+        return None;
+    }
+    let mut surface = storage.surface.as_ref()?.borrow_mut();
+    let layer = storage.with_bytes_mut(|p| surface.texture_layer(p))?;
+    call.canvas = Some(layer);
+    Some((
+        storage.backing.iter().map(Cell::get).collect(),
+        storage.width,
+        storage.height,
+    ))
+}
+
 fn canvas_storage<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,

@@ -2,7 +2,14 @@ use serde_json::{Value, json};
 use std::process::Command;
 
 fn run(script: &str, invalid_backend: Option<&str>) -> Value {
+    run_with_options(script, invalid_backend, false)
+}
+
+fn run_with_options(script: &str, invalid_backend: Option<&str>, gpu_canvas: bool) -> Value {
     let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
+    if gpu_canvas {
+        command.env("MOLI_CANVAS_2D_BACKEND", "gpu");
+    }
     if let Some(backend) = invalid_backend {
         command.env("MOLI_WEBGL_BACKEND", backend);
         command.env_remove("VK_DRIVER_FILES");
@@ -68,6 +75,18 @@ fn webgl_native_canvas_pixels_and_lifetime() {
     let result = run(
         include_str!("../../../scripts/fixtures/webgl-canvases.js"),
         None,
+    );
+    assert_eq!(result, json!({"passed": true}));
+}
+
+#[cfg(feature = "webgl")]
+#[test]
+#[ignore = "requires a working graphics driver"]
+fn webgl_canvas_texture_snapshots_preserve_pixels_and_client_state() {
+    let result = run_with_options(
+        include_str!("../../../scripts/fixtures/webgl-canvas-layer.js"),
+        None,
+        true,
     );
     assert_eq!(result, json!({"passed": true}));
 }

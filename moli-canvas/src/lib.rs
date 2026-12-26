@@ -1,6 +1,7 @@
 mod blit;
 mod composite;
 mod encode;
+mod layer;
 mod pattern;
 mod pixel;
 mod rect;
@@ -19,6 +20,7 @@ pub use encode::{
     encode_data_url, encode_jpeg_data_url, encode_jpeg_rgba8, image_dimensions_from_bytes,
     image_intrinsic_dimensions_from_bytes,
 };
+pub use layer::CanvasLayer;
 pub use pattern::{PatternRepetition, PatternSampler, PatternTile};
 pub use pixel::{
     composite_rgba8_over, copy_rgba8_rect, flip_y_rgba8_in_place, multiply_u8_color,

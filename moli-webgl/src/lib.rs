@@ -88,6 +88,7 @@ pub struct Call {
     pub args: [f64; 12],
     pub source: Source,
     pub bytes: Vec<u8>,
+    pub canvas: Option<std::sync::Arc<moli_canvas::CanvasLayer>>,
     pub strings: Vec<String>,
 }
 
@@ -98,6 +99,7 @@ impl Call {
             args: [0.; 12],
             source: Source::Null,
             bytes: Vec::new(),
+            canvas: None,
             strings: Vec::new(),
         }
     }

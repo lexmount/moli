@@ -310,6 +310,14 @@ fn with_canvas_state<'s, T>(
     update(state)
 }
 
+#[cfg(feature = "webgl")]
+pub(super) fn gpu_canvas_enabled() -> bool {
+    static REQUESTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("MOLI_CANVAS_2D_BACKEND").as_deref() == Ok("gpu")
+    });
+    moli_webgl::enabled() && *REQUESTED
+}
+
 pub(super) fn canvas_surface<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
@@ -318,9 +326,12 @@ pub(super) fn canvas_surface<'s>(
     with_canvas_state(scope, context, |state| {
         if let Some((width, height)) = size {
             state.surface.get_or_insert_with(|| {
-                Rc::new(RefCell::new(moli_canvas::surface::CanvasSurface::new(
-                    width, height,
-                )))
+                use moli_canvas::surface::CanvasSurface;
+                #[cfg(feature = "webgl")]
+                if gpu_canvas_enabled() {
+                    return Rc::new(RefCell::new(CanvasSurface::for_texture(width, height)));
+                }
+                Rc::new(RefCell::new(CanvasSurface::new(width, height)))
             });
         }
         state.surface.clone()
