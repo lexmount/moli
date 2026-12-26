@@ -482,6 +482,51 @@
                 );
               });
           }
+          for (const invalid of [
+            'plain',
+            'inherits-real',
+            'proxy',
+            'revoked',
+            'readonly-point',
+            'wrong-brand',
+          ])
+            check(label + '/argument/' + which + '/' + invalid, () => {
+              const { root, base } = setup(),
+                real = detached(root);
+              let input,
+                traps = 0,
+                conversions = 0;
+              if (invalid === 'plain') input = {};
+              else if (invalid === 'inherits-real') input = Object.create(real);
+              else if (invalid === 'proxy')
+                input = new Proxy(real, {
+                  get() {
+                    traps++;
+                    throw Error('trap');
+                  },
+                });
+              else if (invalid === 'revoked') {
+                const p = Proxy.revocable(real, {});
+                p.revoke();
+                input = p.proxy;
+              } else if (invalid === 'readonly-point') input = new realm.DOMPointReadOnly(1, 2);
+              else input = root.createSVGTransform();
+              return (
+                throws(
+                  () =>
+                    callee[I].prototype.insertItemBefore.call(base, input, {
+                      valueOf() {
+                        conversions++;
+                        return 0;
+                      },
+                    }),
+                  callee.TypeError
+                ) &&
+                conversions === 0 &&
+                traps === 0 &&
+                base.length === 2
+              );
+            });
         }
       }
     }
