@@ -787,6 +787,26 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     } else {
         propagation_path
     };
+    // Snapshot the path before capture can change any listener registrations.
+    if matches!(event_type.as_str(), "wheel" | "touchstart" | "touchmove")
+        && crate::context_bootstrap::event_trusted(scope, event)
+        && event_bool_property(scope, event, "cancelable")
+        && !propagation_path.iter().copied().any(|target| {
+            let host = unsafe { &mut *host_ptr };
+            host.ensure_inline_handlers(target);
+            host.events
+                .entries(target, &event_type)
+                .iter()
+                .any(|entry| !entry.passive)
+        })
+    {
+        moli_webapi::events::state::define_event_property(
+            scope,
+            event,
+            "cancelable",
+            v8::Boolean::new(scope, false).into(),
+        );
+    }
     let post_dispatch_target =
         post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
     // Clearing a shadow-scoped target also clears relatedTarget, including
