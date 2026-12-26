@@ -70,8 +70,7 @@ impl<'s> MapSource<'s> {
         match self {
             Self::Computed(style) => computed_style_map_has_from_object(scope, style, property),
             Self::Declared(owner) => owner.read(scope, |block| {
-                block.with_declarations(|decls| decls.cssom_declaration(&property.id).is_some())
-                    || shorthand(block, &property.id).is_some()
+                block.with_declarations(|decls| decls.has_cssom_value(&property.id))
             }),
         }
     }
