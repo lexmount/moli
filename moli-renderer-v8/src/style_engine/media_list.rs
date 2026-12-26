@@ -1,4 +1,6 @@
 use crate::document_runtime::DomHandle;
+use hashlink::LruCache;
+use moli_css_parse::ParsedSourceSizes;
 use std::{cell::RefCell, rc::Rc};
 use style::{context::QuirksMode, device::Device, media_queries::MediaList};
 
@@ -11,11 +13,25 @@ struct MediaSnapshot {
     device: Rc<Device>,
 }
 
+// Bound both the number and the size of author-controlled strings retained by a Document.
+const MAX_SIZES_ENTRIES: usize = 32;
+const MAX_SIZES_BYTES: usize = 4096;
+type SizesCache = LruCache<Box<str>, (QuirksMode, Rc<ParsedSourceSizes>)>;
+
 /// Standalone media evaluation must not mutate the stylist's dependency flags.
 /// Keep one snapshot per Document and replace it when any device input changes.
-#[derive(Default)]
 pub(crate) struct DocumentMedia {
     snapshot: RefCell<Option<MediaSnapshot>>,
+    sizes: RefCell<SizesCache>,
+}
+
+impl Default for DocumentMedia {
+    fn default() -> Self {
+        Self {
+            snapshot: RefCell::default(),
+            sizes: RefCell::new(LruCache::new(MAX_SIZES_ENTRIES)),
+        }
+    }
 }
 
 impl MoliStyleEngine {
@@ -27,6 +43,26 @@ impl MoliStyleEngine {
 impl DocumentMedia {
     pub(super) fn clear(&self) {
         self.snapshot.take();
+        self.sizes.borrow_mut().clear();
+    }
+
+    /// Source sizes depend on the syntax and parsing mode, not the current viewport.
+    /// Return an owned handle so auto measurement can reenter without borrowing the cache.
+    pub(crate) fn source_sizes(&self, text: &str, mode: QuirksMode) -> Rc<ParsedSourceSizes> {
+        if text.len() <= MAX_SIZES_BYTES
+            && let Some((parsed_mode, sizes)) = self.sizes.borrow_mut().get(text)
+            && *parsed_mode == mode
+        {
+            return Rc::clone(sizes);
+        }
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        let sizes = Rc::new(moli_css_parse::parse_source_size_list(text, mode));
+        if text.len() <= MAX_SIZES_BYTES {
+            self.sizes
+                .borrow_mut()
+                .insert(text.into(), (mode, Rc::clone(&sizes)));
+        }
+        sizes
     }
 
     pub(crate) fn device(
@@ -109,17 +145,6 @@ pub(crate) fn media_list_matches(media: &MediaList, device: &Device) -> bool {
     )
 }
 
-pub(crate) fn evaluate_source_size_list(
-    sizes: &str,
-    environment: StyloStyleEnvironment,
-    viewport: StyleViewport,
-    quirks_mode: QuirksMode,
-) -> f64 {
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
-    moli_css_parse::evaluate_source_size_list(sizes, &device, quirks_mode)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +152,35 @@ mod tests {
         append_media_query_list_medium as append, delete_media_query_list_medium as delete,
         parse_media_query_list as parse,
     };
+
+    #[test]
+    fn source_sizes_share_syntax_only_within_a_document_and_parsing_mode() {
+        let media = DocumentMedia::default();
+        let mode = QuirksMode::NoQuirks;
+        let text = "auto, (width < 500px) 10px, 50vw";
+        let syntax = media.source_sizes(text, mode);
+        assert!(syntax.leading_auto);
+        assert!(Rc::ptr_eq(&syntax, &media.source_sizes(text, mode)));
+        assert!(!Rc::ptr_eq(
+            &syntax,
+            &DocumentMedia::default().source_sizes(text, mode)
+        ));
+        assert!(!Rc::ptr_eq(
+            &syntax,
+            &media.source_sizes(text, QuirksMode::Quirks)
+        ));
+        for i in 0..=MAX_SIZES_ENTRIES {
+            media.source_sizes(&format!("{i}px"), mode);
+        }
+        assert_eq!(media.sizes.borrow().len(), MAX_SIZES_ENTRIES);
+        let large = " ".repeat(MAX_SIZES_BYTES + 1);
+        assert!(!Rc::ptr_eq(
+            &media.source_sizes(&large, mode),
+            &media.source_sizes(&large, mode)
+        ));
+        media.clear();
+        assert_eq!(media.sizes.borrow().len(), 0);
+    }
 
     #[test]
     fn media_device_belongs_to_the_document_and_current_environment() {

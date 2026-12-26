@@ -37,9 +37,9 @@ pub use font_palette::CssFontPaletteValuesProperty;
 pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
 pub use math::{balanced_function_len, format_css_numeric_literal, number_len};
 pub use media::{
-    MediaQueryNotFound, append_media_query_list_medium, delete_media_query_list_medium,
-    evaluate_media_query_list, evaluate_source_size_list, parse_media_query_list,
-    parse_media_query_list_with_context, screen_media_query_matches,
+    MediaQueryNotFound, ParsedSourceSizes, append_media_query_list_medium,
+    delete_media_query_list_medium, evaluate_media_query_list, parse_media_query_list,
+    parse_media_query_list_with_context, parse_source_size_list, screen_media_query_matches,
 };
 pub use root_margin::ObserverMargin;
 pub use style::moli_declaration_block::{CssRemoveResult, CssSetResult, ParsedCssomProperty};
