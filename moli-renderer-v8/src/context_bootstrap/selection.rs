@@ -7,7 +7,7 @@ mod values;
 
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};
-pub(super) use text::{first_text_descendant, last_text_descendant, text_length};
+pub(super) use text::{first_text_descendant, last_text_descendant};
 pub(super) use values::{
     SelectionRangeUpdateState, new_selection_runtime_object, selection_anchor_node,
     selection_anchor_offset, selection_bind_owner_document, selection_clear,

@@ -1531,6 +1531,37 @@ fn partial_ranges_preserve_isolated_code_units_and_live_endpoints() {
 }
 
 #[test]
+fn selection_modify_keeps_dom_offsets_across_astral_words_and_clusters() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const sel = getSelection();
+            const box = document.body.appendChild(document.createElement('div'));
+            box.textContent = '😀é hi';
+            const text = box.firstChild;
+            sel.collapse(text, 0);
+            sel.modify('move','forward','character');
+            if (sel.anchorOffset !== 2) return 'emoji';
+            sel.modify('extend','forward','character');
+            if (sel.focusOffset !== 4 || sel.toString() !== 'é') return 'extend';
+            sel.collapse(box,0);
+            sel.modify('move','forward','character');
+            if (sel.anchorNode !== text || sel.anchorOffset !== 2) return 'entry';
+            for (const editable of [false,true]) {
+               box.contentEditable = String(editable);
+               sel.collapse(text, 0);
+               for (const [direction, end] of [['forward',4],['forward',7],['backward',5],['backward',0]]) {
+                   sel.modify('move',direction,'word');
+                   if (sel.anchorNode !== text || sel.anchorOffset !== end) return editable + ':' + end + ':' + sel.anchorOffset;
+               }
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn text_split_preserves_dom_string_utf16() {
     let mut vm = new_storage_html_test_vm("https://text-split-utf16.test/");
     let result = vm
