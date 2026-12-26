@@ -4812,6 +4812,10 @@ fn deletion_ranges_span_the_preserved_line_break_and_collapsed_spaces() {
     )
     .unwrap();
     for (key, mode, text, caret, from, to) in [
+        ("Delete", "nowrap", "f\nbar", 0, 0, 2),
+        ("Delete", "normal", "f \r\n\t bar", 0, 0, 6),
+        ("Delete", "normal", "xf\nbar", 1, 1, 2),
+        ("Delete", "pre-line", "f\nbar", 0, 0, 1),
         ("Delete", "pre-line", "abc \ndef", 3, 3, 5),
         ("Backspace", "pre-line", "abc\n def", 5, 3, 5),
         ("Delete", "pre-line", "abc \n def", 3, 3, 6),
@@ -7366,6 +7370,58 @@ fn exec_command_delete_at_adjacent_text_boundaries() {
 })()
 "#).expect("deletion should preserve adjacent text and range offsets");
     assert_eq!(result, "[]");
+}
+
+#[test]
+fn forward_delete_trims_exposed_segment_breaks_without_removing_inline_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://forward-delete-whitespace.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector('div');
+  editor.focus();
+  const selection = getSelection();
+  for (const mode of ['normal', 'nowrap', 'pre', 'pre-wrap', 'pre-line', 'break-spaces']) {
+    editor.style.whiteSpace = mode;
+    editor.textContent = '😀\nbar';
+    const text = editor.firstChild;
+    selection.collapse(text, 0);
+    const expected = mode === 'normal' || mode === 'nowrap' ? 'bar' : '\nbar';
+    if (!document.execCommand('forwardDelete') || text.data !== expected ||
+        selection.anchorNode !== text || selection.anchorOffset !== 0)
+      return [mode, text.data, selection.anchorOffset].join('|');
+  }
+  editor.style.whiteSpace = 'normal';
+  editor.innerHTML = 'x<br>f<i> \n</i><b>\tbar</b>';
+  const original = editor.innerHTML;
+  const italic = editor.querySelector('i'), bold = editor.querySelector('b');
+  const range = document.createRange();
+  range.setStart(bold.firstChild, 1);
+  range.setEnd(bold.firstChild, 4);
+  selection.collapse(editor.childNodes[2], 0);
+  if (!document.execCommand('forwardDelete') || editor.innerHTML !== 'x<br><i></i><b>bar</b>' ||
+      !italic.isConnected || !bold.isConnected || range.toString() !== 'bar' || range.startOffset !== 0)
+    return 'cross-node: ' + editor.innerHTML + ' ' + range;
+  if (!document.execCommand('undo') || editor.innerHTML !== original ||
+      !document.execCommand('redo') || editor.innerHTML !== 'x<br><i></i><b>bar</b>')
+    return 'history: ' + editor.innerHTML;
+  for (const [html, expected] of [
+    ['x<i>f\nbar</i>', 'x<i>\nbar</i>'],
+    ['<i>f bar</i>', '<i>&nbsp;bar</i>'],
+    ['f<b contenteditable="false">\nbar</b>', '<b contenteditable="false">\nbar</b>'],
+    ['f<b style="white-space:pre">\nbar</b>', '<b style="white-space:pre">\nbar</b>']
+  ]) {
+    editor.innerHTML = html;
+    selection.collapse(editor.querySelector('i')?.firstChild || editor.firstChild, 0);
+    if (!document.execCommand('forwardDelete') || editor.innerHTML !== expected)
+      return 'retained: ' + editor.innerHTML;
+  }
+  return 'ok';
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
