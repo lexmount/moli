@@ -1,7 +1,11 @@
 //! Page-independent raster acquisition for immutable paint sources. A cache
 //! miss can be satisfied on the caller's thread, including after page teardown.
 
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use event_listener::{Event, EventListener, Listener};
 use hashlink::LinkedHashMap;
@@ -150,7 +154,18 @@ impl Index {
         // All new decoded reservations hold the index lock. Concurrent drops
         // can only increase headroom. Don't discard idle surfaces for a
         // request that still couldn't fit alongside active leases.
-        let mut needed = bytes.saturating_sub(budget.decoded_headroom());
+        let needed = bytes.saturating_sub(budget.decoded_headroom());
+        let (victims, missing) = self.idle_surfaces(needed);
+        if missing != 0 {
+            return Err(ImageResourceBudgetError::DecodedByteLimit);
+        }
+        for key in victims {
+            self.evict(key);
+        }
+        budget.reserve_decoded(bytes)
+    }
+
+    fn idle_surfaces(&self, mut needed: usize) -> (SmallVec<[PixelKey; 1]>, usize) {
         let mut victims = SmallVec::<[PixelKey; 1]>::new();
         for (&key, entry) in &self.entries {
             if needed == 0 {
@@ -163,18 +178,29 @@ impl Index {
                 needed = needed.saturating_sub(pixels.rgba.len());
             }
         }
-        if needed != 0 {
-            return Err(ImageResourceBudgetError::DecodedByteLimit);
-        }
-        for key in victims {
-            self.evict(key);
-        }
-        budget.reserve_decoded(bytes)
+        (victims, needed)
     }
 }
 
+static PROCESS_POOL: OnceLock<Arc<RasterPool>> = OnceLock::new();
+
+/// A periodic moderate notification should stop at the low-water mark even
+/// if several isolates report it together. Critical pressure asks for zero.
+pub(crate) fn trim_idle_pixels(target: usize) {
+    if let Some(pool) = PROCESS_POOL.get() {
+        pool.trim_to(target);
+    }
+}
+
+/// Keep response identity, pending jobs and completions local to each page.
 pub(crate) struct RasterCache {
     pub(crate) budget: SharedImageResourceBudget,
+    pool: Arc<RasterPool>,
+}
+
+/// Only immutable content and resource limits are shared across pages.
+struct RasterPool {
+    budget: SharedImageResourceBudget,
     index: Mutex<Index>,
     sources: Arc<ImageResidencyBudget>,
     progress: Event,
@@ -193,19 +219,19 @@ struct Producer<'a> {
 
 impl Drop for Producer<'_> {
     fn drop(&mut self) {
-        let mut index = self.cache.index.lock();
+        let mut index = self.cache.pool.index.lock();
         let done = index.producers.remove(&self.key).expect("live producer");
         if let Some(result) = self.result.take() {
             index.insert(self.key, result);
         }
         drop(index);
         done.notify(usize::MAX);
-        self.cache.progress.notify(usize::MAX);
+        self.cache.pool.progress.notify(usize::MAX);
     }
 }
 
-impl RasterCache {
-    pub(crate) fn new(budget: SharedImageResourceBudget) -> Arc<Self> {
+impl RasterPool {
+    fn new(budget: SharedImageResourceBudget) -> Arc<Self> {
         Arc::new(Self {
             budget,
             index: Mutex::default(),
@@ -215,18 +241,52 @@ impl RasterCache {
         })
     }
 
+    fn trim_to(&self, target: usize) {
+        let mut index = self.index.lock();
+        let used =
+            super::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES - self.budget.decoded_headroom();
+        let (victims, _) = index.idle_surfaces(used.saturating_sub(target));
+        for key in victims {
+            index.evict(key);
+        }
+    }
+
+    fn page(self: &Arc<Self>) -> Arc<RasterCache> {
+        Arc::new(RasterCache {
+            budget: self.budget.new_queue(),
+            pool: self.clone(),
+        })
+    }
+}
+
+impl RasterCache {
+    pub(crate) fn for_page() -> Arc<Self> {
+        PROCESS_POOL
+            .get_or_init(|| RasterPool::new(Default::default()))
+            .page()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(budget: SharedImageResourceBudget) -> Arc<Self> {
+        // Allow an isolated pool to use the caller's exact queue in tests.
+        Arc::new(Self {
+            pool: RasterPool::new(budget.clone()),
+            budget,
+        })
+    }
+
     pub(crate) fn reserve(
         &self,
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
-        self.index.lock().reserve(&self.budget, bytes)
+        self.pool.index.lock().reserve(&self.budget, bytes)
     }
 
     pub(crate) fn reserve_without_eviction(
         &self,
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
-        let _index = self.index.lock();
+        let _index = self.pool.index.lock();
         self.budget.reserve_decoded(bytes)
     }
 
@@ -237,7 +297,7 @@ impl RasterCache {
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
         loop {
             let progress = {
-                let mut index = self.index.lock();
+                let mut index = self.pool.index.lock();
                 let result = if evict_idle {
                     index.reserve(&self.budget, bytes)
                 } else {
@@ -246,7 +306,7 @@ impl RasterCache {
                 if result.is_ok() || index.producers.is_empty() {
                     return result;
                 }
-                self.progress.listen()
+                self.pool.progress.listen()
             };
             progress.await;
         }
@@ -257,6 +317,7 @@ impl RasterCache {
         work: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let concurrency = self
+            .pool
             .workers
             .clone()
             .acquire_owned()
@@ -272,7 +333,8 @@ impl RasterCache {
 
     #[cfg(test)]
     pub(crate) async fn hold_workers(&self) -> tokio::sync::SemaphorePermit<'_> {
-        self.workers
+        self.pool
+            .workers
             .acquire_many(IMAGE_DECODE_CONCURRENCY as u32)
             .await
             .unwrap()
@@ -325,6 +387,7 @@ impl RasterSource {
         metadata: RasterImageMetadata,
     ) -> Result<Arc<Self>, String> {
         let encoded = cache
+            .pool
             .sources
             .retain(encoded)
             .map_err(|error| error.to_string())?;
@@ -336,7 +399,7 @@ impl RasterSource {
         encoded: &ParkableImage,
         metadata: RasterImageMetadata,
     ) -> Option<Arc<Self>> {
-        let retained = cache.sources.try_retain(encoded)?;
+        let retained = cache.pool.sources.try_retain(encoded)?;
         Some(Self::from_retained(cache.clone(), retained, metadata))
     }
 
@@ -386,6 +449,7 @@ impl RasterSource {
         };
         if !*registered {
             self.cache
+                .pool
                 .index
                 .lock()
                 .users
@@ -410,18 +474,21 @@ impl RasterSource {
         budget: &SharedImageResourceBudget,
         metadata: RasterImageMetadata,
     ) -> bool {
-        self.cache.budget.shares_domain(budget) && self.metadata == metadata
+        self.cache.budget.same_queue(budget) && self.metadata == metadata
     }
 
     pub(crate) fn cached_result(&self) -> Option<bool> {
+        // Script probes never contend with a worker, even during pressure
+        // cleanup. A busy lookup is handled by the normal asynchronous job.
         if !*self.registered.try_lock()? {
             return None;
         }
         let key = self.cached_content()?;
         match self
             .cache
+            .pool
             .index
-            .lock()
+            .try_lock()?
             .entries
             .to_back(&(key, Variant::Level(self.dimensions())))?
         {
@@ -433,7 +500,7 @@ impl RasterSource {
     #[cfg(test)]
     pub(crate) fn prime(&self, decoded: PixelLease) {
         let (key, _) = self.content().unwrap();
-        self.cache.index.lock().insert(
+        self.cache.pool.index.lock().insert(
             (key, Variant::Level(self.dimensions())),
             Pixels::Ready(decoded),
         );
@@ -521,7 +588,7 @@ impl RasterSource {
     ) -> Result<Option<T>, AcquisitionError> {
         let (content, input) = self.content()?;
         let cache = &self.cache;
-        let mut index = cache.index.lock();
+        let mut index = cache.pool.index.lock();
         let full = (content, Variant::Level(self.dimensions()));
         let level = plan
             .region()
@@ -537,7 +604,7 @@ impl RasterSource {
                 return Err(AcquisitionError::Busy(done.listen()));
             }
         }
-        let admission = index.admit(&cache.budget, plan, level, full);
+        let admission = index.admit(&cache.pool.budget, plan, level, full);
         // Only take a slot after the byte reservation succeeds. Evicting to
         // make room for the pixels may already have freed one.
         let Some((plan, permit, original)) = admission.filter(|_| {
@@ -548,7 +615,7 @@ impl RasterSource {
             if index.producers.is_empty() {
                 return Err(ImageUnavailable::PixelBudget.into());
             }
-            return Err(AcquisitionError::Busy(cache.progress.listen()));
+            return Err(AcquisitionError::Busy(cache.pool.progress.listen()));
         };
         let key = (content, Variant::from(plan));
         index.producers.insert(key, Event::new());
@@ -623,6 +690,7 @@ impl PaintImageSource for RasterSource {
         if let Some(key) = self.cached_content()
             && let Some(valid) = self
                 .cache
+                .pool
                 .index
                 .lock()
                 .users
@@ -655,7 +723,7 @@ impl Drop for RasterSource {
             return;
         }
         let key = self.cached_content().expect("registered input");
-        let mut index = self.cache.index.lock();
+        let mut index = self.cache.pool.index.lock();
         let Index { users, entries, .. } = &mut *index;
         let usage = users.get_mut(&key).expect("live raster source");
         usage.sources -= 1;
@@ -691,14 +759,16 @@ mod tests {
         let a = source(&cache, 7);
         let b = RasterSource::new(cache.clone(), a.encoded.clone(), a.metadata).unwrap();
         let charge = a.encoded.retained_memory_bytes();
-        assert_eq!(cache.sources.resident_bytes(), charge);
+        assert_eq!(cache.pool.sources.resident_bytes(), charge);
         drop(a);
-        assert_eq!(cache.sources.resident_bytes(), charge);
+        assert_eq!(cache.pool.sources.resident_bytes(), charge);
         drop(b);
-        assert_eq!(cache.sources.resident_bytes(), 0);
+        assert_eq!(cache.pool.sources.resident_bytes(), 0);
 
         let mut cache = cache;
-        Arc::get_mut(&mut cache).unwrap().sources = ImageResidencyBudget::new(0);
+        Arc::get_mut(&mut Arc::get_mut(&mut cache).unwrap().pool)
+            .unwrap()
+            .sources = ImageResidencyBudget::new(0);
         let image = RgbaImage::try_new(1, 1, vec![255; 4]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
@@ -732,14 +802,14 @@ mod tests {
         drop(c.pixels().unwrap());
 
         assert!(cache.reserve(12).is_err());
-        assert_eq!(cache.index.lock().entries.len(), 3);
+        assert_eq!(cache.pool.index.lock().entries.len(), 3);
         drop(b.pixels().unwrap());
         drop(c.pixels().unwrap());
         assert_eq!(cache.budget.raster_stats().0, 3);
 
         drop(pinned);
         let _reservation = cache.reserve(12).unwrap();
-        assert!(cache.index.lock().entries.is_empty());
+        assert!(cache.pool.index.lock().entries.is_empty());
     }
 
     #[test]
@@ -834,7 +904,7 @@ mod tests {
         let pattern =
             moli_canvas::PatternTile::new(pixels, moli_canvas::PatternRepetition::Repeat).unwrap();
         drop(image);
-        assert!(cache.index.lock().entries.is_empty());
+        assert!(cache.pool.index.lock().entries.is_empty());
         assert_eq!(brush.as_ref().as_ref(), &[7, 0, 0, 255]);
         drop(brush);
         assert_eq!(cache.budget.counters().2, 4);
@@ -941,9 +1011,9 @@ mod tests {
         drop(source);
         // The last level was derived from the cached original.
         assert_eq!(cache.budget.raster_stats().0, 2);
-        assert_eq!(cache.index.lock().entries.len(), 3);
+        assert_eq!(cache.pool.index.lock().entries.len(), 3);
         drop(alias);
-        assert!(cache.index.lock().entries.is_empty());
+        assert!(cache.pool.index.lock().entries.is_empty());
         assert_eq!(cache.budget.counters().2, 24);
         drop(half);
         assert_eq!(cache.budget.counters().2, 0);
@@ -1063,7 +1133,7 @@ mod tests {
         assert_eq!(cache.budget.raster_stats().0, 1);
         drop(thumb);
         drop(full);
-        while cache.index.lock().evict_one() {}
+        while cache.pool.index.lock().evict_one() {}
         assert!(source.is_drawable().unwrap());
         assert_eq!(cache.budget.counters().2, 0);
     }
@@ -1093,7 +1163,7 @@ mod tests {
             (&half, PaintImageSampling::Linear, 18 * 16, 25.),
         ] {
             for tight in [false, true] {
-                while cache.index.lock().evict_one() {}
+                while cache.pool.index.lock().evict_one() {}
                 let _pressure = tight.then(|| {
                     cache
                         .budget
@@ -1126,6 +1196,7 @@ mod tests {
                     assert_eq!(cache.budget.counters().2, retained);
                     assert_eq!(
                         cache
+                            .pool
                             .index
                             .lock()
                             .users
@@ -1146,7 +1217,7 @@ mod tests {
             }
         }
         drop(source);
-        assert!(cache.index.lock().entries.is_empty());
+        assert!(cache.pool.index.lock().entries.is_empty());
     }
 
     #[test]
@@ -1186,7 +1257,7 @@ mod tests {
                 assert_eq!(cache.budget.raster_stats().0, 1);
             }
             drop((first, source));
-            assert!(cache.index.lock().entries.is_empty());
+            assert!(cache.pool.index.lock().entries.is_empty());
         }
     }
 
@@ -1236,9 +1307,57 @@ mod tests {
     }
 
     #[test]
+    fn pressure_reclaims_oldest_idle_pixels_but_keeps_live_leases_and_sources() {
+        let page = RasterCache::new(Default::default());
+        let other = page.pool.page();
+        let a = source(&page, 1);
+        let b = source(&other, 2);
+        let c = source(&page, 3);
+        let pinned = a.pixels().unwrap().unwrap();
+        drop(b.pixels().unwrap());
+        drop(c.pixels().unwrap());
+        page.pool.trim_to(8);
+        assert_eq!(page.budget.counters().2, 8);
+        assert_eq!(b.cached_result(), None);
+        assert_eq!(c.cached_result(), Some(true));
+        page.pool.trim_to(8);
+        assert_eq!(page.budget.counters().2, 8);
+        page.pool.trim_to(0);
+        assert_eq!(page.budget.counters().2, 4);
+        assert!(Arc::ptr_eq(&pinned, &a.pixels().unwrap().unwrap()));
+        drop(pinned);
+        page.pool.trim_to(0);
+        assert_eq!(page.budget.counters().2, 0);
+        assert_eq!(b.pixels().unwrap().unwrap().rgba, [2, 0, 0, 255]);
+        assert_eq!(page.budget.raster_stats().0, 4);
+    }
+
+    #[test]
+    fn process_pages_share_live_pixels_but_not_queues_or_responses() {
+        let first = RasterCache::for_page();
+        let second = RasterCache::for_page();
+        assert!(!first.budget.same_queue(&second.budget));
+        let a = source(&first, 88);
+        let b = source(&second, 88);
+        let different = source(&second, 89);
+        assert!(!a.matches(&second.budget, a.metadata));
+        let pixels = a.pixels().unwrap().unwrap();
+        let other = b.pixels().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&pixels, &other));
+        assert!(!Arc::ptr_eq(&pixels, &different.pixels().unwrap().unwrap()));
+        drop((a, first));
+        assert!(Arc::ptr_eq(&pixels, &b.pixels().unwrap().unwrap()));
+        let key = b.cached_content().unwrap();
+        drop(b);
+        assert!(!second.pool.index.lock().users.contains_key(&key));
+    }
+
+    #[test]
     fn concurrent_independent_sources_share_one_producer() {
         let cache = RasterCache::new(SharedImageResourceBudget::default());
-        let sources = (0..8).map(|_| source(&cache, 1)).collect::<Vec<_>>();
+        let sources = (0..8)
+            .map(|_| source(&cache.pool.page(), 1))
+            .collect::<Vec<_>>();
         let gate = std::sync::Barrier::new(sources.len());
         std::thread::scope(|scope| {
             let threads = sources

@@ -852,6 +852,9 @@ impl RendererIsolateHandle {
         } = &mut *holder;
         with_entered_owned_isolate(isolate, |isolate| {
             if memory_pressure.sample_when_due(now, || isolate_memory_usage(isolate)) {
+                crate::resource::raster_cache::trim_idle_pixels(
+                    crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES / 2,
+                );
                 isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
             }
             self.deferred_context_host_releases
