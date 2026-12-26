@@ -3446,7 +3446,8 @@ impl ScriptVm {
             }
 
             if matches!(key_lower.as_str(), "backspace" | "delete")
-                && let Some(editing_host) = contenteditable_editing_host(runtime, handle)
+                && let Some(editing_host) =
+                    crate::native_bridge::element::keyboard_editing_host(runtime, handle)
             {
                 return Ok(input_dispatch_outcome(replace_contenteditable_selection(
                     scope,

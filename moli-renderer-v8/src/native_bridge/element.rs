@@ -188,8 +188,6 @@ pub(crate) use activation::activate_handle_via_click;
 #[cfg(feature = "ace-protocol")]
 pub(crate) use activation::activate_handle_via_click_with_detail_and_modifiers;
 use activation::navigate_form_target_browsing_context;
-#[cfg(feature = "devtools")]
-pub(crate) use activation::perform_text_input;
 pub(crate) use activation::{
     SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
     navigate_named_iframe_target,
@@ -212,6 +210,8 @@ pub(crate) use activation::{
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use activation::{keyboard_editing_host, perform_text_input};
 use activation::{
     queue_deferred_named_iframe_target_navigation_from_document,
     queue_deferred_named_iframe_target_request,

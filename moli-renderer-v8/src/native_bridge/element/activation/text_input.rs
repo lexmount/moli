@@ -21,6 +21,23 @@ pub(crate) enum TextInputSource {
     InputMethod,
 }
 
+/// A focused editable can be left without a caret by removeAllRanges().
+#[cfg(feature = "devtools")]
+pub(crate) fn keyboard_editing_host(
+    runtime: &PageScriptHost,
+    target: DomHandle,
+) -> Option<DomHandle> {
+    let host = contenteditable_editing_host(runtime, target)?;
+    let dom = runtime.dom_host();
+    let document = dom.owner_document_handle(target)?;
+    let (start, end) = runtime
+        .document_selection_snapshot(document)?
+        .ordered_in_dom(dom)?;
+    (dom.dom().contenteditable_editing_host(start.container) == Some(host)
+        && dom.dom().contenteditable_editing_host(end.container) == Some(host))
+    .then_some(host)
+}
+
 /// Native text entry has two cancelable boundaries before its editing default.
 /// Script commands, drops and deletion keep their own existing event sequences.
 #[cfg(feature = "devtools")]
@@ -47,7 +64,10 @@ pub(crate) fn perform_text_input(
         return false;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let editing_host = contenteditable_editing_host(runtime, initial_target);
+    let editing_host = match source {
+        TextInputSource::Keyboard => keyboard_editing_host(runtime, initial_target),
+        TextInputSource::InputMethod => contenteditable_editing_host(runtime, initial_target),
+    };
     if !is_text_control(runtime, initial_target) && editing_host.is_none() {
         return false;
     }
@@ -152,7 +172,10 @@ pub(crate) fn perform_text_input(
             caret_start,
         );
     }
-    let Some(editing_host) = contenteditable_editing_host(runtime, edit_target) else {
+    let Some(editing_host) = (match source {
+        TextInputSource::Keyboard => keyboard_editing_host(runtime, edit_target),
+        TextInputSource::InputMethod => contenteditable_editing_host(runtime, edit_target),
+    }) else {
         return false;
     };
     replace_contenteditable_selection_after_beforeinput(

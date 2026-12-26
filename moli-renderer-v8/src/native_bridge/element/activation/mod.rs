@@ -9,7 +9,7 @@ mod text_input;
 #[cfg(feature = "devtools")]
 pub(crate) use text_input::TextInputSource;
 #[cfg(feature = "devtools")]
-pub(crate) use text_input::perform_text_input;
+pub(crate) use text_input::{keyboard_editing_host, perform_text_input};
 
 pub(in crate::native_bridge) use click::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
