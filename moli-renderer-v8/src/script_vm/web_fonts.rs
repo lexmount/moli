@@ -183,7 +183,7 @@ impl DocumentWebFontState {
                     font_inputs_changed: false,
                 };
             }
-            StylesheetLoadBlockingResource::Font { font, .. } => font,
+            StylesheetLoadBlockingResource::Font(font) => font,
         };
         let load = self.observe(&font);
         self.slots.insert(
@@ -197,7 +197,6 @@ impl DocumentWebFontState {
             None
         };
         if let Some(url) = next {
-            let url = url::Url::parse(&url).expect("CSS font sources retain resolved URLs");
             return PreparedStylesheetResourceLoad {
                 request: Some(self.bind_request(url, font, load)),
                 fonts_changed: false,
@@ -245,7 +244,6 @@ impl DocumentWebFontState {
         let error = load.borrow_mut().accept_response(bytes.as_deref()).err();
         let next = load.borrow_mut().next_url(services);
         if let Some(url) = next {
-            let url = url::Url::parse(&url).expect("CSS font fallback retains its parser URL");
             return DocumentWebFontCompletion::Retry(Box::new(self.bind_request(
                 url,
                 request.into_font(),

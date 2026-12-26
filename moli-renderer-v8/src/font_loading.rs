@@ -210,7 +210,7 @@ impl FontFaceResource {
 
     /// Advance after starting or after a failed URL. Local lookup and source
     /// exhaustion are terminal here; only actual URL requests leave this layer.
-    pub(crate) fn next_url(&mut self, services: &mut DocumentLayoutServices) -> Option<String> {
+    pub(crate) fn next_url(&mut self, services: &mut DocumentLayoutServices) -> Option<url::Url> {
         if self.status() != FontFaceStatus::Loading {
             return None;
         }
@@ -224,7 +224,7 @@ impl FontFaceResource {
                         return None;
                     }
                 }
-                CssFontSource::Url(url) => return Some(url),
+                CssFontSource::Url(url) => return Some((*url).clone()),
             }
         }
         *state = LoadState::Error(FontFaceError {
