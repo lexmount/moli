@@ -30,7 +30,11 @@ pub(super) fn text_control_text_from_html(
         .dom_host()
         .node(target)
         .and_then(Node::as_element)
-        .is_some_and(|element| element.is_html_textarea());
+        .is_some_and(|element| {
+            element.is_html_textarea()
+                || element.content_editable_state()
+                    == crate::dom::native::ContentEditableState::PlaintextOnly
+        });
     if multiline {
         textarea_fragment_text(parsed, root)
     } else {
