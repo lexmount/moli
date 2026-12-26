@@ -1024,3 +1024,51 @@ fn dialog_open_reflection_preserves_modality_until_close_or_removal() {
         .expect("dialog state should be observable after changing open");
     assert_eq!(result, "ok");
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn modal_backdrop_clicks_target_the_dialog_and_respect_backdrop_style() {
+    let mut vm = new_rendered_test_vm(
+        "https://modal-backdrop.test/",
+        r#"<!doctype html>
+<style>
+  dialog { visibility:hidden; pointer-events:none; }
+  dialog::backdrop { visibility:visible; pointer-events:auto; }
+  dialog.disabled::backdrop { pointer-events:none; }
+  dialog.hidden::backdrop { visibility:hidden; }
+  dialog.absent::backdrop { display:none; }
+</style>
+<body><dialog>Content</dialog>"#,
+    );
+    vm.eval(
+        r#"
+const dialog = document.querySelector('dialog');
+const events = [];
+document.body.addEventListener('pointerdown', e => events.push(e.target.localName));
+dialog.addEventListener('click', () => events.push('click'));
+dialog.showModal();
+"#,
+    )
+    .unwrap();
+    for class_name in ["", "disabled", "hidden", "absent"] {
+        vm.eval(&format!(
+            "dialog.className = '{class_name}'; events.length = 0"
+        ))
+        .unwrap();
+        vm.publish_layout_for_test().unwrap();
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(1.0, 1.0, event, 0, None, 0.0, 0.0)
+                .unwrap();
+        }
+        let expected = if class_name.is_empty() {
+            "dialog,click"
+        } else {
+            ""
+        };
+        assert_eq!(
+            vm.eval("events.join(',')").unwrap(),
+            expected,
+            "{class_name}"
+        );
+    }
+}
