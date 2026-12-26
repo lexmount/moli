@@ -98,6 +98,18 @@
       check(`${realm}/VideoFrame/prototype-exception-prevents-conversion-and-transfer`,
         caught === marker && log.join() === 'prototype' && bytes.byteLength === 16, [...log]);
     }
+    const log = [];
+    const N = new Proxy(w.Function(), {get(target, key, receiver) {
+      if (key === 'prototype') { log.push('prototype'); return w.Object.prototype; }
+      return Reflect.get(target, key, receiver);
+    }});
+    const init = {get fullRange() { log.push('fullRange'); return true; }, get matrix() { log.push('matrix'); return 'bt709'; }, get primaries() { log.push('primaries'); return 'bt709'; }, get transfer() { log.push('transfer'); return 'bt709'; }};
+    Reflect.construct(w.VideoColorSpace, [init], N);
+    check(`${realm}/native-prototype-before-conversion`, log.join(',') === 'prototype,fullRange,matrix,primaries,transfer', [...log]);
+    log.length = 0;
+    const sentinel = {};
+    try { Reflect.construct(w.VideoColorSpace, [{get matrix() { log.push('matrix'); throw sentinel; }}], N); } catch (error) { check(`${realm}/conversion-exception-identity`, error === sentinel); }
+    check(`${realm}/failed-conversion-retains-prototype-read`, log.join(',') === 'prototype,matrix', [...log]);
   }
   globalThis.__uiEventResults = {rows, total: rows.length, passed: rows.filter(row => row.ok).length, failed: rows.filter(row => !row.ok)};
   return true;
