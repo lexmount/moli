@@ -172,11 +172,12 @@ fn ax_element_name(
             .or_else(|| element.attribute("aria-labeledby"))
     {
         let tree_scope = ax_tree_scope_root(document, node_id);
-        let label_ids = labelled_by
+        let mut label_ids = labelled_by
             .split_whitespace()
             .filter_map(|id| ax_element_by_id(document, tree_scope, id))
-            .collect::<Vec<_>>();
-        if !label_ids.is_empty() {
+            .filter_map(|id| document.resolve_reference_target_chain(id))
+            .peekable();
+        if label_ids.peek().is_some() {
             let mut parts = Vec::new();
             for label_id in label_ids {
                 let include_hidden = projection.state(label_id)?.hidden_for_name();

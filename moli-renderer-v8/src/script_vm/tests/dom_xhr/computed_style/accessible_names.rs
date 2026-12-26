@@ -25,6 +25,42 @@ fn check_name(vm: &ScriptVm, id: &str, expected: &str) {
 }
 
 #[test]
+fn labelledby_follows_live_shadow_reference_targets() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/label-reference-target.html",
+        r#"<!doctype html>
+        <span id=first>First</span><div id=relay></div><span id=last>Last</span>
+        <button id=attribute aria-labelledby="first relay last">own</button>
+        <button id=explicit aria-labelledby=relay aria-label="Fallback">own</button>"#,
+    );
+    vm.eval(
+        r#"
+            (() => {
+              const relay = document.getElementById('relay');
+              const outer = relay.attachShadow({mode: 'closed', referenceTarget: 'inner'});
+              outer.innerHTML = '<span>Outside</span><div id="inner"></div>';
+              window.labelRoot = outer.getElementById('inner').attachShadow({
+                mode: 'open', referenceTarget: 'label'
+              });
+              labelRoot.innerHTML = '<span id="label">Name</span><span id="empty"></span>';
+            })()
+            "#,
+    )
+    .unwrap();
+    check_name(&vm, "attribute", "First Name Last");
+    check_name(&vm, "explicit", "Name");
+
+    vm.eval("labelRoot.referenceTarget = 'empty'").unwrap();
+    check_name(&vm, "explicit", "");
+    vm.eval("labelRoot.getElementById('empty').remove()")
+        .unwrap();
+    check_name(&vm, "attribute", "First Last");
+    check_name(&vm, "explicit", "Fallback");
+    vm.eval("labelRoot.referenceTarget = null").unwrap();
+    check_name(&vm, "explicit", "Name");
+}
+
+#[test]
 fn generated_text_wraps_contents_without_implicit_spaces_or_overriding_labels() {
     let vm = new_parsed_test_vm(
         "https://example.test/ax-pseudo.html",
