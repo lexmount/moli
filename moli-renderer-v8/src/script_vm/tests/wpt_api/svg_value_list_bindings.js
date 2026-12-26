@@ -433,6 +433,55 @@
                 throws(() => get.call(Object.create(base)), callee.TypeError)
               );
             });
+          for (const method of Object.keys(methods)) {
+            for (const invalid of [
+              'plain',
+              'prototype',
+              'inherits-real',
+              'proxy',
+              'revoked',
+              'wrong-brand',
+            ])
+              check(label + '/receiver/' + which + '/' + method + '/' + invalid, () => {
+                const { root, base } = setup();
+                let conversions = 0,
+                  traps = 0,
+                  receiver;
+                const poisoned = {
+                  valueOf() {
+                    conversions++;
+                    return 0;
+                  },
+                };
+                if (invalid === 'plain') receiver = {};
+                else if (invalid === 'prototype') receiver = Object.create(callee[I].prototype);
+                else if (invalid === 'inherits-real') receiver = Object.create(base);
+                else if (invalid === 'proxy')
+                  receiver = new Proxy(base, {
+                    get() {
+                      traps++;
+                      throw Error('trap');
+                    },
+                  });
+                else if (invalid === 'revoked') {
+                  const p = Proxy.revocable(base, {});
+                  p.revoke();
+                  receiver = p.proxy;
+                } else receiver = detached(root);
+                const args =
+                  method === 'getItem' || method === 'removeItem'
+                    ? [poisoned]
+                    : [detached(root), poisoned];
+                return (
+                  throws(
+                    () => callee[I].prototype[method].apply(receiver, args),
+                    callee.TypeError
+                  ) &&
+                  conversions === 0 &&
+                  traps === 0
+                );
+              });
+          }
         }
       }
     }
