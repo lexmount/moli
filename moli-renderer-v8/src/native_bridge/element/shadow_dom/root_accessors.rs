@@ -3,7 +3,7 @@ use crate::{
         adopted_style_sheet_installations_from_value, initialize_css_module_style_sheet_object,
         new_css_style_sheet_object, new_style_sheet_list_object, set_style_sheet_list_contents,
         sync_constructed_css_style_sheet_rules_from_text,
-        sync_css_style_sheet_shadow_root_adopted_owner_tracking,
+        sync_css_style_sheet_adopted_owner_tracking,
     },
     native_bridge::document::{
         AdoptedStyleSheetsArrayOwner, adopted_style_sheets_proxy,
@@ -230,14 +230,14 @@ pub(crate) fn ensure_shadow_root_adopted_style_sheets_initialized<'s>(
         let installations = adopted_style_sheet_installations_from_value(scope, existing);
         runtime.set_shadow_root_adopted_style_sheet_installations(handle, installations);
         if let Ok(array) = v8::Local::<v8::Object>::try_from(existing) {
-            sync_css_style_sheet_shadow_root_adopted_owner_tracking(scope, array, handle);
+            sync_css_style_sheet_adopted_owner_tracking(scope, array, handle);
         }
         return;
     }
     let owner = AdoptedStyleSheetsArrayOwner::ShadowRoot(handle);
     if let Some(array) = get_or_create_adopted_style_sheets_array(scope, holder, owner) {
         populate_declarative_adopted_style_sheets(scope, runtime, handle, array);
-        sync_css_style_sheet_shadow_root_adopted_owner_tracking(scope, array.into(), handle);
+        sync_css_style_sheet_adopted_owner_tracking(scope, array.into(), handle);
     }
 }
 
@@ -265,7 +265,7 @@ pub(crate) fn clear_shadow_root_adopted_style_sheets(
     if let Some(array) = get_or_create_adopted_style_sheets_array(scope, holder, owner)
         && replace_adopted_style_sheets_array_contents(scope, array, &[]).is_some()
     {
-        sync_css_style_sheet_shadow_root_adopted_owner_tracking(scope, array.into(), handle);
+        sync_css_style_sheet_adopted_owner_tracking(scope, array.into(), handle);
     }
 }
 

@@ -1416,6 +1416,130 @@ fn constructed_stylesheet_mutation_resyncs_only_its_adopted_owners() {
     assert_eq!(result, "rgb(4, 5, 6)|rgb(4, 5, 6)|rgb(7, 8, 9)");
 }
 #[test]
+fn shared_constructed_stylesheet_tracks_adopters_through_gc_and_readoption() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://shared-adopted-sheet.test/");
+    let collect = |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {
+        vm.renderer_document_isolate
+            .clone()
+            .with_entered_renderer_document_isolate(|isolate| {
+                isolate.clear_kept_objects();
+                isolate.low_memory_notification();
+                Ok(())
+            })
+            .unwrap();
+    };
+    vm.eval(
+        r#"
+globalThis.adopters = (() => {
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('span { color: red; }');
+  const roots = Array.from({length: 256}, () => {
+    const host = body.appendChild(document.createElement('div'));
+    return host.attachShadow({mode: 'open'});
+  });
+  for (const count of [32, 128, 256]) {
+    const batch = roots.slice(0, count);
+    for (const root of batch) root.adoptedStyleSheets = [sheet, sheet];
+    for (const root of batch) {
+      const list = root.adoptedStyleSheets;
+      if (list.length !== 2 || list.pop() !== sheet || list[0] !== sheet)
+        throw Error('missing duplicate');
+      if (count < roots.length) {
+        root.adoptedStyleSheets = [];
+        if (list.length !== 0 || list !== root.adoptedStyleSheets)
+          throw Error('replaced public array');
+      }
+    }
+  }
+  document.adoptedStyleSheets = [sheet];
+  const targets = [body, roots[0], roots[127], roots[255]].map(owner =>
+    owner.appendChild(document.createElement('span')));
+  return {roots, targets, sheet: new WeakRef(sheet)};
+})();
+"#,
+    )
+    .unwrap();
+    collect(&mut vm);
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const {roots, targets} = adopters;
+  const sheet = adopters.sheet.deref();
+  const styles = targets.map(target => getComputedStyle(target));
+  const colors = () => styles.map(style => style.color).join('|');
+  const initial = colors();
+  const middle = roots[127].adoptedStyleSheets;
+  middle.length = 0;
+  sheet.replaceSync('span { color: blue; }');
+  const removed = colors();
+  middle.push(sheet);
+  document.adoptedStyleSheets = [];
+  sheet.cssRules[0].style.color = 'lime';
+  const restored = colors();
+  for (const root of roots) root.adoptedStyleSheets = [];
+  return [initial, removed, restored].join('/');
+})()
+"#,
+        )
+        .unwrap();
+    let red = "rgb(255, 0, 0)";
+    let blue = "rgb(0, 0, 255)";
+    let lime = "rgb(0, 255, 0)";
+    let black = "rgb(0, 0, 0)";
+    assert_eq!(
+        result,
+        format!(
+            "{red}|{red}|{red}|{red}/{blue}|{blue}|{black}|{blue}/{black}|{lime}|{lime}|{lime}"
+        )
+    );
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval("adopters.sheet.deref() === undefined").unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn shared_constructed_stylesheet_rejects_cross_document_adopters() {
+    let mut vm = new_parsed_test_vm(
+        "https://shared-adopted-sheet-realms.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.querySelector('iframe').contentWindow;
+  const sheet = new CSSStyleSheet();
+  const local = new frame.CSSStyleSheet();
+  const root = frame.document.body.appendChild(frame.document.createElement('div'))
+    .attachShadow({mode: 'open'});
+  for (const owner of [frame.document, root]) {
+    owner.adoptedStyleSheets = [local];
+    const list = owner.adoptedStyleSheets;
+    for (const attempt of [() => { owner.adoptedStyleSheets = [local, sheet]; },
+                           () => list.push(sheet)]) {
+      let caught;
+      try { attempt(); } catch (error) { caught = error.name; }
+      if (caught !== 'NotAllowedError' || list.length !== 1 || list[0] !== local)
+        throw Error('non-atomic cross-document adoption');
+    }
+  }
+  const target = root.appendChild(frame.document.createElement('span'));
+  local.replaceSync('span { color: blue; }');
+  sheet.replaceSync('span { color: red; }');
+  return frame.getComputedStyle(target).color;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "rgb(0, 0, 255)");
+}
+
+#[test]
 fn replaced_constructed_stylesheet_loses_adopted_owner_tracking() {
     let mut vm = new_storage_test_vm("https://adopted-constructed-sheet-owner-detach.test/");
 
