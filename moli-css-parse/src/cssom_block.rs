@@ -218,6 +218,21 @@ mod tests {
     }
 
     #[test]
+    fn font_shorthand_remains_usable_without_optional_size_adjust_support() {
+        assert!(!crate::stylo_enabled_style_rule_property_names().contains(&"font-size-adjust"));
+        let mut block = parse_declaration_block("font: 16px serif");
+        assert_eq!(block.property_value("font").as_deref(), Some("16px serif"));
+        assert_ne!(
+            block.set_parsed_property(parse_property("font", "12px sans-serif", false)),
+            CssSetResult::Unchanged
+        );
+        assert_eq!(
+            block.property_value("font").as_deref(),
+            Some("12px sans-serif")
+        );
+    }
+
+    #[test]
     fn escaped_custom_property_names_and_values_round_trip_through_css_text() {
         let mut block = parse_css_text("");
         with_detached_style_context(|context| {
