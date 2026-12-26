@@ -52,7 +52,16 @@ impl<N> LayoutBox<N> {
         is_root: bool,
         is_flex_or_grid_item: bool,
     ) -> bool {
-        self.style.creates_stacking_context(
+        self.stacking_context_level(is_root, is_flex_or_grid_item)
+            .is_some()
+    }
+
+    pub(crate) fn stacking_context_level(
+        &self,
+        is_root: bool,
+        is_flex_or_grid_item: bool,
+    ) -> Option<i32> {
+        self.style.stacking_context_level(
             is_root,
             is_flex_or_grid_item,
             self.is_eligible_for_paint_or_layout_containment(),

@@ -563,10 +563,7 @@ where
                     .close(projection, id, capture, &mut active_clips, &mut snapshot);
                 debug_assert!(projection.world.boxes[id].creates_stacking_context(
                     id == projection.world.root,
-                    projection.world.boxes[id].parent.is_some_and(|parent| {
-                        let display = projection.world.boxes[parent].style.display();
-                        display.is_flex_container() || display.is_grid_container()
-                    })
+                    crate::stacking::is_flex_or_grid_item(projection.world, id),
                 ));
                 current_cull = context_cull_regions
                     .pop()
