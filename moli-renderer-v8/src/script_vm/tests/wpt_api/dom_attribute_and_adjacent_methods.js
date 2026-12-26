@@ -199,6 +199,31 @@
               return ok;
             });
         }
+        check(`${prefix}/attributes/in-use`, () => {
+          const a = doc.createAttribute('owned'),
+            second = element(doc);
+          root.appendChild(second);
+          proto.setAttributeNode.call(root, a);
+          let error;
+          try {
+            proto.setAttributeNode.call(second, a);
+          } catch (value) {
+            error = value;
+          }
+          const ok = error?.name === 'InUseAttributeError' && a.ownerElement === root;
+          proto.removeAttributeNode.call(root, a);
+          second.remove();
+          return ok;
+        });
+        check(`${prefix}/attributes/not-found`, () => {
+          let error;
+          try {
+            proto.removeAttributeNode.call(root, doc.createAttribute('absent'));
+          } catch (value) {
+            error = value;
+          }
+          return error?.name === 'NotFoundError';
+        });
         root.remove();
       }
   globalThis.bindingChecks = rows;
