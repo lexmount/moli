@@ -113,6 +113,15 @@ pub struct LayoutUsedSize {
     pub block_size: f32,
 }
 
+/// Physical insets of a positioned margin box in unzoomed CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutUsedInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 /// Frozen resolved track list for one axis of a CSS Grid formatting context.
 ///
 /// Track sizes are retained in layout CSS pixels at Blink-compatible 1/64-pixel

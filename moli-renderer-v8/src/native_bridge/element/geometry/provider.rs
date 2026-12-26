@@ -163,58 +163,6 @@ pub(crate) fn read_bounding_client_rect(
         .unwrap_or_else(zero_client_rect))
 }
 
-pub(crate) fn observable_bounding_client_rects(
-    runtime: &PageScriptHost,
-    sources: &[DomHandle],
-) -> Result<Vec<ClientRect>, LayoutError> {
-    let Some((&first, rest)) = sources.split_first() else {
-        return Ok(Vec::new());
-    };
-    if !runtime.dom_host().is_connected(first) {
-        return Ok(vec![zero_client_rect(); sources.len()]);
-    }
-    let Some(document) = runtime.layout_document_for_source(first) else {
-        return Ok(vec![zero_client_rect(); sources.len()]);
-    };
-    if rest.iter().any(|source| {
-        runtime.layout_document_for_source(*source) != Some(document)
-            || !runtime.dom_host().is_connected(*source)
-    }) {
-        return Err(LayoutError::source_contract(
-            "geometry batch",
-            "bounding-client-rect sources do not share one connected document",
-        ));
-    }
-    let queries = sources
-        .iter()
-        .copied()
-        .map(|source| LayoutQuery::ClientRects { source })
-        .collect();
-    let answers =
-        match observable_geometry_batch(runtime, document, &LayoutQueryBatch::new(queries)) {
-            Ok(answers) => answers,
-            Err(LayoutError::NoLayoutSnapshot) => {
-                return Ok(vec![zero_client_rect(); sources.len()]);
-            }
-            Err(error) => return Err(error),
-        };
-    if answers.answers.len() != sources.len() {
-        return Err(provider_contract_error("bounding client rects"));
-    }
-    answers
-        .answers
-        .into_iter()
-        .map(|answer| match answer {
-            LayoutQueryAnswer::ClientRects(rects) => Ok(rects
-                .into_iter()
-                .map(ClientRect::from)
-                .reduce(union_client_rect)
-                .unwrap_or_else(zero_client_rect)),
-            _ => Err(provider_contract_error("bounding client rects")),
-        })
-        .collect()
-}
-
 pub(crate) fn read_box_model(
     runtime: &PageScriptHost,
     source: DomHandle,

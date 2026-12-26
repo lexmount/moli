@@ -2154,6 +2154,39 @@ fn display_none_root_uses_an_unmapped_internal_carrier() {
 }
 
 #[test]
+fn frozen_used_insets_retain_the_static_position_after_previous_flow_content() {
+    let source = Source(vec![
+        Node::element("root", vec![1, 2]),
+        Node::element("previous", Vec::new()),
+        Node::element("positioned", Vec::new()),
+    ]);
+    let mut styles = Styles(HashMap::from([
+        (
+            0,
+            fixed_size(LayoutDisplay::Block, 240.0, 100.0).with_position(LayoutPosition::Relative),
+        ),
+        (1, fixed_size(LayoutDisplay::Block, 40.0, 17.0)),
+        (
+            2,
+            fixed_size(LayoutDisplay::Block, 40.0, 20.0).with_position(LayoutPosition::Absolute),
+        ),
+    ]));
+    let output = build(&source, &mut styles);
+    drop(styles);
+    drop(source);
+    assert_eq!(output.used_insets_for_source(1), None);
+    assert_eq!(
+        output.used_insets_for_source(2),
+        Some(moli_layout::LayoutUsedInsets {
+            left: 0.0,
+            top: 17.0,
+            right: 200.0,
+            bottom: 63.0
+        })
+    );
+}
+
+#[test]
 fn frozen_used_size_keeps_its_sizing_basis_after_style_inputs_are_discarded() {
     for box_sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
         let source = Source(vec![
