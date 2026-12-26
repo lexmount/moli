@@ -1782,6 +1782,28 @@ fn css_media_rule_lazy_css_rules_use_live_stylesheet_after_media_mutation() {
     );
 }
 #[test]
+fn detached_import_rule_preserves_href_and_distinct_layer_states() {
+    let mut vm = new_storage_test_vm("https://css-import-fields.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const style = document.createElement("style");
+            style.textContent = '@import "a.css"; @import "b.css" layer; @import "c.css" layer(outer.inner) supports(display: flex) print;';
+            const root = document.documentElement || document.appendChild(document.createElement('html'));
+            root.appendChild(style);
+            const sheet = style.sheet;
+            const [plain, anonymous, named] = sheet.cssRules;
+            sheet.deleteRule(2);
+            return [plain.href, plain.layerName === null, anonymous.layerName === "",
+                named.parentStyleSheet === null, named.href, named.layerName, named.supportsText].join("|");
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        "a.css|true|true|true|c.css|outer.inner|display: flex"
+    );
+}
+
+#[test]
 fn css_import_rule_media_mutation_preserves_conditions_with_stylo_serialization() {
     let mut vm = new_storage_test_vm("https://css-import-rule-media-mutation-stylo.test/");
 
