@@ -1,12 +1,12 @@
-use cssparser::{ParseError, Parser};
+use cssparser::Parser;
 use euclid::default::Transform3D;
 use style::{
     moli_declaration_block::with_detached_style_context,
-    moli_transform::parse_transform_function_list,
-    parser::Parse,
     values::{
-        generics::transform::{PerspectiveFunction, ToAbsoluteLength, ToMatrix, ToRadians},
-        specified::transform::{Transform, TransformOperation as Op},
+        generics::transform::{
+            PerspectiveFunction, ToAbsoluteLength, ToMatrix, ToRadians, TransformOperation as Op,
+        },
+        specified::transform::Transform,
     },
 };
 
@@ -20,74 +20,26 @@ pub fn parse_dom_transform_matrix(text: &str) -> Option<([f64; 16], bool)> {
         context
             .parsing_mode
             .insert(style_traits::ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT);
-        let parse = |source: &str| {
-            Parser::new(source)
-                .parse_entirely(|p| Transform::parse(&context, p))
-                .ok()
-        };
-        let compat;
-        let (transform, source) = if let Some(value) = parse(text) {
-            (value, text)
-        } else {
-            // Some existing DOMMatrix callers use space-separated arguments.
-            // Only try this non-CSS input grammar after the native parse fails.
-            let functions = parse_transform_function_list(text)?;
-            compat = functions
-                .into_iter()
-                .map(|f| format!("{}({})", f.name, f.arguments.join(",")))
-                .collect::<String>();
-            (parse(&compat)?, compat.as_str())
-        };
+        let transform = Parser::new(text)
+            .parse_entirely(|input| Transform::parse_for_dom_matrix(&context, input))
+            .ok()?;
         let mut product = Transform3D::<f64>::identity();
         let mut is_2d = true;
-        let mut tokens = Parser::new(source);
         for op in transform.0.iter() {
-            tokens.expect_function().ok()?;
             if let Op::Perspective(PerspectiveFunction::Length(length)) = op
                 && length.to_pixel_length(None).ok()? <= 0.0
             {
                 return None;
             }
             let mut matrix = op.to_3d_matrix(None).ok()?;
-            match op {
-                Op::Rotate(angle) | Op::RotateZ(angle) => {
-                    // Preserve the DOMMatrix Z rotation's direct sin/cos
-                    // rounding, including its observable near-zero entries.
-                    let (sin, cos) = angle.radians64().ok()?.sin_cos();
-                    matrix.m11 = cos;
-                    matrix.m22 = cos;
-                    matrix.m12 = sin;
-                    matrix.m21 = -sin;
-                }
-                Op::Matrix(_)
-                | Op::Matrix3D(_)
-                | Op::Scale(..)
-                | Op::Scale3D(..)
-                | Op::ScaleX(_)
-                | Op::ScaleY(_)
-                | Op::ScaleZ(_) => {
-                    if let Ok(numbers) = tokens.parse_nested_block(literal_numbers) {
-                        match (op, numbers.as_slice()) {
-                            (Op::Matrix(_), &[a, b, c, d, e, f]) => {
-                                [
-                                    matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41,
-                                    matrix.m42,
-                                ] = [a, b, c, d, e, f];
-                            }
-                            (Op::Matrix3D(_), values) => {
-                                matrix = Transform3D::from_array(values.try_into().ok()?)
-                            }
-                            (Op::Scale(..), &[x]) => matrix = Transform3D::scale(x, x, 1.),
-                            (Op::Scale(..), &[x, y]) => matrix = Transform3D::scale(x, y, 1.),
-                            (Op::Scale3D(..), &[x, y, z]) => matrix = Transform3D::scale(x, y, z),
-                            (Op::ScaleX(_), &[x]) => matrix.m11 = x,
-                            (Op::ScaleY(_), &[y]) => matrix.m22 = y,
-                            (Op::ScaleZ(_), &[z]) => matrix.m33 = z,
-                            _ => return None,
-                        }
-                    }
-                }
-                _ => {}
+            if let Op::Rotate(angle) | Op::RotateZ(angle) = op {
+                // Preserve the DOMMatrix Z rotation's direct sin/cos
+                // rounding, including its observable near-zero entries.
+                let (sin, cos) = angle.radians64().ok()?.sin_cos();
+                matrix.m11 = cos;
+                matrix.m22 = cos;
+                matrix.m12 = sin;
+                matrix.m21 = -sin;
             }
             is_2d &= !op.is_3d() || matches!(op, Op::RotateZ(_));
             product = matrix.then(&product);
@@ -97,17 +49,6 @@ pub fn parse_dom_transform_matrix(text: &str) -> Option<([f64; 16], bool)> {
             .iter()
             .all(|value| value.is_finite())
             .then_some((values, is_2d))
-    })
-}
-
-// Stylo stores CSS numbers as f32. DOMMatrix preserves doubles for literal
-// matrix and scale entries. Leave calculations and percentages to Stylo.
-fn literal_numbers(input: &mut Parser<'_>) -> Result<Vec<f64>, ParseError<()>> {
-    input.parse_comma_separated(|input| {
-        input.skip_whitespace();
-        let start = input.position();
-        input.expect_number()?;
-        crate::parse_number(input.slice_from(start)).ok_or_else(|| ParseError::custom(()))
     })
 }
 
@@ -125,6 +66,23 @@ mod tests {
             assert!(is_2d);
             assert_eq!(&matrix[12..14], &[17.0, 26.0]);
         }
+    }
+
+    #[test]
+    fn dom_matrix_keeps_individual_double_literals_next_to_calculations() {
+        for source in [
+            "matrix(1.0000000001, 0, 0, calc(1 + 1), 2.0000000003, 0)",
+            "matrix(1.0000000001 0 0 calc(1 + 1) 2.0000000003 0)",
+        ] {
+            let (matrix, is_2d) = parse_dom_transform_matrix(source).unwrap();
+            assert!(is_2d);
+            assert_eq!(matrix[0], 1.0000000001);
+            assert_eq!(matrix[5], 2.0);
+            assert_eq!(matrix[12], 2.0000000003);
+        }
+        let (matrix, is_2d) = parse_dom_transform_matrix("scale3d(1.0000000001 50% 2)").unwrap();
+        assert!(!is_2d);
+        assert_eq!([matrix[0], matrix[5], matrix[10]], [1.0000000001, 0.5, 2.0]);
     }
 
     #[test]
