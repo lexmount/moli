@@ -10378,6 +10378,8 @@ permissions-policy/reporting/fullscreen-reporting.html
 permissions/all-permissions.html
 permissions/midi-permission.html
 permissions/permissionsstatus-name.html
+png/cicp-chunk.html
+png/exif-chunk.html
 png/trns-chunk.html
 pointerevents/compat/pointerevent_touch-action-verification.html
 pointerevents/inheritance.html
