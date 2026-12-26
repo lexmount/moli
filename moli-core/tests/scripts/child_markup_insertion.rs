@@ -328,3 +328,56 @@ async fn late_external_and_module_scripts_cannot_implicitly_replace_their_docume
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_external_classic_events_distinguish_script_exceptions_from_source_errors()
+-> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        const doc = frame.contentDocument, original = doc.documentElement;
+        const events = [];
+        frame.contentWindow.addEventListener('error', event => {
+          events.push(['window', event.error.name]);
+          event.preventDefault();
+        });
+        for (const [name, source] of [
+          ['throw', 'document.write("<p>ignored</p>"); throw new Error("boom")'],
+          ['syntax', 'let = ;'],
+          ['missing', null],
+          ['ok', 'void 0']
+        ]) {
+          const script = doc.createElement('script');
+          script.async = false;
+          script.src = source === null ? 'data:text/javascript;base64,!'
+            : 'data:text/javascript,' + encodeURIComponent(source);
+          await new Promise(resolve => {
+            script.onload = script.onerror = event => {
+              events.push([name, event.type, doc.documentElement === original, doc.currentScript === null]);
+              resolve();
+            };
+            doc.head.append(script);
+          });
+        }
+        doc.write('<p>later</p>');
+        doc.close();
+        return [events, doc.body.textContent];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [
+                ["window", "Error"],
+                ["throw", "load", true, true],
+                ["window", "SyntaxError"],
+                ["syntax", "load", true, true],
+                ["missing", "error", true, true],
+                ["ok", "load", true, true]
+            ],
+            "later"
+        ])
+    );
+    Ok(())
+}
