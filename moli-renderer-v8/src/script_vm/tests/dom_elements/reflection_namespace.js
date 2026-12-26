@@ -200,6 +200,17 @@
   }
   for (let realm = 0; realm < realms.length; realm++) {
     const w = realms[realm];
+    class Reflected extends w.HTMLElement {
+      static observedAttributes = ['hidden'];
+      attributeChangedCallback(...args) {
+        this.changes.push(args);
+      }
+      constructor() {
+        super();
+        this.changes = [];
+      }
+    }
+    w.customElements.define('ns-reflect-' + realm, Reflected);
     const docs = [
       ['live', w.document],
       ['windowless', w.document.implementation.createHTMLDocument('')],
@@ -222,6 +233,24 @@
           qualifiedRead: present,
           toggleResult: result === false,
           qualifiedRemove: !e.hasAttributeNS(ns, 'hidden'),
+        };
+      });
+      run('custom-element-reactions', () => {
+        const e = doc.adoptNode(new Reflected());
+        e.setAttributeNS(ns, 'hidden', 'foreign');
+        e.changes = [];
+        const attr = e.getAttributeNodeNS(ns, 'hidden');
+        e.hidden = true;
+        e.hidden = false;
+        return {
+          reactions:
+            JSON.stringify(e.changes) ===
+            JSON.stringify([
+              ['hidden', null, '', null],
+              ['hidden', '', null, null],
+            ]),
+          foreignIdentity: e.getAttributeNodeNS(ns, 'hidden') === attr,
+          foreignValue: attr.value === 'foreign',
         };
       });
     }
