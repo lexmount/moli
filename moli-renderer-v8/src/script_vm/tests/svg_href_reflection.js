@@ -82,6 +82,20 @@
             } finally { observer.disconnect(); }
           });
         }
+        check(prefix + '/conversion-exception-no-mutation', () => {
+          const element = make(), original = element.href, sentinel = {};
+          element.setAttribute('href', '#current'); let error;
+          try { original.baseVal = {toString() { throw sentinel; }}; } catch (caught) { error = caught; }
+          return error === sentinel && element.getAttribute('href') === '#current' && same(original, '#current');
+        });
+        check(prefix + '/conversion-reselects-namespace', () => {
+          const element = make(), original = element.href;
+          element.setAttribute('href', '#current'); element.setAttributeNS(xlink, 'xlink:href', '#legacy');
+          let conversions = 0;
+          original.baseVal = {toString() { conversions++; element.removeAttribute('href'); return '#after'; }};
+          return conversions === 1 && !element.hasAttribute('href') &&
+            element.getAttributeNS(xlink, 'href') === '#after' && same(original, '#after');
+        });
       }
     }
   }
