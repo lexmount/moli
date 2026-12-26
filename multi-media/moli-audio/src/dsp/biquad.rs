@@ -161,7 +161,21 @@ impl Biquad {
                 }
             };
             for (history, channel) in self.history.iter_mut().zip(&mut *output) {
-                for sample in &mut channel[frame - start..span_end - start] {
+                let samples = &mut channel[frame - start..span_end - start];
+                // A quiet channel can still have delayed input or feedback.
+                if samples.len() > 1
+                    && history.input == [0.0; 2]
+                    && history.output == [0.0; 2]
+                    && samples.iter().all(|&sample| sample == 0.0)
+                    && coefficients
+                        .feedforward
+                        .iter()
+                        .chain(&coefficients.feedback)
+                        .all(|value| value.is_finite())
+                {
+                    continue;
+                }
+                for sample in samples {
                     *sample = coefficients.tick(history, f64::from(*sample)) as f32;
                 }
             }
@@ -322,6 +336,29 @@ fn transfer(kind: BiquadFilterType, cutoff: f64, q: f64, gain: f64) -> Transfer 
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn silent_biquad_channels_keep_automation_and_pending_feedback() {
+        let mut filter = Biquad::new(
+            BiquadFilterType::Lowpass,
+            [
+                Param::new(500.0, vec![(64, 1000.0)], false),
+                Param::new(0.0, vec![], false),
+                Param::new(1.0, vec![], false),
+                Param::new(0.0, vec![], false),
+            ],
+        );
+        let mut data = [[0.0; 128]; 2];
+        data[0][127] = 1.0;
+        filter.begin_quantum(0);
+        filter.render(0, 128, 8000.0, &mut data);
+        assert_eq!(filter.coefficients.unwrap().0[0], 1000.0);
+        data[0].fill(0.0);
+        filter.begin_quantum(128);
+        filter.render(128, 256, 8000.0, &mut data);
+        assert_ne!(data[0][0], 0.0);
+        assert_eq!(data[1], [0.0; 128]);
+    }
 
     #[test]
     fn biquad_uses_both_delayed_samples_and_starts_new_channels_silent() {
