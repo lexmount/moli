@@ -5159,6 +5159,38 @@ fn media_query_list_listeners_use_event_listener_callback_interface_semantics() 
 }
 
 #[test]
+fn media_controls_list_is_live_forwarded_and_has_a_distinct_supported_token_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-controls-list-tokens.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const el of [new Audio(), document.createElement('video')]) {
+    const list = el.controlsList;
+    if (!(list instanceof DOMTokenList) || list === el.classList || list.length) return 'initial';
+    el.controlsList = 'nodownload nofullscreen nodownload';
+    if (list !== el.controlsList || list.length !== 2 || list[0] !== 'nodownload') return 'forward';
+    list.remove('nodownload');
+    if (el.getAttribute('controlslist') !== 'nofullscreen') return 'write';
+    el.setAttribute('controlslist', 'custom');
+    if (!list.contains('custom') || list.supports('custom')) return 'tokens';
+    for (const name of ['NODOWNLOAD','nofullscreen','noplaybackrate','noremoteplayback']) {
+      if (!list.supports(name)) return name;
+    }
+    if (list.supports('noopener') || el.controls) return 'independent';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose a live controlsList on audio and video elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_query_list_listener_uses_callback_realm_and_exact_window_lifetime() {
     let mut vm = new_parsed_test_vm(
         "https://mql-callback-realm.test/",
@@ -5316,6 +5348,36 @@ fn video_dimensions_parse_html_integer_prefixes_with_the_signed_limit() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn media_preserves_pitch_is_independent_of_rates_attributes_and_other_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-preserves-pitch-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const {get, set} = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'preservesPitch');
+  const audio = new Audio();
+  const video = document.createElement('video');
+  if (!get.call(audio) || !get.call(video)) return 'initial';
+  set.call(audio, 0);
+  audio.playbackRate = 1.5;
+  if (audio.preservesPitch || !video.preservesPitch || audio.hasAttribute('preservespitch')) return 'state';
+  audio.setAttribute('preservespitch', 'true');
+  if (audio.preservesPitch) return 'attribute';
+  audio.preservesPitch = 'false';
+  if (!audio.preservesPitch) return 'boolean';
+  try { set.call(document.body, true); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("retain the preservesPitch preference on media elements");
+    assert_eq!(result, "ok");
 }
 
 #[test]

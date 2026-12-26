@@ -7,9 +7,8 @@ pub(crate) use moli_css_parse::{
 };
 pub(crate) use moli_dom::native::inline_style::{
     CssInlineStyleDeclarationState, CssStyleEntry, CssomStyleAttribute, InlineStyleParseContext,
-    box_shorthand_value_components, compress_box_components, css_declaration_list_property_value,
-    css_wide_keyword, mask_compat_property_name, parse_css_declaration_list,
-    serialize_css_style_entries, top_level_comma_separated_component_values,
+    box_shorthand_value_components, compress_box_components, css_wide_keyword,
+    mask_compat_property_name, parse_css_declaration_list, serialize_css_style_entries,
 };
 
 /// A single CSSOM mutation. Resolve URLs and quirks in the destination's

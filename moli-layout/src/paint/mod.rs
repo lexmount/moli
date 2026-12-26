@@ -25,16 +25,19 @@ use image::project_replaced_image;
 use inline_boxes::{InlineBorderImages, inline_border_images, project_inline_box_fragments};
 use scrollbar::project_scrollbars;
 use style::values::generics::image::GenericImage;
+use style::{
+    computed_value_flags::ComputedValueFlags, device::Device, values::specified::color::SystemColor,
+};
 use table::project_collapsed_table_borders;
 use text::{
     InlineTextPaint, TextClipMaskScope, project_selection, project_text, project_text_clip_mask,
 };
 
 use crate::{
-    LayoutBoxId, LayoutClipChainId, LayoutClipKind, LayoutElementCategory, LayoutError,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutRect, LayoutReplacedKind, LayoutWorld,
-    PaintColor, PaintDiagnostic, PaintDiagnosticSeverity, PaintEdgeSizes, PaintFragment,
-    PaintPixelGrid, PaintShape, PaintSnapshot,
+    EmbeddedFramePaintRequest, LayoutBoxId, LayoutClipChainId, LayoutClipKind,
+    LayoutElementCategory, LayoutError, LayoutFormControlKind, LayoutInputControlKind, LayoutRect,
+    LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic, PaintDiagnosticSeverity,
+    PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape, PaintSnapshot,
     capture::ResolvedPaintCapture,
     projection::{PaintProjection, PaintSpace},
     stacking::PaintOrderEvent,
@@ -179,21 +182,18 @@ pub(crate) fn project_paint_snapshot<N>(
     mut capture: ResolvedPaintCapture,
     content_size: crate::LayoutSize,
     links: Option<LinkProjection>,
-    parent_cull_rect: Option<crate::LayoutRect>,
+    frame: Option<EmbeddedFramePaintRequest>,
     paint_frame: &mut dyn FnMut(
         LayoutBoxId,
-        Option<crate::LayoutRect>,
+        EmbeddedFramePaintRequest,
     ) -> Result<Option<PaintSnapshot>, LayoutError>,
 ) -> Result<PaintProjectionResult, LayoutError>
 where
     N: Copy + Debug + Eq + Hash,
 {
     let root = projection.world.root;
-    let (canvas_color, propagated_background) = if capture.include_backgrounds {
-        canvas_background(projection.world, root, capture.base_background_color)
-    } else {
-        (capture.base_background_color, None)
-    };
+    let (canvas_color, propagated_background) =
+        canvas_background(projection.world, root, &capture, frame);
     let inline_images = inline_border_images(projection);
     let mut cull_plan = PaintCullPlan::build(projection, &inline_images);
     cull_plan.expand_capture(&mut capture)?;
@@ -212,7 +212,7 @@ where
     };
     let mut current_cull =
         PaintCullRegion::for_capture(capture.viewport_rect, snapshot.pixel_grid());
-    if let Some(rect) = parent_cull_rect {
+    if let Some(rect) = frame.and_then(|frame| frame.cull_rect) {
         current_cull = current_cull.intersect(rect);
     }
     if capture.clip_to_viewport {
@@ -407,7 +407,8 @@ where
                     id,
                     contents_cull,
                     paint_frame,
-                    capture.include_backgrounds && propagated_background != Some(id),
+                    capture.include_backgrounds,
+                    propagated_background,
                     &mut snapshot,
                 )?;
             }
@@ -710,19 +711,53 @@ fn pop_clips(count: usize, snapshot: &mut PaintSnapshot) {
     }
 }
 
+fn system_canvas_color(dark: bool) -> PaintColor {
+    crate::style::absolute_paint_color(Device::system_color_for_scheme(SystemColor::Canvas, dark))
+}
+
+fn uses_dark_scheme(style: &crate::ResolvedLayoutStyle) -> bool {
+    style.stylo_computed_values().is_some_and(|computed| {
+        computed
+            .flags
+            .contains(ComputedValueFlags::USES_DARK_COLOR_SCHEME)
+    })
+}
+
 fn canvas_background<N>(
     world: &LayoutWorld<N>,
     root: LayoutBoxId,
-    base_background_color: PaintColor,
+    capture: &ResolvedPaintCapture,
+    frame: Option<EmbeddedFramePaintRequest>,
 ) -> (PaintColor, Option<LayoutBoxId>)
 where
     N: Copy + Debug + Eq + Hash,
 {
+    let mut base_background_color = capture.base_background_color;
+    if !capture.include_backgrounds {
+        return (base_background_color, None);
+    }
     let root_box = &world.boxes[root];
+    // A display:none root is only a layout carrier. The document's meta
+    // scheme still applies, but the carrier contributes no CSS background.
+    let suppressed = root_box.style.display() == crate::LayoutDisplay::None;
+    let dark = if suppressed {
+        world.unboxed_root_uses_dark_scheme
+    } else {
+        uses_dark_scheme(&root_box.style)
+    };
+    // CSS Color Adjustment §2.4. Composite the propagated CSS background once,
+    // over the child's own Canvas when it differs from the embedding scheme.
+    let adjust = match frame {
+        Some(frame) => frame.owner_is_dark.is_some_and(|owner| owner != dark),
+        None => dark && base_background_color != PaintColor::TRANSPARENT,
+    };
+    if adjust {
+        base_background_color = system_canvas_color(dark);
+    }
     let is_html_root = root_box
         .element_semantics()
         .is_some_and(|element| element.is_html_element("html"));
-    if !is_html_root {
+    if suppressed || !is_html_root {
         return (base_background_color, None);
     }
     if style_has_canvas_background(&root_box.style) {
@@ -1061,9 +1096,10 @@ fn project_box_contents<N>(
     cull: PaintCullRegion,
     paint_frame: &mut dyn FnMut(
         LayoutBoxId,
-        Option<crate::LayoutRect>,
+        EmbeddedFramePaintRequest,
     ) -> Result<Option<PaintSnapshot>, LayoutError>,
-    include_placeholder: bool,
+    include_backgrounds: bool,
+    propagated_background: Option<LayoutBoxId>,
     snapshot: &mut PaintSnapshot,
 ) -> Result<(), LayoutError>
 where
@@ -1090,17 +1126,28 @@ where
         };
         let origin = crate::LayoutTransform2D::translation(content.x, content.y);
         let local_to_viewport = viewport_space.property_transform().concatenate(origin);
-        if let Some(child) = paint_frame(id, cull.local_rect(local_to_viewport))? {
+        let request = EmbeddedFramePaintRequest {
+            include_backgrounds,
+            cull_rect: cull.local_rect(local_to_viewport),
+            owner_is_dark: Some(uses_dark_scheme(&layout_box.style)),
+        };
+        if let Some(child) = paint_frame(id, request)? {
             snapshot.append_embedded_snapshot(
                 child,
                 crate::PaintRect::new(0.0, 0.0, content.width, content.height),
                 snapshot.viewport_to_surface.concatenate(local_to_viewport),
             );
-        } else if include_placeholder {
+        } else if include_backgrounds {
             project_replaced_placeholder(projection, id, paint_space, snapshot);
         }
     } else {
-        project_replaced_image(projection, id, paint_space, include_placeholder, snapshot);
+        project_replaced_image(
+            projection,
+            id,
+            paint_space,
+            include_backgrounds && propagated_background != Some(id),
+            snapshot,
+        );
     }
     project_form_control_appearance(layout_box, geometry.border_box, transform, snapshot);
     Ok(())

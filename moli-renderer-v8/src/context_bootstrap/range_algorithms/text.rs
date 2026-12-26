@@ -2,12 +2,12 @@ use super::ordering::point_order_handles;
 use super::*;
 use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::element::{
-    StyleMode, StyleObservation, observable_sources_with_fragments, selection_text_display,
-    style_property_value,
+    StyleObservation, observable_sources_with_fragments, selection_text_style,
 };
 use crate::style_engine::ComputedDisplayKind;
 use crate::util::string_from_utf16_units_lossy;
 use std::{cmp::Ordering, collections::HashSet};
+use style::values::computed::UserSelect;
 
 pub(in crate::context_bootstrap) fn range_string_contents<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -103,7 +103,19 @@ pub(super) fn range_selection_string_contents_for_boundaries(
                 return None;
             }
         };
+    // When both endpoints are in one text node, traversal starts below the
+    // element that supplies white-space and user-select.
+    let parent = runtime.dom_host().flat_tree_parent(root);
+    let preserve_spaces = runtime
+        .dom_host()
+        .node(root)
+        .is_some_and(|n| n.as_text().is_some())
+        && parent
+            .and_then(|p| selection_text_style(&mut styles, p))
+            .is_some_and(|style| style.preserve_spaces);
     let root_state = SelectionTextState {
+        preserve_spaces,
+        suppressed_by_user_select: !styles.allows_text_selection(parent, UserSelect::Auto),
         active_modal_dialog: selection_text_active_modal_dialog(runtime, document),
         ..Default::default()
     };
@@ -216,6 +228,7 @@ struct SelectionTextState {
     active_modal_dialog: Option<DomHandle>,
     suppressed_by_user_select: bool,
     in_visible_script_or_style: bool,
+    preserve_spaces: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -282,7 +295,7 @@ fn append_selection_rendered_text(
             let mut trailing_breaks = 0;
             let text_start = out.text.len();
             if let Some(element) = node.as_element() {
-                let Some(display) = selection_text_display(&mut out.styles, handle) else {
+                let Some(style) = selection_text_style(&mut out.styles, handle) else {
                     return Some(());
                 };
                 if selection_text_element_is_inert(runtime, handle)
@@ -301,20 +314,20 @@ fn append_selection_rendered_text(
                 let is_script_or_style =
                     element.is_html_element("script") || element.is_inline_style_element();
                 next_state.in_visible_script_or_style = is_script_or_style;
-                let user_select = selection_text_user_select_value(runtime, handle);
-                if user_select.as_deref() == Some("none")
+                next_state.preserve_spaces = style.preserve_spaces;
+                if style.user_select == UserSelect::None
                     && !state.suppressed_by_user_select
                     && out.text.ends_with(' ')
                 {
                     out.text.push(' ');
                 }
-                next_state.suppressed_by_user_select = match user_select.as_deref() {
-                    Some("none") => true,
-                    Some("text" | "all") => false,
+                next_state.suppressed_by_user_select = match style.user_select {
+                    UserSelect::None => true,
+                    UserSelect::Text | UserSelect::All => false,
                     _ => state.suppressed_by_user_select,
                 };
                 if matches!(
-                    display,
+                    style.display,
                     ComputedDisplayKind::Block | ComputedDisplayKind::ListItem
                 ) {
                     if !out.text.is_empty()
@@ -367,17 +380,7 @@ fn append_selected_character_data(
     if !rendered && !data.trim_ascii().is_empty() {
         return Some(());
     }
-    let preserve_spaces = !state.in_visible_script_or_style
-        && runtime
-            .dom_host()
-            .parent_node(handle)
-            .is_some_and(|parent| {
-                matches!(
-                    style_property_value(runtime, parent, StyleMode::Computed, "white-space")
-                        .as_str(),
-                    "pre" | "pre-wrap" | "break-spaces"
-                )
-            });
+    let preserve_spaces = !state.in_visible_script_or_style && state.preserve_spaces;
     if data.is_empty() {
         // A text source after the end may consist only of collapsed indentation.
         // It cannot make a break visible at the end of the document.
@@ -446,7 +449,7 @@ pub(crate) fn selection_text_element_is_hidden(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    selection_text_display(&mut StyleObservation::new(runtime), handle).is_none()
+    selection_text_style(&mut StyleObservation::new(runtime), handle).is_none()
 }
 
 fn selection_text_element_is_inert(
@@ -526,36 +529,6 @@ fn selection_text_flat_tree_parent(
         return runtime.dom_host().shadow_root_host(parent);
     }
     Some(parent)
-}
-
-fn selection_text_user_select_value(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    let value = inline_css_property_value(runtime, handle, "user-select")
-        .or_else(|| inline_css_property_value(runtime, handle, "-webkit-user-select"))
-        .unwrap_or_else(|| {
-            style_property_value(runtime, handle, StyleMode::Computed, "user-select")
-        });
-    match value.trim().to_ascii_lowercase().as_str() {
-        "none" => Some("none".to_owned()),
-        "text" => Some("text".to_owned()),
-        "all" => Some("all".to_owned()),
-        _ => None,
-    }
-}
-
-fn inline_css_property_value(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    let style = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.as_element())
-        .and_then(|element| element.attribute("style"))?;
-    crate::css_style::css_declaration_list_property_value(style, property)
 }
 
 fn append_collapsed_trimmed_text(out: &mut String, text: &str) {

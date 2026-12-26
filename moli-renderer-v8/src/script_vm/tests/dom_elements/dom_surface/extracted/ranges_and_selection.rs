@@ -1079,6 +1079,38 @@ fn selection_text_separates_visible_blocks_in_a_live_range() {
 }
 
 #[test]
+fn selection_text_observes_the_winning_user_select_and_preserved_spaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-cascade.test/",
+        r#"<!doctype html><style>
+            #a { user-select: text !important; white-space: pre }
+            #b { user-select: none !important }
+        </style><div id=fixture><span id=a style="user-select:none">a  b</span><span id=b style="user-select:text">x</span></div>"#,
+    );
+    vm.eval(
+        r#"
+        const fixture = document.getElementById('fixture');
+        const selection = getSelection();
+        function selectContentsOf(node) {
+            selection.removeAllRanges();
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            selection.addRange(range);
+            return String(selection);
+        }
+    "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("selectContentsOf(fixture)").unwrap(), "a  b");
+    assert_eq!(
+        vm.eval("selectContentsOf(fixture.querySelector('#a').firstChild)")
+            .unwrap(),
+        "a  b"
+    );
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 

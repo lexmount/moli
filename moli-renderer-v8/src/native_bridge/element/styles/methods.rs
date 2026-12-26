@@ -1,4 +1,4 @@
-use super::StyleMapValue;
+use super::{StyleMapEntries, StyleMapValue};
 use crate::{
     css_style::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
@@ -164,7 +164,7 @@ pub(crate) fn computed_style_map_has_from_object<'s>(
 pub(crate) fn computed_style_map_entries_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-) -> Option<Vec<(String, Vec<StyleMapValue>)>> {
+) -> Option<StyleMapEntries> {
     with_computed_style_map(scope, style, |read| read.typed_om_entries())
 }
 

@@ -185,6 +185,34 @@ fn computed_style_serializes_text_decoration_longhands() {
 }
 
 #[test]
+fn computed_decoration_paints_respect_priority_and_substitution() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<style>#target { text-decoration-fill: blue !important;
+            text-decoration-stroke: context-fill !important }</style>
+        <div id=target style="text-decoration-fill:red; text-decoration-stroke:context-stroke"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const read = () => [s.textDecorationFill, s.textDecorationStroke].join('|');
+        const before = read();
+        document.querySelector('style').remove();
+        const after = read();
+        el.style.cssText = '--paint: red; text-decoration-stroke:var(--paint)';
+        return [before, after, read()].join(';');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "rgb(0, 0, 255)|context-fill;red|context-stroke;match-text|rgb(255, 0, 0)"
+    );
+}
+
+#[test]
 fn computed_style_serializes_text_decoration_paint_and_webkit_text_stroke() {
     let mut vm = new_parsed_test_vm(
         "https://css-fill-stroke-computed.test/",
@@ -471,6 +499,98 @@ fn computed_font_variant_serializes_from_computed_longhands() {
     assert_eq!(
         result,
         "small-caps|common-ligatures small-caps oldstyle-nums|none|tabular-nums diagonal-fractions|normal|small-caps"
+    );
+}
+
+#[test]
+fn computed_ranges_zoom_and_decoration_follow_the_same_live_cascade() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-cascade.test/",
+        r#"<style>#target { animation-range-start: entry 25% !important;
+            animation-range-end: exit 75% !important; zoom: 2 !important;
+            text-decoration-line: overline !important; }</style>
+        <div id=target style="animation-range: cover 10% contain 80%; zoom: 1.5;
+            text-decoration-line: underline"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const target = document.querySelector('#target');
+        const s = getComputedStyle(target);
+        const read = () => [s.animationRangeStart, s.animationRangeEnd, s.animationRange,
+                            s.zoom, s.textDecorationLine].join('|');
+        const before = read();
+        document.querySelector('style').remove();
+        return before + ';' + read();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "entry 25%|exit 75%|entry 25% exit 75%|2|overline;cover 10%|contain 80%|cover 10% contain 80%|1.5|underline"
+    );
+}
+
+#[test]
+fn computed_positions_keep_layers_and_resolve_zoom_once() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-position.test/",
+        r#"<div id=target style="zoom: 2; font-size: 10px;
+            background-image: none, none; mask-image: none, none;
+            background-position: 1em 25%, 35% 5px; mask-position: 2em 10%, 70% 4px;
+            animation-range: entry 2em exit 3em"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const read = () => [s.backgroundPosition, s.maskPosition, s.animationRange].join('|');
+        const before = read();
+        el.style.fontSize = '15px';
+        return before + ';' + read();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "10px 25%, 35% 5px|20px 10%, 70% 4px|entry 20px exit 30px;15px 25%, 35% 5px|30px 10%, 70% 4px|entry 30px exit 45px"
+    );
+}
+
+#[test]
+fn computed_shorthands_coordinate_lists_without_changing_longhands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-lists.test/",
+        r#"<div id=target style="animation-name: a, b, c; animation-duration: 1s, 2s;
+           transition-property: opacity, width, height; transition-duration: 1s, 2s;
+           background-position-x: 5%, 10%; mask-position: 5px 6px; mask-size: cover"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const values = [s.animation, s.animationDuration, s.transition, s.transitionDuration,
+            s.backgroundPosition, s.backgroundPositionX];
+        el.style.animationName = 'a';
+        el.style.maskImage = 'none, none';
+        el.style.backgroundImage = 'linear-gradient(white, red), none';
+        values.push(s.animation, s.maskPosition, s.mask, s.backgroundPosition, s.background);
+        el.style.animationTimeline = 'scroll()';
+        values.push(s.animation);
+        return values.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "1s a, 2s b, 1s c|1s, 2s|opacity 1s, width 2s, height 1s|1s, 2s|",
+            "5% 0%|5%, 10%|1s a|5px 6px, 5px 6px|5px 6px / cover, 5px 6px / cover|5% 0%, 10% 0%|",
+            "linear-gradient(rgb(255, 255, 255), rgb(255, 0, 0)) repeat scroll 5% 0% / auto padding-box border-box, ",
+            "rgba(0, 0, 0, 0) none repeat scroll 10% 0% / auto padding-box border-box|"
+        )
     );
 }
 
@@ -1239,6 +1359,41 @@ fn svg_special_presentation_attributes_follow_element_scopes_and_cascade() {
     assert_eq!(
         result,
         r#"["1px","2px","3px","4px","matrix(1, 0, 0, 1, 200, 0)","matrix(1, 0, 0, 1, 100, 0)","matrix(2, 0, 0, 2, 0, 0)","matrix(2, 0, 0, 2, 0, 0)","matrix(4, 0, 0, 4, 0, 0)","matrix(5, 0, 0, 5, 0, 0)",true,true,true,true,"matrix(3, 0, 0, 3, 0, 0)","matrix(1, 0, 0, 1, 12, 3)",true,true,true,true,true]"#
+    );
+}
+
+#[test]
+fn computed_transform_uses_the_current_reference_box_and_css_pixels() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-transform-box.test/",
+        r#"<div id=target style="width:100px;height:60px;zoom:2;transform:translate(calc(50% - 2px), 25%)"></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"(() => {
+        const target = document.querySelector('#target');
+        const style = getComputedStyle(target);
+        const values = [style.transform];
+        target.style.width = '160px';
+        values.push(style.transform);
+        target.style.transform = 'translate3d(5px, 10px, 8px)';
+        values.push(style.transform);
+        target.style.transform = 'perspective(100px)';
+        values.push(style.transform);
+        target.style.transform = 'none';
+        values.push(style.transform);
+        return values.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "matrix(1, 0, 0, 1, 48, 15)|matrix(1, 0, 0, 1, 78, 15)|",
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 10, 8, 1)|",
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.01, 0, 0, 0, 1)|none"
+        )
     );
 }
 

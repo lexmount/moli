@@ -1318,8 +1318,12 @@ where
             vertical_margins_are_collapsible: Line::FALSE,
         };
         let output = world.compute_child_layout(content.to_taffy(), inputs);
-        let y = ((control_layout.size.height - output.size.height) * 0.5)
-            .max(control_layout.border.top + control_layout.padding.top);
+        let content_top = control_layout.border.top + control_layout.padding.top;
+        let y = if world.boxes[control].is_text_area() {
+            content_top
+        } else {
+            ((control_layout.size.height - output.size.height) * 0.5).max(content_top)
+        };
         world.set_inline_child_layout(
             content,
             Point { x, y },

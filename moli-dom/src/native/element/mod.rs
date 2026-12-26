@@ -1112,6 +1112,10 @@ impl Element {
         self.control_state().media_paused().unwrap_or(true)
     }
 
+    pub fn media_preserves_pitch(&self) -> bool {
+        self.control_state().media_preserves_pitch()
+    }
+
     pub fn media_audio_source_created(&self) -> bool {
         self.control_state().media_audio_source_created()
     }
@@ -1125,6 +1129,14 @@ impl Element {
             return false;
         }
         self.control_state_mut().set_media_paused(paused)
+    }
+
+    pub fn set_media_preserves_pitch(&mut self, preserves_pitch: bool) -> bool {
+        if !self.is_html_media() {
+            return false;
+        }
+        self.control_state_mut()
+            .set_media_preserves_pitch(preserves_pitch)
     }
 
     pub fn media_volume(&self) -> f64 {

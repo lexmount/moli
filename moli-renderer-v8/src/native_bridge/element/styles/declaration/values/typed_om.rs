@@ -9,7 +9,8 @@ use super::{
     computed_style_applies_with_observation,
 };
 use crate::native_bridge::element::styles::{
-    MapValueSelection, StyleMapValue, computed_names::computed_property_names_with_custom,
+    MapValueSelection, StyleMapEntries, StyleMapValue,
+    computed_names::computed_properties_with_custom,
 };
 use crate::style_engine::is_enumerated_longhand;
 
@@ -54,23 +55,26 @@ impl ComputedStyleRead<'_> {
             return Vec::new();
         }
         self.with_style_sample(None, |read, style| {
-            read.sampled_typed_values(&property, style, selection)
+            let id = PropertyId::parse_enabled_for_all_content(&property).ok();
+            read.sampled_typed_values(&property, id, style, selection)
         })
     }
 
-    pub(in crate::native_bridge::element::styles) fn typed_om_entries(
-        &self,
-    ) -> Vec<(String, Vec<StyleMapValue>)> {
+    pub(in crate::native_bridge::element::styles) fn typed_om_entries(&self) -> StyleMapEntries {
         if !self.map_applies() {
             return Vec::new();
         }
         self.with_style_sample(None, |read, style| {
             let custom =
                 style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names);
-            computed_property_names_with_custom(custom)
-                .into_iter()
-                .map(|property| {
-                    let items = read.sampled_typed_values(&property, style, MapValueSelection::All);
+            computed_properties_with_custom(custom)
+                .map(|(property, id)| {
+                    let items = read.sampled_typed_values(
+                        &property,
+                        Some(id),
+                        style,
+                        MapValueSelection::All,
+                    );
                     (property, items)
                 })
                 .collect()
@@ -80,14 +84,13 @@ impl ComputedStyleRead<'_> {
     fn sampled_typed_values(
         &self,
         property: &str,
+        id: Option<PropertyId>,
         style: Option<&StyloComputedStyleSnapshot>,
         selection: MapValueSelection,
     ) -> Vec<StyleMapValue> {
-        if let Some(snapshot) = style
-            && let Ok(id) = PropertyId::parse_enabled_for_all_content(property)
-        {
+        if let (Some(snapshot), Some(id)) = (style, id) {
             let values = snapshot.computed_values_ref();
-            let mut items = Vec::new();
+            let mut items = Vec::with_capacity(1);
             let mut visit = |item: &dyn StyleItem| {
                 items.push(StyleMapValue::from_item(item));
                 match selection {

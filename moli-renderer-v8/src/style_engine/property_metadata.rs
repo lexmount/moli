@@ -1,13 +1,15 @@
 use std::{cmp::Ordering, sync::LazyLock};
 
-use style::properties::{LonghandId, OwnedPropertyDeclarationId, PropertyId, ShorthandId};
+use style::properties::{
+    LonghandId, NonCustomPropertyId, OwnedPropertyDeclarationId, PropertyId, ShorthandId,
+};
 use style::stylesheets::{CssRuleType, CssRuleTypes};
 use style::values::computed::TransitionProperty;
 
 use crate::css_style::mask_compat_property_name;
 
 struct ComputedLonghandMetadata {
-    longhands: Box<[&'static str]>,
+    longhands: Box<[(&'static str, NonCustomPropertyId)]>,
     first_vendor_index: usize,
 }
 
@@ -18,7 +20,9 @@ impl ComputedLonghandMetadata {
         } else {
             0..self.first_vendor_index
         };
-        self.longhands[range].binary_search(&name).is_ok()
+        self.longhands[range]
+            .binary_search_by(|(key, _)| key.cmp(&name))
+            .is_ok()
     }
 }
 
@@ -34,24 +38,18 @@ static COMPUTED_LONGHAND_METADATA: LazyLock<ComputedLonghandMetadata> = LazyLock
     // longhand except direction and unicode-bidi.
     let mut longhands = ShorthandId::All
         .longhands()
+        .chain([LonghandId::Direction, LonghandId::UnicodeBidi])
         .map(LonghandId::cssom_name)
-        .filter(|name| stylo_property_is_enabled_for_style_rule(name))
+        // CSS Masking exposes mask-position as a longhand. Stylo stores a
+        // shorthand ID for it, so keep the ID of the public spelling.
+        .chain(["mask-position"])
+        .filter_map(|name| style_rule_property_id(name).map(|id| (name, id)))
         .collect::<Vec<_>>();
-    for id in [LonghandId::Direction, LonghandId::UnicodeBidi] {
-        if stylo_property_is_enabled_for_style_rule(id.name()) {
-            longhands.push(id.name());
-        }
-    }
-    // CSS Masking exposes mask-position as a longhand, while Stylo represents
-    // it as a shorthand over the prefixed position axes.
-    if stylo_property_is_enabled_for_style_rule("mask-position") {
-        longhands.push("mask-position");
-    }
-    longhands.sort_unstable_by(|left, right| canonical_property_order(left, right));
-    longhands.dedup();
+    longhands.sort_unstable_by(|left, right| canonical_property_order(left.0, right.0));
+    longhands.dedup_by_key(|property| property.0);
     let first_vendor_index = longhands
         .iter()
-        .position(|property| property.starts_with('-'))
+        .position(|(property, _)| property.starts_with('-'))
         .unwrap_or(longhands.len());
     ComputedLonghandMetadata {
         longhands: longhands.into_boxed_slice(),
@@ -67,12 +65,16 @@ fn canonical_property_order(left: &str, right: &str) -> Ordering {
     }
 }
 
+pub(crate) fn computed_longhands() -> &'static [(&'static str, NonCustomPropertyId)] {
+    &COMPUTED_LONGHAND_METADATA.longhands
+}
+
 pub(crate) fn computed_longhand_count() -> usize {
-    COMPUTED_LONGHAND_METADATA.longhands.len()
+    computed_longhands().len()
 }
 
 pub(crate) fn computed_longhand_name_at(index: usize) -> Option<&'static str> {
-    COMPUTED_LONGHAND_METADATA.longhands.get(index).copied()
+    computed_longhands().get(index).map(|&(name, _)| name)
 }
 
 pub(crate) fn is_enumerated_longhand(name: &str) -> bool {
@@ -81,16 +83,17 @@ pub(crate) fn is_enumerated_longhand(name: &str) -> bool {
 
 pub(crate) fn computed_property_is_queryable(name: &str) -> bool {
     is_enumerated_longhand(name)
-        || stylo_property_is_enabled_for_style_rule(name)
+        || style_rule_property_id(name).is_some()
         || mask_compat_property_name(name)
         || COMPAT_COMPUTED_QUERY_PROPERTIES.contains(&name)
 }
 
-fn stylo_property_is_enabled_for_style_rule(name: &str) -> bool {
-    let Ok(PropertyId::NonCustom(id)) = PropertyId::parse_enabled_for_all_content(name) else {
-        return false;
-    };
+fn style_rule_property_id(name: &str) -> Option<NonCustomPropertyId> {
+    let id = PropertyId::parse_enabled_for_all_content(name)
+        .ok()?
+        .non_custom_id()?;
     id.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
+        .then_some(id)
 }
 
 static TRANSITION_ALL_LONGHANDS: LazyLock<Box<[LonghandId]>> = LazyLock::new(|| {

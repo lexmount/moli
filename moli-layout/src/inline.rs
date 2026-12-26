@@ -2699,6 +2699,10 @@ pub(crate) fn prepare_inline_contexts_for_boxes<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
+    // A settled block-only tree has no inline roles to restore or reset.
+    if world.ordinary_blocks {
+        return 0;
+    }
     let profile_started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
     let mut collection_elapsed = std::time::Duration::ZERO;
     let mut role_update_elapsed = std::time::Duration::ZERO;

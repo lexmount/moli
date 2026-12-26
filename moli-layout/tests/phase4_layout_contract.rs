@@ -1691,7 +1691,7 @@ fn active_screen_paint_keeps_svg_layout_between_nonoverlapping_snapshots() {
             &|node, _| source.replaced_image(node),
             &|_, _, _, _, _, _| unreachable!(),
             &|_, _, _| unreachable!(),
-            &mut |_, _, _| unreachable!(),
+            &mut |_, _| unreachable!(),
         )
         .unwrap();
     assert!(scene.ptr_eq(&Arc::downgrade(&repaint.svg_images[0].image)));

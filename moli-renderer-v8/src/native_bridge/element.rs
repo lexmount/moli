@@ -171,9 +171,9 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, commit_animation_style_values,
+    ComputedStyleExportValues, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    raw_inline_style_property_value, style_property_value,
+    with_inline_longhand,
 };
 
 use super::document::{
@@ -435,7 +435,7 @@ pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
 };
 pub(in crate::native_bridge) use rendered_state::can_load_embedded_document;
-pub(crate) use rendered_state::selection_text_display;
+pub(crate) use rendered_state::selection_text_style;
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 
 pub use geometry::ClientRect;
@@ -673,7 +673,7 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    MapValueSelection, StyleMapValue, computed_style_map_entries_from_object,
+    MapValueSelection, StyleMapEntries, StyleMapValue, computed_style_map_entries_from_object,
     computed_style_map_has_from_object, computed_style_map_values_from_object,
     computed_style_property_names_from_object, edit_inline_style_declaration,
     is_live_style_declaration_object, live_style_named_property_value,

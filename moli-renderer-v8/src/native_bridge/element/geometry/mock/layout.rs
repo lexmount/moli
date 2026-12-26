@@ -11,7 +11,7 @@ use super::super::super::{
 };
 use super::super::client_rect::{ClientRect, zero_client_rect};
 use super::super::provider::is_live_hit_source;
-use crate::native_bridge::element::raw_inline_style_property_value;
+use crate::native_bridge::element::with_inline_longhand;
 use crate::style_engine::{AncestorQueries, ComputedDisplayKind};
 
 const MOCK_FLOW_STEP_PX: f64 = 24.0;
@@ -177,12 +177,8 @@ fn element_is_hidden_input(runtime: &PageScriptHost, handle: DomHandle) -> bool 
 }
 
 fn display_generates_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let style = ComputedStyleRead::new(runtime, handle);
-    if let Some(values) = style.computed_values() {
-        let display = values.clone_display();
-        return !display.is_none() && !display.is_contents();
-    }
-    !matches!(style.property("display").as_str(), "none" | "contents")
+    let display = ComputedStyleRead::new(runtime, handle).display();
+    !display.is_none() && !display.is_contents()
 }
 
 enum ShellHint {
@@ -572,14 +568,19 @@ fn mock_rendered_subtree_count(
 }
 
 fn mock_flow_step_count(runtime: &PageScriptHost, handle: DomHandle) -> usize {
-    let Some(value) = raw_inline_style_property_value(runtime, handle, "height") else {
-        return 1;
+    use style::{
+        properties::{LonghandId, PropertyDeclaration},
+        values::specified::length::{LengthPercentage, Size},
     };
-    let value = value.trim();
-    let Some(px) = value.strip_suffix("px") else {
-        return 1;
-    };
-    let Ok(px) = px.trim().parse::<f64>() else {
+    let Some(px) = with_inline_longhand(runtime, handle, LonghandId::Height, |declaration| {
+        let PropertyDeclaration::Height(Size::LengthPercentage(height)) = declaration else {
+            return None;
+        };
+        let LengthPercentage::Length(length) = &height.0 else {
+            return None;
+        };
+        length.to_px_if_absolute().map(f64::from)
+    }) else {
         return 1;
     };
     if !px.is_finite() || px <= 0.0 {

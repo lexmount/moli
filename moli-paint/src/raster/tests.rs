@@ -54,6 +54,23 @@ fn rasterizes_into_existing_bgra_storage_with_straight_alpha() {
 }
 
 #[test]
+fn transparent_canvas_clears_reused_storage_around_partial_draws() {
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(8, 4, 1.), PaintColor::TRANSPARENT);
+    let mut bytes = [255; 8 * 4 * 4];
+    raster_snapshot_into(&snapshot, &mut bytes, RasterPixelFormat::Rgba8).unwrap();
+    assert_eq!(bytes, [0; 8 * 4 * 4]);
+
+    bytes.fill(255);
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(0., 0., 1., 1.),
+        PaintColor::BLACK,
+    ));
+    raster_snapshot_into(&snapshot, &mut bytes, RasterPixelFormat::Rgba8).unwrap();
+    assert_eq!(&bytes[..4], &[0, 0, 0, 255]);
+    assert!(bytes[4..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
 fn scene_output_checks_the_actual_raster_tile_region() {
     use moli_layout::{PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
@@ -2866,15 +2883,17 @@ fn backdrop_blur_and_shadow_respect_their_device_scales() {
 }
 
 #[test]
-fn opaque_blocks_and_mixed_tails_match_per_pixel_conversion() {
+fn opaque_sparse_and_mixed_blocks_match_per_pixel_conversion() {
     // Exercise varying RGB channels, transparency on either side of a
     // block boundary, and a final partial block in both channel orders.
-    let mut source: Vec<[u8; 4]> = (0..513)
+    let mut source: Vec<[u8; 4]> = (0..531)
         .map(|i| [i as u8, 47, (i * 29) as u8, 255])
         .collect();
+    source[128..255].fill([0; 4]);
     source[255][3] = 0;
     source[256][3] = 64;
-    source[512][3] = 191;
+    source[512..528].fill([0; 4]);
+    source[528][3] = 191;
     for bgra in [true, false] {
         let mut actual = source.clone();
         let mut expected = source.clone();

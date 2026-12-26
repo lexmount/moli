@@ -671,13 +671,8 @@ fn build_page_document_layout<'host>(
             let child_request = if let Some(paint) = paint
                 && visible
             {
-                let capture = moli_layout::PaintCaptureRequest {
-                    include_backgrounds: paint.include_backgrounds,
-                    base_background_color: moli_layout::PaintColor::TRANSPARENT,
-                    ..moli_layout::PaintCaptureRequest::viewport()
-                };
-                LayoutPassRequest::with_capture(viewport, request.reason, capture)
-                    .with_paint_cull_rect(paint.cull_rect)
+                let paint = runtime.frame_paint_request(frame, paint);
+                LayoutPassRequest::with_frame_paint(viewport, request.reason, paint)
             } else {
                 LayoutPassRequest::new(viewport, request.reason)
             }

@@ -1089,7 +1089,8 @@ fn computed_shorthands_reuse_the_style_observation_for_their_longhands() {
         ("text-decoration", "underline"),
         ("text-emphasis", "dot rgb(255, 0, 0)"),
         ("-webkit-text-stroke", "1px rgb(0, 0, 255)"),
-        ("animation", "1s linear pulse"),
+        // A non-initial reset-only range prevents shorthand serialization.
+        ("animation", ""),
         ("animation-range", "entry 2px exit 4px"),
         ("transition", "opacity 2s linear"),
     ] {
@@ -1107,6 +1108,13 @@ fn computed_shorthands_reuse_the_style_observation_for_their_longhands() {
             .style_observation_environment_resolutions_for_test();
         assert_eq!(after - before, 1, "{property}");
     }
+    assert_eq!(
+        vm.eval(
+            "document.getElementById('target').style.animationRange = 'normal'; computed.animation"
+        )
+        .unwrap(),
+        "1s linear pulse",
+    );
 }
 
 #[test]
@@ -2478,4 +2486,95 @@ fn option_checked_styles_follow_select_multiple_attribute_removal() {
         )
         .expect("option colors should evaluate");
     assert_eq!(result, "rgb(0, 128, 0)|A|rgb(0, 128, 0)|rgb(255, 0, 0)");
+}
+
+#[test]
+fn shadow_color_obeys_the_cascade_even_when_it_matches_the_initial_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-color.test/",
+        "<!doctype html><body><div id=host style='color:red'></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.getElementById('host');
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<style>.black{color:black}.reset{color:initial}.inherit{color:inherit}</style>' +
+    '<b></b><b class="black"></b><b class="reset"></b><b class="inherit"></b>';
+  const samples = [...root.querySelectorAll('b')].map(el => [getComputedStyle(el), el.computedStyleMap()]);
+  function read() {
+    return samples.map(([css, typed]) => {
+      if (String(typed.get('color')) !== css.color) throw new Error('inconsistent color');
+      return css.color;
+    }).join('|');
+  }
+  const first = read();
+  host.style.color = 'blue';
+  return first + ';' + read();
+})()
+"#).expect("honor inherited, reset and explicit colors in a shadow root");
+    assert_eq!(
+        result,
+        concat!(
+            "rgb(255, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 0)|rgb(255, 0, 0);",
+            "rgb(0, 0, 255)|rgb(0, 0, 0)|rgb(0, 0, 0)|rgb(0, 0, 255)"
+        )
+    );
+}
+
+#[test]
+fn computed_text_decoration_distinguishes_currentcolor_from_an_equal_explicit_color() {
+    let mut vm = new_parsed_test_vm(
+        "https://decoration-color.test/",
+        "<!doctype html><body><div style='color:red;text-decoration:underline red'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.querySelector('div');
+  const style = getComputedStyle(target);
+  const explicit = style.textDecoration;
+  target.style.textDecorationColor = 'currentcolor';
+  return [explicit, style.textDecoration, style.textDecorationColor].join('|');
+})()
+"#,
+        )
+        .expect("omit currentcolor only when the computed keyword survives");
+    assert_eq!(result, "underline rgb(255, 0, 0)|underline|rgb(255, 0, 0)");
+}
+
+#[test]
+fn computed_border_compares_resolved_sides_and_keeps_default_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-border-sides.test/",
+        "<!doctype html><body><div style='color:green'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.querySelector('div');
+  const style = getComputedStyle(el);
+  const values = [style.border, style.flexFlow];
+  el.style.border = '2px solid currentcolor';
+  el.style.borderLeftColor = 'green';
+  el.style.flexFlow = 'row wrap';
+  values.push(style.border, style.flexFlow);
+  el.style.borderRightStyle = 'dotted';
+  values.push(style.border, style.borderRight);
+  el.style.borderStyle = 'hidden';
+  el.style.borderRightWidth = '5px';
+  values.push(style.border);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("compare resolved widths, styles and colors before serializing");
+    assert_eq!(
+        result,
+        concat!(
+            "0px none rgb(0, 128, 0)|row nowrap|2px solid rgb(0, 128, 0)|row wrap|",
+            "|2px dotted rgb(0, 128, 0)|0px hidden rgb(0, 128, 0)"
+        )
+    );
 }

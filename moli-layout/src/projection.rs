@@ -83,7 +83,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     reason: LayoutFlushReason,
     started: Instant,
     paint_capture: Option<PaintCaptureRequest>,
-    paint_cull_rect: Option<LayoutRect>,
+    frame_paint: Option<crate::EmbeddedFramePaintRequest>,
     retain_scroll_projection: bool,
     retain_screen_paint: bool,
     retain_published_paint: bool,
@@ -211,19 +211,12 @@ where
             });
         let paint_projection =
             PaintProjection::from_layout_pass(&projection, &css_images, &live_images, inline_svg);
-        let mut paint_frame = |id, cull_rect| {
+        let mut paint_frame = |id, paint| {
             let Some((source, child_viewport)) = embedded_viewports.remove(&id) else {
                 return Ok(None);
             };
             let started = Instant::now();
-            let child = frames.render_embedded_frame(
-                source,
-                child_viewport,
-                Some(crate::EmbeddedFramePaintRequest {
-                    include_backgrounds: capture.include_backgrounds,
-                    cull_rect,
-                }),
-            )?;
+            let child = frames.render_embedded_frame(source, child_viewport, Some(paint))?;
             embedded_frame_elapsed += started.elapsed();
             let mut child = child;
             let paint = child.as_mut().and_then(|child| child.paint.take());
@@ -236,7 +229,7 @@ where
             content_size,
             (reason == LayoutFlushReason::Print)
                 .then(|| crate::paint::LinkProjection::new(&paint_projection, source)),
-            paint_cull_rect,
+            frame_paint,
             &mut paint_frame,
         )?;
         paint_projection_metrics = output.metrics;
@@ -625,15 +618,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &self,
         tree: &FrozenLayoutTree<N>,
         request: PaintCaptureRequest,
-        cull_rect: Option<LayoutRect>,
+        frame_paint: Option<crate::EmbeddedFramePaintRequest>,
         css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
         live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
         svg_input_lookup: &crate::SvgLayoutLookup<'_, N>,
         svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
         paint_embedded_frame: &mut dyn FnMut(
             &crate::FrozenEmbeddedFrame<N>,
-            PaintCaptureRequest,
-            Option<LayoutRect>,
+            crate::EmbeddedFramePaintRequest,
         ) -> Result<Option<PaintSnapshot>, LayoutError>,
     ) -> Result<PaintSnapshot, LayoutError> {
         let paint = self
@@ -688,16 +680,11 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             }
             frames.insert(world.boxes.id_at(frame.parent_box.index()), frame);
         }
-        let child_request = PaintCaptureRequest {
-            include_backgrounds: request.include_backgrounds,
-            base_background_color: crate::PaintColor::TRANSPARENT,
-            ..PaintCaptureRequest::viewport()
-        };
-        let mut paint_frame = |id, child_cull_rect| {
+        let mut paint_frame = |id, paint| {
             let Some(frame) = frames.remove(&id) else {
                 return Ok(None);
             };
-            paint_embedded_frame(frame, child_request, child_cull_rect)
+            paint_embedded_frame(frame, paint)
         };
 
         let capture = request.resolve(tree.viewport, tree.viewport_scroll, tree.content_size)?;
@@ -706,7 +693,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             capture,
             tree.content_size,
             None,
-            cull_rect,
+            frame_paint,
             &mut paint_frame,
         )?;
         paint.retain_svg_layouts(request, &output.snapshot);

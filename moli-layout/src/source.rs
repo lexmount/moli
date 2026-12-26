@@ -475,6 +475,13 @@ impl LayoutElementSemantics {
         )
     }
 
+    pub(crate) const fn is_text_area(&self) -> bool {
+        matches!(
+            self.category,
+            LayoutElementCategory::FormControl(LayoutFormControlKind::TextArea)
+        )
+    }
+
     pub(crate) fn is_select_listbox(&self) -> bool {
         matches!(
             self.category,
@@ -681,6 +688,12 @@ pub trait LayoutSource {
     fn root_is_document_element(&self) -> bool {
         false
     }
+
+    /// Used page scheme when the document element generates no box.
+    fn page_uses_dark_scheme(&self) -> bool {
+        false
+    }
+
     /// The source Document's rendering mode, sampled for this layout pass.
     /// Synthetic sources use standards mode unless they explicitly opt in.
     fn quirks_mode(&self) -> style::context::QuirksMode {

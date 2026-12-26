@@ -4,7 +4,7 @@ use crate::{
     {
         css_style::{
             CssStyleEntry as StyleEntry, box_shorthand_value_components,
-            canonical_style_property_name, top_level_comma_separated_component_values,
+            canonical_style_property_name,
         },
         document_runtime::DomHandle,
         native_bridge::element::geometry::{
@@ -27,10 +27,7 @@ use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::used_horizontal_margins_from_layout_snapshot;
-use super::{
-    StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands, style_entries,
-    transition_shorthand_longhands,
-};
+use super::{StyleMode, all_shorthand_applies_to, css_wide_keyword, style_entries};
 
 fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
     use style::{
@@ -90,36 +87,6 @@ impl<'a> StyleResolutionContext<'a> {
         }
     }
 
-    fn computed_property(
-        self,
-        runtime: &PageScriptHost,
-        handle: DomHandle,
-        property: &str,
-    ) -> String {
-        let observation = self.observation;
-        let style = observation.value_style_for(handle);
-        if style.is_some() {
-            return computed_style_property_value_after_style_update(
-                runtime,
-                handle,
-                property,
-                StyleResolutionContext::observed(
-                    self.computation,
-                    observation,
-                    handle,
-                    style.as_ref(),
-                ),
-            );
-        }
-        style_property_value_with_context(
-            runtime,
-            handle,
-            StyleMode::Computed,
-            property,
-            self.computation,
-        )
-    }
-
     fn with_style<T>(
         self,
         handle: DomHandle,
@@ -136,9 +103,8 @@ impl<'a> StyleResolutionContext<'a> {
             .and_then(read)
     }
 
-    fn raw_property(self, handle: DomHandle, property: &str) -> String {
-        self.with_style(handle, |style| style.property_value(property))
-            .unwrap_or_default()
+    fn sampled_values(self, handle: DomHandle) -> Option<ServoArc<ComputedValues>> {
+        Some(self.observation.value_style_for(handle)?.computed_values())
     }
 }
 
@@ -202,6 +168,15 @@ impl<'a> ComputedStyleRead<'a> {
 
     fn resolution_context(&self) -> StyleResolutionContext<'_> {
         StyleResolutionContext::observed(self.context, self, self.handle, self.stylo_style.as_ref())
+    }
+
+    pub(in crate::native_bridge::element) fn display(
+        &self,
+    ) -> style::values::specified::box_::Display {
+        self.computed_values().map_or_else(
+            || specified_values::default_display(self.runtime, self.handle),
+            |style| style.clone_display(),
+        )
     }
 
     pub(crate) fn rendered_style_facts(&self) -> Option<ComputedRenderedStyleFacts> {
@@ -509,7 +484,9 @@ impl<'a> ComputedStyleRead<'a> {
         ))
     }
 
-    pub(in crate::native_bridge::element::styles) fn custom_property_names(&self) -> Vec<String> {
+    pub(in crate::native_bridge::element::styles) fn custom_property_names(
+        &self,
+    ) -> Vec<style::custom_properties::Name> {
         self.with_style_sample(None, |_, style| {
             style.map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names)
         })
@@ -550,6 +527,4 @@ pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
     style_property_names_with_context, style_property_priority,
 };
 pub(super) use self::specified_values::computed_style_default_value;
-pub(crate) use self::specified_values::{
-    css_animation_effect_keyframes, raw_inline_style_property_value, style_property_value,
-};
+pub(crate) use self::specified_values::{css_animation_effect_keyframes, with_inline_longhand};
