@@ -416,3 +416,50 @@ fn attr_numeric_units_preserve_signs_exponents_and_precision() {
     assert_eq!(result["checks"], 36, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn attr_numeric_units_fall_back_for_non_numeric_values() {
+    let mut vm = new_storage_html_test_vm("https://attr-number-units.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property).trim();
+  const corpus = [
+    ['dimension', '23px', null],
+    ['empty', '', null], ['whitespace only', '\t\r\n\f', null],
+    ['calc', 'calc(1 + 2)', null], ['var', 'var(--number)', null],
+    ['NaN', 'NaN', null], ['infinity identifier', 'Infinity', null], ['NUL', '\u000023', null],
+  ];
+  for (const [label, input, number] of corpus) {
+    for (const [unit, property] of [['px', 'margin-left'], ['%', 'opacity'],
+                                    ['s', 'transition-duration'], ['number', 'font-weight']]) {
+      const suffix = unit === 'number' ? '' : unit;
+      const element = document.createElement('div');
+      const reference = document.createElement('div');
+      document.body.append(element, reference);
+      element.setAttribute('data-num', input);
+      element.style.setProperty(property, 'attr(data-num ' + unit + ', 7' + suffix + ')');
+      reference.style.setProperty('--unit-reference', (number === null ? '7' : number) + suffix);
+      reference.style.setProperty(property, 'var(--unit-reference)');
+      const actual = value(element, property), expected = value(reference, property);
+      equal(actual, expected, label + ': ' + unit);
+      element.remove(); reference.remove();
+    }
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("attr numeric unit probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 32, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
