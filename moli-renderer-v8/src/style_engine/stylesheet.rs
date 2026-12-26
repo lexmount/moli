@@ -6,14 +6,13 @@ use std::{
 
 use euclid::{Scale, Size2D};
 use moli_css_parse::{
-    BrowserFontMetrics, parse_stylesheet_without_import_loader as parse_stylesheet,
+    create_style_device, parse_stylesheet_without_import_loader as parse_stylesheet,
 };
 use style::{
     context::QuirksMode,
     device::Device,
     font_face::{FontFaceRule, SourceList},
     properties::PropertyDeclarationId,
-    servo::media_features::PointerCapabilities,
     servo_arc::Arc as ServoArc,
     shared_lock::{Locked, SharedRwLock},
     stylesheets::{
@@ -342,24 +341,17 @@ pub(super) fn new_style_device_with_viewport(
     let ratio = viewport.device_pixel_ratio.unwrap_or(1.0) as f32;
     let screen_width = viewport.screen_width.unwrap_or(f64::from(width)) as f32;
     let screen_height = viewport.screen_height.unwrap_or(f64::from(height)) as f32;
-    let scale = environment.preferred_text_scale();
-    let metrics = BrowserFontMetrics::new(scale);
-    let initial_style = metrics.initial_style();
-    let mut device = Device::new(
+    let mut device = create_style_device(
         environment.stylo_media_type(),
         quirks_mode,
         Size2D::<f32, CSSPixel>::new(width, height),
         Size2D::<f32, DevicePixel>::new(screen_width * ratio, screen_height * ratio),
         Scale::<f32, CSSPixel, DevicePixel>::new(ratio),
-        Box::new(metrics),
-        initial_style,
         environment.stylo_prefers_color_scheme(),
-        PointerCapabilities::default(),
-        PointerCapabilities::default(),
+        Some(environment.preferred_text_scale()),
     );
     device.set_media_feature_preferences(environment.stylo_media_feature_preferences());
     device.set_page_color_schemes(environment.stylo_page_color_schemes());
-    device.set_preferred_text_scale(scale);
     device
 }
 

@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::LazyLock};
 
 use euclid::{Scale, Size2D};
-use moli_css_parse::BrowserFontMetrics;
+use moli_css_parse::create_style_device;
 use moli_dom::native::{DomHost, NativeNodeId};
 use moli_layout::LayoutSize;
 use moli_selector::{
@@ -11,7 +11,6 @@ use moli_selector::{
 };
 use style::{
     context::{QuirksMode, StyleContext, ThreadLocalStyleContext},
-    device::Device,
     dom::TElement,
     media_queries::MediaType,
     properties::{ComputedValues, PropertyDeclarationBlock, parse_style_attribute},
@@ -101,19 +100,14 @@ impl ImageStylesheets {
         let (lock, ua) = &*IMAGE_UA;
         let adapter = StyloDomStyleAdapter::with_shared_lock(lock.clone());
         let document = host.document_handle();
-        let metrics = BrowserFontMetrics::new(1.0);
-        let initial_style = metrics.initial_style();
-        let device = Device::new(
+        let device = create_style_device(
             MediaType::screen(),
             QuirksMode::NoQuirks,
             Size2D::new(viewport.width, viewport.height),
             Size2D::new(viewport.width, viewport.height),
             Scale::new(1.0),
-            Box::new(metrics),
-            initial_style,
             PrefersColorScheme::Light,
-            Default::default(),
-            Default::default(),
+            None,
         );
         let mut stylist = Stylist::new(device, QuirksMode::NoQuirks);
         let guard = lock.read();

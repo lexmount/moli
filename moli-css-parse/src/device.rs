@@ -1,4 +1,4 @@
-//! Shared browser font defaults and standalone Stylo devices.
+//! Shared browser font defaults and Stylo devices.
 
 use euclid::{Scale, Size2D};
 use style::{
@@ -21,14 +21,14 @@ use style::{
 use style_traits::{CSSPixel, DevicePixel};
 
 thread_local! {
-    static INITIAL_CSS_DEVICE: Device = create_device(
+    static INITIAL_CSS_DEVICE: Device = create_style_device(
         MediaType::screen(),
         QuirksMode::NoQuirks,
         Size2D::zero(),
         Size2D::zero(),
         Scale::new(1.0),
         PrefersColorScheme::Light,
-        Default::default(),
+        None,
     );
 }
 
@@ -40,16 +40,18 @@ pub(crate) fn with_initial_css_context<R>(compute: impl FnOnce(&Context<'_>) -> 
     })
 }
 
-pub(crate) fn create_device(
+/// Build the initial font and its metrics from the same text scale. Standalone
+/// CSS and SVG use unscaled defaults and leave env(preferred-text-scale) unset.
+pub fn create_style_device(
     media_type: MediaType,
     quirks_mode: QuirksMode,
     viewport: Size2D<f32, CSSPixel>,
     screen: Size2D<f32, DevicePixel>,
     ratio: Scale<f32, CSSPixel, DevicePixel>,
     color_scheme: PrefersColorScheme,
-    preferences: style::device::servo::ServoMediaFeaturePreferences,
+    preferred_text_scale: Option<f32>,
 ) -> Device {
-    let metrics = BrowserFontMetrics::new(1.0);
+    let metrics = BrowserFontMetrics::new(preferred_text_scale.unwrap_or(1.0));
     let initial_style = metrics.initial_style();
     let mut device = Device::new(
         media_type,
@@ -63,7 +65,9 @@ pub(crate) fn create_device(
         PointerCapabilities::default(),
         PointerCapabilities::default(),
     );
-    device.set_media_feature_preferences(preferences);
+    if let Some(scale) = preferred_text_scale {
+        device.set_preferred_text_scale(scale);
+    }
     device
 }
 
@@ -72,14 +76,14 @@ const FIXED_MEDIUM_PX: f32 = 13.0;
 
 /// Browser font settings shared by live documents, standalone CSS and SVG images.
 #[derive(Debug)]
-pub struct BrowserFontMetrics {
+struct BrowserFontMetrics {
     medium: Length,
     fixed: Length,
 }
 
 impl BrowserFontMetrics {
     /// Scale each default independently before Stylo looks up keyword sizes.
-    pub fn new(text_scale: f32) -> Self {
+    fn new(text_scale: f32) -> Self {
         Self {
             medium: Length::new((FONT_MEDIUM_PX * text_scale).round()),
             fixed: Length::new((FIXED_MEDIUM_PX * text_scale).round()),
@@ -87,7 +91,7 @@ impl BrowserFontMetrics {
     }
 
     /// Keep the inherited root size in sync with the device's medium keyword.
-    pub fn initial_style(&self) -> Arc<ComputedValues> {
+    fn initial_style(&self) -> Arc<ComputedValues> {
         let mut font = Font::initial_values();
         let mut size = font.clone_font_size();
         size.computed_size.0 = self.medium;
