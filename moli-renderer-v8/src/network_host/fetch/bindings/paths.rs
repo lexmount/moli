@@ -24,7 +24,7 @@ pub(super) fn record_intercepted_fetch(
         &prepared.method,
         prepared.credentials_mode,
     );
-    Ok(host.record_pending_subresource_fetch(
+    host.record_pending_subresource_fetch(
         prepared.fetch_context,
         v8::Global::new(scope, resolver),
         prepared.resource_timing,
@@ -53,7 +53,8 @@ pub(super) fn record_intercepted_fetch(
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report,
         },
-    ))
+    )
+    .ok_or_else(|| "Failed to fetch".to_owned())
 }
 
 pub(super) fn reject_offline_fetch(
@@ -211,37 +212,39 @@ pub(super) fn spawn_network_fetch(
     };
     let cancel_handle = FetchCancelHandle::new();
     let requires_preflight = prepared.requires_initial_preflight();
-    let internal_id = host.record_async_subresource_fetch(
-        prepared.fetch_context,
-        v8::Global::new(scope, resolver),
-        prepared.resource_timing,
-        prepared.keepalive,
-        prepared.connect_policy,
-        prepared.csp_report_context,
-        Some(cancel_handle.clone()),
-        prepared.credentials_mode,
-        prepared.request_mode,
-        cache_mode,
-        prepared.request_origin.clone(),
-        prepared.network_partition_key.clone(),
-        prepared.policy_context,
-        PendingSubresourceFetchInfo {
-            load_metadata: Some(request.load_metadata()),
-            internal_id: 0,
-            network_request_handle: None,
-            frame_id: prepared.frame_id.clone(),
-            document_url: prepared.document_url.clone(),
-            url: prepared.resolved_url.clone(),
-            websocket_socket_id: None,
-            method: prepared.method.clone(),
-            request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text(&prepared.body),
-            request_body_bytes: prepared.body.clone(),
-            resource_type: SubresourceResourceType::Fetch,
-            request_cookie_report,
-        },
-        requires_preflight,
-    );
+    let internal_id = host
+        .record_async_subresource_fetch(
+            prepared.fetch_context,
+            v8::Global::new(scope, resolver),
+            prepared.resource_timing,
+            prepared.keepalive,
+            prepared.connect_policy,
+            prepared.csp_report_context,
+            Some(cancel_handle.clone()),
+            prepared.credentials_mode,
+            prepared.request_mode,
+            cache_mode,
+            prepared.request_origin.clone(),
+            prepared.network_partition_key.clone(),
+            prepared.policy_context,
+            PendingSubresourceFetchInfo {
+                load_metadata: Some(request.load_metadata()),
+                internal_id: 0,
+                network_request_handle: None,
+                frame_id: prepared.frame_id.clone(),
+                document_url: prepared.document_url.clone(),
+                url: prepared.resolved_url.clone(),
+                websocket_socket_id: None,
+                method: prepared.method.clone(),
+                request_headers: prepared.request_headers.clone(),
+                request_body: request_body_text(&prepared.body),
+                request_body_bytes: prepared.body.clone(),
+                resource_type: SubresourceResourceType::Fetch,
+                request_cookie_report,
+            },
+            requires_preflight,
+        )
+        .ok_or_else(|| "Failed to fetch".to_owned())?;
     spawn_async_subresource_fetch(
         prepared.resource_loader.task_runner(),
         host.resource_completion_sender(),
