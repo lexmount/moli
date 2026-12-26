@@ -10650,6 +10650,12 @@ streams/readable-streams/garbage-collection.any.js?moli-wpt-any=window
 streams/readable-streams/general.any.js?moli-wpt-any=dedicatedworker
 streams/readable-streams/general.any.js?moli-wpt-any=window
 streams/readable-streams/global.html
+streams/readable-streams/owning-type-message-port.any.js?moli-wpt-any=dedicatedworker
+streams/readable-streams/owning-type-message-port.any.js?moli-wpt-any=window
+streams/readable-streams/owning-type-video-frame.any.js?moli-wpt-any=dedicatedworker
+streams/readable-streams/owning-type-video-frame.any.js?moli-wpt-any=window
+streams/readable-streams/owning-type.any.js?moli-wpt-any=dedicatedworker
+streams/readable-streams/owning-type.any.js?moli-wpt-any=window
 streams/readable-streams/patched-global.any.js?moli-wpt-any=dedicatedworker
 streams/readable-streams/patched-global.any.js?moli-wpt-any=window
 streams/readable-streams/read-task-handling.window.js?moli-wpt-script=window

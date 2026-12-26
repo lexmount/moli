@@ -2022,12 +2022,6 @@ service-workers/service-worker/xsl-base-url.https.html
 shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html
 streams/readable-streams/from.any.js?moli-wpt-any=dedicatedworker
 streams/readable-streams/from.any.js?moli-wpt-any=window
-streams/readable-streams/owning-type-message-port.any.js?moli-wpt-any=dedicatedworker
-streams/readable-streams/owning-type-message-port.any.js?moli-wpt-any=window
-streams/readable-streams/owning-type-video-frame.any.js?moli-wpt-any=dedicatedworker
-streams/readable-streams/owning-type-video-frame.any.js?moli-wpt-any=window
-streams/readable-streams/owning-type.any.js?moli-wpt-any=dedicatedworker
-streams/readable-streams/owning-type.any.js?moli-wpt-any=window
 subresource-integrity/integrity-policy/parsing.html?type=enforce
 subresource-integrity/signatures/tentative/inline.html
 svg/coordinate-systems/outer-svg-intrinsic-size-002.html
