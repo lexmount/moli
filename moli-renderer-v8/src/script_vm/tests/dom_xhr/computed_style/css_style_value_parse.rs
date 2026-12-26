@@ -94,6 +94,36 @@ fn typed_om_preserves_object_operands_and_folds_property_text() {
 }
 
 #[test]
+fn typed_om_preserves_nonzero_specified_values_below_float_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-underflow.test/",
+        "<!doctype html><body><div id=target></div>",
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const map = target.attributeStyleMap;
+        const style = target.style;
+        for (const value of ['1e-60px', CSS.px(1e-60)]) {
+            map.set('width', value);
+            if (map.get('width').value !== 1e-60 || style.width !== '1e-60px' ||
+                style.cssText !== 'width: 1e-60px;') return 'positive ' + style.cssText;
+            style.width = '0px';
+            if (map.get('width').value !== 0 || style.width !== '0px') return 'reset';
+        }
+        map.set('width', CSS.px(-1e-60));
+        try { map.set('width', '-1e-60px'); return 'accepted negative text'; }
+        catch (error) { if (!(error instanceof TypeError)) throw error; }
+        if (style.width !== 'calc(-1e-60px)' || map.get('width').values[0].value !== -1e-60 ||
+            target.computedStyleMap().get('width').value !== 0) return 'deferred ' + style.width;
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_image_values_survive_frame_removal_and_write_as_native_layers() {
     let mut vm = new_parsed_test_vm(
         "https://typed-images.test/",
