@@ -316,6 +316,8 @@ pub(crate) use window_runtime::{
     settle_service_worker_unregister_completion,
 };
 mod window_template;
+#[cfg(feature = "devtools")]
+pub(crate) mod word_deletion;
 mod worker_host;
 mod worker_location_runtime;
 

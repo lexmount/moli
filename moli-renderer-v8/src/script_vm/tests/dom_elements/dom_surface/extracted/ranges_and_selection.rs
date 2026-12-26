@@ -1366,6 +1366,43 @@ fn range_detach_is_a_no_op() {
         .expect("range detach should evaluate");
     assert_eq!(result, "true,true,0,0,true");
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_word_deletion_respects_cancelation_and_preserves_surrounding_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-text-word.test/",
+        "<!doctype html><p contenteditable>one two</p>",
+    );
+    let modifier = if cfg!(target_os = "macos") { 1 } else { 2 };
+    vm.eval(
+        r#"const host=document.querySelector('p');host.focus();
+ const s=getSelection();s.collapse(host.firstChild,7);const log=[];
+ host.onbeforeinput=e=>log.push(e.inputType);host.oninput=e=>log.push(e.inputType);
+ host.addEventListener('beforeinput',e=>e.preventDefault(),{once:true});"#,
+    )
+    .unwrap();
+    for (key, expected) in [("Backspace", "one two/7"), ("Backspace", "one /4")] {
+        vm.dispatch_key_event("keydown", key, key, "", modifier, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("host.textContent+'/'+s.focusOffset").unwrap(),
+            expected
+        );
+    }
+    vm.eval("host.textContent='two more';s.collapse(host.firstChild,0)")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", modifier, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("host.textContent+'/'+s.focusOffset").unwrap(),
+        " more/0"
+    );
+    assert_eq!(
+        vm.eval("log.join()").unwrap(),
+        "deleteWordBackward,deleteWordBackward,deleteWordBackward,deleteWordForward,deleteWordForward"
+    );
+}
+
 #[test]
 fn range_point_comparison_uses_tree_root_not_owner_document() {
     let mut vm = new_storage_test_vm("https://range-native-root-comparison.test/");

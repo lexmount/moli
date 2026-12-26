@@ -3428,6 +3428,29 @@ impl ScriptVm {
                 )));
             }
 
+            let word_modifier = if cfg!(target_os = "macos") { 1 } else { 2 };
+            if !target.is_text_control
+                && modifiers == word_modifier
+                && matches!(key_lower.as_str(), "backspace" | "delete")
+                && let Some(editor) = contenteditable_editing_host(runtime, handle)
+                && let Some(handled) = crate::context_bootstrap::word_deletion::delete_word(
+                    scope,
+                    runtime_ptr,
+                    editor,
+                    key_lower == "delete",
+                    |value, at, forward| {
+                        text_boundaries::word_boundary(
+                            value,
+                            at,
+                            forward,
+                            text_boundaries::WordMovement::StopAtEnd,
+                        )
+                    },
+                )
+            {
+                return Ok(input_dispatch_outcome(handled));
+            }
+
             if (ctrl || meta)
                 && !alt
                 && !shift
