@@ -46,6 +46,22 @@ mod tests {
     }
 
     #[test]
+    fn dom_matrix_checks_dependencies_before_constant_folding() {
+        for text in [
+            "scale(sign(1em))",
+            "rotate(calc(sign(1em) * 60deg))",
+            "translateX(calc(20px / 0))",
+            "translateX(calc(0px / 0))",
+            "perspective(0)",
+            "perspective(0px)",
+        ] {
+            assert!(parse_dom_matrix_value(text).is_none(), "{text}");
+        }
+        assert!(parse_dom_matrix_value("scale(sign(1px))").is_some());
+        assert!(parse_dom_matrix_value("perspective(0.1px)").is_some());
+    }
+
+    #[test]
     fn parses_css_transform_list_into_product_matrix() {
         let matrix = parse_dom_matrix_value("translateX(10px) scale(2) rotate(90deg)").unwrap();
 
