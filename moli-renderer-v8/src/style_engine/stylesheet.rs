@@ -29,7 +29,7 @@ use style::{
         specified::font::QueryFontMetricsFlags,
     },
 };
-use style_traits::{CSSPixel, CssWriter, DevicePixel, ToCss};
+use style_traits::{CSSPixel, DevicePixel};
 
 use crate::{document_runtime::DomHandle, dom::native::DomHost};
 
@@ -105,7 +105,7 @@ pub(super) fn install_active_stylesheet(
             *occurrence += 1;
             let resource =
                 crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
-                    &rule.rule_fingerprint,
+                    &rule.descriptors,
                     rule.sources,
                 )?;
             Some(ActiveWebFontResource::new(
@@ -181,7 +181,7 @@ fn css_rules_may_have_lifecycle(
 pub(crate) struct StylesheetFontFaceRuleProjection {
     pub(crate) rule_identity: u64,
     pub(crate) rule_fingerprint: String,
-    pub(crate) descriptor: moli_css_parse::CssFontFace,
+    pub(crate) descriptors: StdArc<style::font_face::Descriptors>,
     pub(crate) resource: Option<crate::css_resource_urls::StylesheetLoadBlockingResource>,
 }
 
@@ -195,7 +195,7 @@ pub(crate) struct StylesheetFontFaceProjection {
 pub(crate) struct NativeStylesheetFontFaceRuleProjection {
     pub(crate) rule: ServoArc<Locked<FontFaceRule>>,
     pub(crate) rule_fingerprint: String,
-    pub(crate) descriptor: moli_css_parse::CssFontFace,
+    pub(crate) descriptors: StdArc<style::font_face::Descriptors>,
     /// Supported sources, resolved by Stylo in the exact parser
     /// context that owns this rule. Imported rules therefore retain the base
     /// URL of their imported stylesheet rather than inheriting the root base.
@@ -292,28 +292,17 @@ fn collect_font_face_rule_projections(
     for rule in rules {
         if let CssRule::FontFace(rule) = rule {
             let locked_rule = rule.read_with(guard);
-            let Some(family) = locked_rule.descriptors.font_family.as_ref() else {
+            let descriptors = &locked_rule.descriptors;
+            let (Some(_), Some(source)) = (&descriptors.font_family, &descriptors.src) else {
                 continue;
             };
-            let Some(source) = locked_rule.descriptors.src.as_ref() else {
-                continue;
-            };
-            let mut serialized_source = String::new();
-            if source
-                .to_css(&mut CssWriter::new(&mut serialized_source))
-                .is_ok()
-            {
-                projections.push(NativeStylesheetFontFaceRuleProjection {
-                    rule: rule.clone(),
-                    rule_fingerprint: locked_rule.to_css_string(guard),
-                    descriptor: moli_css_parse::CssFontFace {
-                        family: family.name.to_string(),
-                        source: serialized_source,
-                    },
-                    sources: native_font_sources(source),
-                    stylesheet_url: stylesheet_url.clone(),
-                });
-            }
+            projections.push(NativeStylesheetFontFaceRuleProjection {
+                rule: rule.clone(),
+                rule_fingerprint: locked_rule.to_css_string(guard),
+                descriptors: StdArc::new(descriptors.clone()),
+                sources: native_font_sources(source),
+                stylesheet_url: stylesheet_url.clone(),
+            });
             continue;
         }
         // Rules inside an imported sheet were written in that sheet.
