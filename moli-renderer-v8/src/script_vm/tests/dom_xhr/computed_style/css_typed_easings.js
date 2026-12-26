@@ -45,6 +45,26 @@ JSON.stringify((() => {
     ['steps(1, end)', [['function', 'steps(1)']]],
   ];
   for (const property of ['animation-timing-function', 'transition-timing-function']) {
+    const initialOwner = document.createElement('style');
+    initialOwner.textContent = '.initial-easing {' + property + ': step-start; color: red}';
+    document.head.append(initialOwner);
+    const initialSheet = new CSSStyleSheet();
+    initialSheet.replaceSync('.initial-easing {' + property + ': step-start; color: red}');
+    const initialMarkup = document.createElement('div');
+    initialMarkup.innerHTML = '<div style="' + property + ': step-start; color: red"></div>';
+    document.body.append(initialMarkup);
+    for (const [name, style, map] of [
+      ['parsed-style-rule', initialOwner.sheet.cssRules[0].style, initialOwner.sheet.cssRules[0].styleMap],
+      ['parsed-constructed-rule', initialSheet.cssRules[0].style, initialSheet.cssRules[0].styleMap],
+      ['parsed-inline', initialMarkup.firstChild.style, initialMarkup.firstChild.attributeStyleMap]
+    ]) {
+      same(snapshot(map.getAll(property)), [['keyword', 'step-start']], property + ': ' + name);
+      style.setProperty('color', 'blue');
+      same(snapshot(map.getAll(property)), [['keyword', 'step-start']], property + ': ' + name + ': unrelated write');
+    }
+    initialOwner.remove(); initialMarkup.remove();
+  }
+  for (const property of ['animation-timing-function', 'transition-timing-function']) {
     for (const [source, expected] of syntaxes) {
       // Unsupported parse() values can retain author text. Their native CSSOM
       // serialization is tested independently; keyword spelling is exact here.
