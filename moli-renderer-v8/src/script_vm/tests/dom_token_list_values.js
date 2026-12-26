@@ -79,6 +79,19 @@
           reset(` ${token}  ${token} `);
           return list.replace(token, token) && state(token, [token]);
         });
+        check(`${name} iterable values and entries`, () => {
+          reset(`${token} tail`);
+          const entries = [...list.entries()], seen = [], thisArg = {};
+          list.forEach(function(value, index, object) { seen.push([value, index, object === list, this === thisArg]); }, thisArg);
+          return same([...list.values()], [token, 'tail']) && same([...list.keys()], [0, 1]) &&
+            entries.length === 2 && same(entries[0], [0, token]) && same(entries[1], [1, 'tail']) &&
+            same(seen[0], [token, 0, true, true]) && same(seen[1], ['tail', 1, true, true]);
+        });
+        check(`${name} value and stringifier preserve literal units`, () => {
+          const value = ` ${token}\t${token} `;
+          list.value = value;
+          return state(value, [token]) && String(list) === value;
+        });
       }
     }
   }
