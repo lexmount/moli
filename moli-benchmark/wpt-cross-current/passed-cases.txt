@@ -7612,6 +7612,8 @@ html/dom/partial-updates/tentative/template-for-script-eval.html
 html/dom/partial-updates/tentative/template-for-script-replace.html
 html/dom/partial-updates/tentative/template-for-scripting-nested.html
 html/dom/partial-updates/tentative/template-for-shadow-nested.html
+html/dom/partial-updates/tentative/template-for-style-in-head.html
+html/dom/partial-updates/tentative/template-for-style.html
 html/dom/partial-updates/tentative/template-for-superseded-by-shadowrootmode.html
 html/dom/partial-updates/tentative/template-for-supersedes-invalid-shadowrootmode.html
 html/dom/partial-updates/tentative/template-for-title.html

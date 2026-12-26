@@ -1802,8 +1802,6 @@ html/dom/partial-updates/tentative/template-for-preserves-case-for-dom-inserted.
 html/dom/partial-updates/tentative/template-for-sanitization.html
 html/dom/partial-updates/tentative/template-for-shadow-root.html
 html/dom/partial-updates/tentative/template-for-shadow.html
-html/dom/partial-updates/tentative/template-for-style-in-head.html
-html/dom/partial-updates/tentative/template-for-style.html
 html/editing/dnd/target-origin/202.html
 html/editing/dnd/the-dropzone-attribute/dropzone_attribute.html
 html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-serviceworker-failure.https.html
