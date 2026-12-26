@@ -1,5 +1,6 @@
 mod blit;
 mod composite;
+pub mod convolution;
 mod encode;
 mod pattern;
 mod pixel;
