@@ -56,3 +56,8 @@ fn compositing_operators_agree_across_drawing_apis_and_realms() {
 fn draw_image_overloads_sample_cropped_sources_in_the_drawing_transform() {
     check_canvas_operations(include_str!("canvas_draw_image.js"), "", 264);
 }
+
+#[test]
+fn gradient_factories_and_stops_check_conversions_in_the_callee_realm() {
+    check_canvas_operations(include_str!("canvas_gradients.js"), "", 40);
+}
