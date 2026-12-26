@@ -51,3 +51,8 @@ fn compositing_operators_agree_across_drawing_apis_and_realms() {
         4792,
     );
 }
+
+#[test]
+fn draw_image_overloads_sample_cropped_sources_in_the_drawing_transform() {
+    check_canvas_operations(include_str!("canvas_draw_image.js"), "", 96);
+}
