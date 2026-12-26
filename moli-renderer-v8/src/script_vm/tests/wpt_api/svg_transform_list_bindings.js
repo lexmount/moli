@@ -493,6 +493,44 @@
                 );
               });
           }
+          for (const method of [
+            'setTranslate',
+            'setScale',
+            'setRotate',
+            'setSkewX',
+            'setSkewY',
+            'setMatrix',
+          ])
+            check(label + '/transform-receiver/' + which + '/' + method, () => {
+              const { base } = setup(),
+                t = base.getItem(0);
+              let conversions = 0,
+                traps = 0;
+              const v = {
+                  valueOf() {
+                    conversions++;
+                    return 0;
+                  },
+                  get a() {
+                    conversions++;
+                    return 1;
+                  },
+                },
+                p = new Proxy(t, {
+                  get() {
+                    traps++;
+                    throw Error('trap');
+                  },
+                });
+              return (
+                throws(
+                  () => callee.SVGTransform.prototype[method].call(p, v, v, v),
+                  callee.TypeError
+                ) &&
+                conversions === 0 &&
+                traps === 0
+              );
+            });
         }
       }
     }
