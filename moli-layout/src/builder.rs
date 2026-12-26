@@ -1271,25 +1271,17 @@ where
         let Some(computed) = style.stylo_computed_values() else {
             return;
         };
-        use crate::LayoutCssImagePurpose::{Background, Border, Mask};
-        for image in computed.get_background().background_image.0.iter() {
-            self.note_css_image(source, image, Background);
-        }
-        self.note_css_image(source, &computed.get_border().border_image_source, Border);
-        for image in computed.get_svg().mask_image.0.iter() {
-            self.note_css_image(source, image, Mask);
+        for (purpose, url) in crate::computed_css_image_urls(computed) {
+            self.note_css_image(source, url, purpose);
         }
     }
 
     fn note_css_image(
         &mut self,
         source: S::NodeId,
-        image: &style::values::computed::Image,
+        url: &str,
         purpose: crate::LayoutCssImagePurpose,
     ) {
-        let Some(url) = crate::source::css_image_url(image) else {
-            return;
-        };
         let resolved_url = url.to_owned();
         if self
             .seen_css_images

@@ -1,4 +1,5 @@
 use crate::runtime::owner_local_store::run_entry_on_bound_owner_local_store_local_task;
+use crate::runtime::page_screenshot::CssImageCaptureWait;
 
 use super::*;
 
@@ -8,6 +9,7 @@ impl RendererOwnerHandle {
         token: RendererPageToken,
         command: RendererPageCommand,
         capture_policy: super::RendererPageStateCapturePolicy,
+        css_image_deadline: Option<Instant>,
     ) -> RenderRuntimeDispatchOutcome {
         let navigation_policy = live_page_command_navigation_policy(&command);
         match command {
@@ -155,6 +157,7 @@ impl RendererOwnerHandle {
                         command,
                         navigation_policy,
                         capture_policy,
+                        css_image_deadline,
                     )
                     .await;
             }
@@ -195,6 +198,7 @@ impl RendererOwnerHandle {
         command: RendererPageCommand,
         navigation_policy: PageCommandNavigationPolicy,
         capture_policy: super::RendererPageStateCapturePolicy,
+        css_image_deadline: Option<Instant>,
     ) -> RenderRuntimeDispatchOutcome {
         let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
             Ok(entry) => entry,
@@ -227,10 +231,24 @@ impl RendererOwnerHandle {
                     token,
                     command,
                     capture_policy,
+                    css_image_deadline,
                 }),
                 wake_token: token,
             };
         }
+        let screenshot = match &command {
+            RendererPageCommand::CaptureScreenshot(request) => Some(request.clone()),
+            _ => None,
+        };
+        if screenshot.is_some()
+            && let Some(wait) = entry
+                .page_vm()
+                .css_image_wait_for_capture(Instant::now(), css_image_deadline)
+        {
+            self.restore_live_page_entry(token, entry);
+            return run_after_css_images(token, command, capture_policy, wait);
+        }
+
         let timing_command_label = renderer_page_command_timing_label(&command);
         let timing_started = timing_command_label.and_then(|command_label| {
             moli_trace::cdp_nav_timing_enabled().then(|| {
@@ -281,6 +299,21 @@ impl RendererOwnerHandle {
                 return Err(error).into();
             }
         };
+        if let Some(request) = screenshot
+            && owned_runtime_command_scope.is_none()
+            && replacement_lifecycle.is_none()
+        {
+            // The capture itself can be the first to need a `data:` image.
+            // Its input flush has run, so another capture only paints again.
+            if let Some(wait) = entry
+                .page_vm()
+                .css_image_wait_for_capture(Instant::now(), css_image_deadline)
+            {
+                self.restore_live_page_entry(token, entry);
+                let command = RendererPageCommand::CaptureScreenshot(request);
+                return run_after_css_images(token, command, capture_policy, wait);
+            }
+        }
         if let Some(scope_id) = owned_runtime_command_scope {
             let has_pending_document_lifecycle_turn =
                 has_pending_document_lifecycle_turn_on_entry(&mut entry);
@@ -1336,5 +1369,24 @@ impl RendererOwnerHandle {
                     .await
             }
         }
+    }
+}
+
+pub(super) fn run_after_css_images(
+    token: RendererPageToken,
+    command: RendererPageCommand,
+    capture_policy: super::RendererPageStateCapturePolicy,
+    wait: CssImageCaptureWait,
+) -> RenderRuntimeDispatchOutcome {
+    RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
+        turn: Box::new(RenderRuntimeTurn::RunLivePageCommand {
+            token,
+            command,
+            capture_policy,
+            css_image_deadline: Some(wait.deadline),
+        }),
+        wake_token: token,
+        ready_at: wait.wake_at,
+        condition: RenderRuntimeParkCondition::PageActivity,
     }
 }

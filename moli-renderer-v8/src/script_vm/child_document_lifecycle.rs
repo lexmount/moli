@@ -3,7 +3,8 @@ use anyhow::{Result, ensure};
 use super::ScriptVm;
 use crate::{
     frame_owner_model::{
-        FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleTaskEffect,
+        FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentInteractiveLifecycleAction,
+        FrameDocumentLifecycleAction, FrameDocumentLifecycleTaskEffect,
     },
     page_task_queue::{RendererPageChildDocumentLifecycleTarget, RendererPageChildFrameTaskTarget},
     runtime::AuthorizedCurrentPageChildDocumentLifecycle,
@@ -76,6 +77,10 @@ impl ScriptVm {
             effect != FrameDocumentLifecycleTaskEffect::NotApplied,
             "authorized child lifecycle action was not applied"
         );
+        if let FrameDocumentLifecycleAction::DomContentLoaded(action) = action {
+            self.request_child_css_images_before_load(action);
+        }
+
         Ok(match effect {
             FrameDocumentLifecycleTaskEffect::EventDispatched => {
                 ChildDocumentLifecycleRunOutcome::EventDispatched
@@ -85,6 +90,23 @@ impl ScriptVm {
             }
             FrameDocumentLifecycleTaskEffect::NotApplied => unreachable!(),
         })
+    }
+
+    fn request_child_css_images_before_load(
+        &mut self,
+        action: FrameDocumentDomContentLoadedLifecycleAction,
+    ) {
+        let document = {
+            let host = self._context_host.borrow();
+            let child_handle = action.child_handle();
+            (host.current_child_document_task_owner(child_handle) == Some(action.owner()))
+                .then(|| host.child_browsing_context_document_handle(child_handle))
+                .flatten()
+        };
+
+        if let Some(document) = document {
+            self.request_css_images_before_load(document);
+        }
     }
 
     /// Drive one child lifecycle body in a low-level ScriptVm fixture.

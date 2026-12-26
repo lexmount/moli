@@ -2900,6 +2900,27 @@ impl FrameOwnerStore {
         self.document_task_owner_is_current(binding.owner())
     }
 
+    /// Whether `load` waits for this stylesheet, `DOMContentLoaded` is over and
+    /// no other stylesheet is on its way.
+    pub(crate) fn is_last_style_load_after_domcontentloaded(
+        &self,
+        binding: DocumentStyleLoadEventBinding,
+    ) -> bool {
+        let Some(token) = binding.load_delay_token() else {
+            return false;
+        };
+
+        self.style_load_event_is_current(binding)
+            && self
+                .documents
+                .get(&binding.owner().document_id)
+                .is_some_and(|document| {
+                    document
+                        .lifecycle_progress
+                        .is_last_style_load_after_domcontentloaded(token)
+                })
+    }
+
     pub(crate) fn settle_style_load_event(
         &mut self,
         binding: DocumentStyleLoadEventBinding,

@@ -531,6 +531,16 @@ impl ScriptVm {
         })?
     }
 
+    pub(crate) fn css_image_decode_wait_end(
+        &self,
+        now: std::time::Instant,
+        longest_wait: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self._context_host
+            .borrow()
+            .css_image_decode_wait_end(now, longest_wait)
+    }
+
     #[cfg(test)]
     pub(crate) fn css_image_resource_is_ready_for_test(&self, resolved_url: &str) -> bool {
         let host = self._context_host.borrow();
@@ -569,6 +579,26 @@ impl ScriptVm {
             observability.publishes,
             observability.cached,
         )
+    }
+
+    /// Chromium updates the styles between `DOMContentLoaded` and its check for
+    /// `load`, and again when a later stylesheet has arrived. The images of the
+    /// elements that are rendered by then hold `load` back.
+    pub(super) fn request_css_images_before_load(&mut self, document: DomHandle) {
+        let references = {
+            let host = self._context_host.borrow();
+            if !host.layout_policy().is_realtime()
+                || !DocumentRuntime::css_image_fetch_enabled(&host)
+                || self
+                    .document_runtime
+                    .has_pending_render_blocking_stylesheet(document)
+            {
+                return;
+            }
+            crate::layout_renderer::rendered_css_images(&host, document)
+        };
+
+        self.prepare_css_images_for_paint(&references, true);
     }
 
     fn prepare_css_images_for_paint(

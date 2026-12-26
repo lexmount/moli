@@ -71,6 +71,14 @@ impl PageScriptHost {
         self.frame_owner_store.style_load_event_is_current(binding)
     }
 
+    pub(crate) fn is_last_style_load_after_domcontentloaded(
+        &self,
+        binding: DocumentStyleLoadEventBinding,
+    ) -> bool {
+        self.frame_owner_store
+            .is_last_style_load_after_domcontentloaded(binding)
+    }
+
     pub(crate) fn settle_style_load_event(
         &mut self,
         binding: DocumentStyleLoadEventBinding,

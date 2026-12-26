@@ -1511,3 +1511,109 @@ async fn realtime_child_resize_updates_parent_io_and_screen_without_capture_driv
     assert_eq!(decoded_png_pixel(&image.bytes, 310, 10), [0, 0, 255, 255]);
     assert_eq!(decoded_png_pixel(&image.bytes, 330, 10), [255; 4]);
 }
+
+const BLUE_PIXEL: [u8; 4] = [0, 0, 255, 255];
+
+fn blue_png() -> Vec<u8> {
+    let blue = moli_image::RgbaImage::try_new(1, 1, BLUE_PIXEL.to_vec()).unwrap();
+    moli_image::encode_png(&blue).unwrap().bytes
+}
+
+fn initialize_realtime_test_runtime() -> JsRuntimeOwner {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .renderer_owner_handle()
+        .configure_layout_policy(moli_page_types::LayoutPolicy::Realtime)
+        .unwrap();
+    runtime
+}
+
+async fn first_captured_pixel(page: &RendererPageHandle) -> [u8; 4] {
+    let image = tokio::time::timeout(
+        Duration::from_secs(10),
+        capture_screenshot_for_renderer_page(page),
+    )
+    .await
+    .expect("a capture must not wait for the network");
+
+    decoded_png_pixel(&image.bytes, 0, 0)
+}
+
+async fn evaluate_for_capture(page: &RendererPageHandle, expression: String) {
+    page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression,
+        await_promise: false,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capture_shows_the_data_url_images_that_it_needs_first() {
+    use base64::Engine;
+
+    let runtime = initialize_realtime_test_runtime();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.com/capture.html").unwrap(),
+        "<!doctype html><style>html { background: white }</style><p>text</p>",
+    )
+    .await;
+    let png = base64::engine::general_purpose::STANDARD.encode(blue_png());
+    let svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E\
+        %3Crect width='1' height='1' fill='blue'/%3E%3C/svg%3E";
+
+    for url in [format!("data:image/png;base64,{png}"), svg.to_owned()] {
+        evaluate_for_capture(
+            &page,
+            "document.documentElement.style.background = 'white'".to_owned(),
+        )
+        .await;
+        assert_eq!(first_captured_pixel(&page).await, [255; 4]);
+
+        let background = serde_json::to_string(&format!("url(\"{url}\")")).unwrap();
+        evaluate_for_capture(
+            &page,
+            format!("document.documentElement.style.background = {background}"),
+        )
+        .await;
+        assert_eq!(first_captured_pixel(&page).await, BLUE_PIXEL, "{url}");
+    }
+
+    page.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capture_does_not_wait_for_an_image_on_the_network() {
+    let runtime = initialize_realtime_test_runtime();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let (origin, request_seen, release_image, server) =
+        spawn_owner_wake_gated_binary_server_with_content_type(
+            "/held.png",
+            blue_png(),
+            "image/png",
+        )
+        .await;
+    let mut page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse(&format!("{origin}/capture.html")).unwrap(),
+        "<!doctype html><style>html { background: white url(/held.png) }</style><p>text</p>",
+    )
+    .await;
+
+    assert_eq!(first_captured_pixel(&page).await, [255; 4]);
+    tokio::time::timeout(Duration::from_secs(3), request_seen)
+        .await
+        .expect("the image should be requested")
+        .unwrap();
+    assert_eq!(first_captured_pixel(&page).await, [255; 4]);
+
+    release_image.send(()).unwrap();
+    server.await.unwrap();
+    page.close_async().await.unwrap();
+}

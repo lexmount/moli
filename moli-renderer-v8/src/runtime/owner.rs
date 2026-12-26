@@ -844,6 +844,8 @@ enum RenderRuntimeTurn {
         token: RendererPageToken,
         command: RendererPageCommand,
         capture_policy: super::RendererPageStateCapturePolicy,
+        /// Set while a screenshot waits for CSS images.
+        css_image_deadline: Option<Instant>,
     },
     ContinueLivePageRuntimeCommandLifecycle {
         token: RendererPageToken,
@@ -1776,6 +1778,7 @@ mod tests {
                 await_promise: false,
             },
             capture_policy: super::RendererPageStateCapturePolicy::FullReport,
+            css_image_deadline: None,
         }
     }
 
@@ -1838,6 +1841,59 @@ mod tests {
             RenderRuntimeTurn::DrainServiceWorkerServiceLane.page_activity_wake_token(),
             None
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_screenshot_wakes_when_the_wait_for_its_images_ends() {
+        let runtime = JsRuntime::initialize();
+        let owner = runtime.renderer_owner_handle();
+        let token = RendererPageToken::new_for_testing(PageId::new_for_testing(13));
+        let now = Instant::now();
+        let deadline = now + std::time::Duration::from_secs(60);
+        let RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline {
+            turn,
+            wake_token,
+            ready_at,
+            condition,
+        } = page_commands::run_after_css_images(
+            token,
+            RendererPageCommand::CaptureScreenshot(RendererCaptureScreenshotRequest::viewport_png()),
+            RendererPageStateCapturePolicy::FullReport,
+            crate::runtime::page_screenshot::CssImageCaptureWait {
+                wake_at: now,
+                deadline,
+            },
+        )
+        else {
+            panic!("the screenshot should wait");
+        };
+
+        let mut parked_turns = VecDeque::new();
+        let mut pending_turns = RenderRuntimePendingTurnQueue::default();
+        owner.park_or_cancel_turn(
+            None,
+            *turn,
+            wake_token,
+            Some(ready_at),
+            condition,
+            None,
+            &mut parked_turns,
+            &mut pending_turns,
+        );
+        assert_eq!(owner.next_parked_turn_deadline(&parked_turns), Some(now));
+
+        // No Page activity comes, and the deadline of the screenshot is far away.
+        owner.enqueue_due_parked_turns(&mut parked_turns, &mut pending_turns);
+        let woken = pending_turns
+            .pop_front()
+            .expect("the screenshot should look again");
+        assert!(matches!(
+            woken.turn,
+            RenderRuntimeTurn::RunLivePageCommand {
+                css_image_deadline: Some(kept),
+                ..
+            } if kept == deadline
+        ));
     }
 
     #[test]

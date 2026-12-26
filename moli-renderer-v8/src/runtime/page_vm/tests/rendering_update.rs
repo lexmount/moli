@@ -81,6 +81,7 @@ async fn wait_for_css_image(
     .unwrap_or_else(|_| panic!("CSS image must decode: {image_url}"));
 }
 
+mod css_images_before_load;
 mod document_events;
 mod form_controls;
 mod layout_geometry;

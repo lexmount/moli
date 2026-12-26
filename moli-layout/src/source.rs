@@ -1,6 +1,6 @@
 use std::{fmt::Debug, hash::Hash, ops::Range, sync::Arc};
 
-use crate::{LayoutDisplay, LayoutError, ResolvedLayoutStyle};
+use crate::{LayoutCssImagePurpose, LayoutDisplay, LayoutError, ResolvedLayoutStyle};
 
 /// Source-node category needed by CSS box construction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -620,6 +620,22 @@ pub(crate) fn css_image_url(image: &style::values::computed::Image) -> Option<&s
     // SVG URL fragments need a distinct view/element projection.
     (matches!(url.scheme(), "http" | "https" | "data" | "blob") && url.fragment().is_none())
         .then(|| url.as_str())
+}
+
+/// The images that an element with this style needs for its box.
+pub fn computed_css_image_urls(
+    style: &style::properties::ComputedValues,
+) -> impl Iterator<Item = (LayoutCssImagePurpose, &str)> {
+    use LayoutCssImagePurpose::{Background, Border, Mask};
+    let backgrounds = style.get_background().background_image.0.iter();
+    let border = &style.get_border().border_image_source;
+    let masks = style.get_svg().mask_image.0.iter();
+
+    backgrounds
+        .map(|image| (Background, image))
+        .chain(std::iter::once((Border, border)))
+        .chain(masks.map(|image| (Mask, image)))
+        .filter_map(|(purpose, image)| Some((purpose, css_image_url(image)?)))
 }
 
 /// A document or form-control selection sampled in UTF-16 units.
