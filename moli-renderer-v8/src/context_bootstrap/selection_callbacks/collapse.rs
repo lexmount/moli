@@ -19,18 +19,14 @@ fn throw_invalid_state_error(scope: &mut v8::PinScope<'_, '_>, message: &'static
     throw_dom_exception(scope, "InvalidStateError", 11, message);
 }
 
-/// True iff `a` and `b` share the same tree root. Walks parentNode chains and
-/// crosses ShadowRoot.host links before comparing the topmost ancestors. Used
-/// by Selection.extend to determine whether a node belongs to this selection's
-/// shadow-including tree.
+/// Selection.extend permits endpoints on opposite sides of a shadow boundary.
 fn nodes_share_root<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     a: v8::Local<'s, v8::Object>,
     b: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let a_root = selection_shadow_including_tree_root(scope, a);
-    let b_root = selection_shadow_including_tree_root(scope, b);
-    a_root.strict_equals(b_root.into())
+    selection_shadow_including_tree_root(scope, a)
+        .is_some_and(|root| selection_shadow_including_tree_root(scope, b) == Some(root))
 }
 
 fn nodes_share_dom_tree_root<'s>(
@@ -38,25 +34,18 @@ fn nodes_share_dom_tree_root<'s>(
     a: v8::Local<'s, v8::Object>,
     b: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let a_root = selection_dom_tree_root(scope, a);
-    let b_root = selection_dom_tree_root(scope, b);
-    a_root.strict_equals(b_root.into())
-}
-
-fn selection_dom_tree_root<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let mut current = node;
-    loop {
-        if let Some(parent) = object_property_as_object(scope, current, "parentNode")
-            && !parent.strict_equals(current.into())
-        {
-            current = parent;
-            continue;
-        }
-        return current;
-    }
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return false;
+    };
+    let Some(a) = callback_value_dom_handle(scope, a.into()) else {
+        return false;
+    };
+    let Some(b) = callback_value_dom_handle(scope, b.into()) else {
+        return false;
+    };
+    let dom = unsafe { &*host_ptr }.dom_host();
+    dom.root_node_handle(a)
+        .is_some_and(|root| dom.root_node_handle(b) == Some(root))
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -145,9 +134,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
     }
 }
 
-/// True iff `node` is part of the main browsing-context document tree —
-/// i.e. walking parentNode upward reaches the global `document` Object. Used
-/// by Selection.collapse / setPosition / extend silent-no-op checks.
+/// Detached and foreign roots do not belong to this selection's document.
 fn node_is_in_selection_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     selection: v8::Local<'s, v8::Object>,
@@ -163,8 +150,8 @@ fn node_is_in_selection_document<'s>(
     let Some(document) = document else {
         return true; // best-effort: allow if document isn't reachable
     };
-    let root = selection_shadow_including_tree_root(scope, node);
-    root.strict_equals(document.into())
+    selection_shadow_including_tree_root(scope, node)
+        .is_some_and(|root| callback_value_dom_handle(scope, document.into()) == Some(root))
 }
 
 pub(super) fn selection_focus_editing_host_for_boundary<'s>(
@@ -186,23 +173,12 @@ pub(super) fn selection_focus_editing_host_for_boundary<'s>(
 fn selection_shadow_including_tree_root<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let mut current = node;
-    loop {
-        if let Some(parent) = object_property_as_object(scope, current, "parentNode")
-            && !parent.strict_equals(current.into())
-        {
-            current = parent;
-            continue;
-        }
-        if object_number_property(scope, current, "nodeType").unwrap_or(0.0) as u32 == 11
-            && let Some(host) = object_property_as_object(scope, current, "host")
-        {
-            current = host;
-            continue;
-        }
-        return current;
-    }
+) -> Option<crate::document_runtime::DomHandle> {
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let handle = callback_value_dom_handle(scope, node.into())?;
+    unsafe { &*host_ptr }
+        .dom_host()
+        .shadow_including_root_handle(handle)
 }
 
 pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(

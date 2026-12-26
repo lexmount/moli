@@ -681,3 +681,26 @@ fn large_table_span_attributes_saturate_before_applying_element_limits() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn selection_membership_uses_native_roots_instead_of_parent_properties() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const wrapper = document.createElement('div');
+            wrapper.textContent = 'abc';
+            document.body.appendChild(wrapper);
+            const text = wrapper.firstChild;
+            const sel = getSelection();
+            let reads = 0;
+            Object.defineProperty(wrapper, 'parentNode', {get() { ++reads; return null; }});
+            sel.collapse(text, 1);
+            if (reads !== 0 || sel.anchorNode !== text || sel.anchorOffset !== 1) return false;
+            const detached = document.createElement('i');
+            Object.defineProperty(detached, 'parentNode', {get() { ++reads; return document.body; }});
+            sel.collapse(detached, 0);
+            return reads === 0 && sel.anchorNode === text && sel.anchorOffset === 1;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
