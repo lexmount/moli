@@ -85,7 +85,7 @@ pub(super) fn bind<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
 struct CssStyleValuePrototypeDeclaration {
-    #[webapi(method = "toString", callback = css_style_value_to_string_callback, length = 0)]
+    #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),
 }
 
@@ -108,10 +108,11 @@ pub(super) fn install_typed_value_template_bindings<'s>(
 
 fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize(scope, args.this())
+    if let Some(text) = serialize(scope, instance.target())
         && let Some(text) = v8_string(scope, &text)
     {
         rv.set(text.into());

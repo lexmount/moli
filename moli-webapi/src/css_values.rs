@@ -61,8 +61,8 @@ struct DeclaredStylePropertyMapDeclaration<'s> {
 struct CssKeywordValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_keyword_value_value_getter_callback,
-        setter = css_keyword_value_value_setter_callback
+        resolved_getter = css_keyword_value_value_getter_callback,
+        resolved_setter = css_keyword_value_value_setter_callback
     )]
     value: (),
 }
@@ -70,7 +70,7 @@ struct CssKeywordValuePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
 struct CssStyleValuePrototypeDeclaration {
-    #[webapi(method = "toString", callback = css_style_value_to_string_callback, length = 0)]
+    #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),
 }
 
@@ -79,11 +79,11 @@ struct CssStyleValuePrototypeDeclaration {
 struct CssUnitValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_unit_value_value_getter_callback,
-        setter = css_unit_value_value_setter_callback
+        resolved_getter = css_unit_value_value_getter_callback,
+        resolved_setter = css_unit_value_value_setter_callback
     )]
     value: (),
-    #[webapi(accessor_property, getter = css_unit_value_unit_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_unit_value_unit_getter_callback)]
     unit: (),
 }
 
@@ -292,10 +292,11 @@ pub fn serialize_style_value<'s>(
 
 fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize_style_value(scope, args.this())
+    if let Some(text) = serialize_style_value(scope, instance.target())
         && let Some(text) = v8_string(scope, &text)
     {
         rv.set(text.into());
@@ -304,10 +305,11 @@ fn css_style_value_to_string_callback<'s>(
 
 fn css_keyword_value_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(keyword) = css_keyword_value(scope, args.this()) else {
+    let Some(keyword) = css_keyword_value(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -318,10 +320,11 @@ fn css_keyword_value_value_getter_callback<'s>(
 
 fn css_keyword_value_value_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if css_keyword_value(scope, args.this()).is_none() {
+    if css_keyword_value(scope, instance.target()).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
@@ -343,7 +346,7 @@ fn css_keyword_value_value_setter_callback<'s>(
     if let Some(keyword) = v8_string(scope, &keyword) {
         set_private_value(
             scope,
-            args.this(),
+            instance.target(),
             CSS_KEYWORD_VALUE_VALUE_SLOT,
             keyword.into(),
         );
@@ -353,10 +356,11 @@ fn css_keyword_value_value_setter_callback<'s>(
 
 fn css_unit_value_value_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(value) = css_unit_value_number(scope, args.this()) else {
+    let Some(value) = css_unit_value_number(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -365,10 +369,11 @@ fn css_unit_value_value_getter_callback<'s>(
 
 fn css_unit_value_value_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if css_unit_value_unit(scope, args.this()).is_none() {
+    if css_unit_value_unit(scope, instance.target()).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
@@ -385,7 +390,7 @@ fn css_unit_value_value_setter_callback<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         CSS_UNIT_VALUE_VALUE_SLOT,
         v8::Number::new(scope, value).into(),
     );
@@ -394,10 +399,11 @@ fn css_unit_value_value_setter_callback<'s>(
 
 fn css_unit_value_unit_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(unit) = css_unit_value_unit(scope, args.this()) else {
+    let Some(unit) = css_unit_value_unit(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
