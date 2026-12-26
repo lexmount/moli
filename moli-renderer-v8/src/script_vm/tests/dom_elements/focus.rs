@@ -202,6 +202,76 @@ fn dialog_autofocus_skips_foreign_attributes() {
 }
 
 #[test]
+fn dialog_popover_uses_dialog_focus_targets_without_opening_a_modal() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-popover-focus.test/",
+        r#"<!doctype html>
+        <button id="invoker" popovertarget="panel"></button>
+        <dialog id="panel" popover>
+          <button disabled></button><button id="first"></button><button id="second"></button>
+        </dialog>
+        <div id="plain" popover><button></button></div>"#,
+    );
+    vm.eval(
+        r#"
+        const invoker = document.getElementById('invoker');
+        const panel = document.getElementById('panel');
+        const second = document.getElementById('second');
+        const check = (show, expected) => {
+          invoker.focus();
+          show();
+          if (!panel.matches(':popover-open') || panel.open || panel.matches(':modal'))
+            throw new Error('dialog should be open only as a popover');
+          if (document.activeElement.id !== expected)
+            throw new Error('expected ' + expected + ', got ' + document.activeElement.id);
+          panel.hidePopover();
+          if (document.activeElement !== invoker) throw new Error('focus not restored');
+        };
+        check(() => panel.showPopover(), 'first');
+        second.autofocus = true;
+        check(() => panel.togglePopover(), 'second');
+        panel.autofocus = true;
+        check(() => invoker.click(), 'panel');
+        panel.autofocus = false;
+        panel.replaceChildren();
+        check(() => invoker.click(), 'panel');
+        document.getElementById('plain').showPopover();
+        if (document.activeElement !== invoker) throw new Error('plain popover stole focus');
+        "#,
+    )
+    .expect("dialog popovers should use the dialog focus delegate and restore prior focus");
+}
+
+#[test]
+fn popover_autofocus_delegates_to_shadow_content_and_finishes_document_autofocus() {
+    let mut vm = new_storage_test_vm("https://popover-focus-delegate.test/");
+    vm.eval(
+        r#"
+        const body = document.appendChild(document.createElement('html'))
+          .appendChild(document.createElement('body'));
+        const panel = body.appendChild(document.createElement('div'));
+        panel.popover = 'manual';
+        const host = panel.appendChild(document.createElement('div'));
+        host.autofocus = true;
+        const shadow = host.attachShadow({mode: 'open', delegatesFocus: true});
+        const button = shadow.appendChild(document.createElement('button'));
+        const other = panel.appendChild(document.createElement('input'));
+        other.autofocus = true;
+        panel.showPopover();
+        if (document.activeElement !== host || shadow.activeElement !== button)
+          throw new Error('skipped autofocus delegate');
+        "#,
+    )
+    .expect("an autofocus host can delegate focus before the next candidate");
+    vm.with_default_context_scope_and_checkpoint_for_test(|_, runtime_ptr| {
+        let runtime = unsafe { &*runtime_ptr };
+        assert!(runtime.autofocus_processed());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn change_after_edit_compares_the_final_script_value_on_blur() {
     let mut vm = new_storage_html_test_vm("https://text-change-after-rewrite.test/");
     let result = vm.eval(r##"

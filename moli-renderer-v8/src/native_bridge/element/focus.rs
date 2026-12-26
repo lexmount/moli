@@ -192,7 +192,11 @@ pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool 
     if support == FocusSupport::Blocked || !focus_target_is_available(runtime, handle) {
         return false;
     }
-    support == FocusSupport::Supported || element_is_scrollable(runtime, handle)
+    support == FocusSupport::Supported
+        || dom
+            .element(handle)
+            .is_some_and(|element| element.is_html_element("dialog") && element.popover_open())
+        || element_is_scrollable(runtime, handle)
 }
 
 fn svg_element_is_non_renderable(element: &Element) -> bool {
@@ -339,7 +343,10 @@ fn first_delegates_focus_descendant(
     None
 }
 
-fn first_delegates_focus_target(runtime: &PageScriptHost, root: DomHandle) -> Option<DomHandle> {
+pub(super) fn first_delegates_focus_target(
+    runtime: &PageScriptHost,
+    root: DomHandle,
+) -> Option<DomHandle> {
     first_delegates_focus_descendant(runtime, root, true)
         .or_else(|| first_delegates_focus_descendant(runtime, root, false))
 }

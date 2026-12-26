@@ -11,7 +11,9 @@ use super::super::node::{
     node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::throw_dom_exception;
-use super::focus::{focus_element, is_focusable, update_focus};
+use super::focus::{
+    element_focus_target, first_delegates_focus_target, focus_element, is_focusable, update_focus,
+};
 use super::toggle_event::queue_element_toggle_event;
 use super::{
     PageScriptHost, dispatch_public_event, remove_reflected_attribute, set_reflected_attribute,
@@ -207,17 +209,17 @@ fn autofocus_popover_descendant(
     handle: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    if runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute("autofocus"))
-    {
-        focus_element(scope, runtime_ptr, handle);
-        return;
-    }
-    let target = first_light_tree_autofocus_descendant(runtime, handle);
+    let target = if runtime.dom_host().has_attribute(handle, "autofocus") {
+        element_focus_target(runtime, handle)
+    } else if runtime.dom_host().is_html_element_named(handle, "dialog") {
+        Some(first_delegates_focus_target(runtime, handle).unwrap_or(handle))
+    } else {
+        first_light_tree_autofocus_descendant(runtime, handle)
+    };
     if let Some(target) = target {
+        if runtime.dom_host().owner_document_handle(handle) == Some(runtime.document_handle()) {
+            unsafe { &mut *runtime_ptr }.mark_autofocus_processed();
+        }
         focus_element(scope, runtime_ptr, target);
     }
 }
@@ -234,9 +236,9 @@ fn first_light_tree_autofocus_descendant(
             .node(handle)
             .and_then(Node::as_element)
             .is_some_and(|element| element.has_attribute("autofocus"))
-            && is_focusable(runtime, handle)
+            && let Some(target) = element_focus_target(runtime, handle)
         {
-            return Some(handle);
+            return Some(target);
         }
         let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
         children.reverse();
