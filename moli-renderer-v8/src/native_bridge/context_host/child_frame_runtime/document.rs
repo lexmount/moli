@@ -5,31 +5,11 @@ use crate::document_runtime::DomHandle;
 use crate::document_script_scheduler::FrameDocumentClassicScriptSchedulerWork;
 use crate::dom::native::Node;
 use crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT;
-use crate::native_bridge::{
-    OwnerDispatchScope,
-    document::{detached_native_handle_for_runtime, is_html_document},
-    node::remove_child_to_current_reaction_queue,
-    throw_dom_exception,
-};
-use crate::util::{context_host_ptr_from_global_bridge, set_private_value, v8str};
-use moli_webapi_declare::WebApiObject;
+use crate::native_bridge::{OwnerDispatchScope, node::remove_child_to_current_reaction_queue};
+use crate::util::set_private_value;
 use url::Url;
 
 pub(crate) const CHILD_DOCUMENT_CONTEXT_HANDLE_SLOT: &str = "__lmChildDocumentContextHandle";
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct ChildDocumentStreamMethodsDeclaration<'scope> {
-    handle: v8::Local<'scope, v8::Value>,
-    #[webapi(method, callback = child_document_open_callback, data = self.handle)]
-    open: (),
-    #[webapi(method, callback = child_document_write_callback, data = self.handle)]
-    write: (),
-    #[webapi(method, callback = child_document_writeln_callback, data = self.handle)]
-    writeln: (),
-    #[webapi(method, callback = child_document_close_callback, data = self.handle)]
-    close: (),
-}
 
 impl PageScriptHost {
     pub(in crate::native_bridge::context_host) fn existing_child_browsing_context_document_wrapper<
@@ -166,7 +146,17 @@ impl PageScriptHost {
                 return (None, ready_work);
             };
             self.clear_child_browsing_context_live_foreign_pairings(scope, document_handle);
-            install_child_document_stream_methods(scope, document, handle);
+            let frame = v8::BigInt::new_from_u64(scope, handle.index() as u64);
+            set_private_value(
+                scope,
+                document,
+                CHILD_DOCUMENT_CONTEXT_HANDLE_SLOT,
+                frame.into(),
+            );
+            if !self.dom_host().is_connected(document_handle) {
+                self.dom_host_mut()
+                    .mark_subtree_connected_preserving_owner_document(document_handle);
+            }
             if let Some(window) = window {
                 let _ = bind_current_child_window_document(scope, self, handle, document);
                 sync_child_document_window_slots(
@@ -292,343 +282,70 @@ impl PageScriptHost {
             let _ = self.set_dom_document_url_for_handle(document_handle, url);
         }
     }
-}
 
-fn child_document_native_handle_for_runtime<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    if let Some(handle) = detached_native_handle_for_runtime(scope, runtime_ptr, document) {
-        return Some(handle);
-    }
-    let Ok((object_runtime_ptr, handle)) =
-        crate::native_bridge::node::node_runtime_and_handle_from_object(scope, document)
-    else {
-        return None;
-    };
-    if object_runtime_ptr != runtime_ptr {
-        return None;
-    }
-    unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .is_some_and(Node::is_document)
-        .then_some(handle)
-}
-
-fn install_child_document_stream_methods<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    handle: DomHandle,
-) {
-    let handle_value = v8::BigInt::new_from_u64(scope, handle.index() as u64).into();
-    set_private_value(
-        scope,
-        document,
-        CHILD_DOCUMENT_CONTEXT_HANDLE_SLOT,
-        handle_value,
-    );
-    if let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
-        && let Some(document_handle) =
-            child_document_native_handle_for_runtime(scope, runtime_ptr, document)
-    {
-        let runtime = unsafe { &mut *runtime_ptr };
-        if !runtime.dom_host().is_connected(document_handle) {
-            runtime
-                .dom_host_mut()
-                .mark_subtree_connected_preserving_owner_document(document_handle);
-        }
-    }
-    let _ = ChildDocumentStreamMethodsDeclaration::new(handle_value).initialize(scope, document);
-}
-
-fn child_document_handle_from_callback_data(
-    scope: &mut v8::PinScope<'_, '_>,
-    data: v8::Local<'_, v8::Value>,
-) -> Option<DomHandle> {
-    if let Ok(big) = v8::Local::<v8::BigInt>::try_from(data) {
-        let (index, lossless) = big.u64_value();
-        return lossless.then_some(DomHandle::new(index as usize));
-    }
-    data.integer_value(scope)
-        .filter(|index| *index >= 0)
-        .map(|index| DomHandle::new(index as usize))
-}
-
-fn child_document_open_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(handle) = child_document_handle_from_callback_data(scope, args.data()) else {
-        rv.set_undefined();
-        return;
-    };
-    let document = args.this();
-    if args.length() >= 3 {
-        redirect_child_document_open_to_window_open(scope, handle, document, &args, &mut rv);
-        return;
-    }
-    if child_document_has_invalid_dynamic_markup_state(scope, document) {
-        throw_dynamic_markup_invalid_state(scope);
-        return;
-    }
-    let _ = begin_child_document_stream_replacement(scope, handle, document);
-    rv.set(document.into());
-}
-
-fn child_document_write_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    child_document_write_or_writeln_callback(scope, args, rv, false);
-}
-
-fn child_document_writeln_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    child_document_write_or_writeln_callback(scope, args, rv, true);
-}
-
-fn child_document_write_or_writeln_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-    append_newline: bool,
-) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-        let Some(handle) = child_document_handle_from_callback_data(scope, args.data()) else {
-            rv.set_undefined();
-            return;
-        };
-        let document = args.this();
-        let mut chunk = String::new();
-        for index in 0..args.length() {
-            let Some(value) = args.get(index).to_string(scope) else {
-                return;
-            };
-            chunk.push_str(&value.to_rust_string_lossy(scope));
-        }
-        if append_newline {
-            chunk.push('\n');
-        }
-        // Argument conversion precedes both the XML and parser-constructor guards.
-        if child_document_has_invalid_dynamic_markup_state(scope, document) {
-            throw_dynamic_markup_invalid_state(scope);
-            return;
-        }
-        let host = unsafe { &mut *host_ptr };
-        if host.child_document_stream_is_blocked_by_navigation(handle) {
-            rv.set_undefined();
-            return;
-        }
-        let script_context = if host.child_document_parser_is_active(handle) {
-            match unsafe { &mut *host_ptr }
-                .ensure_prebootstrapped_child_default_context(scope, handle)
-            {
-                Ok(context) => context,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        child_handle = handle.index(),
-                        "failed to enter the child LocalWindow context for document.write"
-                    );
-                    rv.set_undefined();
-                    return;
-                }
-            }
+    pub(in crate::native_bridge) fn navigate_child_document_from_open(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        frame: DomHandle,
+        raw_url: &str,
+    ) {
+        let target = if raw_url.trim().is_empty() {
+            Url::parse("about:blank").expect("static about:blank should parse")
         } else {
-            let Some(context) = begin_child_document_stream_replacement(scope, handle, document)
-            else {
-                rv.set_undefined();
-                return;
-            };
-            context
+            self.resolve_child_browsing_context_url(frame, raw_url.trim())
         };
-        let Some(document_handle) =
-            child_document_native_handle_for_runtime(scope, host_ptr, document)
-        else {
-            rv.set_undefined();
-            return;
-        };
-        let _ = unsafe { &mut *host_ptr }.pump_child_document_write_parser(
-            scope,
-            script_context,
-            handle,
-            document_handle,
-            Some(chunk),
-            false,
-        );
-        rv.set_undefined();
-    });
-}
-
-fn child_document_close_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-        let Some(handle) = child_document_handle_from_callback_data(scope, args.data()) else {
-            rv.set_undefined();
-            return;
-        };
-        let document = args.this();
-        if child_document_has_invalid_dynamic_markup_state(scope, document) {
-            throw_dynamic_markup_invalid_state(scope);
-            return;
-        }
-        let Some(document_handle) =
-            child_document_native_handle_for_runtime(scope, host_ptr, document)
-        else {
-            rv.set_undefined();
-            return;
-        };
-        let host = unsafe { &mut *host_ptr };
-        if host.child_document_stream_is_blocked_by_navigation(handle) {
-            rv.set_undefined();
-            return;
-        }
-        // Only script-created streams accept EOF from document.close().
-        if !host
-            .frame_owner_store
-            .current_child_document_owner(handle)
-            .is_some_and(|owner| host.child_document_parsers.has_open_stream(owner))
-        {
-            rv.set_undefined();
-            return;
-        }
-        let script_context = match unsafe { &mut *host_ptr }
-            .ensure_prebootstrapped_child_default_context(scope, handle)
-        {
-            Ok(context) => context,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    child_handle = handle.index(),
-                    "failed to enter the child LocalWindow context for document.close"
-                );
-                rv.set_undefined();
-                return;
-            }
-        };
-        let _ = unsafe { &mut *host_ptr }.pump_child_document_write_parser(
-            scope,
-            script_context,
-            handle,
-            document_handle,
-            None,
-            true,
-        );
-        rv.set_undefined();
-    });
-}
-
-fn redirect_child_document_open_to_window_open<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    handle: DomHandle,
-    document: v8::Local<'s, v8::Object>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(default_view) = child_document_default_view(scope, document) else {
-        throw_dom_exception(
-            scope,
-            "InvalidAccessError",
-            15,
-            "Document has no associated window.",
-        );
-        return;
-    };
-    let raw_url = args
-        .get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let target_name = args
-        .get(1)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if target_name == "_self" {
-        if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-            let host = unsafe { &mut *host_ptr };
-            let target = if raw_url.trim().is_empty() {
-                Url::parse("about:blank").expect("static about:blank should parse")
-            } else {
-                host.resolve_child_browsing_context_url(handle, raw_url.trim())
-            };
-            let _ = host.navigate_child_browsing_context_to_url(scope, handle, target.as_str());
-        }
-        rv.set(default_view.into());
-        return;
+        let _ = self.navigate_child_browsing_context_to_url(scope, frame, target.as_str());
     }
 
-    rv.set(default_view.into());
-}
+    /// A write supplies a chunk (possibly empty). Only close supplies EOF,
+    /// and only to a stream opened by script.
+    pub(in crate::native_bridge) fn update_child_document_stream(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        frame: DomHandle,
+        document: DomHandle,
+        chunk: Option<String>,
+    ) {
+        crate::custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+            let host = unsafe { &mut *host_ptr };
+            if host.child_document_stream_is_blocked_by_navigation(frame) {
+                return;
+            }
+            let close = chunk.is_none();
+            if close
+                && !host
+                    .frame_owner_store
+                    .current_child_document_owner(frame)
+                    .is_some_and(|owner| host.child_document_parsers.has_open_stream(owner))
+            {
+                return;
+            }
+            let context = if close || host.child_document_parser_is_active(frame) {
+                match host.ensure_prebootstrapped_child_default_context(scope, frame) {
+                    Ok(context) => context,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            child_handle = frame.index(),
+                            "failed to enter the child LocalWindow context for the document stream"
+                        );
+                        return;
+                    }
+                }
+            } else {
+                let Some(context) =
+                    Self::begin_child_document_stream_replacement(scope, host_ptr, frame, document)
+                else {
+                    return;
+                };
+                context
+            };
+            let _ = unsafe { &mut *host_ptr }
+                .pump_child_document_write_parser(scope, context, frame, document, chunk, close);
+        });
+    }
 
-fn child_document_default_view<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    document
-        .get(scope, v8str(scope, "defaultView").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
-
-fn child_document_has_invalid_dynamic_markup_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-) -> bool {
-    context_host_ptr_from_global_bridge(scope)
-        .and_then(|host_ptr| {
-            let host = unsafe { &*host_ptr };
-            child_document_native_handle_for_runtime(scope, host_ptr, document).map(|document| {
-                !is_html_document(host, document)
-                    || host.has_throw_on_dynamic_markup_insertion_counter(document)
-            })
-        })
-        .unwrap_or(false)
-}
-
-fn throw_dynamic_markup_invalid_state(scope: &mut v8::PinScope<'_, '_>) {
-    throw_dom_exception(
-        scope,
-        "InvalidStateError",
-        11,
-        "The object is in an invalid state.",
-    );
-}
-
-fn begin_child_document_stream_replacement<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    child_handle: DomHandle,
-    document: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Context>> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let document_handle = child_document_native_handle_for_runtime(scope, host_ptr, document)?;
-    PageScriptHost::begin_child_document_stream_replacement(
-        scope,
-        host_ptr,
-        child_handle,
-        document_handle,
-    )
-}
-
-impl PageScriptHost {
-    fn begin_child_document_stream_replacement<'s>(
+    pub(in crate::native_bridge) fn begin_child_document_stream_replacement<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
         child_handle: DomHandle,
