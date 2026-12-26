@@ -106,6 +106,17 @@
         catch (caught) { error = caught; }
         return error instanceof realm.DOMException && error.name === 'SyntaxError' && conversions === 'ab' && state('original', ['original']);
       });
+      check(`${prefix} reentrant conversion sees latest attribute`, () => {
+        reset('before');
+        list.add({toString(){reset('\ufffd after'); return '\ud83d\ude00';}});
+        return state('\ufffd after \ud83d\ude00', ['\ufffd', 'after', '\ud83d\ude00']);
+      });
+      check(`${prefix} mutation after adoption retains identity`, () => {
+        const other = realm.document.implementation.createHTMLDocument('');
+        reset('before');
+        list.add({toString(){other.adoptNode(el); reset('\ufffd moved'); return '\ud83d\ude00';}});
+        return el.ownerDocument === other && el[property] === list && state('\ufffd moved \ud83d\ude00', ['\ufffd', 'moved', '\ud83d\ude00']);
+      });
     }
   }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
