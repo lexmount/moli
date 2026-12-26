@@ -3905,6 +3905,7 @@ fn html_legacy_factory_constructors_use_element_interface_prototypes() {
     return [
       label,
       ctor.name,
+      ctor.length,
       Object.getPrototypeOf(ctor) === Function.prototype,
       ctor.prototype === iface.prototype,
       Object.getPrototypeOf(instance) === iface.prototype,
@@ -3928,9 +3929,9 @@ fn html_legacy_factory_constructors_use_element_interface_prototypes() {
     assert_eq!(
         result,
         concat!(
-            "Audio:Audio:true:true:true:false:false:false:audio:http://www.w3.org/1999/xhtml|",
-            "Image:Image:true:true:true:false:false:false:img:http://www.w3.org/1999/xhtml|",
-            "Option:Option:true:true:true:false:false:false:option:http://www.w3.org/1999/xhtml"
+            "Audio:Audio:0:true:true:true:false:false:false:audio:http://www.w3.org/1999/xhtml|",
+            "Image:Image:0:true:true:true:false:false:false:img:http://www.w3.org/1999/xhtml|",
+            "Option:Option:0:true:true:true:false:false:false:option:http://www.w3.org/1999/xhtml"
         )
     );
 }
