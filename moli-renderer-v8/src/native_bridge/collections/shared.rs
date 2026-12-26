@@ -44,43 +44,47 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
     Ok((runtime_ptr, descriptor))
 }
 
-pub(in crate::native_bridge::collections) fn static_handle_collection_id_from_object<'s>(
+pub(super) fn static_node_list_length<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+) -> usize {
+    let length = builders::static_collection_length_from_internal_field(scope, holder)
+        .expect("static NodeList holds its original length");
+    v8::Local::<v8::Uint32>::try_from(length)
+        .expect("NodeList length is a u32")
+        .value() as usize
+}
+
+/// Copy one ID or clone the shared slice before any code can reenter JS.
+pub(super) fn read_static_node_list<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-) -> std::result::Result<(*mut PageScriptHost, u32), String> {
-    let runtime_ptr = runtime_ptr_from_object(scope, object)?;
-    let value = object
-        .get_internal_field(scope, STATIC_HANDLE_COLLECTION_ID_INTERNAL_FIELD)
-        .ok_or_else(|| "static handle collection missing id field".to_owned())?;
-    let value = v8::Local::<v8::Value>::try_from(value)
-        .map_err(|_| "static handle collection id field had invalid type".to_owned())?;
-    let number = value
-        .number_value(scope)
-        .ok_or_else(|| "static handle collection id was not numeric".to_owned())?;
-    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
-        return Err("static handle collection id was invalid".to_owned());
-    }
-    let collection_id = number as u32;
-    Ok((runtime_ptr, collection_id))
+    inline: impl FnOnce(&[DomHandle]) -> R,
+    read: impl FnOnce(&std::sync::Arc<[DomHandle]>) -> R,
+) -> Option<(*mut PageScriptHost, R)> {
+    let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
+    let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
+    let runtime = runtime_ptr_from_object(scope, object).ok()?;
+    let result = match static_node_list_length(scope, object) {
+        0 => inline(&[]),
+        1 => inline(&[DomHandle::new(id as usize)]),
+        _ => {
+            let store = unsafe { &mut *runtime }
+                .native_bridge_mut()
+                .static_handle_collection_store();
+            read(store.borrow().handles(id)?)
+        }
+    };
+    Some((runtime, result))
 }
 
-pub(in crate::native_bridge::collections) fn static_handle_collection_len(
-    runtime_ptr: *mut PageScriptHost,
-    collection_id: u32,
-) -> Option<usize> {
-    unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .static_handle_collection_len(collection_id)
-}
-
-pub(in crate::native_bridge::collections) fn static_handle_collection_handle_at(
-    runtime_ptr: *mut PageScriptHost,
-    collection_id: u32,
+pub(super) fn static_node_list_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     index: usize,
-) -> Option<DomHandle> {
-    unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .static_handle_collection_handle_at(collection_id, index)
+) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
+    let item = |nodes: &[DomHandle]| nodes.get(index).copied();
+    read_static_node_list(scope, object, item, |nodes| item(nodes))
 }
 
 pub(in crate::native_bridge::collections) fn object_collection_id(

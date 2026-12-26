@@ -358,18 +358,22 @@ fn live_collection_named_value<'s>(
     )
 }
 
+fn indexed_node_list_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::PropertyCallbackArguments<'s>,
+    index: u32,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let (runtime, handle) = static_node_list_item(scope, args.holder(), index as usize)?;
+    Some((runtime, handle?))
+}
+
 pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let Some(handle) =
-        static_handle_collection_handle_at(runtime_ptr, collection_id, index as usize)
-    else {
+    let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
         return v8::Intercepted::kNo;
     };
     let node = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -386,11 +390,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_qu
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let length = static_handle_collection_len(runtime_ptr, collection_id)
-        .expect("handle-backed static NodeList id must resolve to its handle store");
+    let length = static_node_list_length(scope, args.holder());
     if length <= index as usize {
         return v8::Intercepted::kNo;
     }
@@ -415,11 +415,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_de
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let length = static_handle_collection_len(runtime_ptr, collection_id)
-        .expect("handle-backed static NodeList id must resolve to its handle store");
+    let length = static_node_list_length(scope, args.holder());
     if length <= index as usize {
         return v8::Intercepted::kNo;
     }
@@ -433,12 +429,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_de
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let Some(handle) =
-        static_handle_collection_handle_at(runtime_ptr, collection_id, index as usize)
-    else {
+    let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
         return v8::Intercepted::kNo;
     };
     let value = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -469,11 +460,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_en
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let length = static_handle_collection_len(runtime_ptr, collection_id)
-        .expect("handle-backed static NodeList id must resolve to its handle store");
+    let length = static_node_list_length(scope, args.holder());
     let keys = (0..length)
         .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
         .collect::<Vec<_>>();
