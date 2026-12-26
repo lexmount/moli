@@ -525,7 +525,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             tree.content_size = projection.document_content_size();
             tree.viewport_scroll = projection.viewport_scroll;
             scroll.viewport_translation = edit.viewport_translation;
-            tree.boxes.commit_translations(edit.translations);
+            tree.boxes
+                .commit_translations(edit.translations, Default::default());
             scroll.publication = Some(edit.publication.clone());
             index.publication = edit.publication;
             for ((b, placement), origin) in projection

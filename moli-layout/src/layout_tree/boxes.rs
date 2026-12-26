@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use super::hit_index::HitIndex;
 use super::{FrozenCoordinateSpace, FrozenLayoutBox, LayoutOutputBoxId, LayoutPoint};
 
 /// A publication's dense boxes. Public borrows include the current document
@@ -13,6 +14,7 @@ use super::{FrozenCoordinateSpace, FrozenLayoutBox, LayoutOutputBoxId, LayoutPoi
 pub struct FrozenLayoutBoxes<N> {
     records: Vec<FrozenLayoutBox<N>>,
     translations: Translations,
+    pub(super) hit_index: HitIndex,
     materialized: bool,
     borrowed: OnceLock<Box<BorrowedBoxes<N>>>,
 }
@@ -60,6 +62,7 @@ impl Translations {
             return 0;
         }
         FrozenLayoutBoxes::<N>::borrow_budget(count, allocations)
+            .saturating_add(HitIndex::reservation(count))
             .saturating_add(size_of_val(&*self.0))
             .saturating_add(2 * size_of::<usize>())
     }
@@ -100,6 +103,7 @@ impl<N> FrozenLayoutBoxes<N> {
         Self {
             records,
             translations: Translations::default(),
+            hit_index: HitIndex::default(),
             materialized: false,
             borrowed: OnceLock::new(),
         }
@@ -134,9 +138,26 @@ impl<N> FrozenLayoutBoxes<N> {
         &self.translations
     }
 
-    pub(crate) fn commit_translations(&mut self, translations: Translations) {
+    // Invalidate after any late reads of the previous publication and
+    // before staged records are drained. A different set of translation
+    // groups can change the basis of previously stationary owners.
+    pub(crate) fn take_hit_index(
+        &mut self,
+        next: &Translations,
+        staged: &[FrozenLayoutBox<N>],
+    ) -> HitIndex {
+        if !next.unchanged(&self.translations) {
+            return HitIndex::default();
+        }
+        let mut index = std::mem::take(&mut self.hit_index);
+        index.invalidate(staged);
+        index
+    }
+
+    pub(crate) fn commit_translations(&mut self, translations: Translations, hits: HitIndex) {
         self.borrowed.take();
         self.translations = translations;
+        self.hit_index = hits;
     }
 
     /// A caller can keep references from sparse lookups while also asking
@@ -303,7 +324,7 @@ impl<N: Clone> DerefMut for FrozenLayoutBoxes<N> {
                 self.records[i].geometry.layout_origin_in_document = origin;
                 self.records[i].coordinate_space = space;
             }
-            self.commit_translations(Translations::default());
+            self.commit_translations(Translations::default(), HitIndex::default());
             // Writing an absolute f32 origin can lose low bits of the local
             // placement. Revalidate before sharing this branch again.
             self.materialized = true;

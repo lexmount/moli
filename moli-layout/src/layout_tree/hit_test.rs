@@ -516,15 +516,59 @@ where
         // Test a formatting context in its own space before visiting its
         // fragments. Scroll and sticky offsets come from the same publication.
         // SVG can hit content outside the bounds of its fragments.
-        self.fragments.filtered_runs(move |space, bounds| {
+        let groups = self.boxes.translations();
+        let records = self.boxes.local();
+        let mut last_parent = None;
+        let mut space = super::hit_index::HitSpace {
+            group: None,
+            base: [0., 0.],
+            point,
+            // Shared placements exclude local scroll sources, sticky and
+            // viewport-fixed owners. Only viewport scroll can change here.
+            shift: self
+                .scroll_projection
+                .as_ref()
+                .and_then(|s| s.local_translation(self.root_box.index()))
+                .map_or([0., 0.], |t| t.visual),
+        };
+        self.fragments.filtered_runs(move |runs| {
             #[cfg(feature = "projection-bench")]
             super::read_profile::Read::hit_run();
-            if self.boxes.local()[space.index() - 1].svg_layout.is_some() {
-                return true;
+            let run = &runs[0];
+            let id = run.items[0].coordinate_space;
+            let owner = &records[id.index() - 1];
+            if owner.svg_layout.is_some() {
+                return 0;
             }
-            self.local_to_viewport(space)
-                .and_then(LayoutTransform2D::inverse)
-                .is_some_and(|inverse| bounds.contains(inverse.map_point(point)))
+            if !groups.is_empty()
+                && let Some(parent) = owner.layout_parent
+            {
+                if last_parent != Some(parent) {
+                    last_parent = Some(parent);
+                    space.group = groups.get(parent);
+                    space.base = space.group.map_or([0., 0.], |_| {
+                        #[cfg(feature = "projection-bench")]
+                        super::read_profile::Read::coordinate();
+                        let [_, _, _, _, x, y] = records[parent.index()]
+                            .coordinate_space
+                            .local_to_viewport
+                            .coefficients;
+                        [x, y]
+                    });
+                }
+                if let Some(count) = self.boxes.hit_index.skip(runs, records, &space) {
+                    return count;
+                }
+                if let Some(offset) = space.offset(owner) {
+                    return usize::from(!run.bounds.contains(space.local(offset)));
+                }
+            }
+            usize::from(
+                !self
+                    .local_to_viewport(id)
+                    .and_then(LayoutTransform2D::inverse)
+                    .is_some_and(|inverse| run.bounds.contains(inverse.map_point(point))),
+            )
         })
     }
 
