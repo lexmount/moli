@@ -98,6 +98,26 @@
           set(marker, '30deg');
           return get(marker) === '30deg' && marker.orientAngle.baseVal.value === 30 && traps === 0;
         });
+        check(prefix + 'clone-and-import', () => {
+          const marker = make(); set(marker, 'auto-start-reverse');
+          return get(marker.cloneNode(false)) === 'auto-start-reverse' &&
+            get(owner.document.importNode(marker, false)) === 'auto-start-reverse';
+        });
+        if (documentIndex !== 0) continue;
+        const real = make(), revoked = Proxy.revocable(real, {}); revoked.revoke();
+        let traps = 0;
+        const author = new Proxy(real, {get() { traps++; throw 42; }, getPrototypeOf() { traps++; throw 42; }});
+        const invalid = [{}, Object.create(callee.SVGMarkerElement.prototype), Object.create(real),
+          doc.createElementNS(ns, 'rect'), doc.createElement('div'), doc,
+          author, revoked.proxy, null, undefined, 1, 'marker'];
+        for (const [index, receiver] of invalid.entries()) {
+          check(prefix + 'invalid-get-' + index, () => raises(callee, () => get(receiver)) && traps === 0);
+          check(prefix + 'invalid-set-before-conversion-' + index, () => {
+            let conversions = 0;
+            return raises(callee, () => set(receiver, {toString() { conversions++; throw 42; }})) &&
+              conversions === 0 && traps === 0;
+          });
+        }
       }
     }
   }
