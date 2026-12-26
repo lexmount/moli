@@ -8,6 +8,7 @@ use crate::page_task_queue::RendererOwnerWakeSender;
 use crate::protocol_types::{
     ChildFrameDocumentOpenedSnapshot, ChildFrameTreeEventSnapshot, ChildFrameTreeSnapshot,
 };
+use crate::script_vm::RuntimeEvaluateResultMode;
 use crate::types::{ScriptObservableOutput, ScriptObservableOutputItem};
 use anyhow::{Context as _, Result, bail};
 use moli_inspector_json::InspectorJson;
@@ -5366,11 +5367,19 @@ impl RendererDomSnapshotCapturePayload {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RendererRuntimeEvaluationResult {
     protocol_payload: Value,
+    pub(super) mode: RuntimeEvaluateResultMode,
 }
 
 impl RendererRuntimeEvaluationResult {
-    pub(crate) fn from_protocol_payload(protocol_payload: Value) -> Self {
-        Self { protocol_payload }
+    pub(super) fn new(protocol_payload: Value, mode: RuntimeEvaluateResultMode) -> Self {
+        Self {
+            protocol_payload,
+            mode,
+        }
+    }
+
+    pub(super) fn from_protocol_payload(protocol_payload: Value) -> Self {
+        Self::new(protocol_payload, RuntimeEvaluateResultMode::RemoteObject)
     }
 
     pub fn as_protocol_payload(&self) -> &Value {

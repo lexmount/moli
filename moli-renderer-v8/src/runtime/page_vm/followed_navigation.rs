@@ -27,6 +27,7 @@ use crate::runtime::{
     RendererCapturedDocumentEnvironment, RendererLifecycleStartReason, RendererNavigationInitiator,
     RendererPendingDownloadActivation, RendererPendingDownloadResponse,
 };
+use crate::script_vm::RuntimeEvaluateResultMode;
 
 use super::{PageVm, PageVmEnvConfig, PageVmRuntimeHooks};
 
@@ -101,6 +102,47 @@ enum FollowedNavigationSource {
     Captured(RendererNavigationInitiator),
 }
 
+// Only include the origin and path of HTTP(S) URLs. Other schemes may
+// embed local paths, complete documents or script source.
+fn navigation_endpoint(url: &Url) -> String {
+    match url.scheme() {
+        "http" | "https" => format!(
+            "{}://{}",
+            url.scheme(),
+            &url[url::Position::BeforeHost..url::Position::AfterPath]
+        ),
+        scheme => format!("{scheme}:"),
+    }
+}
+
+fn trace_evaluation_navigation(
+    mode: RuntimeEvaluateResultMode,
+    method: &str,
+    requested: &Url,
+    final_url: &Url,
+    status: u16,
+) {
+    // A by-value result leaves the caller with the original expression's
+    // value even when the navigation submitted a form.
+    macro_rules! log {
+        ($level:expr) => {
+            tracing::event!(
+                target: "moli_fetch::navigation",
+                $level,
+                method = %method,
+                requested_url = %navigation_endpoint(requested),
+                final_url = %navigation_endpoint(final_url),
+                status,
+                "followed main-document navigation after evaluation"
+            )
+        };
+    }
+    match mode {
+        RuntimeEvaluateResultMode::ByValue => log!(tracing::Level::WARN),
+        RuntimeEvaluateResultMode::RemoteObject => log!(tracing::Level::INFO),
+    }
+}
+
 async fn load_followed_location_navigation(
     loader: &ResourceRequestClient,
     runtime: &RendererBrowserContextRuntime,
@@ -111,9 +153,10 @@ async fn load_followed_location_navigation(
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     stream_downloads: bool,
+    evaluation: Option<RuntimeEvaluateResultMode>,
     cancel: FetchCancelHandle,
 ) -> Result<LoadedFollowedLocationNavigation> {
-    debug!(%url, "starting pre-commit location navigation fetch");
+    debug!(url = %navigation_endpoint(&url), "starting pre-commit location navigation fetch");
     let initiator = match &source {
         FollowedNavigationSource::Captured(initiator) => Some(initiator),
         _ => None,
@@ -136,6 +179,15 @@ async fn load_followed_location_navigation(
     };
     if let Some(response) = local {
         let response = response?;
+        if let Some(mode) = evaluation {
+            trace_evaluation_navigation(
+                mode,
+                &request_method,
+                &url,
+                &response.final_url,
+                response.status,
+            );
+        }
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
         }
@@ -217,6 +269,17 @@ async fn load_followed_location_navigation(
         }
     };
     let response = resource.fetch_result.response();
+    // The response has followed HTTP redirects. The original request still
+    // identifies a form POST even if the final hop was a GET.
+    if let Some(mode) = evaluation {
+        trace_evaluation_navigation(
+            mode,
+            &request_method,
+            &url,
+            &response.final_url,
+            response.status,
+        );
+    }
     if matches!(response.status, 204 | 205) {
         let mut response = resource.fetch_result.into_response();
         while response.next_chunk().await.is_some() {
@@ -739,6 +802,7 @@ pub(in crate::runtime) struct PageVmFollowedNavigationRequest {
     initiator_url: Url,
     stage: PageVmInitStage,
     stream_downloads: bool,
+    pub(in crate::runtime) evaluation: Option<RuntimeEvaluateResultMode>,
 }
 
 impl PageVmFollowedNavigationRequest {
@@ -758,6 +822,7 @@ impl PageVmFollowedNavigationRequest {
             initiator_url,
             stage,
             stream_downloads,
+            evaluation,
         } = self;
         let source = if let Some(initiator) = pending.navigation_initiator {
             FollowedNavigationSource::Captured(initiator)
@@ -785,6 +850,7 @@ impl PageVmFollowedNavigationRequest {
                 pending.request_headers,
                 pending.browser_navigation_kind,
                 stream_downloads,
+                evaluation,
                 cancel,
             )
             .await
@@ -1130,9 +1196,10 @@ impl PageVm {
                 }
             };
         }
-        tracing::debug!(?stage, url = %pending.url, "following pending location navigation");
+        tracing::debug!(?stage, url = %navigation_endpoint(&pending.url), "following pending location navigation");
         Ok(PageVmFollowedNavigationRequest {
             pending,
+            evaluation: None,
             initiator_url: self.vm().document_runtime.document_url().clone(),
             stage,
             stream_downloads: self
@@ -2126,6 +2193,7 @@ mod tests {
                 Vec::new(),
                 BrowserNavigationRequestKind::Navigate,
                 false,
+                None,
                 FetchCancelHandle::new(),
             )
             .await;
@@ -2147,6 +2215,7 @@ mod tests {
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             false,
+            None,
             FetchCancelHandle::new(),
         )
         .await
