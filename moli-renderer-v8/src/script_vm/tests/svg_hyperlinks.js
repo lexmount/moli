@@ -113,6 +113,29 @@
           return error === marker && !anchor.hasAttribute(attr);
         });
       }
+      check(`${prefix} ping USVString`, () => {
+        anchor.ping = '\ud800 /two';
+        return anchor.getAttribute('ping') === '\ufffd /two' && anchor.ping === '\ufffd /two';
+      });
+      for (const policy of [
+        'no-referrer',
+        'no-referrer-when-downgrade',
+        'same-origin',
+        'origin',
+        'strict-origin',
+        'origin-when-cross-origin',
+        'strict-origin-when-cross-origin',
+        'unsafe-url',
+        'invalid',
+        ' origin ',
+      ])
+        check(`${prefix} referrerPolicy ${JSON.stringify(policy)}`, () => {
+          anchor.referrerPolicy = policy.toUpperCase();
+          return (
+            anchor.getAttribute('referrerpolicy') === policy.toUpperCase() &&
+            anchor.referrerPolicy === (['invalid', ' origin '].includes(policy) ? '' : policy)
+          );
+        });
     }
   }
   globalThis.__uiEventResults = {
