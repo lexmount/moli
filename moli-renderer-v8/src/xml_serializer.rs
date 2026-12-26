@@ -536,6 +536,34 @@ mod tests {
     }
 
     #[test]
+    fn xml_serializer_uses_effective_bindings_without_leaking_sibling_scope() {
+        let mut host = xml_host();
+        let root = host.create_element_with_parts(None, None, "root");
+        let child = host.create_element_with_parts(Some("urn:a"), None, "child");
+        let sibling = host.create_element_with_parts(Some("urn:a"), None, "sibling");
+        for prefix in ["p", "q"] {
+            assert!(host.set_attribute_ns(
+                root,
+                Some(XMLNS_NAMESPACE),
+                Some("xmlns"),
+                prefix,
+                "urn:a"
+            ));
+        }
+        assert!(host.set_attribute_ns(child, Some(XMLNS_NAMESPACE), Some("xmlns"), "q", "urn:b"));
+        assert!(host.set_attribute_ns(child, Some("urn:a"), None, "v", "value"));
+        assert!(host.append_child(root, child));
+        assert!(host.append_child(root, sibling));
+        assert_eq!(
+            serialize_native_handle(&host, root),
+            concat!(
+                "<root xmlns:p=\"urn:a\" xmlns:q=\"urn:a\">",
+                "<p:child xmlns:q=\"urn:b\" p:v=\"value\"/><q:sibling/></root>"
+            ),
+        );
+    }
+
+    #[test]
     fn xml_serializer_escapes_text_markup_and_preserves_other_characters() {
         assert_eq!(
             escape_text("a > b && a < c"),
