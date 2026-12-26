@@ -18,6 +18,7 @@ mod source_view;
 mod tree;
 
 pub use boxes::FrozenLayoutBoxes;
+pub(crate) use boxes::{BranchTranslation, Translations};
 pub(crate) use fragments::FragmentEdit;
 pub use fragments::LayoutFragments;
 pub use hit_test::*;

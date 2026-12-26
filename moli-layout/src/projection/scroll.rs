@@ -310,7 +310,24 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             return Ok(false);
         }
         let new_viewport_scroll = offsets.get(&self.root).copied().unwrap_or(*viewport_scroll);
-        if let Some(local) = &mut self.local
+        if offsets.len() == 1
+            && offsets.contains_key(&self.root)
+            && self.sticky.is_empty()
+            && self.fixed.is_empty()
+            && self.local.is_none()
+        {
+            // Keep the same reference as staged placements. A viewport-only
+            // scroll cannot change the document origin of any static box.
+            let delta = self.viewport_translation.unwrap_or_default().visual;
+            let shift = [
+                (f64::from(viewport_scroll.x) + delta[0]) - f64::from(new_viewport_scroll.x),
+                (f64::from(viewport_scroll.y) + delta[1]) - f64::from(new_viewport_scroll.y),
+            ];
+            self.viewport_translation = (shift != [0., 0.]).then_some(ScrollTranslation {
+                visual: shift,
+                untransformed: shift,
+            });
+        } else if let Some(local) = &mut self.local
             && self.viewport_translation.is_none()
             && *viewport_scroll == LayoutPoint::ZERO
             && new_viewport_scroll == LayoutPoint::ZERO

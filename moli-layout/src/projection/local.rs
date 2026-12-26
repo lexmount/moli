@@ -3,12 +3,14 @@
 //! distinct. Expand changed placements down the numeric tree, then close the
 //! scratch coordinate system over its parent and sticky dependencies.
 use super::*;
+use crate::layout_tree::Translations;
 use std::sync::Arc;
 
 pub(super) struct PlacementEdit {
     pub(super) publication: Arc<()>,
     pub(super) placements: Vec<BoxPlacement>,
     pub(super) origins: Vec<LayoutPoint>,
+    pub(super) translations: Translations,
     pub(super) viewport_translation: Option<ScrollTranslation>,
     pub(super) retained_bytes: usize,
     pub(super) frame_placements_changed: bool,
@@ -32,6 +34,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         let root = world.output_id(world.root);
         // Changes to scroll ownership, embedded documents and split inline
         // membership require rebuilding their document-wide indexes.
+        if previous.boxes.materialized() {
+            stats.reason = "translation_materialized";
+            return None;
+        }
         if root != previous.root_box
             || root.index() >= prefix
             || scroll.has_local_translation()
@@ -107,6 +113,15 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             descendants.extend(scroll.fixed.iter().copied());
             descendants.extend(scroll.sticky.keys().copied());
         }
+        let translations = self.stage_translations(
+            previous,
+            overflow,
+            prefix,
+            &ids,
+            &mut descendants,
+            |i| placement(i).0,
+            stats,
+        )?;
         let mut visited = HashSet::new();
         while let Some(i) = descendants.pop() {
             if visited.insert(i) {
@@ -192,6 +207,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         let remap = |id: LayoutOutputBoxId| LayoutOutputBoxId::from_index(slot(id.index()));
         let mut edit = PlacementEdit {
             publication: Arc::new(()),
+            translations,
             placements: Vec::with_capacity(ids.len()),
             origins: Vec::with_capacity(ids.len()),
             retained_bytes: previous.box_allocations(),
@@ -331,6 +347,19 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             b.geometry.layout_origin_in_document =
                 LayoutPoint::new(origin.x + delta.x, origin.y + delta.y);
             b.coordinate_space = resolved.spaces[j].in_viewport(b.id, reference);
+            if !edit.translations.is_empty()
+                && !translation::retain_placement(
+                    world,
+                    previous,
+                    b,
+                    &edit.translations,
+                    edit.placements[j],
+                    scroll.placements[ids[j]],
+                )
+            {
+                stats.reason = "translation_dependency";
+                return None;
+            }
         }
         Some(edit)
     }
@@ -496,6 +525,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             tree.content_size = projection.document_content_size();
             tree.viewport_scroll = projection.viewport_scroll;
             scroll.viewport_translation = edit.viewport_translation;
+            tree.boxes.commit_translations(edit.translations);
             scroll.publication = Some(edit.publication.clone());
             index.publication = edit.publication;
             for ((b, placement), origin) in projection

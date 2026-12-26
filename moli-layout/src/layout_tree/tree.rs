@@ -765,6 +765,7 @@ where
         let box_allocations = self.box_allocations();
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
+            .saturating_add(self.boxes.borrow_reservation(box_allocations))
             .saturating_add(allocation::<N>(self.image_sources.capacity()))
             .saturating_add(self.fragments.estimated_bytes())
             .saturating_add(allocation::<LayoutScrollbarControls>(

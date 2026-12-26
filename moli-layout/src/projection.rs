@@ -24,6 +24,7 @@ use profile::PublicationProfile;
 mod scroll;
 mod sticky;
 mod styles;
+mod translation;
 mod viewports;
 pub use styles::ScreenStyleUpdate;
 
