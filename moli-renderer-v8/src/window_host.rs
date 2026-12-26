@@ -1027,9 +1027,14 @@ fn scroll_window_from_script<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     relative: bool,
 ) {
+    let Some(receiver_context) = args.this().get_creation_context(scope) else {
+        return;
+    };
     let Some(coordinates) = crate::scroll_options::coordinates(scope, args) else {
         return;
     };
+    // Resolve offsets, bounds and scroll events against the same Window.
+    let scope = &mut v8::ContextScope::new(scope, receiver_context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
