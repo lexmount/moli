@@ -99,30 +99,18 @@ impl ComputedStyleRead<'_> {
                 }
                 return items;
             }
-            if let Ok(shorthand) = id.as_shorthand()
-                && let Some(value) = values.computed_shorthand_style_value(shorthand)
-            {
-                return vec![value];
+            if let Ok(shorthand) = id.as_shorthand() {
+                return super::computed_properties::computed_map_shorthand(values, shorthand)
+                    .into_iter()
+                    .collect();
             }
         }
-        let text = self.map_serialization(property, id, style);
+        // In the absence of a sampled style the host can still provide
+        // compatibility values, but there is no native declaration to borrow.
+        let text = self.serialize_property(property, id, style);
         if text.is_empty() && !is_enumerated_longhand(property) {
             return Vec::new();
         }
         vec![StyleMapValue::Opaque(OpaqueValue::text(text))]
-    }
-
-    fn map_serialization(
-        &self,
-        property: &str,
-        id: &PropertyId,
-        style: Option<&StyloComputedStyleSnapshot>,
-    ) -> String {
-        // Stylo has computed serializers for some shorthands. Moli supplies
-        // the rest (including layered shorthands) and compatibility aliases.
-        style
-            .and_then(|style| style.property_value_by_id(id))
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| self.serialize_property(property, id, style))
     }
 }

@@ -56,6 +56,42 @@
     equal(dest.getAll('background-size').map(String).join('|'), '1% 4%|2px 3px');
     dest.set('margin', CSSStyleValue.parse('margin', '4px 5px'));
     equal(target.style.margin, '4px 5px');
+    source.style.cssText = 'transition: width 1s linear 3s, height 2s ease-in 1s; transition-delay: 4s;' +
+        'animation: 1s linear move, 2s ease spin; animation-iteration-count: 3;' +
+        'background-position: 25% 50%; background-image: url(a.png), url(b.png);';
+    const groups = [
+        ['animation', '1s linear 3 move, 2s 3 spin'],
+        ['transition', 'width 1s linear 4s, height 2s ease-in 4s'],
+        ['background-position', '25% 50%, 25% 50%'],
+    ].map(([name, text]) => [name, text, computed.get(name)]);
+    source.style.cssText = '';
+    for (const [name, text, value] of groups) {
+        equal(String(value), text);
+        value.toString = () => { throw new Error('used author conversion'); };
+        dest.set(name, value);
+        equal(target.style.getPropertyValue(name), text);
+        equal(String(dest.get(name)), text);
+    }
+    for (const [input, expected] of [
+        ['move', 'auto'], ['0s move', 'auto'], ['0s 1s move', '0s'], ['1s a, 0s b', '1s, auto'],
+    ]) {
+        source.style.animation = input;
+        for (const map of [source.attributeStyleMap, computed]) {
+            dest.set('animation', map.get('animation'));
+            equal(target.style.animationDuration, expected);
+        }
+    }
+    source.style.font = 'condensed 16px serif';
+    dest.set('font', computed.get('font'));
+    equal(target.style.fontStretch, 'condensed');
+    equal(target.style.fontWeight, 'normal');
+    const legacy = CSSStyleValue.parse('-webkit-mask-box-image', 'url(a) 20');
+    equal(String(legacy), '');
+    rejects(() => dest.set('-webkit-mask-box-image', legacy));
+    const mask = CSSStyleValue.parse('mask', 'none, url(b)');
+    equal(String(mask), 'none, url("b")');
+    dest.set('mask', mask);
+    equal(target.style.maskImage, 'none, url("b")');
     source.style.font = 'small-caption';
     const system = source.attributeStyleMap;
     const size = system.get('font-size');

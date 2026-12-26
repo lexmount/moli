@@ -395,13 +395,6 @@ impl StyloComputedStyleSnapshot {
         }
     }
 
-    pub(crate) fn property_value_by_id(&self, id: &PropertyId) -> Option<String> {
-        if matches!(id, PropertyId::Custom(_)) {
-            return self.resolved_property_value(id.clone());
-        }
-        serialize_raw_computed_property(&self.primary, id.clone())
-    }
-
     pub(crate) fn original_display(&self) -> Display {
         self.primary.get_box().original_display
     }
@@ -1272,17 +1265,6 @@ fn style_resolution_base_url(
             }
         })
         .unwrap_or_else(|| document_url.clone())
-}
-
-fn serialize_raw_computed_property(
-    style: &ComputedValues,
-    property_id: PropertyId,
-) -> Option<String> {
-    let mut serialized = String::new();
-    style
-        .computed_or_resolved_property_value(property_id, None, &mut serialized)
-        .ok()?;
-    Some(serialized)
 }
 
 /// Serializes an already sampled value with CSSOM's length/zoom normalization.

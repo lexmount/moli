@@ -243,20 +243,29 @@ fn shorthand_context(
     }
 }
 
-/// CSSOM and Typed OM must make the same list adjustments before asking
-/// Stylo whether the resolved declarations form a shorthand.
-fn with_resolved_declarations<T>(
+/// Most shorthands can reuse exactly the declarations exposed by the
+/// computed serializer. A few CSSOM forms insert defaults, collapse border
+/// sides or reset hidden components. Preserve that projection on write.
+pub(super) fn computed_map_shorthand(
     style: &ComputedValues,
     shorthand: ShorthandId,
-    read: impl FnOnce(&[&style::properties::PropertyDeclaration]) -> T,
-) -> T {
-    let mut context = shorthand_context(style, shorthand);
-    let mut declarations = shorthand
-        .longhands()
-        .map(|id| style.computed_or_resolved_declaration(id, Some(&mut context)))
-        .collect::<smallvec::SmallVec<[_; 10]>>();
-    coordinate_lists(style, shorthand, &mut declarations);
-    read(&declarations.iter().collect::<smallvec::SmallVec<[_; 10]>>())
+) -> Option<style::moli_declaration_block::StyleMapValue> {
+    use style::moli_declaration_block::{OpaqueValue, StyleMapValue};
+
+    let text = match shorthand {
+        ShorthandId::All => return None,
+        ShorthandId::Background => background::computed_shorthand(style),
+        _ if shorthand.has_computed_value() => {
+            return style.computed_shorthand_style_value(shorthand);
+        }
+        _ => match shorthand_form(style, shorthand)? {
+            ResolvedShorthand::Declarations => {
+                return style.resolved_shorthand_style_value(shorthand);
+            }
+            form => serialize_shorthand_form(style, shorthand, form),
+        },
+    };
+    (!text.is_empty()).then(|| StyleMapValue::Opaque(OpaqueValue::text(text)))
 }
 
 pub(super) fn has_computed_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> bool {
@@ -270,19 +279,27 @@ pub(super) fn has_computed_shorthand(style: &ComputedValues, shorthand: Shorthan
         None => false,
         Some(ResolvedShorthand::NoImage | ResolvedShorthand::Longhands(_)) => true,
         Some(ResolvedShorthand::Declarations) => {
-            with_resolved_declarations(style, shorthand, |decls| {
-                shorthand.has_longhands_value(decls)
-            })
+            style.with_resolved_shorthand(shorthand, |decls| shorthand.has_longhands_value(decls))
         }
     }
 }
 
 fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String {
-    let mut result = String::new();
     match shorthand_form(style, shorthand) {
-        None => {}
-        Some(ResolvedShorthand::NoImage) => result.push_str("none"),
-        Some(ResolvedShorthand::Longhands(group)) => {
+        None => String::new(),
+        Some(form) => serialize_shorthand_form(style, shorthand, form),
+    }
+}
+
+fn serialize_shorthand_form(
+    style: &ComputedValues,
+    shorthand: ShorthandId,
+    form: ResolvedShorthand,
+) -> String {
+    let mut result = String::new();
+    match form {
+        ResolvedShorthand::NoImage => result.push_str("none"),
+        ResolvedShorthand::Longhands(group) => {
             let mut context = shorthand_context(style, shorthand);
             for id in group.longhands() {
                 if id == style::properties::LonghandId::ColumnRuleStyle
@@ -298,13 +315,11 @@ fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String 
                     .unwrap();
             }
         }
-        Some(ResolvedShorthand::Declarations) => {
-            with_resolved_declarations(style, shorthand, |decls| {
-                if shorthand.longhands_to_css(decls, &mut result).is_err() {
-                    result.clear();
-                }
-            })
-        }
+        ResolvedShorthand::Declarations => style.with_resolved_shorthand(shorthand, |decls| {
+            if shorthand.longhands_to_css(decls, &mut result).is_err() {
+                result.clear();
+            }
+        }),
     }
     result
 }
@@ -360,57 +375,5 @@ fn uniform_border_side(style: &ComputedValues, shorthand: ShorthandId) -> Option
         (left == right).then_some(ShorthandId::BorderLeft)
     } else {
         (top == bottom).then_some(ShorthandId::BorderTop)
-    }
-}
-
-/// CSSOM matches each list to its coordinating property. The declaration
-/// serializer expects equal lengths, but the original longhands must keep
-/// their independent lengths. Reset-only properties retain their own values.
-fn coordinate_lists(
-    style: &ComputedValues,
-    shorthand: ShorthandId,
-    declarations: &mut [style::properties::PropertyDeclaration],
-) {
-    use style::properties::PropertyDeclaration::*;
-
-    fn cycle<T: Clone>(items: &mut style::OwnedSlice<T>, count: usize) {
-        if items.len() != count {
-            *items = items.iter().cycle().take(count).cloned().collect();
-        }
-    }
-
-    let count = match shorthand {
-        ShorthandId::Animation => style.get_ui().animation_name_count(),
-        ShorthandId::Transition => style.get_ui().transition_property_count(),
-        ShorthandId::BackgroundPosition => style.get_background().background_image.0.len(),
-        ShorthandId::Mask | ShorthandId::MaskPosition => style.get_svg().mask_image.0.len(),
-        _ => return,
-    };
-
-    for declaration in declarations {
-        match declaration {
-            AnimationDuration(v) => cycle(&mut v.0, count),
-            AnimationDelay(v) => cycle(&mut v.0, count),
-            AnimationTimingFunction(v) => cycle(&mut v.0, count),
-            AnimationIterationCount(v) => cycle(&mut v.0, count),
-            AnimationDirection(v) => cycle(&mut v.0, count),
-            AnimationPlayState(v) => cycle(&mut v.0, count),
-            AnimationFillMode(v) => cycle(&mut v.0, count),
-            TransitionDuration(v) => cycle(&mut v.0, count),
-            TransitionDelay(v) => cycle(&mut v.0, count),
-            TransitionTimingFunction(v) => cycle(&mut v.0, count),
-            TransitionBehavior(v) => cycle(&mut v.0, count),
-            BackgroundPositionX(v) => cycle(&mut v.0, count),
-            BackgroundPositionY(v) => cycle(&mut v.0, count),
-            MaskPositionX(v) => cycle(&mut v.0, count),
-            MaskPositionY(v) => cycle(&mut v.0, count),
-            MaskRepeat(v) => cycle(&mut v.0, count),
-            MaskSize(v) => cycle(&mut v.0, count),
-            MaskOrigin(v) => cycle(&mut v.0, count),
-            MaskClip(v) => cycle(&mut v.0, count),
-            MaskComposite(v) => cycle(&mut v.0, count),
-            MaskMode(v) => cycle(&mut v.0, count),
-            _ => {}
-        }
     }
 }
