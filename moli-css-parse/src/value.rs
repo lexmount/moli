@@ -146,11 +146,26 @@ enum ComponentValueSerialization {
 fn serialize_component_values<'i>(
     input: &mut Parser<'i>,
     css_text: &mut String,
+    previous_token: TokenSerializationType,
+    mode: ComponentValueSerialization,
+) -> Option<()> {
+    serialize_until(input, css_text, previous_token, mode, |_| false).map(drop)
+}
+
+/// Consume the separator only at this depth. Nested blocks always serialize
+/// through the ordinary component path. Return true when a separator was read.
+fn serialize_until<'i>(
+    input: &mut Parser<'i>,
+    css_text: &mut String,
     mut previous_token: TokenSerializationType,
     mode: ComponentValueSerialization,
-) -> Option<TokenSerializationType> {
+    separator: impl Fn(&Token) -> bool,
+) -> Option<bool> {
     let mut pending_whitespace = false;
     while let Ok(token) = input.next_including_whitespace_and_comments() {
+        if separator(token) {
+            return Some(true);
+        }
         if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
             pending_whitespace = true;
             continue;
@@ -187,18 +202,58 @@ fn serialize_component_values<'i>(
                 });
                 nested.ok()?;
             } else {
-                let nested: Result<TokenSerializationType, ParseError<()>> = input
-                    .parse_nested_block(|input| {
-                        serialize_component_values(input, css_text, previous_token, mode)
-                            .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
-                    });
+                let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
+                    serialize_component_values(input, css_text, previous_token, mode)
+                        .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
+                });
                 nested.ok()?;
             }
             closing_token.to_css(css_text).ok()?;
             previous_token = closing_token.serialization_type();
         }
     }
-    Some(previous_token)
+    Some(false)
+}
+
+fn cssom_parts(value: &str, separator: impl Fn(&Token) -> bool) -> Option<Vec<String>> {
+    let mut input = Parser::new(value);
+    let mut parts = Vec::new();
+    loop {
+        input.skip_whitespace();
+        let mut part = String::new();
+        let more = serialize_until(
+            &mut input,
+            &mut part,
+            TokenSerializationType::Nothing,
+            ComponentValueSerialization::Cssom,
+            &separator,
+        )?;
+        parts.push(part.trim().to_owned());
+        if !more {
+            return Some(parts);
+        }
+    }
+}
+
+/// Project unparsed components. Stylo validates and expands actual shorthands.
+pub fn box_shorthand_value_components(value: &str) -> Option<Vec<String>> {
+    let mut parts = cssom_parts(value, |token| {
+        matches!(token, Token::WhiteSpace(_) | Token::Comment(_))
+    })?;
+    parts.retain(|part| !part.is_empty());
+    (!parts.is_empty()).then_some(parts)
+}
+
+pub fn top_level_comma_separated_component_values(value: &str) -> Option<Vec<String>> {
+    let parts = cssom_parts(value, |token| matches!(token, Token::Comma))?;
+    parts.iter().all(|part| !part.is_empty()).then_some(parts)
+}
+
+pub fn normalize_cssom_component_value_serialization_with_spaced_slash(
+    value: &str,
+) -> Option<String> {
+    let parts = cssom_parts(value, |token| matches!(token, Token::Delim('/')))?;
+    Some(parts.join(" / ").trim().to_owned())
 }
 
 fn serialize_cssom_env_function_body<'i>(
@@ -393,10 +448,12 @@ fn is_css_negative_zero(value: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        css_declaration_value_has_valid_env_functions,
+        box_shorthand_value_components, css_declaration_value_has_valid_env_functions,
         css_declaration_value_has_valid_var_functions, normalize_css_variable_specified_value,
-        normalize_cssom_component_value_serialization, normalize_custom_property_specified_value,
-        serialize_component_values_single_line,
+        normalize_cssom_component_value_serialization,
+        normalize_cssom_component_value_serialization_with_spaced_slash,
+        normalize_custom_property_specified_value, serialize_component_values_single_line,
+        top_level_comma_separated_component_values,
     };
 
     #[test]
@@ -674,6 +731,25 @@ mod tests {
         assert_eq!(
             normalize_css_variable_specified_value(r#"var(ident("--myprop"), FAIL)"#),
             None
+        );
+    }
+
+    #[test]
+    fn top_level_component_separators_leave_nested_tokens_intact() {
+        assert_eq!(
+            box_shorthand_value_components(" 1px/**/  2px /* gap */ calc(2px + 1em) ").unwrap(),
+            ["1px", "2px", "calc(2px + 1em)"]
+        );
+        assert!(box_shorthand_value_components("/* empty */").is_none());
+        assert!(top_level_comma_separated_component_values("x, /**/ ,y").is_none());
+        assert_eq!(
+            top_level_comma_separated_component_values(r#""x,y", [a, b], var(--x, c,d)"#).unwrap(),
+            [r#""x,y""#, "[a, b]", "var(--x, c,d)"]
+        );
+        assert_eq!(
+            normalize_cssom_component_value_serialization_with_spaced_slash("1px/var(--x, a/b)/")
+                .as_deref(),
+            Some("1px / var(--x, a/b) /")
         );
     }
 }

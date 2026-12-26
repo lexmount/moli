@@ -115,11 +115,12 @@ pub use util::{
     split_important_priority, unescape_top_level_semicolons, unquote_css_string,
 };
 pub use value::{
-    css_declaration_value_has_valid_env_functions, css_value_may_contain_env_function,
-    css_value_may_contain_var_function, join_css_token_streams,
+    box_shorthand_value_components, css_declaration_value_has_valid_env_functions,
+    css_value_may_contain_env_function, css_value_may_contain_var_function, join_css_token_streams,
     normalize_css_variable_specified_value, normalize_cssom_component_value_serialization,
+    normalize_cssom_component_value_serialization_with_spaced_slash,
     normalize_custom_property_specified_value, serialize_component_values_single_line,
-    serialize_unparsed_tokens,
+    serialize_unparsed_tokens, top_level_comma_separated_component_values,
 };
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
