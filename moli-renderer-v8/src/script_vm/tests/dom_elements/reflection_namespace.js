@@ -75,6 +75,20 @@
     add('boolean', tag, property, attribute, [true, false, 0]);
   for (const tag of ['img', 'object', 'marquee'])
     for (const property of ['hspace', 'vspace']) add('unsigned', tag, property, undefined, [11, '12', 0]);
+  for (const [tag, property] of [
+    ['ol', 'start'],
+    ['input', 'width'],
+    ['input', 'height'],
+    ['input', 'size'],
+    ['textarea', 'cols'],
+    ['textarea', 'rows'],
+    ['select', 'size'],
+    ['td', 'colSpan'],
+    ['td', 'rowSpan'],
+    ['canvas', 'width'],
+    ['canvas', 'height'],
+  ])
+    add('numeric', tag, property, undefined, [11, '12', 1]);
   const descriptor = (object, key) => {
     while (object) {
       const d = Object.getOwnPropertyDescriptor(object, key);
