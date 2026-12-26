@@ -68,7 +68,6 @@ pub(super) fn dispatch_error_and_maybe_propagate<'s>(
             &error.filename,
             error.lineno,
             error.colno,
-            crate::worker::WorkerParentErrorEventKind::ErrorEvent,
         ) else {
             return Ok(());
         };

@@ -200,6 +200,15 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                     return;
                 }
             };
+        if !creator_request_client.web_security_disabled()
+            && !check_dedicated_worker_origin(
+                scope,
+                &resolved_url,
+                host.window_document_origin(dispatch_scope).as_deref(),
+            )
+        {
+            return;
+        }
         let is_blocked_by_csp = host
             .check_worker_script_csp_for_owner(scope, dispatch_scope, &resolved_url)
             .blocks_request();
@@ -357,22 +366,16 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             }
             worker_id
         } else {
-            let cross_origin_http_worker_script = !creator_request_client.web_security_disabled()
-                && is_cross_origin_http_worker_script(&base_url, &resolved_url);
-            let reserved_service_worker_client_id = if cross_origin_http_worker_script {
-                None
-            } else {
-                Some(
-                    host.browser_context_runtime()
-                        .register_reserved_service_worker_worker_client(
-                            resolved_url.clone(),
-                            creator_storage_key.serialized_storage_key(),
-                            ServiceWorkerClientType::DedicatedWorker,
-                            WorkerSecureContextPolicy::Inherited(creator_secure_context)
-                                .resolve(&resolved_url),
-                        ),
-                )
-            };
+            let reserved_service_worker_client_id = Some(
+                host.browser_context_runtime()
+                    .register_reserved_service_worker_worker_client(
+                        resolved_url.clone(),
+                        creator_storage_key.serialized_storage_key(),
+                        ServiceWorkerClientType::DedicatedWorker,
+                        WorkerSecureContextPolicy::Inherited(creator_secure_context)
+                            .resolve(&resolved_url),
+                    ),
+            );
             let Some(outside_settings_load) =
                 host.register_dedicated_worker_outside_settings_load(dispatch_scope)
             else {
@@ -403,28 +406,24 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                 recorded,
                 "newly registered external DedicatedWorker must publish its target before loading"
             );
-            let started = if cross_origin_http_worker_script {
-                host.start_failed_worker_script_load(
-                    worker_id,
-                    resolved_url,
-                    "Failed to load worker script: cross-origin worker script blocked.",
-                )
-            } else {
-                host.start_worker_script_load(
-                    worker_id,
-                    resolved_url,
-                    base_url,
-                    creator_secure_context,
-                    network_partition_key,
-                    creator_policy_context,
-                    worker_options.worker_type,
-                    worker_options.credentials_mode.0,
-                    document_referrer_policy,
-                    document_content_security_policies,
-                    worker_options.name.clone(),
-                    reserved_service_worker_client_id,
-                )
-            };
+            // A <base> element affects URL resolution, not the fetch initiator.
+            let initiator_url = host
+                .document_referrer_source_url_for_dispatch_scope(dispatch_scope)
+                .unwrap_or(base_url);
+            let started = host.start_worker_script_load(
+                worker_id,
+                resolved_url,
+                initiator_url,
+                creator_secure_context,
+                network_partition_key,
+                creator_policy_context,
+                worker_options.worker_type,
+                worker_options.credentials_mode.0,
+                document_referrer_policy,
+                document_content_security_policies,
+                worker_options.name.clone(),
+                reserved_service_worker_client_id,
+            );
             if !started {
                 host.forget_worker(worker_id);
                 throw_type_error(
@@ -452,12 +451,32 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             "Worker constructor",
             "Worker",
         ) else {
+            crate::worker::forget_nested_worker_context(scope, nested_context.worker_id);
             return;
         };
         let resolved_url =
             match resolve_worker_script_url(&nested_context.base_url, &script_url_input, None) {
-                Ok(url) => url,
+                Ok(url) => {
+                    if !nested_context
+                        .loader
+                        .request_client()
+                        .web_security_disabled()
+                        && !check_dedicated_worker_origin(
+                            scope,
+                            &url,
+                            nested_context.creator_message_security.serialized_origin(),
+                        )
+                    {
+                        crate::worker::forget_nested_worker_context(
+                            scope,
+                            nested_context.worker_id,
+                        );
+                        return;
+                    }
+                    url
+                }
                 Err(message) => {
+                    crate::worker::forget_nested_worker_context(scope, nested_context.worker_id);
                     throw_worker_dom_exception(scope, "SyntaxError", 12, &message);
                     return;
                 }
@@ -734,6 +753,34 @@ fn parse_worker_options<'s>(
         webidl::Context::argument("Worker", 2),
     )
     .map(|value| value.0)
+}
+
+/// Check the creator's origin before consulting CSP or publishing a target.
+/// The resolution base can point at an unrelated origin.
+fn check_dedicated_worker_origin(
+    scope: &mut v8::PinScope<'_, '_>,
+    url: &Url,
+    creator_origin: Option<&str>,
+) -> bool {
+    // data: workers have an opaque origin. Blob URLs with an embedded
+    // tuple origin follow the same rule as network scripts.
+    if !matches!(url.scheme(), "http" | "https" | "blob") {
+        return true;
+    }
+    let origin = moli_url::WebOrigin::from_url(url);
+    let creator = creator_origin.unwrap_or("null");
+    if origin.is_opaque() || origin.ascii_serialization() == creator {
+        return true;
+    }
+    throw_worker_dom_exception(
+        scope,
+        "SecurityError",
+        18,
+        &format!(
+            "Failed to construct 'Worker': Script at '{url}' cannot be accessed from origin '{creator}'."
+        ),
+    );
+    false
 }
 
 pub(in crate::context_bootstrap) fn resolve_worker_script_url(

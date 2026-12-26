@@ -555,7 +555,7 @@ async fn worker_script_load_failure_does_not_dispatch_window_error() {
                     page_vm
                         .vm_mut()
                         .eval("JSON.stringify(globalThis.__missingWorkerEvents)")?,
-                    r#"[{"target":"worker","type":"error","constructor":"Event","trusted":true,"cancelable":false,"defaultPrevented":false,"hasErrorDetails":false}]"#
+                    r#"[{"target":"worker","type":"error","constructor":"Event","trusted":true,"cancelable":true,"defaultPrevented":true,"hasErrorDetails":false}]"#
                 );
                 anyhow::Ok(())
             })
