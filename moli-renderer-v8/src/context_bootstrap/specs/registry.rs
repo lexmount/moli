@@ -1820,6 +1820,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Range,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::OpaqueRange::DESCRIPTOR,
+        kind: ConstructorKind::OpaqueRange,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::StaticRange::DESCRIPTOR,
         kind: ConstructorKind::StaticRange,
     },

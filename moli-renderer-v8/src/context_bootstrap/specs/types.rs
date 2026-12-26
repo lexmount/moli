@@ -230,6 +230,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     IdleDeadline,
     AbstractRange,
     Range,
+    OpaqueRange,
     StaticRange,
     Url,
     UrlPattern,
