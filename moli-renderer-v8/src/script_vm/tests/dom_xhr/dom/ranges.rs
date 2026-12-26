@@ -640,3 +640,39 @@ fn child_document_stream_slots_ignore_page_tampering() {
 
     assert_eq!(result, "1|true|false|true|true");
 }
+
+#[test]
+fn text_content_replacement_relocates_ranges_under_removed_children() {
+    let mut vm = new_storage_html_test_vm(
+        "https://text-content-replacement-relocates-ranges-under-removed-children.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const connected of [false, true]) {
+            for (const replacement of ["", "new"]) {
+              const host = document.createElement("div");
+              if (connected) document.body.append(host);
+              host.innerHTML = "<i>abc</i><b>def</b>";
+              const inside = document.createRange();
+              inside.setStart(host.firstChild.firstChild, 1);
+              inside.setEnd(host.lastChild.firstChild, 2);
+              const boundary = document.createRange();
+              boundary.setStart(host, 1);
+              boundary.setEnd(host, 2);
+              host.textContent = replacement;
+              for (const range of [inside, boundary]) {
+                if (!range.collapsed || range.startContainer !== host || range.startOffset !== 0 ||
+                    range.endContainer !== host || range.endOffset !== 0) return false;
+              }
+              host.remove();
+            }
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
