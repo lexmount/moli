@@ -63,7 +63,6 @@ pub use stylesheet_imports::{
 };
 pub use stylo_prefs::ensure_stylo_browser_compat_prefs;
 pub use stylo_stylesheet::{
-    CssContainerConditionView, container_conditions_from_native,
     native_stylesheet_css_text_with_stylo, parse_page_selectors_with_stylo_context,
     parse_stylesheet_without_import_loader, set_font_face_descriptor_with_stylo,
 };

@@ -200,29 +200,28 @@ fn native_rule_fields_are_read_by_path_without_serializing_the_rule() {
     assert_eq!(ns.prefix.as_ref().unwrap().0.to_string(), "svg");
     assert_eq!(ns.url.to_string(), "http://servo");
 
-    let statement = sheet
-        .rule_binding_at_path(vec![2])
-        .unwrap()
-        .layer_rule_read()
-        .unwrap();
-    assert_eq!(statement.rule_type, CssRuleType::LayerStatement);
-    assert_eq!(statement.names, ["A", "B.C"]);
+    let statement = sheet.rule_binding_at_path(vec![2]).unwrap();
+    assert_eq!(statement.rule_type(), CssRuleType::LayerStatement);
+    assert_eq!(statement.layer_statement_names(), ["A", "B.C"]);
     let layer = sheet.rule_binding_at_path(vec![3]).unwrap();
-    let block = layer.layer_rule_read().unwrap();
-    assert_eq!(block.rule_type, CssRuleType::LayerBlock);
-    assert_eq!(block.name.as_deref(), Some("A.B"));
-    assert!(block.names.is_empty());
-    assert!(layer.condition_rule_read().is_none());
+    assert_eq!(layer.rule_type(), CssRuleType::LayerBlock);
+    assert_eq!(layer.layer_block_name().as_deref(), Some("A.B"));
+    assert!(layer.layer_statement_names().is_empty());
+    assert!(layer.condition_text().is_none());
 
     let container = sheet.rule_binding_at_path(vec![3, 0]).unwrap();
-    assert!(container.layer_rule_read().is_none());
-    let condition = container.condition_rule_read().unwrap();
-    assert_eq!(condition.rule_type, CssRuleType::Container);
-    assert_eq!(condition.condition_text, "card (inline-size > 10px)");
-    assert_eq!(condition.container_conditions.len(), 1);
-    assert_eq!(condition.container_conditions[0].name, "card");
+    assert!(container.layer_block_name().is_none());
+    assert_eq!(container.rule_type(), CssRuleType::Container);
     assert_eq!(
-        condition.container_conditions[0].query,
+        container.condition_text().as_deref(),
+        Some("card (inline-size > 10px)")
+    );
+    let [condition] = container.container_conditions() else {
+        panic!("expected a single container condition")
+    };
+    assert_eq!(style_traits::ToCss::to_css_string(condition.name()), "card");
+    assert_eq!(
+        style_traits::ToCss::to_css_string(condition.query_condition().unwrap()),
         "(inline-size > 10px)"
     );
     assert_eq!(
@@ -694,12 +693,17 @@ fn scope_rule_css_text_is_canonicalized() {
         ),
         "@scope (.a) to (.b) {\n  div { display: block; }\n}"
     );
-    let view = insert("@scope (.a) to (> .b) {}")
-        .unwrap()
-        .condition_rule_read()
-        .expect("scope rule view");
-    assert_eq!(view.scope_start.as_deref(), Some(".a"));
-    assert_eq!(view.scope_end.as_deref(), Some("> .b"));
+    let binding = insert("@scope (.a) to (> .b) {}").unwrap();
+    assert!(binding.condition_text().is_none());
+    let bounds = &binding.scope_rule().unwrap().bounds;
+    assert_eq!(
+        cssparser::ToCss::to_css_string(bounds.start.as_ref().unwrap()),
+        ".a"
+    );
+    assert_eq!(
+        cssparser::ToCss::to_css_string(bounds.end.as_ref().unwrap()),
+        "> .b"
+    );
 }
 
 #[test]

@@ -91,33 +91,6 @@ pub fn parse_page_selectors_with_stylo_context(
         .map_err(|_| CssRuleInsertError::Syntax)
 }
 
-/// One native container condition exposed as a CSSOM dictionary snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CssContainerConditionView {
-    pub name: String,
-    pub query: String,
-}
-
-pub fn container_conditions_from_native(
-    conditions: &style::stylesheets::container_rule::ContainerConditions,
-) -> Vec<CssContainerConditionView> {
-    conditions
-        .0
-        .iter()
-        .map(|condition| CssContainerConditionView {
-            name: if condition.name().is_none() {
-                String::new()
-            } else {
-                style_traits::ToCss::to_css_string(condition.name())
-            },
-            query: condition
-                .query_condition()
-                .map(style_traits::ToCss::to_css_string)
-                .unwrap_or_default(),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
