@@ -283,12 +283,10 @@ impl DocumentRuntime {
         replacement_plan: &TreeReplacementPlan<'_>,
         reaction_policy: TreeReactionDispatchPolicy,
     ) {
-        self.queue_selectedcontent_updates_after_tree_removal(
+        self.queue_selectedcontent_updates_after_option_owner_change(
             scope,
             host_ptr,
-            &replacement_plan
-                .removal
-                .selected_option_owners_before_remove,
+            &replacement_plan.removal.option_owner_selections,
         );
         let insertion_plan = &replacement_plan.insertion;
         let mut dispatch_reactions = |scope: &mut v8::PinScope<'_, '_>| {
