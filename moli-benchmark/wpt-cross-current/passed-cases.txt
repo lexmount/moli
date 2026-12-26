@@ -3467,6 +3467,7 @@ css/css-nesting/delete-other-rule-crash.html
 css/css-nesting/double-parent-pseudo-in-placeholder-crash.html
 css/css-nesting/implicit-nesting-ident-recovery.html
 css/css-nesting/implicit-nesting-ident.html
+css/css-nesting/implicit-parent-insertion-crash.html
 css/css-nesting/invalid-inner-rules.html
 css/css-nesting/invalidation-001.html
 css/css-nesting/invalidation-002.html
