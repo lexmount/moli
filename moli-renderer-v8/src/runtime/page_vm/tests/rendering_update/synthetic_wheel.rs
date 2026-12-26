@@ -142,6 +142,14 @@ fn platform_wheel_foreign_object_target_survives_layout_publication() {
         wheel(&mut page, WheelPhase::Changed, 350.0, 20);
         assert_eq!(page.vm_mut().eval(offsets).unwrap(), "[50,0,0]");
 
+        // An SVG-only refresh can discard and lazily rebuild the embedded
+        // layout. A surviving box keeps its latch across this edit.
+        page.vm_mut()
+            .eval("scroller.firstElementChild.style.background='green'; void document.body.offsetWidth")
+            .unwrap();
+        wheel(&mut page, WheelPhase::Changed, 350.0, 30);
+        assert_eq!(page.vm_mut().eval(offsets).unwrap(), "[75,0,0]");
+
         page.vm_mut()
             .eval("scroller.style.display='none'; void document.body.offsetWidth")
             .unwrap();
@@ -149,6 +157,7 @@ fn platform_wheel_foreign_object_target_survives_layout_publication() {
             .eval("scroller.style.display='block'; void document.body.offsetWidth")
             .unwrap();
         let after_restore = page.vm_mut().eval(offsets).unwrap();
+        assert_eq!(after_restore, "[75,0,0]");
         wheel(&mut page, WheelPhase::Changed, 350.0, 40);
         assert_eq!(page.vm_mut().eval(offsets).unwrap(), after_restore);
     });

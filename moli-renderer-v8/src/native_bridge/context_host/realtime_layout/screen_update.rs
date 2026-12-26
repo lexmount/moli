@@ -212,7 +212,7 @@ impl PageScriptHost {
             return Ok(());
         };
         if self
-            .prepare_screen_document_update(input, context.viewport, false, true)
+            .prepare_screen_document_update(input, context.viewport, false, true)?
             .is_none()
         {
             return Ok(());
@@ -316,7 +316,7 @@ impl PageScriptHost {
         viewport: LayoutViewport,
         retain_paint: bool,
         numeric_only: bool,
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>, LayoutError> {
         let document = input.document;
         let style_dirty = self.style_engine.has_screen_style_invalidation(document);
         let may_reuse_publication = if numeric_only {
@@ -327,7 +327,7 @@ impl PageScriptHost {
                     .main
                     .measurement_matches(input, viewport)
             {
-                return None;
+                return Ok(None);
             }
             // A style attribute edit also advances the DOM revision. Give
             // it the same style validation as a full geometry query before
@@ -376,13 +376,15 @@ impl PageScriptHost {
         if let Ok(action) = reuse {
             if matches!(action, ScreenReuse::Projection) {
                 self.clamp_screen_scroll_positions(document);
+                #[cfg(feature = "devtools")]
+                self.refresh_projected_wheel_targets(document, input.root)?;
             }
-            return None;
+            return Ok(None);
         }
         if !style_dirty {
             self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
         }
-        Some(style_dirty)
+        Ok(Some(style_dirty))
     }
 
     pub(super) fn ensure_document_screen_layout(
@@ -509,7 +511,7 @@ impl PageScriptHost {
                 ));
             }
             let update_style =
-                self.prepare_screen_document_update(input, viewport, retain_paint, false);
+                self.prepare_screen_document_update(input, viewport, retain_paint, false)?;
             if let Some(style_dirty) = update_style {
                 let request = screen_pass_request(viewport, reason, retain_paint);
                 let (work, measured) = {

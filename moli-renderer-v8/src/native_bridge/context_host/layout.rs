@@ -1288,6 +1288,8 @@ impl PageScriptHost {
             .append_svg_geometry(document, root, scenes)?;
         if adds_css && let Some(tree) = state.latest_layout(document) {
             self.accept_image_layout(document, tree);
+            drop(state);
+            self.clamp_screen_scroll_positions(document);
         }
         Ok(())
     }

@@ -111,8 +111,17 @@ fn compare_svg_query_publications() {
         "deepTarget.remove(); strip.setAttribute('width','35')",
     ].into_iter().enumerate() {
         vm.eval(edit).unwrap();
+        if index == 2 {
+            assert_eq!(vm.eval("deep.scrollTop").unwrap(), "10");
+        }
         let observable = observable_geometry_batch(&host.borrow(), document, &batch).unwrap();
         observed_retained_work |= observable.metrics.retained_box_count > 0;
+        if index == 2 {
+            assert_eq!(
+                vm.eval("[plain.scrollTop, single.scrollTop, deep.scrollTop].join(',')").unwrap(),
+                "5,8,10",
+            );
+        }
         if index == 0 {
             let (records, remainder) = observable.answers.as_chunks::<9>();
             assert_eq!(records.len(), 3);

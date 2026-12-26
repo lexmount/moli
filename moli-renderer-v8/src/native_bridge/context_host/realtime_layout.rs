@@ -95,7 +95,7 @@ pub(super) struct RealtimeLayoutState {
     intrinsic_sizes: RefCell<std::collections::HashMap<DomHandle, intrinsic_size::IntrinsicSize>>,
     non_dom_revision: Cell<Option<u64>>,
     dirty_scroll_documents: RefCell<HashSet<DomHandle>>,
-    scroll_positions: RefCell<std::collections::HashMap<DomHandle, (f64, f64)>>,
+    scroll_positions: RefCell<std::collections::HashMap<DomHandle, scroll::ScrollPosition>>,
     // Completing a page pass admits post-layout work. Reuse is checked against
     // the live inputs of each Document.
     has_complete_publication: Cell<bool>,
