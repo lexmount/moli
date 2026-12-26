@@ -888,6 +888,9 @@ impl PageScriptHost {
             && self.layout_policy.is_realtime()
             && document == self.document_handle()
             && query.can_use_numeric_layout()
+            // Later observers in the current broadcast read published geometry.
+            // A synchronous getter must make its layout visible to them too.
+            && !crate::observer_runtime::is_sampling_realtime_resize_observers(self)
         {
             self.ensure_layout_current(LayoutFlushReason::SynchronousGeometry)?;
             if let Some(answer) = self

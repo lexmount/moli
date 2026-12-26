@@ -103,6 +103,10 @@ pub(crate) fn begin_realtime_resize_observer_sampling(
     registry(host).begin_realtime_resize_observer_sampling(sources)
 }
 
+pub(crate) fn is_sampling_realtime_resize_observers(host: &PageScriptHost) -> bool {
+    registry(host).is_sampling_realtime_resize_observers()
+}
+
 pub(crate) fn resize_observer_sampling_sources(host: &PageScriptHost) -> Vec<DomHandle> {
     registry(host).resize_observer_sampling_sources()
 }
