@@ -39,9 +39,9 @@ pub(super) fn resolved_transform(
 }
 
 impl ComputedStyleRead<'_> {
-    /// Source selection can run during layout. Use the computed physical
-    /// dimensions and their containing block without requesting a layout flush.
-    pub(in crate::native_bridge::element) fn image_auto_source_size(&self) -> Option<f64> {
+    /// Estimate the source size before the first box is published and in mock
+    /// layout. This must not run inside the layout pass itself.
+    pub(in crate::native_bridge) fn image_auto_source_size(&self) -> Option<f64> {
         use style::values::{computed::length::MaxSize, generics::position::PreferredRatio};
         let style = self.computed_values()?;
         let resolution = self.resolution_context();
