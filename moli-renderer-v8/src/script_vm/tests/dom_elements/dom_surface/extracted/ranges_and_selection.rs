@@ -115,6 +115,29 @@ fn design_mode_typing_does_not_replace_the_body_for_a_noneditable_selection() {
 }
 
 #[test]
+fn document_text_commands_leave_selected_option_text_alone() {
+    let mut vm = new_storage_html_test_vm("https://protect-select-editing.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host=document.body.appendChild(document.createElement('div'));
+            host.contentEditable='true';
+            host.innerHTML='abc<select><optgroup label="group"><option>foo</option></optgroup></select>xyz';
+            host.focus();
+            const text=host.querySelector('option').firstChild;
+            let edits=0;
+            host.oninput=()=>++edits;
+            for (const command of ['insertText','delete','forwardDelete']) {
+                getSelection().setBaseAndExtent(text,1,text,2);
+                if(document.execCommand(command,false,'z') || text.data!=='foo' || edits) return command;
+            }
+            getSelection().collapse(host.firstChild,1);
+            return document.execCommand('insertText',false,'z') && host.firstChild.data==='azbc' && edits===1 ? 'ok' : 'outside';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn set_range_text_validates_range_before_clamping_offsets() {
     let mut vm = new_storage_test_vm("https://forms-selection-set-range-text-order.test/");
 

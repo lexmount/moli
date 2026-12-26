@@ -504,6 +504,20 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
+    if matches!(
+        command,
+        EditingCommand::InsertText | EditingCommand::Delete | EditingCommand::ForwardDelete
+    ) {
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime
+            .active_element_handle()
+            .is_some_and(|handle| is_text_control(runtime, handle))
+            && runtime.selection_has_select_boundary(document_handle)
+        {
+            rv.set(v8::Boolean::new(scope, false).into());
+            return;
+        }
+    }
     match command {
         EditingCommand::SelectAll => {
             let selected =

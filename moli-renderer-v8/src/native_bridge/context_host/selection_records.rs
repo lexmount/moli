@@ -587,6 +587,29 @@ impl PageScriptHost {
             .document_snapshot(self.dom_host(), document)
     }
 
+    // Script can place either endpoint inside a select, including on the
+    // element itself. Editing its contents would rewrite the option list.
+    // Selecting the control as a unit leaves both endpoints in its parent.
+    pub(crate) fn selection_has_select_boundary(&self, document: DomHandle) -> bool {
+        let Some(selection) = self.document_selection_snapshot(document) else {
+            return false;
+        };
+        let dom = self.dom_host();
+        let in_select = |node| {
+            std::iter::successors(Some(node), |&node| dom.parent_node(node)).any(|node| {
+                dom.node(node)
+                    .and_then(|node| node.as_element())
+                    .is_some_and(|element| {
+                        element.is_html_select()
+                            || element.is_html_option()
+                            || element.is_html_element("optgroup")
+                    })
+            })
+        };
+        let (start, end) = (selection.start.container, selection.end.container);
+        in_select(start) || (start != end && in_select(end))
+    }
+
     pub(crate) fn selection_record_spans_dom_roots(&self, handle: SelectionRecordHandle) -> bool {
         let Some(record) = self.selection_record_registry.records.get(&handle) else {
             return false;
