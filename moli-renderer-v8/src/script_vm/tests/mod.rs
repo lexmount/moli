@@ -2332,6 +2332,7 @@ mod document_create_event;
 mod dom_elements;
 mod dom_exception_proxy_identity;
 mod dom_token_list_values;
+mod svg_href_reflection;
 mod svg_marker_orient;
 
 mod exception_utf16_arguments;
