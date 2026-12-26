@@ -387,6 +387,17 @@ impl DocumentRuntime {
                 })
     }
 
+    /// As in Chromium, a stylesheet holds back the rendering only if it was
+    /// found before the body.
+    pub(crate) fn has_pending_render_blocking_stylesheet(&self, document: DomHandle) -> bool {
+        let body = self.dom_host.document_body_handle_for_document(document);
+        self.pending_stylesheet_operations_for_document(document)
+            .any(|operation| {
+                let owner = DomHandle::new(operation.node_id().index());
+                !body.is_some_and(|body| self.dom_host.dom().is_ancestor(body, owner))
+            })
+    }
+
     pub(super) fn request_parser_if_stylesheet_blockers_released(&self, had_pending_blocker: bool) {
         if had_pending_blocker && self.parser_blocking_stylesheet_release_is_ready() {
             self.request_main_parser_continuation_if_active();

@@ -1,0 +1,150 @@
+use super::*;
+
+const LOAD_PROBE: &str = r#"<script>
+    globalThis.isLoaded = false;
+    globalThis.isSettled = false;
+    addEventListener('load', () => { isLoaded = true; });
+    addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => { isSettled = true; }, 50);
+    });
+</script>"#;
+
+const IMAGE_BOX: &str =
+    "<style>p { width: 20px; height: 10px; background: url(/held.png) }</style><p></p>";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image() {
+    assert_load_waits_for_held_image(&format!("<!doctype html>{LOAD_PROBE}{IMAGE_BOX}")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_inside_an_iframe() {
+    let html = format!("<!doctype html>{LOAD_PROBE}<iframe srcdoc=\"{IMAGE_BOX}\"></iframe>");
+
+    assert_load_waits_for_held_image(&html).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_of_a_style_added_by_script() {
+    let html = format!(
+        r#"<!doctype html>{LOAD_PROBE}<p>text</p><script>
+            const style = document.createElement('style');
+            style.textContent = 'p {{ background: url(/held.png) }}';
+            document.head.append(style);
+        </script>"#
+    );
+
+    assert_load_waits_for_held_image(&html).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_a_background_image_that_a_late_stylesheet_reveals() {
+    let (stylesheet_origin, stylesheet_server) = spawn_owner_wake_server_with_content_type(
+        "/late.css",
+        "p { display: block }",
+        "text/css",
+        Duration::from_millis(300),
+    )
+    .await;
+    let html = format!(
+        "<!doctype html>{LOAD_PROBE}<body>
+         <style>p {{ display: none; background: url(/held.png) }}</style>
+         <link rel=stylesheet href='{stylesheet_origin}/late.css'><p>text</p>"
+    );
+
+    assert_load_waits_for_held_image(&html).await;
+
+    stylesheet_server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_does_not_wait_for_a_background_image_that_failed() {
+    let runtime = realtime_runtime();
+    let loader = image_loader();
+    let closed_port = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let origin = format!("http://127.0.0.1:{closed_port}");
+    let mut page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse(&format!("{origin}/page.html")).unwrap(),
+        &format!("<!doctype html>{LOAD_PROBE}{IMAGE_BOX}"),
+    )
+    .await;
+
+    wait_until_truthy(&page, &loader, "isLoaded").await;
+
+    page.close_async().await.unwrap();
+}
+
+async fn assert_load_waits_for_held_image(html: &str) {
+    let runtime = realtime_runtime();
+    let loader = image_loader();
+    let red = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+    let (origin, request_seen, release_image, server) =
+        spawn_owner_wake_gated_binary_server_with_content_type(
+            "/held.png",
+            moli_image::encode_png(&red).unwrap().bytes,
+            "image/png",
+        )
+        .await;
+    let mut page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse(&format!("{origin}/page.html")).unwrap(),
+        html,
+    )
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(3), request_seen)
+        .await
+        .expect("the image should be requested")
+        .unwrap();
+    wait_until_truthy(&page, &loader, "isSettled").await;
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "isLoaded".to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!(false)));
+
+    release_image.send(()).unwrap();
+    server.await.unwrap();
+    wait_until_truthy(&page, &loader, "isLoaded").await;
+
+    page.close_async().await.unwrap();
+}
+
+fn realtime_runtime() -> JsRuntimeOwner {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .renderer_owner_handle()
+        .configure_layout_policy(moli_page_types::LayoutPolicy::Realtime)
+        .unwrap();
+    runtime
+}
+
+fn image_loader() -> crate::network::ResourceRequestClientOwner {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader
+        .set_optional_resource_fetch_mask(crate::protocol_types::OptionalResourceFetchMask::IMAGE);
+    loader
+}
+
+async fn wait_until_truthy(
+    page: &RendererPageHandle,
+    loader: &ResourceRequestClient,
+    expression: &str,
+) {
+    page.run_async_command(RendererPageCommand::WaitForScriptTruthy {
+        expression: expression.to_owned(),
+        timeout_ms: 3_000,
+        loader: loader.clone(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("{expression} should become true: {error:#}"));
+}

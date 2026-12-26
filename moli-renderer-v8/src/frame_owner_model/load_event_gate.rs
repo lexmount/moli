@@ -108,6 +108,18 @@ impl DocumentLoadGate {
         self.entries.values().any(|candidate| *candidate == reason)
     }
 
+    pub(super) fn is_last_with_reason(
+        &self,
+        token: DocumentLoadDelayTokenId,
+        reason: DocumentLoadDelayReason,
+    ) -> bool {
+        self.owns(token, reason)
+            && !self
+                .entries
+                .iter()
+                .any(|(other, candidate)| *other != token && *candidate == reason)
+    }
+
     pub(super) fn is_blocked(&self) -> bool {
         !self.entries.is_empty()
     }

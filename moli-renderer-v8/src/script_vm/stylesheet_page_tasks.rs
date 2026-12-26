@@ -181,6 +181,20 @@ impl ScriptVm {
             );
             return PageConnectedStyleLoadDelayEffect::ExactBindingRetiredWithDocument;
         }
+
+        // The images that a late stylesheet needs take over its hold on `load`.
+        let is_last_late_stylesheet = self
+            ._context_host
+            .borrow()
+            .is_last_style_load_after_domcontentloaded(binding);
+        let document = self
+            .document_runtime
+            .dom_host()
+            .owner_document_handle(binding.element());
+        if is_last_late_stylesheet && let Some(document) = document {
+            self.request_css_images_before_load(document);
+        }
+
         let settled = self
             ._context_host
             .borrow_mut()

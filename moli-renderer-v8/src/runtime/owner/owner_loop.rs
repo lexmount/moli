@@ -624,6 +624,7 @@ impl RendererOwnerHandle {
                         command: RendererPageCommand::DispatchViewportWheel(input),
                         capture_policy:
                             crate::runtime::RendererPageStateCapturePolicy::ProtocolTurn,
+                        css_image_deadline: None,
                     },
                     allow_command_overtake: false,
                     command_admission_output_predecessor:
@@ -1211,15 +1212,16 @@ impl RendererOwnerHandle {
                 // orders frontend output; Browser polling of an internal reply
                 // must never keep this renderer's Main receiver blocked.
                 first_dispatch.release();
-                self.run_live_page_command_turn(token, command, capture_policy)
+                self.run_live_page_command_turn(token, command, capture_policy, None)
                     .await
             }
             RenderRuntimeTurn::RunLivePageCommand {
                 token,
                 command,
                 capture_policy,
+                css_image_deadline,
             } => {
-                self.run_live_page_command_turn(token, command, capture_policy)
+                self.run_live_page_command_turn(token, command, capture_policy, css_image_deadline)
                     .await
             }
             RenderRuntimeTurn::ContinueLivePageRuntimeCommandLifecycle {

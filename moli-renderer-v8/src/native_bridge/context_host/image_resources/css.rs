@@ -1,4 +1,9 @@
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use moli_layout::LayoutCssImageState;
 
@@ -60,6 +65,9 @@ struct CssImageResourceStoreInner {
 struct CssImageResourceSlot {
     identity: CssImageResourceRequestIdentity,
     state: CssImageResourceState,
+    /// When captures stop waiting for the decode. The first capture that waits
+    /// for it sets this.
+    capture_wait_end: Option<Instant>,
 }
 
 enum CssImageResourceState {
@@ -166,6 +174,7 @@ impl CssImageResourceStore {
             CssImageResourceSlot {
                 identity: identity.clone(),
                 state,
+                capture_wait_end: None,
             },
         );
         inner.paint_states = None;
@@ -250,6 +259,32 @@ impl CssImageResourceStore {
         inner.paint_states = None;
         self.visual_generation.bump();
         true
+    }
+
+    /// Until when a capture can wait for queued decodes. Each decode gets
+    /// `longest_wait` from the first capture that waits for it.
+    pub(super) fn decode_wait_end(
+        &self,
+        now: Instant,
+        longest_wait: Duration,
+        is_current: impl Fn(FrameDocumentTaskOwner) -> bool,
+    ) -> Option<Instant> {
+        let mut inner = self.inner.borrow_mut();
+        let mut latest_wait_end = None;
+        for slot in inner.slots.values_mut() {
+            if !matches!(slot.state, CssImageResourceState::DecodeQueued(_))
+                || !is_current(slot.identity.document_owner)
+            {
+                continue;
+            }
+
+            let wait_end = *slot.capture_wait_end.get_or_insert(now + longest_wait);
+            if now < wait_end {
+                latest_wait_end = latest_wait_end.max(Some(wait_end));
+            }
+        }
+
+        latest_wait_end
     }
 
     pub(super) fn paint_snapshot(&self, reuse_shared: bool) -> CssImagePaintSnapshot {

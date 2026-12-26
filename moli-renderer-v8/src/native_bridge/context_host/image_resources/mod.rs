@@ -358,6 +358,21 @@ impl super::PageScriptHost {
             .paint_snapshot(DocumentRuntime::css_image_fetch_enabled(self))
     }
 
+    /// Until when a capture can wait for CSS images whose data has arrived, but
+    /// which no paint can use yet. Captures wait `longest_wait` for each image.
+    /// The decode of a replaced Document never completes, so it does not count.
+    pub(crate) fn css_image_decode_wait_end(
+        &self,
+        now: std::time::Instant,
+        longest_wait: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self.image_resources
+            .css
+            .decode_wait_end(now, longest_wait, |owner| {
+                self.document_task_owner_is_current(owner)
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn css_image_resource_observability_for_test(
         &self,

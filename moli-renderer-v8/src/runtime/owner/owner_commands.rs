@@ -757,6 +757,7 @@ impl RendererOwnerHandle {
                         token,
                         command,
                         capture_policy,
+                        css_image_deadline: None,
                     },
                 ))
             }

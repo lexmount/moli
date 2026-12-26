@@ -3,6 +3,7 @@ use super::*;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+mod css_images_before_load;
 #[cfg(feature = "devtools")]
 mod input_dispatch;
 mod lazy_main_world;

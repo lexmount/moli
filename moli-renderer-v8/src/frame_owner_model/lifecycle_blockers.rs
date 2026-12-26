@@ -126,6 +126,13 @@ impl DocumentLifecycleBlockers {
         }
     }
 
+    pub(super) fn is_last_style_load(&self, token: DocumentLoadDelayTokenId) -> bool {
+        self.state == DocumentLoadDelayState::Open
+            && self
+                .window_load
+                .is_last_with_reason(token, DocumentLoadDelayReason::StyleLoadEvent)
+    }
+
     pub(super) fn blocks_domcontentloaded(&self) -> bool {
         self.state == DocumentLoadDelayState::Open && !self.parser_deferred_scripts.is_empty()
     }
