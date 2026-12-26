@@ -37,11 +37,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
             Kind::SkewY => Op::SkewY(read(0)?),
             Kind::Perspective => {
                 let v = item(scope, args, 0)?;
-                if let Some(keyword) = moli_webapi::css_values::css_keyword_value(scope, v) {
-                    if !keyword.eq_ignore_ascii_case("none") {
-                        throw_type_error(scope, "Invalid perspective keyword");
-                        return None;
-                    }
+                if arguments::perspective_is_none(scope, v)? {
                     Op::Perspective(None)
                 } else {
                     Op::Perspective(Some(math::snapshot(scope, v)?))
