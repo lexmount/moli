@@ -1351,12 +1351,10 @@ impl super::stylesheet_blocking::StylesheetBlockingReadView for LiveRuntimeDomHo
         let environment =
             crate::style_engine::StyloStyleEnvironment::from_emulated_media(&self.emulated_media)
                 .for_document(host, Some(handle));
-        let device = self.media.get_or_init(Rc::default).device(
-            self.style_viewport(),
-            environment,
-            document.quirks_mode(),
-        );
-        moli_css_parse::evaluate_media_query_list(media, &device, document.base_url())
+        let state = self.media.get_or_init(Rc::default);
+        let device = state.device(self.style_viewport(), environment, document.quirks_mode());
+        let queries = state.media_attribute(media, document.base_url(), device.quirks_mode());
+        moli_css_parse::media_list_matches(&queries, &device)
     }
     fn stylesheet_element(
         &self,

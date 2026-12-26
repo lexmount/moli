@@ -15,15 +15,39 @@ struct MediaSnapshot {
 }
 
 // Bound both the number and the size of author-controlled strings retained by a Document.
-const MAX_SIZES_ENTRIES: usize = 32;
-const MAX_SIZES_BYTES: usize = 4096;
-type SizesCache = LruCache<Box<str>, (QuirksMode, Rc<ParsedSourceSizes>)>;
+const MAX_SYNTAX_ENTRIES: usize = 32;
+const MAX_SYNTAX_BYTES: usize = 4096;
+type SyntaxCache<T> = LruCache<Box<str>, (QuirksMode, Rc<T>)>;
+
+fn cached_syntax<T>(
+    cache: &RefCell<SyntaxCache<T>>,
+    text: &str,
+    mode: QuirksMode,
+    parse: impl FnOnce() -> T,
+) -> Rc<T> {
+    if text.len() <= MAX_SYNTAX_BYTES
+        && let Some((parsed_mode, syntax)) = cache.borrow_mut().get(text)
+        && *parsed_mode == mode
+    {
+        return Rc::clone(syntax);
+    }
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let syntax = Rc::new(parse());
+    if text.len() <= MAX_SYNTAX_BYTES {
+        cache
+            .borrow_mut()
+            .insert(text.into(), (mode, Rc::clone(&syntax)));
+    }
+    syntax
+}
 
 /// Standalone media evaluation must not mutate the stylist's dependency flags.
 /// Keep one snapshot per Document and replace it when any device input changes.
 pub(crate) struct DocumentMedia {
     snapshot: RefCell<Option<MediaSnapshot>>,
-    sizes: RefCell<SizesCache>,
+    sizes: RefCell<SyntaxCache<ParsedSourceSizes>>,
+    queries: RefCell<SyntaxCache<MediaList>>,
+    query_base: RefCell<Option<url::Url>>,
 }
 
 impl std::fmt::Debug for DocumentMedia {
@@ -36,7 +60,9 @@ impl Default for DocumentMedia {
     fn default() -> Self {
         Self {
             snapshot: RefCell::default(),
-            sizes: RefCell::new(LruCache::new(MAX_SIZES_ENTRIES)),
+            sizes: RefCell::new(LruCache::new(MAX_SYNTAX_ENTRIES)),
+            queries: RefCell::new(LruCache::new(MAX_SYNTAX_ENTRIES)),
+            query_base: RefCell::default(),
         }
     }
 }
@@ -56,25 +82,36 @@ impl DocumentMedia {
     pub(super) fn clear(&self) {
         self.snapshot.take();
         self.sizes.borrow_mut().clear();
+        self.queries.borrow_mut().clear();
+        self.query_base.take();
     }
 
     /// Source sizes depend on the syntax and parsing mode, not the current viewport.
     /// Return an owned handle so auto measurement can reenter without borrowing the cache.
     pub(crate) fn source_sizes(&self, text: &str, mode: QuirksMode) -> Rc<ParsedSourceSizes> {
-        if text.len() <= MAX_SIZES_BYTES
-            && let Some((parsed_mode, sizes)) = self.sizes.borrow_mut().get(text)
-            && *parsed_mode == mode
-        {
-            return Rc::clone(sizes);
+        cached_syntax(&self.sizes, text, mode, || {
+            moli_css_parse::parse_source_size_list(text, mode)
+        })
+    }
+
+    // The same media attribute may be evaluated by the parser, image
+    // selection and later DOM reads. Always match against the current device.
+    pub(crate) fn media_attribute(
+        &self,
+        text: &str,
+        base: &url::Url,
+        mode: QuirksMode,
+    ) -> Rc<MediaList> {
+        let parse = || moli_css_parse::parse_media_query_list_with_context(text, base, mode);
+        if base.as_str().len() > MAX_SYNTAX_BYTES {
+            crate::style_engine::ensure_stylo_browser_compat_prefs();
+            return Rc::new(parse());
         }
-        crate::style_engine::ensure_stylo_browser_compat_prefs();
-        let sizes = Rc::new(moli_css_parse::parse_source_size_list(text, mode));
-        if text.len() <= MAX_SIZES_BYTES {
-            self.sizes
-                .borrow_mut()
-                .insert(text.into(), (mode, Rc::clone(&sizes)));
+        if self.query_base.borrow().as_ref() != Some(base) {
+            self.queries.borrow_mut().clear();
+            self.query_base.replace(Some(base.clone()));
         }
-        sizes
+        cached_syntax(&self.queries, text, mode, parse)
     }
 
     pub(crate) fn device(
@@ -160,17 +197,54 @@ mod tests {
             &syntax,
             &media.source_sizes(text, QuirksMode::Quirks)
         ));
-        for i in 0..=MAX_SIZES_ENTRIES {
+        for i in 0..=MAX_SYNTAX_ENTRIES {
             media.source_sizes(&format!("{i}px"), mode);
         }
-        assert_eq!(media.sizes.borrow().len(), MAX_SIZES_ENTRIES);
-        let large = " ".repeat(MAX_SIZES_BYTES + 1);
+        assert_eq!(media.sizes.borrow().len(), MAX_SYNTAX_ENTRIES);
+        let large = " ".repeat(MAX_SYNTAX_BYTES + 1);
         assert!(!Rc::ptr_eq(
             &media.source_sizes(&large, mode),
             &media.source_sizes(&large, mode)
         ));
         media.clear();
         assert_eq!(media.sizes.borrow().len(), 0);
+    }
+
+    #[test]
+    fn media_attributes_share_only_syntax_with_the_same_context() {
+        let media = DocumentMedia::default();
+        let base = url::Url::parse("https://example.org/a/").unwrap();
+        let other = base.join("../b/").unwrap();
+        let mode = QuirksMode::NoQuirks;
+        let text = "(min-width: 500px)";
+        let syntax = media.media_attribute(text, &base, mode);
+        for width in [640., 320., 800.] {
+            let device = media.device(
+                StyleViewport::new(Some(width), Some(480.)),
+                StyloStyleEnvironment::default(),
+                mode,
+            );
+            let reuse = media.media_attribute(text, &base, mode);
+            assert!(Rc::ptr_eq(&syntax, &reuse));
+            assert_eq!(media_list_matches(&reuse, &device), width >= 500.);
+        }
+        assert!(!Rc::ptr_eq(
+            &syntax,
+            &media.media_attribute(text, &other, mode)
+        ));
+        let quirks = media.media_attribute(text, &other, QuirksMode::Quirks);
+        assert!(!Rc::ptr_eq(
+            &quirks,
+            &media.media_attribute(text, &other, mode)
+        ));
+        let large = base.join(&"x".repeat(MAX_SYNTAX_BYTES)).unwrap();
+        assert!(!Rc::ptr_eq(
+            &media.media_attribute(text, &large, mode),
+            &media.media_attribute(text, &large, mode)
+        ));
+        media.clear();
+        assert!(media.queries.borrow().is_empty());
+        assert!(media.query_base.borrow().is_none());
     }
 
     #[test]
