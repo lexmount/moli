@@ -2556,6 +2556,56 @@ fn custom_function_definitions_follow_layer_order_across_stylesheets_and_cssom_e
 }
 
 #[test]
+fn function_style_queries_follow_parameter_and_property_types_across_calls() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-registration.test/",
+        r#"<!doctype html>
+        <style>
+          @property --count { syntax: "<integer>"; inherits: true; initial-value: 0; }
+          @property --ink { syntax: "<color>"; inherits: false; initial-value: black; }
+          @function --check-count() { result: if(style(--count: 7): yes; else: no); }
+          @function --check-ink() { result: if(style(--ink: #f00): red; else: other); }
+          @function --check() {
+            result: if(style(--c: red): red; style(--c: blue): blue; else: other);
+          }
+          @function --relay() { result: --check(); }
+          @function --outer(--c <color>) { result: --relay(); }
+          @function --override(--c <color>) { --c: #00f; result: --check(); }
+          @function --untyped() { --ink: red; result: --check-ink(); }
+          @function --local() { --c: #f00; result: --check(); }
+          @function --shadow(--c <color>) { result: --local(); }
+          @function --pass(--c) { result: var(--c); }
+          @function --argument(--c <color>) {
+            result: --pass(if(style(--c: red): yes; else: no));
+          }
+          #target {
+            --count: 7;
+            --ink: red;
+            --inherited: --check-count();
+            --own: --check-ink();
+            --nested: --outer(#f00);
+            --overridden: --override(#000);
+            --local-ink: --untyped();
+            --local-c: --shadow(blue);
+            --argument-value: --argument(#f00);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const style = getComputedStyle(document.getElementById("target"));
+  return ["--inherited", "--own", "--nested", "--overridden", "--local-ink",
+          "--local-c", "--argument-value"]
+    .map(name => style.getPropertyValue(name).trim()).join("|");
+})()"#,
+        )
+        .expect("style queries should use the closest binding's type");
+    assert_eq!(result, "yes|red|red|blue|other|other|yes");
+}
+
+#[test]
 fn custom_function_locals_shadow_registrations_and_resolve_cycles() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-locals.test/",
