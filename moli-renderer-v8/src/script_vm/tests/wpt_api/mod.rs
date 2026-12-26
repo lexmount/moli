@@ -38,5 +38,5 @@ fn svg_href_bindings() {
 
 #[test]
 fn dom_token_list_receivers() {
-    check_cases(include_str!("dom_token_list_receivers.js"), 144);
+    check_cases(include_str!("dom_token_list_receivers.js"), 196);
 }
