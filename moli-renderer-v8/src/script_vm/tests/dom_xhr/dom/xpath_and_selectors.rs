@@ -1219,6 +1219,42 @@ fn document_xpath_resolver_uses_callback_relevant_realm() {
 }
 
 #[test]
+fn dom_queries_validate_pseudo_elements_before_filtering_branches() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom-pseudo-selector.test/",
+        r#"<!doctype html><div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+    if (doc !== document) doc.body.innerHTML = '<div id="target"></div>';
+    const target = doc.getElementById("target");
+    for (const selector of ["#target:marker", "#target::highlight(foo bar)", "[=]::before",
+                            "div:bad::after", "::part()", "#target, ::cue(div > b)"]) {
+      for (const query of [() => doc.querySelectorAll(selector), () => target.matches(selector)]) {
+        try { query(); return "accepted " + selector; }
+        catch (error) { if (error.name !== "SyntaxError") throw error; }
+      }
+    }
+    for (const pseudo of ["::cue", "::cue(b, .item)", "::target-text", "::before::marker",
+                          "::slotted(div)::before"]) {
+      const mixed = pseudo + ", #target";
+      const all = doc.querySelectorAll(mixed);
+      if (doc.querySelector(pseudo) !== null || all.length !== 1 ||
+          all[0] !== target || !target.matches(mixed)) return mixed;
+    }
+  }
+  return "ok";
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_selector_queries_parse_webidl_strings() {
     let mut vm = new_parsed_test_vm(
         "https://dom-selector-webidl.test/path/index.html",
