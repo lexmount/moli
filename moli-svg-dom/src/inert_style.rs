@@ -3,6 +3,7 @@
 use std::{collections::HashMap, sync::LazyLock};
 
 use euclid::{Scale, Size2D};
+use moli_css_parse::BrowserFontMetrics;
 use moli_dom::native::{DomHost, NativeNodeId};
 use moli_layout::LayoutSize;
 use moli_selector::{
@@ -10,13 +11,10 @@ use moli_selector::{
 };
 use style::{
     context::{QuirksMode, StyleContext, ThreadLocalStyleContext},
-    device::{Device, servo::FontMetricsProvider},
+    device::Device,
     dom::TElement,
-    font_metrics::FontMetrics,
     media_queries::MediaType,
-    properties::{
-        ComputedValues, PropertyDeclarationBlock, parse_style_attribute, style_structs::Font,
-    },
+    properties::{ComputedValues, PropertyDeclarationBlock, parse_style_attribute},
     queries::values::PrefersColorScheme,
     selector_parser::SnapshotMap,
     servo_arc::Arc,
@@ -24,10 +22,6 @@ use style::{
     stylesheets::{CssRuleType, DocumentStyleSheet, Origin, UrlExtraData},
     stylist::Stylist,
     traversal::restyle_element,
-    values::{
-        computed::{CSSPixelLength, Length, font::GenericFontFamily},
-        specified::font::QueryFontMetricsFlags,
-    },
 };
 use url::Url;
 
@@ -107,14 +101,16 @@ impl ImageStylesheets {
         let (lock, ua) = &*IMAGE_UA;
         let adapter = StyloDomStyleAdapter::with_shared_lock(lock.clone());
         let document = host.document_handle();
+        let metrics = BrowserFontMetrics::for_svg_image();
+        let initial_style = metrics.initial_style();
         let device = Device::new(
             MediaType::screen(),
             QuirksMode::NoQuirks,
             Size2D::new(viewport.width, viewport.height),
             Size2D::new(viewport.width, viewport.height),
             Scale::new(1.0),
-            Box::new(ImageFontMetrics),
-            ComputedValues::initial_values_with_font_override(Font::initial_values()),
+            Box::new(metrics),
+            initial_style,
             PrefersColorScheme::Light,
             Default::default(),
             Default::default(),
@@ -186,28 +182,4 @@ fn parse_sheet(
             moli_css_parse::parse_media_query_list_with_context(media, url, QuirksMode::NoQuirks),
         ),
     ))
-}
-
-#[derive(Debug)]
-struct ImageFontMetrics;
-
-impl FontMetricsProvider for ImageFontMetrics {
-    fn query_font_metrics(
-        &self,
-        _vertical: bool,
-        _font: &Font,
-        _base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
-    ) -> FontMetrics {
-        FontMetrics::default()
-    }
-
-    fn base_size_for_generic(&self, _family: GenericFontFamily) -> Length {
-        Length::new(
-            Font::initial_values()
-                .clone_font_size()
-                .computed_size()
-                .px(),
-        )
-    }
 }

@@ -129,3 +129,70 @@ fn lengths_follow_a_family_that_script_changes() {
         serde_json::json!([[32, 32], [26, 32], [26, 26]]),
     );
 }
+
+#[test]
+fn explicit_relative_sizes_use_the_numeric_parent_instead_of_its_keyword() {
+    assert_font_sizes(
+        r#"<!doctype html><body style="font-size: large">"#,
+        r#"(() => {
+            function measure(fontSize) {
+                const child = document.createElement('code');
+                child.style.fontSize = fontSize;
+                document.body.append(child);
+                return size(child);
+            }
+            return JSON.stringify({
+                inherited: measure('inherit'),
+                relative: ['1em', '100%', 'calc(100%)', 'calc(50% + 50%)'].map(measure),
+                comparisons: ['min(100%, 125%)', 'max(50%, 100%)', 'clamp(50%, 100%, 125%)'].map(measure),
+                lengths: ['calc(100% + 0px)', 'calc(0 * 1px + 100%)', 'calc(1em)', 'calc(.5em + 50%)'].map(measure),
+                root: measure('1rem'),
+                larger: measure('larger'),
+                smaller: measure('smaller'),
+            });
+        })()"#,
+        // The fixed keyword table maps large to 16px. Relative sizes start
+        // at the parent's 18px and cross families at the 13/16 ratio.
+        serde_json::json!({
+            "inherited": 16,
+            "relative": [14.625, 14.625, 14.625, 14.625],
+            "comparisons": [14.625, 14.625, 14.625],
+            "lengths": [18, 18, 18, 18],
+            "root": 16,
+            "larger": 17.55,
+            "smaller": 12.1875,
+        }),
+    );
+}
+
+#[test]
+fn relative_sizes_survive_family_round_trips_and_nested_zoom() {
+    assert_font_sizes(
+        r#"<!doctype html>
+        <div style="font-size:large; zoom:1.25">
+            <span style="font-size:100%; zoom:2">
+                <code>
+                    <i style="font-family:serif; zoom:.5"></i>
+                    <i style="font-family:serif; zoom:.5; font-size:inherit"></i>
+                </code>
+            </span>
+        </div>
+        <code style="font-size:large"><i style="font-family:serif; font-size:1em"><code></code></i></code>"#,
+        r#"JSON.stringify([...document.querySelectorAll('div, span, code, i')].map(
+            node => Math.round(size(node) * 1000) / 1000
+        ))"#,
+        serde_json::json!([18, 18, 14.625, 18, 18, 16, 19.692, 16]),
+    );
+}
+
+#[test]
+fn changing_the_origin_of_an_equal_size_updates_descendants() {
+    assert_font_sizes(
+        r#"<!doctype html><div><code></code><code style="font-size:calc(100%)"></code></div>"#,
+        r#"JSON.stringify(['large', '18px', 'large', 'small'].map(fontSize => {
+            document.querySelector('div').style.fontSize = fontSize;
+            return [...document.querySelectorAll('code')].map(size);
+        }))"#,
+        serde_json::json!([[16, 14.625], [18, 18], [16, 14.625], [12, 10.5625]]),
+    );
+}
