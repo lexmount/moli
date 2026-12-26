@@ -74,12 +74,26 @@ pub struct CssFontShorthand {
     pub stretch: String,
 }
 
-pub(crate) fn font_longhands(value: &str) -> Option<font::Longhands> {
+fn font_longhands(value: &str) -> Option<font::Longhands> {
     with_descriptor_declaration_context(CssRuleType::Style, |context| {
         Parser::new(value)
             .parse_entirely(|input| font::parse_value(context, input))
             .ok()
     })
+}
+
+/// Resolve an absolute font size for consumers without a style context.
+/// Relative units and percentages need font or layout information.
+pub fn absolute_font_size_px(value: &str) -> Option<f32> {
+    use style::values::specified::{font::FontSize, length::LengthPercentage};
+    let FontSize::Length(size) = font_longhands(value)?.font_size else {
+        return None;
+    };
+    match size {
+        LengthPercentage::Length(length) => length.to_px_if_absolute(),
+        LengthPercentage::Calc(calc) => calc.to_computed_pixel_length_without_context().ok(),
+        LengthPercentage::Percentage(_) => None,
+    }
 }
 
 fn families(family: &FontFamily) -> Vec<CssFontFamily> {
@@ -462,6 +476,31 @@ mod tests {
             "system-ui",
         ] {
             assert!(!font_load_query_is_valid(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn absolute_font_size_uses_the_shorthand_size_only() {
+        for (font, px) in [
+            ("24.5px serif", 24.5),
+            ("bold 24px/1.5 serif", 24.0),
+            ("italic 24.75PX/32px serif", 24.75),
+            (r"italic/**/24p\78 /2 serif", 24.0),
+            ("calc(16px + 8px) serif", 24.0),
+            ("18pt/32px serif", 24.0),
+        ] {
+            assert_eq!(super::absolute_font_size_px(font), Some(px), "{font}");
+        }
+        for font in [
+            "-3px serif",
+            "medium serif",
+            "é日",
+            "1em / 32px serif",
+            "50% serif",
+            "calc(1em + 8px) serif",
+            "24px serif; color: red",
+        ] {
+            assert_eq!(super::absolute_font_size_px(font), None, "{font}");
         }
     }
 
