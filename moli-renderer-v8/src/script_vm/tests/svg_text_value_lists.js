@@ -51,6 +51,11 @@
           const animated = e[attr];
           return { root, e, animated, base: animated.baseVal, anim: animated.animVal };
         }
+        function detached(root, v = 5) {
+          const item = type === 'Length' ? root.createSVGLength() : root.createSVGNumber();
+          write(item, v);
+          return item;
+        }
         const tests = {
           identity: () => {
             const { e, base, anim } = setup();
@@ -150,6 +155,37 @@
               copy = base.appendItem(a);
             write(a, 9);
             return copy !== a && base.length === 3 && base[0] === a && value(base[2]) === 10;
+          },
+          'mutation/append-detached': () => {
+            const { root, base } = setup(),
+              a = detached(root);
+            return base.appendItem(a) === a && base[2] === a;
+          },
+          'mutation/insert-clamp': () => {
+            const { root, base } = setup(),
+              a = detached(root);
+            return base.insertItemBefore(a, 0xffffffff) === a && base[2] === a;
+          },
+          'mutation/replace-detaches': () => {
+            const { root, base } = setup(),
+              old = base[0],
+              a = detached(root);
+            return base.replaceItem(a, 0) === a && base[0] === a && (write(old, 9), value(a) === 5);
+          },
+          'mutation/remove-detaches': () => {
+            const { base } = setup(),
+              a = base[0];
+            return base.removeItem(0) === a && base.length === 1 && (write(a, 9), value(base[0]) === 20);
+          },
+          'mutation/index-replace': () => {
+            const { root, base } = setup(),
+              a = detached(root);
+            base[0] = a;
+            return base[0] === a && base.length === 2;
+          },
+          'mutation/index-range': () => {
+            const { root, base } = setup();
+            return throws(() => (base[2] = detached(root)), window.DOMException, 'IndexSizeError');
           },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
