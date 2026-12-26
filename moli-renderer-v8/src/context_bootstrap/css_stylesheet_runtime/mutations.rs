@@ -216,17 +216,6 @@ pub(crate) fn apply_live_stylesheet_keyframe_rule_delete_mutation<'s>(
     Ok(())
 }
 
-pub(crate) fn css_rule_native_font_face_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssFontFaceRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::font_face_view,
-    )?
-}
-
 pub(crate) fn css_rule_native_import_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -353,51 +342,6 @@ pub(crate) fn css_keyframe_rule_css_text_reset_can_use_live_stylesheet_declarati
         return false;
     };
     keyframe_selector_texts_match_with_stylo(&current_key_text, &parsed.selector_text)
-}
-
-pub(crate) fn apply_css_font_face_rule_descriptor_block_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    descriptor_text: &str,
-) -> bool {
-    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        let descriptors = binding.detached_parser_context(
-            CssRuleType::FontFace,
-            &Default::default(),
-            |context| {
-                moli_css_parse::parse_font_face_cssom_rule_with_stylo_context(
-                    context,
-                    descriptor_text,
-                )
-            },
-        );
-        return descriptors
-            .and_then(|descriptors| {
-                binding
-                    .native_rule()
-                    .replace_font_face_descriptors(binding.shared_lock(), descriptors)
-            })
-            .is_ok();
-    }
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
-    let Ok(()) = set_css_style_sheet_live_font_face_rule_descriptors(
-        scope,
-        parent_style_sheet,
-        &rule_path,
-        descriptor_text,
-    ) else {
-        return false;
-    };
-    sync_css_style_sheet_change(scope, parent_style_sheet);
-    true
 }
 
 pub(crate) fn apply_css_keyframe_rule_selector_mutation<'s>(
@@ -545,11 +489,6 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
     match rule_type {
         CssRuleType::Media | CssRuleType::Import | CssRuleType::CustomMedia => {
             crate::live_stylesheet::invalidate_media_outputs();
-        }
-        CssRuleType::FontFace => {
-            if let Some(view) = css_rule_native_font_face_rule_read(scope, rule) {
-                sync_css_font_face_rule_style_wrapper_from_stylo_view(scope, rule, &view);
-            }
         }
         CssRuleType::FontFeatureValues => {
             sync_css_font_feature_values_rule_slots_from_current_rule(scope, rule)
@@ -916,25 +855,4 @@ pub(crate) fn apply_css_font_feature_values_rule_map_clear<'s>(
         sync_css_style_sheet_change(scope, parent_style_sheet);
     }
     true
-}
-
-pub(crate) fn sync_css_font_face_rule_style_wrapper_from_stylo_view<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    rule_view: &CssFontFaceRuleView,
-) {
-    sync_css_font_face_rule_style_wrapper_from_text(scope, rule, &rule_view.style_text);
-}
-
-fn sync_css_font_face_rule_style_wrapper_from_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style_text: &str,
-) {
-    let Some(style) = get_private_value(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    set_style_object_css_text_without_notify(scope, style, style_text);
 }

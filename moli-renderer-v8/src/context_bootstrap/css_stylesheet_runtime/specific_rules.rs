@@ -10,23 +10,6 @@ pub(crate) fn css_property_rule_view_from_object<'s>(
     css_rule_native_property_rule_read(scope, object)
 }
 
-pub(crate) fn css_font_face_rule_view_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<CssFontFaceRuleView> {
-    css_rule_native_font_face_rule_read(scope, object)
-}
-
-pub(crate) fn css_font_face_rule_style_text_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    if let Some(view) = css_rule_native_font_face_rule_read(scope, object) {
-        return Some(view.style_text);
-    }
-    css_font_face_rule_view_from_object(scope, object).map(|view| view.style_text)
-}
-
 #[cfg(test)]
 pub(crate) fn css_page_rule_view_from_css_text(css_text: &str) -> Option<CssPageRuleView> {
     parse_page_rule_view_with_stylo(css_text)
@@ -1020,14 +1003,7 @@ pub(crate) fn css_font_face_rule_style_object<'s>(
         .expect("CSSFontFaceRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_font_face_descriptors(scope);
-    let style_text = css_font_face_rule_style_text_from_object(scope, rule).unwrap_or_default();
-    set_style_object_css_text(scope, style, &style_text);
-    if let Some(callback) = v8::Function::builder(css_font_face_rule_style_changed_callback)
-        .data(rule.into())
-        .build(scope)
-    {
-        set_lightweight_css_style_change_callback(scope, style, callback);
-    }
+    crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -1077,35 +1053,6 @@ pub(crate) fn css_margin_rule_style_object<'s>(
     crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(scope, rule, CSS_MARGIN_RULE_STYLE_OBJECT_SLOT, style.into());
     style
-}
-
-pub(crate) fn css_font_face_rule_style_changed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(rule) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    let style_text = lightweight_css_style_object_css_text(scope, args.this());
-    let Some(style_text) = parse_font_face_descriptor_block_with_stylo(&style_text) else {
-        sync_css_font_face_rule_style_wrapper_from_current_rule(scope, rule, args.this());
-        return;
-    };
-    if apply_css_font_face_rule_descriptor_block_mutation(scope, rule, &style_text) {
-        return;
-    }
-    sync_css_font_face_rule_style_wrapper_from_current_rule(scope, rule, args.this());
-}
-
-pub(crate) fn sync_css_font_face_rule_style_wrapper_from_current_rule<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    if let Some(style_text) = css_font_face_rule_style_text_from_object(scope, rule) {
-        set_style_object_css_text_without_notify(scope, style, &style_text);
-    }
 }
 
 pub(crate) fn css_keyframe_rule_key_text_getter_callback<'s>(

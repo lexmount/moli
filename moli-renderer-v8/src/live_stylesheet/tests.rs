@@ -1381,11 +1381,14 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     first
         .set_style_rule_declarations(&[1, 0], "background-image: url(icon.svg); color: green;")
         .unwrap();
-    first
-        .set_font_face_rule_descriptors(
-            &[2],
+    let descriptors = first.with_parser_context(CssRuleType::FontFace, None, |context| {
+        style::moli_rule_tree::parse_font_face_cssom_style(
+            context,
             "font-family: After; src: url(after.woff2) !important;",
         )
+    });
+    first
+        .set_font_face_rule_descriptors(&[2], descriptors)
         .unwrap();
     for (path, kind, text) in [
         (

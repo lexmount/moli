@@ -201,19 +201,6 @@ pub(crate) fn css_rule_snapshots_contain_nested_rules(rule_snapshots: &[CssRuleS
         .any(|rule_snapshot| rule_snapshot.rule_type != CssRuleType::NestedDeclarations)
 }
 
-pub(crate) fn lightweight_css_style_object_css_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> String {
-    lightweight_css_style_css_text(scope, style).unwrap_or_else(|| {
-        style
-            .get(scope, v8str(scope, "cssText").into())
-            .and_then(|value| value.to_string(scope))
-            .map(|value| value.to_rust_string_lossy(scope))
-            .unwrap_or_default()
-    })
-}
-
 #[cfg(test)]
 pub(crate) fn keyframes_name_candidate_matches(name: &str, serialized_name: &str) -> bool {
     css_keyframes_rule_name_from_css_text(&format!("@keyframes {serialized_name} {{}}"))
@@ -261,12 +248,4 @@ pub(crate) fn forward_rule_style<'s>(
         crate::util::v8str(scope, "cssText").into(),
         args.get(0),
     );
-}
-
-pub(crate) fn set_style_object_css_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    css_text: &str,
-) {
-    let _ = set_lightweight_css_style_css_text(scope, style, css_text);
 }

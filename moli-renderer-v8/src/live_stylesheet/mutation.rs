@@ -593,7 +593,7 @@ impl LiveStylesheet {
     pub(crate) fn set_font_face_rule_descriptors(
         &self,
         rule_path: &[usize],
-        descriptor_text: &str,
+        parsed: FontFaceRule,
     ) -> Result<(), CssRuleInsertError> {
         if !matches!(
             self.native_rule_at_path(rule_path),
@@ -601,7 +601,6 @@ impl LiveStylesheet {
         ) {
             return Err(CssRuleInsertError::HierarchyRequest);
         }
-        let parsed = self.parse_font_face_descriptor_block(descriptor_text)?;
         self.ensure_owned_contents_for_mutation();
         self.native_rule_at_path(rule_path)
             .ok_or(CssRuleInsertError::HierarchyRequest)?
@@ -784,15 +783,6 @@ impl LiveStylesheet {
                 parse_relative_rule_type,
             );
             parse_rule_selectors(context, selector_text)
-        })
-    }
-
-    fn parse_font_face_descriptor_block(
-        &self,
-        descriptor_text: &str,
-    ) -> Result<FontFaceRule, CssRuleInsertError> {
-        self.with_parser_context(CssRuleType::FontFace, None, |context| {
-            parse_font_face_cssom_rule_with_stylo_context(context, descriptor_text)
         })
     }
 
