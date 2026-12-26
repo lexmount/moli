@@ -364,6 +364,12 @@ impl ImageRequestKey {
         &self.url
     }
 
+    pub(super) fn matches_at_density(&self, selected: &Self, density: f64) -> bool {
+        self.url == selected.url
+            && self.cors_mode == selected.cors_mode
+            && density == selected.density()
+    }
+
     pub(super) fn density(&self) -> f64 {
         f64::from_bits(self.density_bits)
     }

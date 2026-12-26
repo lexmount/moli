@@ -51,8 +51,7 @@ impl PendingImageDecodeRequest {
             && host.dom_host().owner_document_handle(source.element)
                 == Some(source.owner_document_handle)
             && host.document_is_fully_active(source.owner_document_handle)
-            && image_selected_request_key(host, source.element).as_ref()
-                == Some(&source.request_key))
+            && host.image_decode_request_key(source.element).as_ref() == Some(&source.request_key))
         .then_some(source)
     }
 }
@@ -100,13 +99,25 @@ impl PageScriptHost {
         Some(())
     }
 
+    fn image_decode_request_key(
+        &self,
+        element: DomHandle,
+    ) -> Option<crate::types::ImageRequestKey> {
+        // Follow the admitted request even if a resize produces a different
+        // candidate while the image is offscreen. A source change retires the
+        // old slot. Before admission, decode still has to capture the candidate.
+        self.image_selection(element)
+            .map(|(request, _)| request.clone())
+            .or_else(|| image_selected_request_key(self, element))
+    }
+
     fn image_decode_source(&self, element: DomHandle) -> Option<ImageDecodeSource> {
         let owner_document_handle = self.dom_host().owner_document_handle(element)?;
         Some(ImageDecodeSource {
             element,
             owner_document_handle,
             element_owner: self.current_image_decode_element_owner(owner_document_handle)?,
-            request_key: image_selected_request_key(self, element)?,
+            request_key: self.image_decode_request_key(element)?,
         })
     }
 

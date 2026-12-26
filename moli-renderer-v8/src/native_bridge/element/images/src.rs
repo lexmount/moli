@@ -12,11 +12,10 @@ use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
-use super::super::styles::ComputedStyleRead;
 use super::super::{construct_simple_event, dispatch_public_event, resolve_url_like_attribute};
 use super::lazy::{
-    image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
-    lazy_image_is_revealed, revealed_lazy_image_handles,
+    LazyImageAdmission, image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
+    lazy_image_admission, lazy_image_is_revealed, revealed_lazy_image_handles,
 };
 use crate::style_engine::{StyleViewport, StyloStyleEnvironment, media_list::DocumentMedia};
 use std::rc::Rc;
@@ -80,7 +79,7 @@ pub(crate) fn queue_revealed_lazy_image_loads(
 ) {
     let handles = revealed_lazy_image_load_candidates(unsafe { &*runtime_ptr }, document);
     for handle in handles {
-        queue_revealed_lazy_image_load(scope, runtime_ptr, handle);
+        queue_revealed_lazy_image_load(scope, runtime_ptr, document, handle);
     }
 }
 
@@ -98,8 +97,21 @@ pub(crate) fn revealed_lazy_image_load_candidates(
 pub(crate) fn queue_revealed_lazy_image_load(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     handle: DomHandle,
 ) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    // A previous candidate can dispatch script. Recheck its Document and
+    // current request before replacing it or adjusting the existing pixels.
+    match lazy_image_admission(runtime, document, handle) {
+        Some(LazyImageAdmission::Start) => {}
+        Some(LazyImageAdmission::Reload) => reset_image_load_dispatch(runtime, handle),
+        Some(LazyImageAdmission::Density(density)) => {
+            runtime.update_image_density(handle, density);
+            return;
+        }
+        None => return,
+    }
     queue_image_load_event(
         scope,
         runtime_ptr,
@@ -317,6 +329,7 @@ pub(crate) fn image_selected_source(runtime: &PageScriptHost, handle: DomHandle)
 
 #[derive(Clone, Debug, PartialEq)]
 struct SelectedImageSource {
+    auto_sized: bool,
     url: String,
     density: f64,
 }
@@ -333,6 +346,7 @@ fn image_selected_source_candidate(
             .map(str::trim)
             .filter(|href| image_source_is_fetchable(href))
             .map(|href| SelectedImageSource {
+                auto_sized: false,
                 url: href.to_owned(),
                 density: 1.0,
             });
@@ -352,7 +366,7 @@ fn image_selected_source_candidate(
             srcset,
             src,
             element.attribute("sizes"),
-            || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
+            || runtime.image_auto_source_size(handle),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
         )
@@ -360,6 +374,7 @@ fn image_selected_source_candidate(
         return Some(candidate);
     }
     src.map(|src| SelectedImageSource {
+        auto_sized: false,
         url: src.to_owned(),
         density: 1.0,
     })
@@ -407,7 +422,7 @@ fn image_selected_picture_source(
                 source
                     .attribute("sizes")
                     .or_else(|| image_element.attribute("sizes")),
-                || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
+                || runtime.image_auto_source_size(handle),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
             )
@@ -525,6 +540,15 @@ pub(crate) fn image_selected_source_url(runtime: &PageScriptHost, handle: DomHan
     image_selected_resource(runtime, handle)
         .map(|selected| selected.url)
         .unwrap_or_default()
+}
+
+// A lazy image may have a newer candidate waiting for admission. Report
+// the resource that actually completed, including in resource timing.
+fn current_image_url(runtime: &PageScriptHost, handle: DomHandle) -> String {
+    runtime.image_selection(handle).map_or_else(
+        || image_selected_source_url(runtime, handle),
+        |(request, _)| request.url().to_owned(),
+    )
 }
 
 fn image_selected_resource(
@@ -722,7 +746,7 @@ fn record_local_image_resource_performance_entry(
     handle: DomHandle,
     initiator_type: &'static str,
 ) {
-    let url = image_selected_source_url(runtime, handle);
+    let url = current_image_url(runtime, handle);
     if url.is_empty() {
         return;
     }
@@ -896,8 +920,17 @@ fn selected_srcset_candidate(
         });
     }
 
+    let mut auto_sized = false;
     let source_size = if has_width {
-        source_size_for_sizes_attribute(sizes, auto_source_size, allows_auto_sizes, &viewport)
+        source_size_for_sizes_attribute(
+            sizes,
+            || {
+                auto_sized = true;
+                auto_source_size()
+            },
+            allows_auto_sizes,
+            &viewport,
+        )
     } else {
         0.0
     };
@@ -951,6 +984,7 @@ fn selected_srcset_candidate(
             }
         })
         .map(|candidate| SelectedImageSource {
+            auto_sized,
             url: candidate.url,
             density: candidate.descriptor.density.unwrap_or(1.0),
         })
@@ -1039,6 +1073,42 @@ fn source_size_for_sizes_attribute(
         .to_f64_px()
 }
 
+pub(super) fn auto_source_change(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    handle: DomHandle,
+) -> Option<LazyImageAdmission> {
+    let dom = runtime.dom_host();
+    let element = dom.element(handle)?;
+    // A <picture> can supply its own sizes or inherit it from the <img>.
+    // Avoid parsing srcset at each scroll for ordinary lazy images.
+    if !dom
+        .parent_node(handle)
+        .is_some_and(|parent| dom.is_html_element_named(parent, "picture"))
+    {
+        element.attribute("srcset")?;
+        let sizes = element.attribute("sizes")?;
+        let mode = dom.node(document)?.as_document()?.quirks_mode();
+        if !runtime
+            .document_media(document)
+            .source_sizes(sizes, mode)
+            .leading_auto
+        {
+            return None;
+        }
+    }
+    let (request, density) = runtime.image_selection(handle)?;
+    runtime.published_image_width(handle)?;
+    let selected = image_selected_resource(runtime, handle)?;
+    if !selected.auto_sized {
+        return None;
+    }
+    if selected.url != request.url() {
+        return Some(LazyImageAdmission::Reload);
+    }
+    (selected.density != density).then_some(LazyImageAdmission::Density(selected.density))
+}
+
 fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     runtime
         .dom_host()
@@ -1086,7 +1156,7 @@ fn image_current_src_value_for_handle(runtime: &PageScriptHost, handle: DomHandl
         .is_some_and(|element| element.image_load_dispatched())
         || runtime.image_resource_is_ready(handle);
     if complete {
-        image_selected_source_url(runtime, handle)
+        current_image_url(runtime, handle)
     } else {
         String::new()
     }
