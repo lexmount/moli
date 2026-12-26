@@ -36,7 +36,7 @@ fn font_face_descriptors_parse_css_and_convert_dictionaries_in_main_and_child_re
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     for realm in ["main", "child"] {
         assert_eq!(result[realm]["failures"], serde_json::json!([]), "{result}");
-        assert_eq!(result[realm]["checks"], 420, "{result}");
+        assert_eq!(result[realm]["checks"], 421, "{result}");
     }
     assert_eq!(result["borrowedValues"], serde_json::json!(["20%", "30%"]));
     assert_eq!(result["borrowedError"], true, "{result}");
