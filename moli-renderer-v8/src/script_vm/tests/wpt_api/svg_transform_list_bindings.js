@@ -117,6 +117,66 @@
             const { base } = setup();
             return Reflect.deleteProperty(base, '0') === false && base.length === 2;
           },
+          'list/sync': () => {
+            const { e, base, anim } = setup();
+            e.setAttribute(attribute, 'scale(6 7)');
+            return (
+              base.length === 1 &&
+              anim.length === 1 &&
+              base[0].type === 3 &&
+              base[0].matrix.a === 6 &&
+              anim[0].matrix.d === 7
+            );
+          },
+          'list/truncate': () => {
+            const { e, base } = setup(),
+              t = base.getItem(1),
+              m = t.matrix;
+            e.setAttribute(attribute, 'translate(8 9)');
+            return (
+              base.length === 1 &&
+              t.type === 3 &&
+              m.a === 4 &&
+              (t.setTranslate(20, 30), base.length === 1 && base[0].matrix.e === 8)
+            );
+          },
+          'list/invalid-clears': () => {
+            const { e, base, anim } = setup();
+            e.setAttribute(attribute, 'nonsense');
+            return (
+              base.length === 0 &&
+              anim.length === 0 &&
+              base[0] === undefined &&
+              throws(() => base.getItem(0), realm.DOMException, 'IndexSizeError')
+            );
+          },
+          'list/remove-attribute': () => {
+            const { e, base, anim } = setup();
+            e.removeAttribute(attribute);
+            return base.length === 0 && anim.length === 0;
+          },
+          'list/write-after-sync': () => {
+            const { e, base, root } = setup();
+            e.setAttribute(attribute, 'scale(6 7)');
+            const t = root.createSVGTransform();
+            t.setTranslate(20, 30);
+            base.appendItem(t);
+            return (
+              base.length === 2 &&
+              base[0].matrix.a === 6 &&
+              base[1] === t &&
+              base[1].matrix.e === 20
+            );
+          },
+          'list/clear': () => {
+            const { e, base, anim } = setup();
+            return (
+              base.clear() === undefined &&
+              base.length === 0 &&
+              anim.length === 0 &&
+              e.getAttribute(attribute) === ''
+            );
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
