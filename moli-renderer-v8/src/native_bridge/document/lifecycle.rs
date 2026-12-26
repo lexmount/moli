@@ -851,6 +851,61 @@ fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle
     (accepts_plain_text && is_text_control_user_editable(runtime, handle)).then_some(handle)
 }
 
+// Only unadorned wrappers around a single padding break may disappear.
+// Leave other paragraphs and explicit non-editable islands intact.
+fn clear_only_empty_div<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ptr: *mut PageScriptHost,
+    selection: v8::Local<'s, v8::Object>,
+    mut block: DomHandle,
+    forward: bool,
+) -> Option<bool> {
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    let host = contenteditable_editing_host(runtime, block)?;
+    let br = dom.first_child(block)?;
+    let padding = dom.node(br)?.as_element()?;
+    if !padding.is_html_element("br") || dom.next_sibling(br).is_some() {
+        return None;
+    }
+    if block == host || !padding.attributes().is_empty() {
+        return Some(false);
+    }
+    loop {
+        let element = dom.node(block)?.as_element()?;
+        let parent = dom.parent_node(block)?;
+        if !element.is_html_element("div")
+            || !element.attributes().is_empty()
+            || !dom.child_handles(parent).eq([block])
+        {
+            return Some(false);
+        }
+        if parent == host {
+            break;
+        }
+        block = parent;
+    }
+    if !super::super::node::append_child_in_reaction_scope(scope, ptr, host, br)
+        || !remove_child_in_reaction_scope(scope, ptr, host, block)
+    {
+        return Some(false);
+    }
+    let caret = crate::native_bridge::SelectionBoundarySnapshot {
+        container: host,
+        offset: 0,
+    };
+    crate::context_bootstrap::set_document_selection(scope, selection, caret, caret);
+    let direction = if forward {
+        TextEditInputType::DeleteContentForward
+    } else {
+        TextEditInputType::DeleteContentBackward
+    };
+    if let Some(event) = construct_input_event(scope, "input", direction, None) {
+        let _ = dispatch_public_event(scope, ptr, host, event);
+    }
+    Some(true)
+}
+
 fn exec_command_delete_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -914,6 +969,17 @@ fn exec_command_delete_selection<'s>(
             "",
             direction,
         );
+    }
+    if anchor_offset == 0
+        && let Some(changed) = clear_only_empty_div(
+            scope,
+            runtime_ptr,
+            selection,
+            parent,
+            command == "forwarddelete",
+        )
+    {
+        return changed;
     }
     let children = unsafe { &*runtime_ptr }
         .dom_host()

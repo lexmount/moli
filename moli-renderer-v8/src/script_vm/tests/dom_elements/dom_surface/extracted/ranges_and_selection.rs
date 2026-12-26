@@ -664,6 +664,41 @@ fn exec_command_deletes_one_scalar_from_a_collapsed_text_caret() {
 }
 
 #[test]
+fn delete_empty_div_flattens_only_plain_padding_lines() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const box = document.body.appendChild(document.createElement('div'));
+            box.contentEditable = 'true';
+            const sel = getSelection();
+            for (const [command, inputType] of [['delete','deleteContentBackward'],['forwardDelete','deleteContentForward']]) {
+                for (const nested of [false,true]) {
+                    box.innerHTML = nested ? '<div contenteditable="false"><div contenteditable><div><br></div></div></div>' : '<div><div><br></div></div>';
+                    const host = nested ? box.querySelector('[contenteditable=""]') : box;
+                    const br = host.querySelector('br');
+                    const events = [];
+                    host.oninput = e => events.push(e.inputType);
+                    host.focus();
+                    sel.collapse(br.parentNode, 0);
+                    if (!document.execCommand(command) || host.innerHTML !== '<br>' || host.firstChild !== br ||
+                        sel.anchorNode !== host || sel.anchorOffset || events.join() !== inputType) return 'clear '+host.innerHTML;
+                    if (!document.execCommand('insertText', false, 'x') || host.innerHTML !== 'x') return 'type '+host.innerHTML;
+                }
+                for (const html of ['<div id="keep"><div><br></div></div>', '<p><br></p>', '<div><br id="keep"></div>', '<div><br contenteditable="false"></div>', '<div><div><br></div><!--keep--></div>', '<br>']) {
+                    box.innerHTML = html;
+                    box.focus();
+                    sel.collapse(box.querySelector('br').parentNode,0);
+                    document.execCommand(command);
+                    if (box.innerHTML !== html) return 'retained '+html;
+                }
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 
