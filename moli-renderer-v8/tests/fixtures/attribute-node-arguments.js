@@ -19,7 +19,7 @@
     (doc.body || doc.documentElement).appendChild(root);
     const proto = callee.Element.prototype;
     const methods = ['getAttributeNode', 'getAttributeNodeNS', 'setAttributeNode', 'setAttributeNodeNS',
-      'removeAttributeNode'];
+      'removeAttributeNode', 'insertAdjacentElement', 'insertAdjacentText', 'insertAdjacentHTML'];
     const typeError = body => {try {body(); return false;} catch(error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}};
     const revoked = Proxy.revocable(root, handler); revoked.revoke();
     const badReceivers = [null, undefined, {}, Object.create(proto), Object.create(root),
@@ -28,7 +28,7 @@
       check(`${prefix}/${name}/receiver/${ri}`, () => {
         let conversions = 0;
         const poison = {toString() {conversions++; throw Error('conversion');}};
-        const args = !name.startsWith('get') ? [poison] : [poison, poison];
+        const args = name.includes('AttributeNode') && !name.startsWith('get') ? [poison] : [poison, poison];
         return typeError(() => proto[name].apply(receiver, args)) && conversions === 0 && traps === 0;
       });
     }
