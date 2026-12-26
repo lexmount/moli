@@ -109,7 +109,7 @@ fn element_computed_style_map_callback<'s>(
         host_ptr,
         handle,
         None,
-        window_host::ComputedStylePseudoArgument::originating_element(),
+        moli_selector::GetComputedStylePseudoElement::OriginatingElement,
     ) else {
         rv.set_undefined();
         return;
@@ -376,7 +376,7 @@ fn style_values_array<'s>(
     let values = values
         .into_iter()
         .map(|value| values::bind(scope, value, property).map(v8::Local::<v8::Value>::from))
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<smallvec::SmallVec<[_; 1]>>>()?;
     Some(v8::Array::new_with_elements(scope, &values))
 }
 

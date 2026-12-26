@@ -1,39 +1,44 @@
-use super::{
-    CssAtRuleKind, CssRuleOrderKind, CssomSelectorNamespaceContext, StyleRuleSelectorContext,
-    canonical_css_at_rule_text, css_at_rule_kind, css_function_rule_text_is_insertable,
-    css_grouping_rule_child_snapshots, css_keyframes_rule_child_snapshots,
-    css_rule_child_snapshots_from_stylo_stylesheet_context,
-    css_rule_text_is_insertable_with_selector_context_and_rule_context, css_rule_text_order_kind,
-    keyframe_rule_text_from_snapshot, nested_style_rule_block_text_if_has_rules,
-    normalize_cssom_font_feature_values_families, normalize_insert_rule_index,
-    parse_condition_rule_view_with_stylo,
-    parse_css_rule_list_top_level_snapshots_with_selector_context,
-    parse_stylesheet_rule_snapshots_with_stylo, parse_valid_keyframe_rule_text,
-    parse_valid_style_rule_text_with_selector_context, serialize_style_rule_css_text_with_context,
-    serialized_nested_grouping_rule_text, style_rule_text_from_snapshot,
+use super::{normalize_cssom_font_feature_values_families, normalize_insert_rule_index};
+use crate::live_stylesheet::{
+    LiveStylesheetRef, LiveStylesheetRegistry, StylesheetRuleWrapperBinding,
 };
-use style::stylesheets::CssRuleType;
+use moli_css_parse::CssRuleInsertError;
+use style::{
+    context::QuirksMode,
+    shared_lock::SharedRwLock,
+    stylesheets::{AllowImportRules, CssRuleType},
+    values::KeyframesName,
+};
 use style_traits::ToCss;
 
-fn parsed_top_level_rule_texts(css_text: &str) -> Vec<String> {
-    parse_css_rule_list_top_level_snapshots_with_selector_context(
-        css_text,
-        &CssomSelectorNamespaceContext::default(),
+fn sheet(text: &str) -> LiveStylesheetRef {
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    LiveStylesheetRegistry::default().create(
+        text,
+        url::Url::parse("https://example.test/sheet.css").unwrap(),
+        QuirksMode::NoQuirks,
+        AllowImportRules::Yes,
+        SharedRwLock::new(),
     )
-    .into_iter()
-    .map(|snapshot| snapshot.css_text)
-    .collect()
 }
 
-fn top_level_rule_is_insertable(
-    css_text: &str,
-    selector_context: &CssomSelectorNamespaceContext,
-) -> bool {
-    css_rule_text_is_insertable_with_selector_context_and_rule_context(
-        css_text,
-        selector_context,
-        StyleRuleSelectorContext::TopLevel,
-    )
+fn parsed_top_level_rule_texts(text: &str) -> Vec<String> {
+    let sheet = sheet(text);
+    (0..sheet.top_level_rule_count())
+        .map(|i| sheet.rule_binding_at_path(vec![i]).unwrap().css_text())
+        .collect()
+}
+
+fn insert(text: &str) -> Result<StylesheetRuleWrapperBinding, CssRuleInsertError> {
+    let sheet = sheet("");
+    sheet.insert_rule(text, 0)?;
+    Ok(sheet.rule_binding_at_path(vec![0]).unwrap())
+}
+
+fn inserted_text(text: &str, kind: CssRuleType) -> String {
+    let rule = insert(text).unwrap();
+    assert_eq!(rule.rule_type(), kind);
+    rule.css_text()
 }
 
 #[test]
@@ -54,23 +59,20 @@ fn explicit_insert_rule_index_at_or_below_length_is_allowed() {
 }
 
 #[test]
-fn insert_rule_order_kind_uses_stylo_or_at_keyword_boundary() {
-    assert!(matches!(
-        css_rule_text_order_kind("@import url(\"a.css\");"),
-        CssRuleOrderKind::Import
-    ));
-    assert!(matches!(
-        css_rule_text_order_kind("@namespace svg url(\"http://www.w3.org/2000/svg\");"),
-        CssRuleOrderKind::Namespace
-    ));
-    assert!(matches!(
-        css_rule_text_order_kind("@imported url(\"a.css\");"),
-        CssRuleOrderKind::Other
-    ));
-    assert!(matches!(
-        css_rule_text_order_kind("@namespacex svg url(\"http://www.w3.org/2000/svg\");"),
-        CssRuleOrderKind::Other
-    ));
+fn insert_rule_enforces_import_order_and_keyword_boundaries() {
+    let sheet = sheet("");
+    sheet.insert_rule(r#"@import url("a.css");"#, 0).unwrap();
+    sheet
+        .insert_rule(r#"@namespace svg url("http://www.w3.org/2000/svg");"#, 1)
+        .unwrap();
+    assert!(sheet.insert_rule(r#"@import url("b.css");"#, 2).is_err());
+    for text in [
+        r#"@imported url("a.css");"#,
+        r#"@namespacex svg url("http://www.w3.org/2000/svg");"#,
+    ] {
+        assert!(sheet.insert_rule(text, 0).is_err(), "{text}");
+    }
+    assert_eq!(sheet.top_level_rule_count(), 2);
 }
 
 #[test]
@@ -114,11 +116,30 @@ fn css_style_sheet_rule_text_parser_keeps_escaped_namespace_attribute_selectors(
 }
 
 #[test]
+fn custom_media_rules_serialize_empty_and_nonempty_conditions() {
+    for (source, expected) in [
+        ("@custom-media --empty;", "@custom-media --empty;"),
+        ("@custom-media --first TRUE;", "@custom-media --first true;"),
+        (
+            "@custom-media --second false;",
+            "@custom-media --second false;",
+        ),
+        (
+            r"@custom-media --a\;b print,screen;",
+            r"@custom-media --a\;b print, screen;",
+        ),
+    ] {
+        let binding = insert(source).unwrap();
+        assert_eq!(binding.css_text(), expected);
+        assert_eq!(binding.snapshot().css_text, expected);
+    }
+}
+
+#[test]
 fn simple_style_rule_snapshot_fields_materialize_without_reparse() {
-    let rule_snapshots = parse_stylesheet_rule_snapshots_with_stylo(
-        ".one { color: red; background-image: url(icon.png); }",
-    );
-    let rule_snapshot = &rule_snapshots[0];
+    let rule_snapshot = insert(".one { color: red; background-image: url(icon.png); }")
+        .unwrap()
+        .snapshot();
     assert_eq!(rule_snapshot.rule_type, CssRuleType::Style);
     assert_eq!(rule_snapshot.selector_text.as_deref(), Some(".one"));
     assert_eq!(
@@ -126,29 +147,17 @@ fn simple_style_rule_snapshot_fields_materialize_without_reparse() {
         Some(r#"color: red; background-image: url("icon.png");"#)
     );
 
-    let parsed = style_rule_text_from_snapshot(
-        rule_snapshot,
-        &CssomSelectorNamespaceContext::default(),
-        StyleRuleSelectorContext::TopLevel,
-    )
-    .expect("plain style rule view should provide selector/declaration fields");
-    assert_eq!(parsed.selector_text, ".one");
     assert_eq!(
-        parsed.style_text,
-        r#"color: red; background-image: url("icon.png");"#
-    );
-    assert_eq!(
-        parsed.css_text,
+        rule_snapshot.css_text,
         r#".one { color: red; background-image: url("icon.png"); }"#
     );
 }
 
 #[test]
 fn nested_style_rule_snapshot_fields_materialize_without_reparse() {
-    let rule_snapshots = parse_stylesheet_rule_snapshots_with_stylo(
-        ".host { color: red; & .child { color: blue; } --after: 1; }",
-    );
-    let rule_snapshot = &rule_snapshots[0];
+    let rule_snapshot = insert(".host { color: red; & .child { color: blue; } --after: 1; }")
+        .unwrap()
+        .snapshot();
     assert_eq!(rule_snapshot.rule_type, CssRuleType::Style);
     assert_eq!(rule_snapshot.selector_text.as_deref(), Some(".host"));
     assert!(!rule_snapshot.child_rules.is_empty());
@@ -162,28 +171,19 @@ fn nested_style_rule_snapshot_fields_materialize_without_reparse() {
     );
     assert_eq!(rule_snapshot.child_rules[1].css_text, "--after: 1;");
 
-    let parsed = style_rule_text_from_snapshot(
-        rule_snapshot,
-        &CssomSelectorNamespaceContext::default(),
-        StyleRuleSelectorContext::TopLevel,
-    )
-    .expect("nested style rule view should provide selector/declaration/child fields");
-    assert_eq!(parsed.selector_text, ".host");
     assert_eq!(
-        parsed.style_text,
-        "color: red;\n& .child { color: blue; }\n--after: 1;"
-    );
-    assert_eq!(
-        parsed.css_text,
+        rule_snapshot.css_text,
         ".host {\n  color: red;\n  & .child { color: blue; }\n  --after: 1;\n}"
     );
 }
 
 #[test]
 fn descriptor_rule_snapshots_expose_declaration_fields() {
-    let rule_snapshots = parse_stylesheet_rule_snapshots_with_stylo(
+    let sheet = sheet(
         r#"@font-face { font-family: Foo; src: local(Foo); } @page :first { margin-top: 1px; @top-left { content: "x"; } }"#,
     );
+    let rule_snapshots =
+        [0, 1].map(|index| sheet.rule_binding_at_path(vec![index]).unwrap().snapshot());
 
     assert_eq!(rule_snapshots[0].rule_type, CssRuleType::FontFace);
     assert_eq!(
@@ -208,9 +208,10 @@ fn descriptor_rule_snapshots_expose_declaration_fields() {
 
 #[test]
 fn css_keyframes_rule_child_snapshots_use_native_rule_children() {
-    let child_rules = css_keyframes_rule_child_snapshots(
-        "@keyframes slide { from { opacity: 0; } to { opacity: 1; } }",
-    );
+    let child_rules = insert("@keyframes slide { from { opacity: 0; } to { opacity: 1; } }")
+        .unwrap()
+        .snapshot()
+        .child_rules;
 
     assert_eq!(
         child_rules
@@ -230,53 +231,23 @@ fn css_keyframes_rule_child_snapshots_use_native_rule_children() {
         Some("opacity: 1;")
     );
     assert!(child_rules.iter().all(|rule| rule.child_rules.is_empty()));
-
-    let parsed = keyframe_rule_text_from_snapshot(&child_rules[0]).expect("keyframe view fields");
-    assert_eq!(parsed.selector_text, "0%");
-    assert_eq!(parsed.style_text, "opacity: 0;");
-    assert_eq!(parsed.css_text, "0% { opacity: 0; }");
 }
 
 #[test]
-fn user_style_rule_text_validation_uses_stylo_snapshot() {
-    let parsed = parse_valid_style_rule_text_with_selector_context(
-        ".one { color: red; }",
-        &CssomSelectorNamespaceContext::default(),
-    )
-    .expect("valid style rule should parse through Stylo rule view");
-    assert_eq!(parsed.selector_text, ".one");
-    assert_eq!(parsed.style_text, "color: red;");
-    assert_eq!(parsed.css_text, ".one { color: red; }");
-    assert!(
-        parse_valid_style_rule_text_with_selector_context(
-            ".one { color: red; } .two { color: blue; }",
-            &CssomSelectorNamespaceContext::default(),
-        )
-        .is_none(),
-        "single-rule user input must not accept multiple rules"
+fn insert_rule_accepts_exactly_one_style_rule() {
+    let rule = insert(".one { color: red; }").unwrap();
+    assert_eq!(rule.style_selector_text().as_deref(), Some(".one"));
+    assert_eq!(
+        rule.snapshot().declaration_text.as_deref(),
+        Some("color: red;")
     );
-}
-
-#[test]
-fn user_keyframe_rule_text_validation_uses_stylo_keyframe_view() {
-    let parsed = parse_valid_keyframe_rule_text("from { opacity: 0; }")
-        .expect("valid keyframe child rule should parse in keyframes context");
-    assert_eq!(parsed.selector_text, "0%");
-    assert_eq!(parsed.style_text, "opacity: 0;");
-    assert_eq!(parsed.css_text, "0% { opacity: 0; }");
-    assert!(
-        parse_valid_keyframe_rule_text("from { opacity: 0; } to { opacity: 1; }").is_none(),
-        "single keyframe rule input must not accept multiple keyframe blocks"
-    );
+    assert_eq!(rule.css_text(), ".one { color: red; }");
+    assert!(insert(".one { color: red; } .two { color: blue; }").is_err());
 }
 
 #[test]
 fn css_grouping_rule_child_snapshots_use_native_rule_children() {
-    let child_rules = css_grouping_rule_child_snapshots(
-            "@media screen { .one { color: red; } @supports (display: grid) { .two { display: grid; } } }",
-            CssAtRuleKind::Media,
-        )
-        .expect("media rule should expose child views");
+    let child_rules = insert("@media screen { .one { color: red; } @supports (display: grid) { .two { display: grid; } } }").unwrap().snapshot().child_rules;
 
     assert_eq!(
         child_rules
@@ -296,11 +267,11 @@ fn css_grouping_rule_child_snapshots_use_native_rule_children() {
 
 #[test]
 fn css_grouping_rule_child_snapshots_use_stylo_page_margin_children() {
-    let child_rules = css_grouping_rule_child_snapshots(
-        r#"@page :first { margin-top: 1px; @top-left { content: "x"; color: red; } }"#,
-        CssAtRuleKind::Page,
-    )
-    .expect("page rule should expose margin child views");
+    let child_rules =
+        insert(r#"@page :first { margin-top: 1px; @top-left { content: "x"; color: red; } }"#)
+            .unwrap()
+            .snapshot()
+            .child_rules;
 
     assert_eq!(
         child_rules
@@ -313,19 +284,7 @@ fn css_grouping_rule_child_snapshots_use_stylo_page_margin_children() {
 
 #[test]
 fn css_style_rule_child_snapshots_use_stylo_stylesheet_context() {
-    let stylesheet_rules = parse_stylesheet_rule_snapshots_with_stylo(
-            ".a { --a: 1; & { --c: 1; } --d: 1; @media (width > 100px) { --x: 1; .b { } --z: 1; } --w: 1; }",
-        )
-        .into_iter()
-        .map(|rule| rule.css_text)
-        .collect::<Vec<_>>();
-    let child_rules = css_rule_child_snapshots_from_stylo_stylesheet_context(
-        &stylesheet_rules,
-        CssRuleType::Style,
-        &stylesheet_rules[0],
-        true,
-    )
-    .expect("style rule should expose Stylo child views");
+    let child_rules = sheet(".a { --a: 1; & { --c: 1; } --d: 1; @media (width > 100px) { --x: 1; .b { } --z: 1; } --w: 1; }").rule_binding_at_path(vec![0]).unwrap().snapshot().child_rules;
 
     assert_eq!(
         child_rules
@@ -349,19 +308,7 @@ fn css_style_rule_child_snapshots_use_stylo_stylesheet_context() {
 
 #[test]
 fn css_style_rule_child_snapshots_use_parent_namespace_context() {
-    let stylesheet_rules = parse_stylesheet_rule_snapshots_with_stylo(
-            r#"@namespace svg url("http://www.w3.org/2000/svg"); .host { & > svg|path { color: blue; } }"#,
-        )
-        .into_iter()
-        .map(|rule| rule.css_text)
-        .collect::<Vec<_>>();
-    let child_rules = css_rule_child_snapshots_from_stylo_stylesheet_context(
-        &stylesheet_rules,
-        CssRuleType::Style,
-        &stylesheet_rules[1],
-        true,
-    )
-    .expect("style rule should parse nested namespace selector with parent context");
+    let child_rules = sheet(r#"@namespace svg url("http://www.w3.org/2000/svg"); .host { & > svg|path { color: blue; } }"#).rule_binding_at_path(vec![1]).unwrap().snapshot().child_rules;
 
     assert_eq!(
         child_rules
@@ -373,152 +320,136 @@ fn css_style_rule_child_snapshots_use_parent_namespace_context() {
 }
 
 #[test]
-fn selector_namespace_context_feeds_stylo_nested_parser() {
-    let mut selector_context = CssomSelectorNamespaceContext::default();
-    selector_context.record_rule_text(r#"@namespace svg url("http://www.w3.org/2000/svg");"#);
-
-    assert_eq!(
-        selector_context.stylo_parent_rule_texts(),
-        [String::from(
-            r#"@namespace svg url("http://www.w3.org/2000/svg");"#
-        )]
-    );
-    assert_eq!(
-        nested_style_rule_block_text_if_has_rules(
-            "& > svg|path { color: blue; }",
-            &selector_context,
+fn nested_insert_uses_the_parent_sheet_namespaces() {
+    let sheet = sheet(r#"@namespace svg url("http://www.w3.org/2000/svg"); .host {}"#);
+    let insert_child = |text| {
+        sheet.insert_nested_rule(
+            &[1],
+            text,
+            0,
+            CssRuleType::Style.bit(),
+            Some(CssRuleType::Style),
         )
-        .as_deref(),
-        Some("& > svg|path { color: blue; }")
+    };
+    assert!(insert_child("& > missing|path { color: blue; }").is_err());
+    insert_child("& > svg|path { color: blue; }").unwrap();
+    assert_eq!(
+        sheet.rule_binding_at_path(vec![1, 0]).unwrap().css_text(),
+        "& > svg|path { color: blue; }"
     );
 }
 
 #[test]
-fn nested_style_rule_string_serialization_uses_stylo_snapshots() {
+fn nested_style_rule_serialization_uses_the_live_rule() {
     assert_eq!(
-        serialize_style_rule_css_text_with_context(
-            ".host",
-            "color: red; & .child { color: blue } --after: 1",
-            &CssomSelectorNamespaceContext::default(),
+        inserted_text(
+            ".host { color: red; & .child { color: blue } --after: 1 }",
+            CssRuleType::Style
         ),
         ".host {\n  color: red;\n  & .child { color: blue; }\n  --after: 1;\n}"
     );
 }
 
 #[test]
-fn nested_grouping_string_serialization_uses_stylo_snapshots() {
+fn nested_grouping_serialization_uses_the_live_rule() {
     assert_eq!(
-        serialized_nested_grouping_rule_text(
-            CssAtRuleKind::Media,
-            "screen",
-            "color: red; & .child { color: blue }",
-            &CssomSelectorNamespaceContext::default(),
-            StyleRuleSelectorContext::Nested,
-        ),
+        sheet(".host { @media screen { color: red; & .child { color: blue } } }")
+            .rule_binding_at_path(vec![0, 0])
+            .unwrap()
+            .css_text(),
         "@media screen {\n  color: red;\n  & .child { color: blue; }\n}"
     );
 }
 
 #[test]
-fn css_at_rule_kind_classifies_common_cssom_rule_subclasses() {
+fn inserted_at_rules_expose_the_native_rule_type() {
     assert_eq!(
-        css_at_rule_kind("@import url(\"a.css\");"),
-        CssAtRuleKind::Import
-    );
-    assert_eq!(css_at_rule_kind("@layer A;"), CssAtRuleKind::Layer);
-    assert_eq!(
-        css_at_rule_kind("@media screen { body { color: red; } }"),
-        CssAtRuleKind::Media
+        insert("@import url(\"a.css\");").unwrap().rule_type(),
+        CssRuleType::Import
     );
     assert_eq!(
-        css_at_rule_kind("@scope (.a) { body { color: red; } }"),
-        CssAtRuleKind::Scope
+        insert("@layer A;").unwrap().rule_type(),
+        CssRuleType::LayerStatement
     );
     assert_eq!(
-        css_at_rule_kind("@supports (display: grid) { body { display: grid; } }"),
-        CssAtRuleKind::Supports
+        insert("@media screen { body { color: red; } }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Media
     );
     assert_eq!(
-        css_at_rule_kind("@container name (min-width: 100px) { body { color: red; } }"),
-        CssAtRuleKind::Container
+        insert("@scope (.a) { body { color: red; } }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Scope
     );
     assert_eq!(
-        css_at_rule_kind("@font-face { font-family: Test; src: url(test.woff2); }"),
-        CssAtRuleKind::FontFace
+        insert("@supports (display: grid) { body { display: grid; } }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Supports
     );
     assert_eq!(
-        css_at_rule_kind("@keyframes fade { from { opacity: 0; } to { opacity: 1; } }"),
-        CssAtRuleKind::Keyframes
+        insert("@container name (min-width: 100px) { body { color: red; } }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Container
     );
     assert_eq!(
-        css_at_rule_kind("@page { margin: 0; }"),
-        CssAtRuleKind::Page
+        insert("@font-face { font-family: Test; src: url(test.woff2); }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::FontFace
     );
     assert_eq!(
-        css_at_rule_kind("@namespace svg url(\"http://www.w3.org/2000/svg\");"),
-        CssAtRuleKind::Namespace
+        insert("@keyframes fade { from { opacity: 0; } to { opacity: 1; } }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Keyframes
     );
     assert_eq!(
-        css_at_rule_kind("@counter-style thumbs { system: cyclic; symbols: \"*\"; }"),
-        CssAtRuleKind::CounterStyle
+        insert("@page { margin: 0; }").unwrap().rule_type(),
+        CssRuleType::Page
     );
     assert_eq!(
-        css_at_rule_kind("@function --double() { result: 2px; }"),
-        CssAtRuleKind::Function
+        insert("@namespace svg url(\"http://www.w3.org/2000/svg\");")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Namespace
     );
     assert_eq!(
-        css_at_rule_kind("@document url(\"https://example.test/\") { body { color: red; } }"),
-        CssAtRuleKind::Unknown
+        insert("@counter-style thumbs { system: cyclic; symbols: \"*\"; }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::CounterStyle
     );
+    assert_eq!(
+        insert("@function --double() { result: 2px; }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Function
+    );
+    assert!(insert(r#"@document url("https://example.test/") { body { color: red; } }"#).is_err());
 }
 
 #[test]
 fn css_insert_rule_validation_rejects_block_at_rules_without_blocks() {
-    assert!(!top_level_rule_is_insertable(
-        "@media bad syntax;",
-        &Default::default()
-    ));
-    assert!(top_level_rule_is_insertable(
-        "@media print {}",
-        &Default::default()
-    ));
-    assert!(top_level_rule_is_insertable(
-        "@import url(\"a.css\");",
-        &Default::default()
-    ));
-    assert!(!top_level_rule_is_insertable(
-        "@import url(\"a.css\") {}",
-        &Default::default()
-    ));
-    assert!(!top_level_rule_is_insertable(
-        "@counter-style bad { system: cyclic; }",
-        &Default::default()
-    ));
-    assert!(!top_level_rule_is_insertable(
-        "@property --bad { syntax: \"<color>\"; inherits: false; }",
-        &Default::default()
-    ));
-    assert!(top_level_rule_is_insertable(
-        "@function --double() { result: 2px; }",
-        &Default::default()
-    ));
-    assert!(!top_level_rule_is_insertable(
-        "@function color() { result: red; }",
-        &Default::default()
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double();"
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; } @function --again() {}"
-    ));
-    assert!(!css_function_rule_text_is_insertable(
-        "@function --double() { result: 2px; } div {}"
-    ));
-    assert!(!top_level_rule_is_insertable(
-        "@function --double() { result: 2px; } @function --again() {}",
-        &Default::default()
-    ));
+    assert!(insert("@media bad syntax;").is_err());
+    assert!(insert("@media print {}").is_ok());
+    assert!(insert("@import url(\"a.css\");").is_ok());
+    assert!(insert("@import url(\"a.css\") {}").is_err());
+    assert!(insert("@counter-style bad { system: cyclic; }").is_err());
+    assert!(insert("@property --bad { syntax: \"<color>\"; inherits: false; }").is_err());
+    assert_eq!(
+        insert("@function --double() { result: 2px; }")
+            .unwrap()
+            .rule_type(),
+        CssRuleType::Function
+    );
+    assert!(insert("@function color() { result: red; }").is_err());
+    assert!(insert("@function --double();").is_err());
+    assert!(insert("@function --double() { result: 2px; } @function --again() {}").is_err());
+    assert!(insert("@function --double() { result: 2px; } div {}").is_err());
 }
 
 #[test]
@@ -532,10 +463,7 @@ fn css_insert_rule_validation_accepts_valid_layer_rules_only() {
         "@layer A {}",
         "@layer A.B {}",
     ] {
-        assert!(
-            top_level_rule_is_insertable(css_text, &Default::default()),
-            "{css_text} should be insertable"
-        );
+        assert!(insert(css_text).is_ok(), "{css_text} should be insertable");
     }
 
     for css_text in [
@@ -545,7 +473,7 @@ fn css_insert_rule_validation_accepts_valid_layer_rules_only() {
         "@layer A, B, C {}",
     ] {
         assert!(
-            !top_level_rule_is_insertable(css_text, &Default::default()),
+            insert(css_text).is_err(),
             "{css_text} should not be insertable"
         );
     }
@@ -563,10 +491,7 @@ fn css_insert_rule_validation_accepts_valid_scope_rules_only() {
         "@scope (.a) to (& > &) {}",
         "@scope (.a) to (> .b) {}",
     ] {
-        assert!(
-            top_level_rule_is_insertable(css_text, &Default::default()),
-            "{css_text} should be insertable"
-        );
+        assert!(insert(css_text).is_ok(), "{css_text} should be insertable");
     }
 
     for css_text in [
@@ -581,7 +506,7 @@ fn css_insert_rule_validation_accepts_valid_scope_rules_only() {
         "@scope to {}",
     ] {
         assert!(
-            !top_level_rule_is_insertable(css_text, &Default::default()),
+            insert(css_text).is_err(),
             "{css_text} should not be insertable"
         );
     }
@@ -597,10 +522,7 @@ fn css_insert_rule_validation_accepts_valid_container_rules_only() {
         "@container --foo {}",
         "@container container, container2 {}",
     ] {
-        assert!(
-            top_level_rule_is_insertable(css_text, &Default::default()),
-            "{css_text} should be insertable"
-        );
+        assert!(insert(css_text).is_ok(), "{css_text} should be insertable");
     }
 
     for css_text in [
@@ -613,7 +535,7 @@ fn css_insert_rule_validation_accepts_valid_container_rules_only() {
         "@container none not (width) {}",
     ] {
         assert!(
-            !top_level_rule_is_insertable(css_text, &Default::default()),
+            insert(css_text).is_err(),
             "{css_text} should not be insertable"
         );
     }
@@ -622,23 +544,23 @@ fn css_insert_rule_validation_accepts_valid_container_rules_only() {
 #[test]
 fn container_rule_css_text_is_canonicalized() {
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@container (width=100px) { #id { color: green } }",
-            CssAtRuleKind::Container
+            CssRuleType::Container
         ),
         "@container (width = 100px) {\n  #id { color: green; }\n}"
     );
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@container NAMe   (inline-sizE  < 1300px ) { #id { color: lime } }",
-            CssAtRuleKind::Container
+            CssRuleType::Container
         ),
         "@container NAMe (inline-size < 1300px) {\n  #id { color: lime; }\n}"
     );
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@container (width),(height) ,--foo ,--bar { }",
-            CssAtRuleKind::Container
+            CssRuleType::Container
         ),
         "@container (width), (height), --foo, --bar {\n}"
     );
@@ -647,14 +569,11 @@ fn container_rule_css_text_is_canonicalized() {
 #[test]
 fn namespace_rule_css_text_is_canonicalized() {
     assert_eq!(
-        canonical_css_at_rule_text(
-            "@namespace svg url(http://servo);",
-            CssAtRuleKind::Namespace
-        ),
+        inserted_text("@namespace svg url(http://servo);", CssRuleType::Namespace),
         "@namespace svg url(\"http://servo\");"
     );
     assert_eq!(
-        canonical_css_at_rule_text("@font-face { font-family: Test; }", CssAtRuleKind::FontFace),
+        inserted_text("@font-face { font-family: Test; }", CssRuleType::FontFace),
         "@font-face { font-family: Test; }"
     );
 }
@@ -662,27 +581,27 @@ fn namespace_rule_css_text_is_canonicalized() {
 #[test]
 fn layer_rule_css_text_is_canonicalized() {
     assert_eq!(
-        canonical_css_at_rule_text("@layer A;", CssAtRuleKind::Layer),
+        inserted_text("@layer A;", CssRuleType::LayerStatement),
         "@layer A;"
     );
     assert_eq!(
-        canonical_css_at_rule_text("@layer A,B.C.D,C;", CssAtRuleKind::Layer),
+        inserted_text("@layer A,B.C.D,C;", CssRuleType::LayerStatement),
         "@layer A, B.C.D, C;"
     );
     assert_eq!(
-        canonical_css_at_rule_text("@layer {}", CssAtRuleKind::Layer),
+        inserted_text("@layer {}", CssRuleType::LayerBlock),
         "@layer {\n}"
     );
     assert_eq!(
-        canonical_css_at_rule_text("@layer A.B {}", CssAtRuleKind::Layer),
+        inserted_text("@layer A.B {}", CssRuleType::LayerBlock),
         "@layer A.B {\n}"
     );
     assert_eq!(
-        canonical_css_at_rule_text(r"@layer abc\;oops\!;", CssAtRuleKind::Layer),
+        inserted_text(r"@layer abc\;oops\!;", CssRuleType::LayerStatement),
         r"@layer abc\;oops\!;"
     );
     assert_eq!(
-        canonical_css_at_rule_text(r"@layer a\.b.c {}", CssAtRuleKind::Layer),
+        inserted_text(r"@layer a\.b.c {}", CssRuleType::LayerBlock),
         "@layer a\\.b.c {\n}"
     );
 }
@@ -690,26 +609,25 @@ fn layer_rule_css_text_is_canonicalized() {
 #[test]
 fn scope_rule_css_text_is_canonicalized() {
     assert_eq!(
-        canonical_css_at_rule_text("@scope (.a){}", CssAtRuleKind::Scope),
+        inserted_text("@scope (.a){}", CssRuleType::Scope),
         "@scope (.a) {\n}"
     );
     assert_eq!(
-        canonical_css_at_rule_text("@scope (.a)to (.b){}", CssAtRuleKind::Scope),
+        inserted_text("@scope (.a)to (.b){}", CssRuleType::Scope),
         "@scope (.a) to (.b) {\n}"
     );
+    assert_eq!(inserted_text("@scope{}", CssRuleType::Scope), "@scope {\n}");
     assert_eq!(
-        canonical_css_at_rule_text("@scope{}", CssAtRuleKind::Scope),
-        "@scope {\n}"
-    );
-    assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@scope (.a) to (.b) { div { display: block; } }",
-            CssAtRuleKind::Scope
+            CssRuleType::Scope
         ),
         "@scope (.a) to (.b) {\n  div { display: block; }\n}"
     );
-    let view =
-        parse_condition_rule_view_with_stylo("@scope (.a) to (> .b) {}").expect("scope rule view");
+    let view = insert("@scope (.a) to (> .b) {}")
+        .unwrap()
+        .condition_rule_read()
+        .expect("scope rule view");
     assert_eq!(view.scope_start.as_deref(), Some(".a"));
     assert_eq!(view.scope_end.as_deref(), Some("> .b"));
 }
@@ -717,9 +635,9 @@ fn scope_rule_css_text_is_canonicalized() {
 #[test]
 fn grouping_rule_css_text_canonicalizes_nested_style_rules() {
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@supports (padding: 0) { dfn { width:0; } @supports (width: 0) { br { height:0; } } }",
-            CssAtRuleKind::Supports
+            CssRuleType::Supports
         ),
         "@supports (padding: 0) {\n  dfn { width: 0px; }\n  @supports (width: 0) {\n  br { height: 0px; }\n}\n}"
     );
@@ -728,16 +646,13 @@ fn grouping_rule_css_text_canonicalizes_nested_style_rules() {
 #[test]
 fn grouping_rule_css_text_uses_stylo_rule_view_serialization() {
     let css_text = "@media screen { .one { margin: 0; } @supports (display: grid) { .two { display: grid; } } }";
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("media rule should parse")
         .css_text;
 
-    assert_eq!(
-        canonical_css_at_rule_text(css_text, CssAtRuleKind::Media),
-        stylo_css_text
-    );
+    assert_eq!(inserted_text(css_text, CssRuleType::Media), stylo_css_text);
 }
 
 #[test]
@@ -765,24 +680,21 @@ fn starting_style_rule_accepts_an_empty_prelude_and_rejects_nonempty_preludes() 
 fn grouping_rule_css_text_uses_stylo_page_rule_child_serialization() {
     let css_text =
         r#"@media screen { @page :first { margin-top: 1px; @top-left { content: "x"; } } }"#;
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("media rule should parse")
         .css_text;
 
-    assert_eq!(
-        canonical_css_at_rule_text(css_text, CssAtRuleKind::Media),
-        stylo_css_text
-    );
+    assert_eq!(inserted_text(css_text, CssRuleType::Media), stylo_css_text);
 }
 
 #[test]
 fn keyframes_rule_css_text_canonicalizes_keyframe_declarations() {
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@keyframes foo { from { top: 0; left: 0; } to { top: 100px; left: 100px; } }",
-            CssAtRuleKind::Keyframes
+            CssRuleType::Keyframes
         ),
         "@keyframes foo {\n0% { top: 0px; left: 0px; }\n100% { top: 100px; left: 100px; }\n}"
     );
@@ -790,18 +702,11 @@ fn keyframes_rule_css_text_canonicalizes_keyframe_declarations() {
 
 #[test]
 fn keyframes_default_name_is_reserved_custom_ident() {
-    assert!(!top_level_rule_is_insertable(
-        "@keyframes default { from { opacity: 0; } to { opacity: 1; } }",
-        &Default::default()
-    ));
+    assert!(insert("@keyframes default { from { opacity: 0; } to { opacity: 1; } }").is_err());
     assert_eq!(
-        canonical_css_at_rule_text(
-            "@keyframes default { from { opacity: 0; } to { opacity: 1; } }",
-            CssAtRuleKind::Keyframes
-        ),
-        "@keyframes default { from { opacity: 0; } to { opacity: 1; } }"
+        KeyframesName::from_ident("default").to_css_string(),
+        "\"default\""
     );
-    assert_eq!(super::serialize_keyframes_name("default"), "\"default\"");
 }
 
 #[test]
@@ -817,37 +722,38 @@ fn keyframes_reserved_names_are_not_custom_ident_names() {
     ] {
         let css_text = format!("@keyframes {name} {{ from {{ opacity: 0; }} }}");
         assert!(
-            !top_level_rule_is_insertable(&css_text, &Default::default()),
+            insert(&css_text).is_err(),
             "{name} should not be insertable as a bare keyframes name"
         );
-        assert_eq!(super::serialize_keyframes_name(name), format!("\"{name}\""));
+        assert_eq!(
+            KeyframesName::from_ident(name).to_css_string(),
+            format!("\"{name}\"")
+        );
     }
 }
 
 #[test]
 fn keyframes_name_setter_serialization_is_validated_by_stylo() {
-    let serialized = super::serialize_keyframes_name("slide show");
-    assert_eq!(serialized, r"slide\ show");
-    assert_eq!(
-        super::css_keyframes_rule_name_from_css_text(&format!("@keyframes {serialized} {{}}"))
-            .as_deref(),
-        Some("slide show")
-    );
+    let sheet = sheet("@keyframes original {}");
+    sheet.set_keyframes_rule_name(&[0], "slide show").unwrap();
+    let rule = sheet.rule_binding_at_path(vec![0]).unwrap();
+    assert_eq!(rule.keyframes_name().as_deref(), Some("slide show"));
+    assert_eq!(rule.css_text(), "@keyframes slide\\ show {\n}");
 }
 
 #[test]
 fn descriptor_block_rule_css_text_is_single_line() {
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@font-face {\n src: local(\"foo\");\n font-family: foo;\n}",
-            CssAtRuleKind::FontFace
+            CssRuleType::FontFace
         ),
         "@font-face { font-family: foo; src: local(\"foo\"); }"
     );
     assert_eq!(
-        canonical_css_at_rule_text(
+        inserted_text(
             "@counter-style foo {\n system: cyclic;\n symbols: \"*\";\n suffix: \" \";\n}",
-            CssAtRuleKind::CounterStyle
+            CssRuleType::CounterStyle
         ),
         "@counter-style foo { system: cyclic; suffix: \" \"; symbols: \"*\"; }"
     );
@@ -857,14 +763,14 @@ fn descriptor_block_rule_css_text_is_single_line() {
 fn property_rule_css_text_uses_stylo_rule_view_serialization() {
     let css_text =
         r#"@property --accent { inherits: false; initial-value: red; syntax: "<color>"; }"#;
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("property rule should parse")
         .css_text;
 
     assert_eq!(
-        canonical_css_at_rule_text(css_text, CssAtRuleKind::Property),
+        inserted_text(css_text, CssRuleType::Property),
         stylo_css_text
     );
 }
@@ -872,14 +778,14 @@ fn property_rule_css_text_uses_stylo_rule_view_serialization() {
 #[test]
 fn font_feature_values_rule_css_text_uses_stylo_rule_view_serialization() {
     let css_text = "@font-feature-values test_family { @annotation { the_first: 6; } @styleset { yo: 7; di: 10 9 4 5; } }";
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
+    let stylo_css_text = style::moli_rule_tree::parse_stylesheet_rule_views(css_text)
         .into_iter()
         .next()
         .expect("font-feature-values rule should parse")
         .css_text;
 
     assert_eq!(
-        canonical_css_at_rule_text(css_text, CssAtRuleKind::FontFeatureValues),
+        inserted_text(css_text, CssRuleType::FontFeatureValues),
         stylo_css_text
     );
 }
@@ -907,10 +813,8 @@ fn font_feature_values_family_normalization_matches_chromium_raw_string_contract
     ];
 
     for (input, expected) in cases {
-        let (serialized, native) = normalize_cssom_font_feature_values_families(input).into_parts();
-        assert_eq!(serialized, expected, "input: {input:?}");
         assert_eq!(
-            native
+            normalize_cssom_font_feature_values_families(input)
                 .iter()
                 .map(ToCss::to_css_string)
                 .collect::<Vec<_>>()
@@ -924,31 +828,18 @@ fn font_feature_values_family_normalization_matches_chromium_raw_string_contract
 #[test]
 fn font_feature_values_family_normalization_tracks_enabled_css_wide_keywords() {
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let (serialized, native) =
-        normalize_cssom_font_feature_values_families("revert-rule, ReVeRt-RuLe").into_parts();
-
-    assert_eq!(serialized, r#""revert-rule", "ReVeRt-RuLe""#);
     assert_eq!(
-        native
+        normalize_cssom_font_feature_values_families("revert-rule, ReVeRt-RuLe")
             .iter()
             .map(ToCss::to_css_string)
             .collect::<Vec<_>>()
             .join(", "),
-        serialized
+        r#""revert-rule", "ReVeRt-RuLe""#
     );
 }
 
 #[test]
-fn page_rule_css_text_uses_stylo_rule_view_serialization() {
+fn page_rule_css_text_uses_the_single_line_cssom_form() {
     let css_text = r#"@page :first { margin-top: 1px; @top-left { content: "x"; color: red; } }"#;
-    let stylo_css_text = parse_stylesheet_rule_snapshots_with_stylo(css_text)
-        .into_iter()
-        .next()
-        .expect("page rule should parse")
-        .css_text;
-
-    assert_eq!(
-        canonical_css_at_rule_text(css_text, CssAtRuleKind::Page),
-        stylo_css_text
-    );
+    assert_eq!(inserted_text(css_text, CssRuleType::Page), css_text);
 }

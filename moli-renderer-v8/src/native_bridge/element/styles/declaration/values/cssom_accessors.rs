@@ -129,15 +129,9 @@ pub(super) fn computed_style_applies_with_observation(
 #[cfg(test)]
 mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
-    use super::{
-        KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_css, custom_function_container_rule_texts, format_css_number,
-        format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
-        normalize_computed_color_functions, normalize_css_integer_token,
-    };
+    use super::format_css_px;
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
-    use std::collections::HashMap;
 
     fn test_host() -> DomHost {
         DomHost::from_dom(NativeDom::new_html(
@@ -147,21 +141,6 @@ mod tests {
 
     fn connect_for_test(host: &mut DomHost, parent: DomHandle, child: DomHandle) {
         assert!(host.append_child_without_mutation_effects(parent, child));
-    }
-
-    fn nested_keyframes(depth: usize) -> String {
-        let mut css = "@keyframes anim { from { left: 0px; } to { left: 10px; } }".to_owned();
-        for _ in 0..depth {
-            css = format!("@media all {{ {css} }}");
-        }
-        css
-    }
-
-    #[test]
-    fn css_number_serialization_discards_bounded_f32_integer_noise() {
-        assert_eq!(format_css_number(120.000005), "120");
-        assert_eq!(format_css_number(-120.000005), "-120");
-        assert_eq!(format_css_number(120.00005), "120.00005");
     }
 
     #[test]
@@ -203,184 +182,5 @@ mod tests {
             connected_shadow_roots_for_test(&host, child_document),
             vec![child_root]
         );
-    }
-
-    #[test]
-    fn box_shorthand_component_keeps_function_whitespace_internal() {
-        assert_eq!(
-            box_shorthand_component("calc(10px + 5px) auto", 0).as_deref(),
-            Some("calc(10px + 5px)")
-        );
-        assert_eq!(
-            box_shorthand_component("calc(10px + 5px) auto", 1).as_deref(),
-            Some("auto")
-        );
-        assert_eq!(
-            box_shorthand_component("calc(50% + 2px) 4px", 0).as_deref(),
-            Some("calc(50% + 2px)")
-        );
-        assert_eq!(
-            box_shorthand_component("4px calc(50% + 2px)", 1).as_deref(),
-            Some("calc(50% + 2px)")
-        );
-    }
-
-    #[test]
-    fn css_integer_token_normalization_stays_renderer_local() {
-        assert_eq!(
-            normalize_css_integer_token("1111111111111111111111111").as_deref(),
-            Some("1111111111111111111111111")
-        );
-        assert_eq!(normalize_css_integer_token("+0012").as_deref(), Some("12"));
-        assert_eq!(normalize_css_integer_token("-000").as_deref(), Some("0"));
-        assert_eq!(normalize_css_integer_token("1.0"), None);
-        assert_eq!(normalize_css_integer_token("1px"), None);
-    }
-
-    #[test]
-    fn animation_shorthand_name_projection_stays_renderer_local() {
-        assert_eq!(
-            animation_shorthand_names("1s linear infinite alternate anim"),
-            vec!["anim"]
-        );
-        assert_eq!(
-            animation_shorthand_names("spin 1s ease, 200ms fade-in forwards"),
-            vec!["spin", "fade-in"]
-        );
-        assert!(animation_shorthand_names("none").is_empty());
-    }
-
-    #[test]
-    fn custom_css_function_parser_extracts_container_results() {
-        let mut functions = HashMap::new();
-        collect_custom_functions_from_css(
-            r#"
-            @function --b() {
-              @container --cont (width = 5px) { result: 5px; }
-              @container --cont (width = 10px) { result: 10px; }
-            }
-            "#,
-            &mut functions,
-        );
-        let function = functions.get("--b").expect("custom function");
-        assert_eq!(function.container_results.len(), 2);
-        assert_eq!(function.container_results[0].container_name, "--cont");
-        assert_eq!(function.container_results[0].width_px, 5.0);
-        assert_eq!(function.container_results[0].result, "5px");
-    }
-
-    #[test]
-    fn custom_css_function_container_projection_uses_rule_local_css_text() {
-        let rules = custom_function_container_rule_texts(
-            r#"
-            @container --cont (width = 5px) { result: 5px; }
-            @container --next (width = 10px) { result: 10px; }
-            "#,
-        );
-        assert_eq!(rules.len(), 2);
-        assert_eq!(
-            rules[0].css_text,
-            "@container --cont (width = 5px) {result: 5px;}"
-        );
-        assert!(
-            !rules[0].css_text.contains("--next"),
-            "custom-function container projection must not capture trailing rules"
-        );
-    }
-
-    #[test]
-    fn normalize_computed_color_functions_replaces_only_full_system_color_tokens() {
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px MenuText", None),
-            "rgb(0, 0, 0) 1px 1px"
-        );
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px menutext", None),
-            "rgb(0, 0, 0) 1px 1px"
-        );
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px NotMenuText", None),
-            "1px 1px NotMenuText"
-        );
-        assert_eq!(
-            normalize_computed_color_functions("1px 1px menutext, 2px 2px linktext", None),
-            "rgb(0, 0, 0) 1px 1px, rgb(0, 0, 238) 2px 2px"
-        );
-        assert_eq!(
-            normalize_computed_color_functions(
-                "1px 1px color-mix(in srgb, rgb(0,0,0), white)",
-                None
-            ),
-            "1px 1px color-mix(in srgb, rgb(0,0,0), white)"
-        );
-        assert_eq!(
-            normalize_computed_color_functions(
-                "1px 1px currentcolor, 2px 2px LinkText",
-                Some("rgb(10, 20, 30)")
-            ),
-            "rgb(10, 20, 30) 1px 1px, rgb(0, 0, 238) 2px 2px"
-        );
-    }
-
-    #[test]
-    fn keyframe_supported_animation_scan_has_depth_limit() {
-        let names = vec!["anim".to_owned()];
-
-        assert!(keyframe_has_supported_animation_values(
-            &nested_keyframes(KEYFRAME_NESTING_DEPTH_LIMIT),
-            &names
-        ));
-        assert!(!keyframe_has_supported_animation_values(
-            &nested_keyframes(KEYFRAME_NESTING_DEPTH_LIMIT + 1),
-            &names
-        ));
-    }
-
-    #[test]
-    fn keyframe_animation_scan_uses_stylo_nested_rule_snapshots() {
-        let names = vec!["move".to_owned()];
-        let css = r#"
-            @media all {
-              @supports (display: block) {
-                @keyframes move {
-                  from { left: 0px; }
-                  to { left: 20px; }
-                }
-              }
-            }
-        "#;
-
-        assert!(keyframe_has_supported_animation_values(css, &names));
-        assert_eq!(
-            keyframe_property_values(css, &names, "left"),
-            Some(("0px".to_owned(), "20px".to_owned()))
-        );
-    }
-
-    #[test]
-    fn keyframe_animation_scan_uses_pdb_declaration_values() {
-        let names = vec!["fade".to_owned()];
-        let css = r#"
-            @keyframes fade {
-              from {
-                background-color: rgb(0 128 0 / 50%);
-                width: calc(7px * up);
-              }
-              to {
-                background-color: rgb(0 128 0 / 50%);
-                width: calc(10px + 1vmin + 10%);
-              }
-            }
-        "#;
-
-        assert!(keyframe_has_supported_animation_values(css, &names));
-        assert_eq!(
-            keyframe_property_values(css, &names, "background-color"),
-            Some((
-                "rgba(0, 128, 0, 0.5)".to_owned(),
-                "rgba(0, 128, 0, 0.5)".to_owned()
-            ))
-        );
-        assert_eq!(keyframe_property_values(css, &names, "width"), None);
     }
 }

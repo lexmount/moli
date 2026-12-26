@@ -23,52 +23,6 @@ pub(crate) fn note_css_rule_wrapper_construction() {
     CSS_RULE_WRAPPER_CONSTRUCTION_COUNT.with(|count| count.set(count.get() + 1));
 }
 
-#[cfg(test)]
-pub(crate) fn css_at_rule_stylo_rule_type(kind: CssAtRuleKind) -> CssRuleType {
-    match kind {
-        CssAtRuleKind::Import => CssRuleType::Import,
-        CssAtRuleKind::Media => CssRuleType::Media,
-        CssAtRuleKind::CustomMedia => CssRuleType::CustomMedia,
-        CssAtRuleKind::FontFace => CssRuleType::FontFace,
-        CssAtRuleKind::FontFeatureValues => CssRuleType::FontFeatureValues,
-        CssAtRuleKind::Keyframes => CssRuleType::Keyframes,
-        CssAtRuleKind::Page => CssRuleType::Page,
-        CssAtRuleKind::Namespace => CssRuleType::Namespace,
-        CssAtRuleKind::CounterStyle => CssRuleType::CounterStyle,
-        CssAtRuleKind::Supports => CssRuleType::Supports,
-        CssAtRuleKind::Layer => CssRuleType::LayerBlock,
-        CssAtRuleKind::Container => CssRuleType::Container,
-        CssAtRuleKind::Scope => CssRuleType::Scope,
-        CssAtRuleKind::StartingStyle => CssRuleType::StartingStyle,
-        CssAtRuleKind::Property => CssRuleType::Property,
-        CssAtRuleKind::Unknown | CssAtRuleKind::Function => CssRuleType::LayerStatement,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn css_at_rule_kind_for_stylo_rule_type(
-    rule_type: CssRuleType,
-) -> Option<CssAtRuleKind> {
-    match rule_type {
-        CssRuleType::Import => Some(CssAtRuleKind::Import),
-        CssRuleType::Media => Some(CssAtRuleKind::Media),
-        CssRuleType::CustomMedia => Some(CssAtRuleKind::CustomMedia),
-        CssRuleType::FontFace => Some(CssAtRuleKind::FontFace),
-        CssRuleType::FontFeatureValues => Some(CssAtRuleKind::FontFeatureValues),
-        CssRuleType::Keyframes => Some(CssAtRuleKind::Keyframes),
-        CssRuleType::Page => Some(CssAtRuleKind::Page),
-        CssRuleType::Namespace => Some(CssAtRuleKind::Namespace),
-        CssRuleType::CounterStyle => Some(CssAtRuleKind::CounterStyle),
-        CssRuleType::Supports => Some(CssAtRuleKind::Supports),
-        CssRuleType::LayerBlock | CssRuleType::LayerStatement => Some(CssAtRuleKind::Layer),
-        CssRuleType::Container => Some(CssAtRuleKind::Container),
-        CssRuleType::Scope => Some(CssAtRuleKind::Scope),
-        CssRuleType::StartingStyle => Some(CssAtRuleKind::StartingStyle),
-        CssRuleType::Property => Some(CssAtRuleKind::Property),
-        _ => None,
-    }
-}
-
 pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
     rule_type: CssRuleType,
 ) -> Option<&'static str> {
@@ -227,24 +181,6 @@ pub(crate) fn retire_css_rule_list_for_stylesheet_replacement<'s>(
     reset_css_rule_list_materialized_items(scope, rules);
 }
 
-#[cfg(test)]
-pub(crate) fn css_rule_text_order_kind(css_text: &str) -> CssRuleOrderKind {
-    match css_text_single_stylo_rule_type(css_text) {
-        Some(CssRuleType::Import) => return CssRuleOrderKind::Import,
-        Some(CssRuleType::Namespace) => return CssRuleOrderKind::Namespace,
-        Some(_) => return CssRuleOrderKind::Other,
-        None => {}
-    }
-    let trimmed = css_text.trim_start();
-    if css_text_starts_with_at_keyword(trimmed, "import") {
-        CssRuleOrderKind::Import
-    } else if css_text_starts_with_at_keyword(trimmed, "namespace") {
-        CssRuleOrderKind::Namespace
-    } else {
-        CssRuleOrderKind::Other
-    }
-}
-
 // Generated receiver checks run before these callbacks. Resolve registered
 // native Proxies to the object that owns the rule's native slots.
 pub(crate) fn css_rule_receiver<'s>(
@@ -272,16 +208,6 @@ fn bind_css_at_rule_declaration<'s>(
     object
 }
 
-#[cfg(test)]
-pub(crate) fn css_at_rule_kind(css_text: &str) -> CssAtRuleKind {
-    css_text_single_stylo_rule_type(css_text)
-        .and_then(css_at_rule_kind_for_stylo_rule_type)
-        .or_else(|| {
-            single_custom_css_function_projection(css_text).map(|_| CssAtRuleKind::Function)
-        })
-        .unwrap_or(CssAtRuleKind::Unknown)
-}
-
 pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
     rule_type: CssRuleType,
 ) -> &'static str {
@@ -303,29 +229,6 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
         CssRuleType::Scope => "CSSScopeRule",
         CssRuleType::StartingStyle => "CSSStartingStyleRule",
         _ => "CSSRule",
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn css_at_rule_keyword(kind: CssAtRuleKind) -> &'static str {
-    match kind {
-        CssAtRuleKind::Unknown => "unknown",
-        CssAtRuleKind::Layer => "layer",
-        CssAtRuleKind::Import => "import",
-        CssAtRuleKind::Media => "media",
-        CssAtRuleKind::CustomMedia => "custom-media",
-        CssAtRuleKind::Scope => "scope",
-        CssAtRuleKind::FontFace => "font-face",
-        CssAtRuleKind::FontFeatureValues => "font-feature-values",
-        CssAtRuleKind::Keyframes => "keyframes",
-        CssAtRuleKind::Page => "page",
-        CssAtRuleKind::Namespace => "namespace",
-        CssAtRuleKind::CounterStyle => "counter-style",
-        CssAtRuleKind::Supports => "supports",
-        CssAtRuleKind::Container => "container",
-        CssAtRuleKind::StartingStyle => "starting-style",
-        CssAtRuleKind::Property => "property",
-        CssAtRuleKind::Function => "function",
     }
 }
 
@@ -401,18 +304,6 @@ pub(crate) fn css_rule_type_getter_callback<'s>(
     rv.set(v8::Integer::new_from_unsigned(scope, value).into());
 }
 
-pub(crate) fn css_rule_is_at_rule_wrapper<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    css_rule_native_rule_type(scope, rule).is_some_and(|kind| {
-        !matches!(
-            kind,
-            CssRuleType::Style | CssRuleType::Keyframe | CssRuleType::NestedDeclarations
-        )
-    })
-}
-
 pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
@@ -423,37 +314,6 @@ pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
         get_private_value(scope, instance.target(), CSS_RULE_PARENT_RULE_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
-}
-
-#[cfg(test)]
-pub(crate) fn css_rule_child_snapshots_from_stylo_stylesheet_context(
-    parent_stylesheet_rule_texts: &[String],
-    rule_type: CssRuleType,
-    css_text: &str,
-    constructed: bool,
-) -> Option<Vec<CssRuleSnapshot>> {
-    let stylesheet_text = parent_stylesheet_rule_texts.join(" ");
-    let rule_snapshots = parse_top_level_rule_snapshots_with_stylo(&stylesheet_text, constructed);
-    css_rule_child_snapshots_from_snapshots(&rule_snapshots, rule_type, css_text.trim())
-}
-
-#[cfg(test)]
-pub(crate) fn css_rule_child_snapshots_from_snapshots(
-    rule_snapshots: &[CssRuleSnapshot],
-    rule_type: CssRuleType,
-    css_text: &str,
-) -> Option<Vec<CssRuleSnapshot>> {
-    for rule_snapshot in rule_snapshots {
-        if rule_snapshot.rule_type == rule_type && rule_snapshot.css_text == css_text {
-            return Some(rule_snapshot.child_rules.clone());
-        }
-        if let Some(child_rules) =
-            css_rule_child_snapshots_from_snapshots(&rule_snapshot.child_rules, rule_type, css_text)
-        {
-            return Some(child_rules);
-        }
-    }
-    None
 }
 
 pub(crate) fn css_rule_current_css_text<'s>(

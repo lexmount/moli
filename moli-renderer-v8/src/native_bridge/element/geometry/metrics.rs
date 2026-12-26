@@ -5,7 +5,7 @@ use super::super::super::{
     node::{node_runtime_and_handle_from_object, node_runtime_and_handle_from_object_or_detached},
     set_wrapped_handle_or_null_for_receiver,
 };
-use super::super::styles::raw_inline_style_property_value;
+use super::super::styles::with_inline_longhand;
 use super::super::{queue_revealed_lazy_image_loads, queue_revealed_lazy_media_loads};
 use super::client_rect::ClientRect;
 use super::mock::compute_mock_client_rect;
@@ -285,12 +285,15 @@ fn detached_child_document_box_metric(
 }
 
 fn detached_metric_element_has_zero_mock_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    matches!(
-        raw_inline_style_property_value(runtime, handle, "display")
-            .unwrap_or_default()
-            .as_str(),
-        "none" | "contents"
-    ) || light_child_suppressed_by_shadow_host(runtime, handle)
+    use style::properties::{LonghandId, PropertyDeclaration};
+    with_inline_longhand(runtime, handle, LonghandId::Display, |declaration| {
+        let PropertyDeclaration::Display(display) = declaration else {
+            return None;
+        };
+        Some(display.is_none() || display.is_contents())
+    })
+    .unwrap_or(false)
+        || light_child_suppressed_by_shadow_host(runtime, handle)
 }
 
 fn light_child_suppressed_by_shadow_host(runtime: &PageScriptHost, handle: DomHandle) -> bool {

@@ -14,7 +14,7 @@ pub use interface_names::{
     html_element_interface_name, is_mathml_namespace, mathml_element_interface_name,
     svg_element_interface_name,
 };
-pub use svg::{SvgElementRef, SvgGeometryRef};
+pub use svg::{SvgBaseValueWrite, SvgElementRef, SvgGeometryRef};
 
 use super::inline_style::CssomStyleAttribute;
 use attribute::{html_aware_text_content, split_class_names};
@@ -1112,6 +1112,10 @@ impl Element {
         self.control_state().media_paused().unwrap_or(true)
     }
 
+    pub fn media_preserves_pitch(&self) -> bool {
+        self.control_state().media_preserves_pitch()
+    }
+
     pub fn media_audio_source_created(&self) -> bool {
         self.control_state().media_audio_source_created()
     }
@@ -1125,6 +1129,14 @@ impl Element {
             return false;
         }
         self.control_state_mut().set_media_paused(paused)
+    }
+
+    pub fn set_media_preserves_pitch(&mut self, preserves_pitch: bool) -> bool {
+        if !self.is_html_media() {
+            return false;
+        }
+        self.control_state_mut()
+            .set_media_preserves_pitch(preserves_pitch)
     }
 
     pub fn media_volume(&self) -> f64 {
@@ -1577,6 +1589,8 @@ impl Element {
             // preserve its current namespace/prefix and only update the value. Callers that need
             // namespace/local-name replacement semantics must go through `set_attribute_ns()`.
             if self.attributes[index].value() == value {
+                // The previous SVG value may have come from a numeric setter.
+                self.invalidate_svg_attribute_at(index);
                 return false;
             }
             self.attributes[index].set_value(value);
@@ -1633,6 +1647,7 @@ impl Element {
             let attribute = &mut self.attributes[index];
             let prefix_changed = replace_existing_prefix && attribute.prefix() != prefix.as_deref();
             if !prefix_changed && attribute.value() == value {
+                self.invalidate_svg_attribute_at(index);
                 return false;
             }
             if prefix_changed {

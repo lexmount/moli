@@ -92,6 +92,13 @@ pub(in crate::native_bridge::collections) fn object_collection_id(
         .map_err(|_| "live collection descriptor field had invalid type".to_owned())
 }
 
+pub(super) fn matches_named_item(host: &PageScriptHost, handle: DomHandle, key: &str) -> bool {
+    host.dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .is_some_and(|element| element.matches_named_item_key(key))
+}
+
 pub(in crate::native_bridge::collections) fn named_item_matches(
     host: &PageScriptHost,
     descriptor: &LiveCollectionDescriptor,
@@ -110,12 +117,7 @@ pub(in crate::native_bridge::collections) fn named_item_matches(
         .resolve(host)
         .iter()
         .copied()
-        .filter(|handle| {
-            host.dom_host()
-                .node(*handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.matches_named_item_key(key))
-        })
+        .filter(|handle| matches_named_item(host, *handle, key))
         .collect()
 }
 

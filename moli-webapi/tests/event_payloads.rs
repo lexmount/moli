@@ -59,9 +59,7 @@ fn initialize_wrapper<'s>(
         {
             continue;
         }
-        let getter = v8::Function::builder(state::event_value_attribute_getter)
-            .data(key)
-            .build(scope)?;
+        let getter = v8::Function::builder(core_getter).data(key).build(scope)?;
         let attributes = backing.get_property_attributes(scope, key)?;
         let mut descriptor =
             v8::PropertyDescriptor::new_from_get_set(getter.into(), v8::undefined(scope).into());
@@ -157,24 +155,26 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
             },
         );
         if kind == EventSubclassKind::PointerEvent {
-            // The embedder controls exposure; these callbacks only copy native payloads.
-            let coalesced = v8::FunctionTemplate::new(
-                scope,
-                subclasses::pointer_event_get_coalesced_events_callback,
-            );
-            let predicted = v8::FunctionTemplate::new(
-                scope,
-                subclasses::pointer_event_get_predicted_events_callback,
-            );
-            let prototype = template.prototype_template(scope);
-            prototype.set(v8str(scope, "getCoalescedEvents").into(), coalesced.into());
-            prototype.set(v8str(scope, "getPredictedEvents").into(), predicted.into());
+            #[derive(moli_webapi_declare::WebApiFunctionTemplate)]
+            #[webapi(interface = interfaces::PointerEvent, enumerable)]
+            struct Methods {
+                #[webapi(method = "getCoalescedEvents", length = 0, resolved_callback = subclasses::pointer_event_get_coalesced_events_callback)]
+                get_coalesced_events: (),
+                #[webapi(method = "getPredictedEvents", length = 0, resolved_callback = subclasses::pointer_event_get_predicted_events_callback)]
+                get_predicted_events: (),
+            }
+            let declaration = subclasses::EventTemplateDeclaration::new::<Methods>();
+            (declaration.install)(scope, template);
         }
         if kind == EventSubclassKind::KeyboardEvent {
-            let method = v8::FunctionTemplate::new(scope, subclasses::keyboard_event_init_callback);
-            template
-                .prototype_template(scope)
-                .set(v8str(scope, "initKeyboardEvent").into(), method.into());
+            #[derive(moli_webapi_declare::WebApiFunctionTemplate)]
+            #[webapi(interface = interfaces::KeyboardEvent, enumerable)]
+            struct Methods {
+                #[webapi(method = "initKeyboardEvent", length = 1, resolved_callback = subclasses::keyboard_event_init_callback)]
+                init_keyboard_event: (),
+            }
+            let declaration = subclasses::EventTemplateDeclaration::new::<Methods>();
+            (declaration.install)(scope, template);
         }
         if kind == EventSubclassKind::TouchEvent {
             moli_webapi::touch::install_touch_template_bindings(scope, template, "TouchEvent");

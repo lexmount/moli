@@ -3,8 +3,8 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::TextBaseline;
-use moli_layout::LayoutTransform2D;
+use moli_canvas::{BitmapFont, CompositeOperation, DEFAULT_FONT, TextBaseline};
+use moli_layout::{LayoutTransform2D, PaintLineCap, PaintLineJoin};
 use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
@@ -92,29 +92,68 @@ enum FontVariantCaps {
     TitlingCaps,
 }
 
-#[derive(Clone, Copy, Default)]
-struct TextRenderingHints {
+struct CanvasFont {
+    source: String,
+    bitmap: BitmapFont,
+}
+
+#[derive(Clone, Default)]
+struct TextState {
+    font: Option<Rc<CanvasFont>>,
+    baseline: TextBaseline,
     stretch: FontStretch,
     caps: FontVariantCaps,
     kerning: FontKerning,
     rendering: TextRendering,
 }
 
+// Save and restore the parsed paint values as a unit. Keep Web IDL
+// doubles intact until a draw needs an f32 representation.
+#[derive(Clone)]
+pub(super) struct PaintState {
+    fill: CanvasStyle,
+    stroke: CanvasStyle,
+    pub(super) alpha: f64,
+    pub(super) operation: CompositeOperation,
+    pub(super) line_width: f64,
+    pub(super) line_cap: PaintLineCap,
+    pub(super) line_join: PaintLineJoin,
+    pub(super) miter_limit: f64,
+    pub(super) dash_offset: f64,
+    pub(super) dash: Option<Rc<[f64]>>,
+}
+
+impl Default for PaintState {
+    fn default() -> Self {
+        Self {
+            fill: CanvasStyle::Color(AbsoluteColor::BLACK),
+            stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
+            alpha: 1.0,
+            operation: CompositeOperation::SourceOver,
+            line_width: 1.0,
+            line_cap: PaintLineCap::Butt,
+            line_join: PaintLineJoin::Miter,
+            miter_limit: 10.0,
+            dash_offset: 0.0,
+            dash: None,
+        }
+    }
+}
+
 struct DrawingState {
     path: Rc<RefCell<Canvas2dPathState>>,
     saved: Vec<SavedDrawingState>,
-    fill: CanvasStyle,
-    stroke: CanvasStyle,
-    text_baseline: TextBaseline,
-    hints: TextRenderingHints,
+    // Alternate labels often switch between two fonts. The absolute bitmap
+    // size depends only on the shorthand, so the last font is safe to reuse.
+    previous_font: Option<Rc<CanvasFont>>,
+    paint: PaintState,
+    text: TextState,
 }
 
 struct SavedDrawingState {
     transform: LayoutTransform2D,
-    fill: CanvasStyle,
-    stroke: CanvasStyle,
-    text_baseline: TextBaseline,
-    hints: TextRenderingHints,
+    paint: PaintState,
+    text: TextState,
 }
 
 macro_rules! text_hint {
@@ -126,7 +165,7 @@ macro_rules! text_hint {
             mut rv: v8::ReturnValue<'_, v8::Value>,
         ) {
             let token: &'static str =
-                with_canvas_state(scope, instance.target(), |state| state.hints.$field.into());
+                with_canvas_state(scope, instance.target(), |state| state.text.$field.into());
             rv.set(crate::util::v8str(scope, token).into());
         }
 
@@ -139,7 +178,7 @@ macro_rules! text_hint {
             if let Some(value) = args.get(0).to_string(scope)
                 && let Ok(hint) = value.to_rust_string_lossy(scope).parse::<$ty>()
             {
-                with_canvas_state(scope, instance.target(), |state| state.hints.$field = hint);
+                with_canvas_state(scope, instance.target(), |state| state.text.$field = hint);
             }
         }
     };
@@ -171,8 +210,15 @@ text_hint!(
     font_variant_caps_setter
 );
 
-impl DrawingState {
-    fn style(&mut self, slot: StyleSlot) -> &mut CanvasStyle {
+impl PaintState {
+    pub(super) fn style(&self, slot: StyleSlot) -> &CanvasStyle {
+        match slot {
+            StyleSlot::Fill => &self.fill,
+            StyleSlot::Stroke => &self.stroke,
+        }
+    }
+
+    fn style_mut(&mut self, slot: StyleSlot) -> &mut CanvasStyle {
         match slot {
             StyleSlot::Fill => &mut self.fill,
             StyleSlot::Stroke => &mut self.stroke,
@@ -247,10 +293,9 @@ fn with_canvas_state<'s, T>(
             CanvasResource::Drawing(DrawingState {
                 path: Rc::default(),
                 saved: Vec::new(),
-                fill: CanvasStyle::Color(AbsoluteColor::BLACK),
-                stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
-                text_baseline: TextBaseline::default(),
-                hints: TextRenderingHints::default(),
+                previous_font: None,
+                paint: PaintState::default(),
+                text: TextState::default(),
             }),
         )
     });
@@ -289,12 +334,14 @@ pub(super) fn pattern_state<'s>(
     }
 }
 
-pub(super) fn canvas_style<'s>(
+// Coerce JS arguments before entering this closure. Coercion can run
+// script that changes the same context, including restoring saved state.
+pub(super) fn with_paint_state<'s, T>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    slot: StyleSlot,
-) -> CanvasStyle {
-    with_canvas_state(scope, context, |state| state.style(slot).clone())
+    update: impl FnOnce(&mut PaintState) -> T,
+) -> T {
+    with_canvas_state(scope, context, |state| update(&mut state.paint))
 }
 
 impl StyleSlot {
@@ -331,7 +378,7 @@ impl StyleSlot {
         }
         set_private_value(scope, context, self.pattern_key(), object.into());
         with_canvas_state(scope, context, |state| {
-            *state.style(self) = CanvasStyle::Pattern(pattern)
+            *state.paint.style_mut(self) = CanvasStyle::Pattern(pattern)
         });
     }
 
@@ -342,7 +389,7 @@ impl StyleSlot {
         color: AbsoluteColor,
     ) {
         let old = with_canvas_state(scope, context, |state| {
-            std::mem::replace(state.style(self), CanvasStyle::Color(color))
+            std::mem::replace(state.paint.style_mut(self), CanvasStyle::Color(color))
         });
         if matches!(old, CanvasStyle::Pattern(_)) {
             set_private_value(scope, context, self.pattern_key(), v8::null(scope).into());
@@ -350,11 +397,54 @@ impl StyleSlot {
     }
 }
 
-pub(super) fn canvas_text_baseline<'s>(
+pub(super) fn canvas_font<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-) -> TextBaseline {
-    with_canvas_state(scope, context, |state| state.text_baseline)
+) -> Option<v8::Local<'s, v8::String>> {
+    let font = with_canvas_state(scope, context, |state| state.text.font.clone());
+    super::v8_string(
+        scope,
+        font.as_ref().map_or(DEFAULT_FONT, |font| &font.source),
+    )
+}
+
+pub(super) fn canvas_font_and_baseline<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> (BitmapFont, TextBaseline) {
+    with_canvas_state(scope, context, |state| {
+        let bitmap = state
+            .text
+            .font
+            .as_ref()
+            .map(|font| font.bitmap)
+            .unwrap_or_default();
+        (bitmap, state.text.baseline)
+    })
+}
+
+pub(super) fn set_canvas_font<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    source: String,
+) {
+    with_canvas_state(scope, context, |state| {
+        let matches = |font: &Rc<CanvasFont>| font.source == source;
+        if state.text.font.as_ref().is_some_and(matches) {
+            return;
+        }
+        if state.previous_font.as_ref().is_some_and(matches) {
+            std::mem::swap(&mut state.text.font, &mut state.previous_font);
+            return;
+        }
+        let bitmap = moli_css_parse::absolute_font_size_px(&source)
+            .map(BitmapFont::from_size_px)
+            .unwrap_or_default();
+        state.previous_font = state
+            .text
+            .font
+            .replace(Rc::new(CanvasFont { source, bitmap }));
+    });
 }
 
 pub(super) fn set_canvas_text_baseline<'s>(
@@ -362,24 +452,15 @@ pub(super) fn set_canvas_text_baseline<'s>(
     context: v8::Local<'s, v8::Object>,
     baseline: TextBaseline,
 ) {
-    with_canvas_state(scope, context, |state| state.text_baseline = baseline);
+    with_canvas_state(scope, context, |state| state.text.baseline = baseline);
 }
 
 // Keep JS objects (including pattern wrappers) reachable only through the
 // context. Each private frame links to its predecessor via the final slot.
 const SAVED_STATE: &str = "__moliCanvasSavedState";
-const DRAWING_SLOTS: [&str; 14] = [
-    super::CANVAS_CONTEXT_FONT_SLOT,
+const DRAWING_SLOTS: [&str; 5] = [
     super::CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
     super::CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
-    super::CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
-    super::CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
-    super::CANVAS_CONTEXT_LINE_WIDTH_SLOT,
-    super::CANVAS_CONTEXT_LINE_CAP_SLOT,
-    super::CANVAS_CONTEXT_LINE_JOIN_SLOT,
-    super::CANVAS_CONTEXT_MITER_LIMIT_SLOT,
-    super::CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
-    super::context2d::CANVAS_CONTEXT_LINE_DASH_SLOT,
     StyleSlot::Fill.pattern_key(),
     StyleSlot::Stroke.pattern_key(),
     SAVED_STATE,
@@ -399,10 +480,8 @@ pub(super) fn save_canvas_state<'s>(
         // transform used when adding future segments belongs to the stack.
         state.saved.push(SavedDrawingState {
             transform: state.path.borrow().transform(),
-            fill: state.fill.clone(),
-            stroke: state.stroke.clone(),
-            text_baseline: state.text_baseline,
-            hints: state.hints,
+            paint: state.paint.clone(),
+            text: state.text.clone(),
         });
     });
 }
@@ -424,10 +503,8 @@ pub(super) fn restore_canvas_state<'s>(
         let saved = state.saved.pop().expect("matching native canvas frame");
         let [a, b, c, d, e, f] = saved.transform.coefficients;
         state.path.borrow_mut().set_transform(a, b, c, d, e, f);
-        state.fill = saved.fill;
-        state.stroke = saved.stroke;
-        state.text_baseline = saved.text_baseline;
-        state.hints = saved.hints;
+        state.paint = saved.paint;
+        state.text = saved.text;
     });
 }
 
@@ -437,13 +514,15 @@ pub(super) fn reset_canvas_state<'s>(
 ) {
     if get_private_value(scope, context, CANVAS_STATE_SLOT).is_some() {
         set_private_value(scope, context, SAVED_STATE, v8::undefined(scope).into());
-        StyleSlot::Fill.set_color(scope, context, AbsoluteColor::BLACK);
-        StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
+        for style in [StyleSlot::Fill, StyleSlot::Stroke] {
+            set_private_value(scope, context, style.pattern_key(), v8::null(scope).into());
+        }
         with_canvas_state(scope, context, |state| {
             state.saved.clear();
+            state.previous_font = None;
             *state.path.borrow_mut() = Canvas2dPathState::default();
-            state.text_baseline = TextBaseline::default();
-            state.hints = TextRenderingHints::default();
+            state.paint = PaintState::default();
+            state.text = TextState::default();
         });
     }
 }

@@ -65,6 +65,16 @@ fn collection_named_value<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
         let runtime = unsafe { &mut *runtime_ptr };
+        // HTMLCollection.prototype.namedItem returns only the first hit, even
+        // when borrowed by a collection that shadows it with its own getter.
+        if interface == CollectionKind::HtmlCollection {
+            let first = descriptor
+                .resolve(runtime)
+                .iter()
+                .copied()
+                .find(|handle| matches_named_item(runtime, *handle, key))?;
+            return wrapped_handle_value(scope, runtime_ptr, first);
+        }
         let matches = named_item_matches(runtime, &descriptor, key);
         if interface == CollectionKind::FormControlsCollection && matches.len() > 1 {
             let live_descriptor = LiveCollectionDescriptor {
@@ -98,27 +108,29 @@ fn collection_named_value<'s>(
 
 pub(in crate::native_bridge::collections) fn node_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, args, rv, is_node_list_kind);
+    collection_item_callback_for(scope, instance.target(), args, rv, is_node_list_kind);
 }
 
 pub(in crate::native_bridge::collections) fn html_collection_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, args, rv, is_html_collection_kind);
+    collection_item_callback_for(scope, instance.target(), args, rv, is_html_collection_kind);
 }
 
 fn collection_item_callback_for<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     accepts: impl FnOnce(CollectionKind) -> bool,
 ) {
-    let object = args.this();
     let Some(kind) = collection_kind_from_object(scope, object) else {
         throw_type_error(scope, "Illegal invocation");
         return;

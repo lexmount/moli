@@ -228,16 +228,27 @@ fn replace_text_control_selection_with_events(
         return false;
     }
 
-    if matches!(events, TextControlEditEvents::BeforeInputAndInput)
-        && !dispatch_beforeinput(
+    if matches!(events, TextControlEditEvents::BeforeInputAndInput) {
+        let runtime = unsafe { &*runtime_ptr };
+        let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+            return false;
+        };
+        if !dispatch_beforeinput(
             scope,
             runtime_ptr,
             handle,
             input_type,
             input_type.data(replacement_text),
-        )
-    {
-        return false;
+        ) {
+            return false;
+        }
+        // A listener can move the control into another live document.
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.document_is_fully_active(document)
+            || runtime.dom_host().owner_document_handle(handle) != Some(document)
+        {
+            return false;
+        }
     }
 
     let runtime = unsafe { &*runtime_ptr };

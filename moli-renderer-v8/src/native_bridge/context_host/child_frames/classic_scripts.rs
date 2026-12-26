@@ -156,6 +156,18 @@ impl PageScriptHost {
             .is_some_and(ChildBrowsingContextEntry::is_executing_child_parser_script)
     }
 
+    pub(crate) fn ignore_destructive_writes_for_frame_script(
+        &self,
+        job: &FrameScriptJob,
+    ) -> Option<crate::document_runtime::IgnoreDestructiveWritesGuard> {
+        if job.kind != crate::frame_owner_model::FrameScriptJobKind::ExternalClassic {
+            return None;
+        }
+        let frame = self.frame_owner_child_handle_for_script_job(job)?;
+        let document = self.child_browsing_context_document_handle(frame)?;
+        Some(self.ignore_destructive_writes(document))
+    }
+
     pub(crate) fn push_frame_script_job_current_script(
         &mut self,
         job: &FrameScriptJob,

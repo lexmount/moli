@@ -6,76 +6,18 @@ use euclid::{Scale, Size2D};
 use style::{
     context::QuirksMode,
     device::Device,
-    media_queries::{MediaList, MediaQuery},
+    media_queries::MediaList,
     parser::ParserContext,
-    shared_lock::SharedRwLockReadGuard,
-    stylesheets::{
-        CssRule, CssRuleType, CustomMediaCondition, CustomMediaRule, Origin, UrlExtraData,
-    },
+    stylesheets::{CssRuleType, Origin, UrlExtraData},
 };
 use style_traits::{ParsingMode, ToCss};
 
-pub enum CssCustomMediaQuery {
-    Boolean(bool),
-    MediaList(String),
-}
-
-impl CssCustomMediaQuery {
-    pub fn as_css_text(&self) -> &str {
-        match self {
-            Self::Boolean(true) => "true",
-            Self::Boolean(false) => "false",
-            Self::MediaList(text) => text,
-        }
-    }
-}
-
-pub struct CssCustomMediaRuleView {
-    pub name: String,
-    pub query: CssCustomMediaQuery,
-}
-
-impl CssCustomMediaRuleView {
-    pub fn from_rule(rule: &CustomMediaRule, guard: &SharedRwLockReadGuard<'_>) -> Self {
-        let query = match &rule.condition {
-            CustomMediaCondition::True => CssCustomMediaQuery::Boolean(true),
-            CustomMediaCondition::False => CssCustomMediaQuery::Boolean(false),
-            CustomMediaCondition::MediaList(list) => {
-                CssCustomMediaQuery::MediaList(list.read_with(guard).to_css_string())
-            }
-        };
-        Self {
-            name: rule.name.0.to_string(),
-            query,
-        }
-    }
-
-    pub fn from_css_text(css_text: &str) -> Option<Self> {
-        let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(css_text);
-        let guard = sheet.shared_lock.read();
-        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
-        let [CssRule::CustomMedia(rule)] = rules.0.as_slice() else {
-            return None;
-        };
-        Some(Self::from_rule(rule, &guard))
-    }
-
-    pub fn css_text(&self) -> String {
-        let mut text = String::from("@custom-media ");
-        cssparser::serialize_identifier(&self.name, &mut text)
-            .expect("serializing a CSS identifier");
-        let query = self.query.as_css_text();
-        if !query.is_empty() {
-            text.push(' ');
-            text.push_str(query);
-        }
-        text.push(';');
-        text
-    }
-}
-
-pub fn normalize_media_query_list(media_text: &str) -> String {
-    with_stylo_media_context(|context| parse_stylo_media_list(context, media_text).to_css_string())
+pub fn parse_media_query_list(media_text: &str) -> MediaList {
+    parse_media_query_list_with_context(
+        media_text,
+        &url::Url::parse("about:blank").expect("static URL"),
+        QuirksMode::NoQuirks,
+    )
 }
 
 pub fn parse_media_query_list_with_context(
@@ -83,19 +25,9 @@ pub fn parse_media_query_list_with_context(
     base_url: &url::Url,
     quirks_mode: QuirksMode,
 ) -> MediaList {
-    let url_data = UrlExtraData::from(base_url.clone());
-    let mut context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Media),
-        ParsingMode::DEFAULT,
-        quirks_mode,
-        Default::default(),
-        None,
-        None,
-        Default::default(),
-    );
-    parse_stylo_media_list(&mut context, media_text)
+    with_stylo_media_context(base_url, quirks_mode, |context| {
+        MediaList::parse(context, &mut Parser::new(media_text))
+    })
 }
 
 pub fn evaluate_media_query_list(
@@ -107,6 +39,21 @@ pub fn evaluate_media_query_list(
     let media_list = parse_media_query_list_with_context(media_text, base_url, quirks_mode);
     let mut custom_media = style::stylesheets::CustomMediaEvaluator::none();
     media_list.evaluate(device, quirks_mode, &mut custom_media)
+}
+
+/// Evaluate the CSS part of an HTML sizes attribute in the document's
+/// media environment. Stylo handles invalid components and the 100vw fallback.
+pub fn evaluate_source_size_list(sizes: &str, device: &Device, quirks_mode: QuirksMode) -> f64 {
+    use style::values::specified::source_size_list::SourceSizeList;
+    with_stylo_media_context(
+        &url::Url::parse("about:blank").expect("static URL"),
+        quirks_mode,
+        |context| {
+            SourceSizeList::parse(context, &mut Parser::new(sizes))
+                .evaluate(device, quirks_mode)
+                .to_f64_px()
+        },
+    )
 }
 
 /// Evaluates an un-emulated screen environment with explicit viewport and
@@ -143,81 +90,57 @@ pub fn screen_media_query_matches(
     )
 }
 
-pub fn media_query_list_items(media_text: &str) -> Vec<String> {
-    with_stylo_media_context(|context| {
-        parse_stylo_media_list(context, media_text)
-            .media_queries
-            .iter()
-            .map(ToCss::to_css_string)
-            .collect()
-    })
-}
-
-pub fn append_media_query_list_medium(media_text: &str, medium: &str) -> Option<String> {
-    with_stylo_media_context(|context| {
-        let query = parse_single_media_query(context, medium)?;
-        let serialized = query.to_css_string();
-        let mut media_list = parse_stylo_media_list(context, media_text);
-        if media_list
-            .media_queries
-            .iter()
-            .any(|existing| existing.to_css_string() == serialized)
-        {
-            return None;
-        }
-        media_list.media_queries.push(query);
-        Some(media_list.to_css_string())
-    })
+/// CSSOM compares the serialization of individual queries. Preserve the
+/// original parsed values and order, including duplicates from mediaText.
+pub fn append_media_query_list_medium(list: &mut MediaList, mut medium: MediaList) -> bool {
+    if medium.media_queries.len() != 1 {
+        return false;
+    }
+    let query = medium.media_queries.pop().unwrap();
+    let serialized = query.to_css_string();
+    if list
+        .media_queries
+        .iter()
+        .any(|existing| existing.to_css_string() == serialized)
+    {
+        return false;
+    }
+    list.media_queries.push(query);
+    true
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MediaQueryNotFound;
 
 pub fn delete_media_query_list_medium(
-    media_text: &str,
-    medium: &str,
-) -> Result<Option<String>, MediaQueryNotFound> {
-    with_stylo_media_context(|context| {
-        let Some(query) = parse_single_media_query(context, medium) else {
-            return Ok(None);
-        };
-        let serialized = query.to_css_string();
-        let mut media_list = parse_stylo_media_list(context, media_text);
-        let original_len = media_list.media_queries.len();
-        media_list
-            .media_queries
-            .retain(|existing| existing.to_css_string() != serialized);
-        if media_list.media_queries.len() == original_len {
-            return Err(MediaQueryNotFound);
-        }
-        Ok(Some(media_list.to_css_string()))
-    })
-}
-
-fn parse_single_media_query(context: &mut ParserContext, medium: &str) -> Option<MediaQuery> {
-    let mut queries = parse_stylo_media_list(context, medium).media_queries;
-    if queries.len() != 1 {
-        return None;
+    list: &mut MediaList,
+    medium: MediaList,
+) -> Result<bool, MediaQueryNotFound> {
+    let [query] = medium.media_queries.as_slice() else {
+        return Ok(false);
+    };
+    let serialized = query.to_css_string();
+    let original_len = list.media_queries.len();
+    list.media_queries
+        .retain(|existing| existing.to_css_string() != serialized);
+    if list.media_queries.len() == original_len {
+        return Err(MediaQueryNotFound);
     }
-    queries.pop()
+    Ok(true)
 }
 
-fn parse_stylo_media_list(context: &mut ParserContext, media_text: &str) -> MediaList {
-    let input = media_text;
-    let mut parser = Parser::new(input);
-    MediaList::parse(context, &mut parser)
-}
-
-fn with_stylo_media_context<R>(f: impl FnOnce(&mut ParserContext) -> R) -> R {
-    let url_data = UrlExtraData::from(
-        url::Url::parse("about:blank").expect("static about:blank URL should parse"),
-    );
+fn with_stylo_media_context<R>(
+    base_url: &url::Url,
+    quirks_mode: QuirksMode,
+    f: impl FnOnce(&mut ParserContext) -> R,
+) -> R {
+    let url_data = UrlExtraData::from(base_url.clone());
     let mut context = ParserContext::new(
         Origin::Author,
         &url_data,
         Some(CssRuleType::Media),
         ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
+        quirks_mode,
         Default::default(),
         None,
         None,
@@ -228,53 +151,41 @@ fn with_stylo_media_context<R>(f: impl FnOnce(&mut ParserContext) -> R) -> R {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MediaQueryNotFound, append_media_query_list_medium, delete_media_query_list_medium,
-        screen_media_query_matches,
-    };
+    use super::*;
+    use parse_media_query_list as parse;
 
     #[test]
     fn append_medium_requires_one_query_and_preserves_duplicate_order() {
-        assert_eq!(
-            append_media_query_list_medium("print", "screen, print"),
-            None
-        );
-        assert_eq!(
-            append_media_query_list_medium("screen, print", "screen"),
-            None
-        );
-        assert_eq!(append_media_query_list_medium("screen, print", ""), None);
-        assert_eq!(
-            append_media_query_list_medium("screen", "print").as_deref(),
-            Some("screen, print"),
-        );
-        assert_eq!(
-            append_media_query_list_medium("", "screen and").as_deref(),
-            Some("not all"),
-        );
+        let mut list = parse("screen, print");
+        for input in ["screen, print", "screen", "", "PRINT"] {
+            assert!(!append_media_query_list_medium(&mut list, parse(input)));
+        }
+        assert!(append_media_query_list_medium(&mut list, parse("speech")));
+        assert!(append_media_query_list_medium(
+            &mut list,
+            parse("screen and")
+        ));
+        assert_eq!(list.to_css_string(), "screen, print, speech, not all");
     }
 
     #[test]
     fn delete_medium_distinguishes_an_unparsed_query_from_a_missing_query() {
+        let mut list = parse("(min-width: 10px), print, (min-width: 10px)");
+        for input in ["", "screen, print"] {
+            assert_eq!(
+                delete_media_query_list_medium(&mut list, parse(input)),
+                Ok(false)
+            );
+        }
         assert_eq!(
-            delete_media_query_list_medium("screen, print", ""),
-            Ok(None)
+            delete_media_query_list_medium(&mut list, parse("speech")),
+            Err(MediaQueryNotFound)
         );
         assert_eq!(
-            delete_media_query_list_medium("screen, print", "screen, print"),
-            Ok(None),
+            delete_media_query_list_medium(&mut list, parse("(min-width:10px)")),
+            Ok(true)
         );
-        assert_eq!(
-            delete_media_query_list_medium("screen", "print"),
-            Err(MediaQueryNotFound),
-        );
-        assert_eq!(
-            delete_media_query_list_medium(
-                "(min-width: 10px), print, (min-width: 10px)",
-                "(min-width:10px)",
-            ),
-            Ok(Some("print".to_owned())),
-        );
+        assert_eq!(list.to_css_string(), "print");
     }
 
     #[test]

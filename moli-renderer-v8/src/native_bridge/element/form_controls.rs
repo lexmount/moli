@@ -196,6 +196,35 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     value: (),
 }
 
+fn input_incremental_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        instance.target(),
+        "incremental",
+        rv,
+    );
+}
+
+fn input_incremental_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        instance.target(),
+        "incremental",
+        args.get(0),
+    );
+    rv.set_undefined();
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable)]
 pub(super) struct HtmlInputElementValuePrototypeDeclaration {
@@ -317,6 +346,12 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_multiple_setter_function
     )]
     multiple: (),
+    #[webapi(
+        accessor_property = "incremental",
+        resolved_getter = input_incremental_getter,
+        resolved_setter = input_incremental_setter
+    )]
+    incremental: (),
     #[webapi(
         accessor_property,
         getter = input_webkitdirectory_getter_function,

@@ -272,7 +272,7 @@ __dedicatedWorkerErrorPhaseWorker.onerror = event => {
             page_vm
                 .vm_mut()
                 .eval("__dedicatedWorkerErrorPhases.join('|')")?,
-            "worker:Event:undefined:false",
+            "worker:Event:undefined:true",
             "initial script errors must stop after the Worker error event"
         );
 
@@ -301,7 +301,7 @@ __dedicatedWorkerErrorPhaseWorker.onerror = event => {
             page_vm
                 .vm_mut()
                 .eval("__dedicatedWorkerErrorPhases.join('|')")?,
-            "worker:Event:undefined:false|worker:ErrorEvent:runtime boom:true|window:ErrorEvent:runtime boom",
+            "worker:Event:undefined:true|worker:ErrorEvent:runtime boom:true|window:ErrorEvent:runtime boom",
             "uncanceled runtime errors must retain their owning Window propagation"
         );
         page_vm.vm_mut().eval("dispatchEvent(new ErrorEvent('error', {message: 'local', error: null}))")?;
@@ -457,13 +457,13 @@ globalThis.__bootstrapEventWorker = new Worker("data:text/javascript,onmessage =
       if (event.type !== 'error' || event.isTrusted !== true) failures.push('wrong type or trust');
       if (event.target !== __bootstrapEventWorker || event.currentTarget !== this || this !== __bootstrapEventWorker) failures.push('wrong dispatch target');
       if (arguments.length !== 1) failures.push('wrong callback arguments');
-      for (const name of flags) if (event[name] !== false) failures.push(name);
+      for (const name of flags) if (event[name] !== (name === 'cancelable')) failures.push(name);
       for (const name of ['message', 'filename', 'lineno', 'colno', 'error']) {
         if (name in event) failures.push('unexpected ' + name);
       }
       if (event.defaultPrevented) failures.push('initially canceled');
       event.preventDefault();
-      if (event.defaultPrevented) failures.push('cancelable bootstrap event');
+      if (!event.defaultPrevented) failures.push('preventDefault ignored');
       if (reads !== 0) failures.push('called author event hooks');
       globalThis.__bootstrapEventFailures = JSON.stringify(failures);
     } finally {
@@ -779,7 +779,8 @@ Promise.resolve().then(() => {
 #[tokio::test(flavor = "current_thread")]
 async fn successful_script_loaded_worker_event_transitions_through_selected_dispatcher() {
     run_page_vm_async_test(async move {
-        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let document_url =
             Url::parse("https://example.com/worker-script-loaded-selected-dispatcher").unwrap();
         let (mut page_vm, _resource_source, _owner_wake_rx) =
@@ -798,31 +799,10 @@ async fn successful_script_loaded_worker_event_transitions_through_selected_disp
 
         producer
             .send(RendererDedicatedWorkerClientEvent::ScriptLoaded {
-                script_url: "https://example.com/worker.js".to_owned(),
-                script_source: crate::worker::WorkerScriptSource::text(
-                    "self.onmessage = () => {};".to_owned(),
-                ),
-                network_response: Box::new(
-                    crate::protocol_types::NavigationResponse::from_text_body(
-                        Url::parse("https://example.com/worker.js").unwrap(),
-                        200,
-                        vec![(
-                            "Content-Type".to_owned(),
-                            b"application/javascript".to_vec(),
-                        )],
-                        "self.onmessage = () => {};".to_owned(),
-                    ),
-                ),
-                script_kind: crate::worker::WorkerScriptKind::Classic,
+                script: Box::new(crate::worker::LoadedWorkerScript::for_test(
+                    "self.onmessage = () => {};",
+                )),
                 secure_context: true,
-                response_referrer_policy: None,
-                network_partition_key: None,
-                policy_context: Default::default(),
-                content_security_policies: Vec::new(),
-                content_security_report_only_policies: Vec::new(),
-                content_security_reporting_endpoints:
-                    crate::content_security_policy::ContentSecurityPolicyReportingEndpoints::default(
-                    ),
             })
             .expect("successful ScriptLoaded event should enter the typed Page source");
         let claimed = page_vm

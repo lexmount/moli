@@ -530,6 +530,15 @@ pub struct LayoutBoxGeometry {
     pub pointer_events: bool,
 }
 
+impl LayoutBoxGeometry {
+    /// Publish the pair together so inherited visibility cannot leave
+    /// hit testing on a different style generation from paint.
+    pub(crate) fn set_hit_test_state(&mut self, visible: bool, pointer_events: bool) {
+        self.visible = visible;
+        self.pointer_events = pointer_events;
+    }
+}
+
 /// Physical boxes retained for one box fragment in that fragment's local
 /// coordinate space. Inline elements can own several of these across lines.
 #[derive(Clone, Copy, Debug, PartialEq)]

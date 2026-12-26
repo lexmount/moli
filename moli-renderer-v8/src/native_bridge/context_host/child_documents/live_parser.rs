@@ -1626,6 +1626,7 @@ impl PageScriptHost {
             }
             return Ok(());
         }
+        let _ignore_writes = self.ignore_destructive_writes_for_frame_script(&job);
         let current_script = self.push_frame_script_job_current_script(&job);
         let FrameScriptJob {
             source,

@@ -37,7 +37,7 @@ use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
     StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
     marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
-    stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
+    with_cached_pseudo_style,
 };
 
 /// One binding and stylesheet read scope for a stable document world. Create
@@ -288,7 +288,9 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             "style_dependencies"
         );
         ensure!(!state.screen_uses_lazy_pseudo(handle), "lazy_pseudo");
-        let element = self.prepare(handle).context("missing_style")?;
+        let element = self
+            .prepare_for_read(handle, StyleInvalidationScope::Subtree)
+            .context("missing_style")?;
         if !supported_damage.is_empty()
             && element.borrow_data().is_some_and(|data| {
                 !crate::style_engine::screen_damage_supported(
@@ -332,7 +334,13 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         let pending = state.screen_restyle_targets(self.host, document)?;
         let mut targets: IndexMap<_, _> = pending.targets.into_iter().collect();
         for (&node, scope) in &mut targets {
-            if *scope == Element && self.prepare(node).is_none() {
+            // Projection may have stopped before visiting all consumers
+            // of an inherited change. Keep the entire branch dirty here
+            // even if the source itself had no geometry damage.
+            if *scope == Element
+                && (self.prepare(node).is_none()
+                    || state.style_paths.branch_requirements(node).subtree > pending.after)
+            {
                 *scope = Subtree;
             }
         }
@@ -471,12 +479,11 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(crate) fn pseudo_style(
         &mut self,
         handle: DomHandle,
-        pseudo: &str,
+        pseudo: &PseudoElement,
     ) -> Option<ServoArc<ComputedValues>> {
-        let pseudo = stylo_pseudo_element_for_computed_style(pseudo)?;
         let element = self.prepare(handle)?;
         let primary = element.borrow_data()?.styles.primary().clone();
-        self.lazy_pseudo_style(handle, element, &pseudo, &primary)
+        self.lazy_pseudo_style(handle, element, pseudo, &primary)
     }
 
     pub(crate) fn marker_for_generation(
@@ -558,11 +565,19 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
     }
 
     pub(super) fn prepare(&mut self, handle: DomHandle) -> Option<StyloElement<'dom>> {
+        self.prepare_for_read(handle, StyleInvalidationScope::Element)
+    }
+
+    fn prepare_for_read(
+        &mut self,
+        target: DomHandle,
+        validation: StyleInvalidationScope,
+    ) -> Option<StyloElement<'dom>> {
         let document = self.document();
-        if self.host.owner_document_handle(handle) != Some(document) {
+        if self.host.owner_document_handle(target) != Some(document) {
             return None;
         }
-        let element = self.context.adapter.element(self.host, handle)?;
+        let element = self.context.adapter.element(self.host, target)?;
 
         let world = self.context.world;
         let invalidation = &world.document_state.style_paths;
@@ -678,7 +693,13 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                     element,
                     &previous,
                     &data,
-                    child_hint,
+                    // A screen traversal follows the returned child hint and
+                    // rejects actual layout damage on each descendant. CSSOM,
+                    // incidental ancestors and SVG lack that guarantee.
+                    child_hint.will_recascade_subtree()
+                        && (validation == StyleInvalidationScope::Element
+                            || handle != target
+                            || element.is_svg_element()),
                     || displays.is_none_or(|(old, new)| old != new) || *descendants,
                 );
                 data.flags.remove(ElementDataFlags::WAS_RESTYLED);

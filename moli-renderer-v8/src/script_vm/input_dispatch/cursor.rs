@@ -1,4 +1,5 @@
 use moli_layout::LayoutPseudo;
+use style::selector_parser::PseudoElement;
 use style::values::{computed::UserSelect, specified::ui::CursorKind};
 
 use super::{CurrentInputEvent, CurrentInputEventScope, HoverSample, Rc, ScriptVm};
@@ -58,7 +59,14 @@ impl ScriptVm {
         let mut styles = StyleObservation::new(&host);
         let read = styles.read(style_owner);
         let Some(style) = pseudo
-            .and_then(|pseudo| read.pseudo_computed_values(pseudo.label().trim_start_matches(':')))
+            .and_then(|pseudo| {
+                read.pseudo_computed_values(match pseudo {
+                    LayoutPseudo::Marker => &PseudoElement::Marker,
+                    LayoutPseudo::Before => &PseudoElement::Before,
+                    LayoutPseudo::After => &PseudoElement::After,
+                    LayoutPseudo::DetailsContent => &PseudoElement::DetailsContent,
+                })
+            })
             .or_else(|| read.computed_values())
         else {
             return CursorKind::Default;

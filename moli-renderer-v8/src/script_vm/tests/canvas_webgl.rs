@@ -2748,6 +2748,50 @@ fn canvas_context_text_methods_parse_webidl_arguments() {
 }
 
 #[test]
+fn canvas_bitmap_font_follows_drawing_state_and_uses_the_shorthand_size() {
+    let mut vm = new_storage_html_test_vm("https://canvas-font-state.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const canvas of [document.createElement("canvas"), new OffscreenCanvas(64, 48)]) {
+            const ctx = canvas.getContext("2d");
+            const width = () => ctx.measureText("F").width;
+            const ink = () => {
+              ctx.clearRect(0, 0, 64, 48);
+              ctx.fillText("F", 0, 32);
+              return ctx.getImageData(0, 0, 64, 48).data.filter(x => x).length;
+            };
+            const base = width(), pixels = ink();
+            if (ctx.font !== "10px sans-serif") return "initial font";
+            if (!base || !pixels) return "empty";
+            for (const size of [16, 16, 24, 16, 24, 32, 16]) {
+              const value = size + "px serif";
+              ctx.font = value;
+              if (ctx.font !== value || width() !== size / 8 * base) return "switch";
+            }
+            const font = "italic calc(16px + 8px)/32px serif";
+            ctx.font = font;
+            ctx.save();
+            ctx.font = "1em / 32px serif";
+            if (width() !== base) return "line-height";
+            ctx.save();
+            ctx.font = "12pt serif";
+            if (width() !== 2 * base) return "pt";
+            ctx.restore();
+            if (width() !== base) return "relative";
+            ctx.restore();
+            if (ctx.font !== font || width() !== 3 * base || ink() !== 9 * pixels) return "restore";
+            ctx.save();
+            canvas.width += 1;
+            ctx.restore();
+            if (ctx.font !== "10px sans-serif" || width() !== base || ink() !== pixels) return "resize";
+          }
+          return "ok";
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_canvas_fill_text_changes_export_and_measure_text_scales_with_font() {
     let mut vm = new_storage_test_vm("https://canvas-fill-text.test/");
 

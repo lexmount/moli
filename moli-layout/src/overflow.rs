@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::{
-    LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
-    LayoutViewport, LayoutWorld,
+    LayoutAnonymousReason, LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutRect, LayoutSize,
+    LayoutTransform2D, LayoutViewport, LayoutWorld,
     inline::InlineLineFragment,
     style::{LayoutOverflowMode, ResolvedLayoutTransform},
 };
@@ -393,6 +393,30 @@ impl LayoutResults {
     {
         let (geometry, mut visual_overflow) = self.geometry_and_overflow(child);
         let child_box = &world.boxes[child];
+        // The editor is a single line in local coordinates. Count overflow
+        // on both ends (including negative text-indent), then add only the
+        // extra inline extent to the field's scrollport, which includes padding.
+        match child_box.anonymous_reason {
+            Some(LayoutAnonymousReason::TextFieldPlaceholder) => return None,
+            Some(LayoutAnonymousReason::TextFieldEditor) => {
+                let extra = visual_overflow.width - geometry.local_scrollport.width;
+                let mut rect = self.boxes[parent].geometry.local_scrollport;
+                let reversed = world.boxes[parent].style.reversed_scroll_axes();
+                if child_box.is_vertical_text_field_content() {
+                    rect.height += extra;
+                    if reversed.y {
+                        rect.y -= extra;
+                    }
+                } else {
+                    rect.width += extra;
+                    if reversed.x {
+                        rect.x -= extra;
+                    }
+                }
+                return Some(rect);
+            }
+            _ => {}
+        }
         if clips_overflow(world, child) {
             let modes = child_box.style.overflow_modes();
             // Clip/visible does not establish a scroll container. Clip just
@@ -540,9 +564,18 @@ where
         layout.margin.bottom,
         layout.margin.left,
     );
-    let resolved_transform = layout_box
-        .style
-        .resolved_2d_transform(border_box.width, border_box.height);
+    let resolved_transform = if layout_box.is_vertical_text_field_content() {
+        // Project the editor, including selection and clipping, as one unit.
+        ResolvedLayoutTransform {
+            transform: LayoutTransform2D::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+            establishes_property_space: true,
+            ..ResolvedLayoutTransform::IDENTITY
+        }
+    } else {
+        layout_box
+            .style
+            .resolved_2d_transform(border_box.width, border_box.height)
+    };
     let local_scrollport = if is_root {
         LayoutRect::new(
             0.0,
@@ -550,6 +583,18 @@ where
             viewport.css_width as f32,
             viewport.css_height as f32,
         )
+    } else if layout_box.is_text_field_content()
+        && let Some(control) = layout_box.layout_parent
+    {
+        // Clip the line at the inline padding. In the block direction ink
+        // can extend beyond the line box up to the field's own clip.
+        let field = world.boxes[control].final_layout;
+        let (start, extent) = if layout_box.is_vertical_text_field_content() {
+            (layout.location.x - field.size.width, field.size.width)
+        } else {
+            (-layout.location.y, field.size.height)
+        };
+        LayoutRect::new(0.0, start, border_box.width, extent)
     } else {
         padding_box
     };

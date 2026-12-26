@@ -16,12 +16,11 @@ use crate::{
     LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics, SvgLayoutResult,
     SvgReferenceDependencies,
     svg::{
-        SvgBrush, SvgClip, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget,
-        SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneChildren,
-        SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput, SvgShapeMarkers,
-        SvgShapeStroke, SvgTextSpanGeometry, SvgViewport, resolve_svg_image_transform,
-        resolve_svg_stroke, resolve_svg_transform, svg_blend_mode, svg_children_bounds,
-        svg_css_filter, svg_positioning_rect,
+        SvgBrush, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget, SvgMarker,
+        SvgPattern, SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput,
+        SvgShapeMarkers, SvgShapeStroke, SvgTextSpanGeometry, SvgViewport,
+        resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
+        svg_children_bounds, svg_css_filter, svg_positioning_rect,
     },
 };
 use moli_svg::{
@@ -39,7 +38,6 @@ use style::values::{
 use super::{
     MAX_RESOURCE_DEPTH, MAX_SVG_SCENE_BYTES, SvgElement, SvgLayoutSource, SvgResources,
     SvgUseInstance,
-    clip::svg_clip,
     filter::svg_filter,
     geometry::{
         shape_geometry, svg_geometry_for_viewport, svg_nested_viewport, svg_use_placement,
@@ -48,10 +46,13 @@ use super::{
     gradient::{computed_svg_color, computed_svg_url_target, gradient_brush},
     image::{svg_image_node, svg_image_positioning_rect},
     marker::svg_marker_layout,
-    mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
+    mask::svg_mask_layout,
     pattern::{svg_pattern_layout, svg_pattern_range},
     text::{SvgTextIntent, prepare_svg_text_geometry, shape_inline_svg_text},
 };
+
+mod resources;
+use resources::{ResourceCache, SceneInputs};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SvgBoundsKind {
@@ -414,6 +415,8 @@ struct SvgCollector<'a, 'services, S: SvgLayoutSource> {
     dom_metrics: Vec<(usize, SvgDomMetrics)>,
     reference_dependencies: Vec<(usize, Arc<SvgReferenceDependencies<S::NodeId>>)>,
     in_use_instance: bool,
+    consumer: usize,
+    cache: Option<Box<ResourceCache<S::NodeId>>>,
     incomplete_bounds: usize,
     reuse: Option<SvgReusableBranches<'a, S::NodeId>>,
     reused_ranges: Vec<(Range<usize>, usize)>,
@@ -572,6 +575,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             dom_metrics: Vec::new(),
             reference_dependencies: Vec::new(),
             in_use_instance: false,
+            consumer: 0,
+            cache: None,
             incomplete_bounds: 0,
             reuse: None,
             reused_ranges: Vec::new(),
@@ -670,6 +675,11 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             {
                 continue;
             }
+            // Chromium creates no layout for HTML inside a resource. This also ends
+            // the recursion of HTML that uses the resource around it.
+            if descriptor.kind == ForeignObject && self.purpose == SvgPurpose::Resource {
+                continue;
+            }
             let Some(computed) = self.reads.svg_computed_values(child) else {
                 self.incomplete_bounds += 1;
                 continue;
@@ -688,6 +698,10 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 .saturating_add(size_of::<S::NodeId>() + size_of::<SvgSceneNode>());
             self.elements.push(child);
             let observe = self.purpose == SvgPurpose::Inline && !self.in_use_instance;
+            let parent_consumer = self.consumer;
+            if observe {
+                self.consumer = element_index;
+            }
             let solve = || {
                 self.child(
                     element,
@@ -703,6 +717,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             } else {
                 (solve(), None)
             };
+            self.consumer = parent_consumer;
             if let Some(dependencies) = dependencies {
                 self.reference_dependencies
                     .push((element_index, Arc::new(dependencies)));
@@ -1483,19 +1498,18 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             if placements.is_empty() {
                 continue;
             }
-            let children = self.resource_children(
+            let scene = self.resource_scene(
                 target,
-                layout.viewport,
-                context.depth,
-                Some(context_paint),
+                SceneInputs {
+                    viewport: layout.viewport,
+                    transform: layout.mapping,
+                    size: layout.size,
+                    clips_overflow: layout.clip,
+                    context_paint: Some(context_paint),
+                    depth: context.depth,
+                },
             )?;
-            let scene = SvgSceneInput {
-                transform: layout.mapping,
-                clips_overflow: layout.clip,
-                root_mask: None,
-                children,
-            };
-            definitions.push(SvgMarker::from_input(scene, layout.size, placements)?);
+            definitions.push(SvgMarker::from_scene(scene, placements)?);
         }
         let order = context.computed.clone_paint_order();
         use style::values::specified::svg::PaintOrder;
@@ -1563,27 +1577,6 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             filter,
             mask: None,
         }
-    }
-
-    fn clip_path(
-        &mut self,
-        element: S::NodeId,
-        computed: &ComputedValues,
-        viewport: SvgViewport,
-        bounds: moli_svg::SvgGeometryBox,
-    ) -> Option<SvgClip> {
-        let ComputedClipPath::Url(reference) = computed.clone_clip_path() else {
-            return None;
-        };
-        svg_clip(
-            self.reads,
-            element,
-            &reference,
-            viewport,
-            bounds,
-            self.text_services,
-            self.resources,
-        )
     }
 
     fn shape_brush(
@@ -1655,29 +1648,6 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         }
     }
 
-    fn shape_mask(&mut self, layout: &MaskLayout<S::NodeId>, depth: usize) -> Option<SvgMask> {
-        let children =
-            self.resource_children(layout.source, layout.viewport, depth, self.context_paint)?;
-        if let Some(mask) = simple_svg_mask(layout, &children) {
-            return Some(mask);
-        }
-        let scene = SvgSceneInput {
-            transform: layout.transform,
-            clips_overflow: false,
-            root_mask: None,
-            children,
-        };
-        let scene = SvgMaskScene::from_input(
-            scene,
-            LayoutSize::new(layout.region.width, layout.region.height),
-            layout.filter.clone(),
-        )?;
-        Some(SvgMask {
-            region: layout.region,
-            source: SvgMaskSource::Scene(Arc::new(scene)),
-        })
-    }
-
     fn pattern_brush(
         &mut self,
         target: S::NodeId,
@@ -1694,21 +1664,19 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             bounds.height as f32 + 2.0 * coverage_outset,
         );
         let (origin, tile_counts) = svg_pattern_range(&pattern, coverage)?;
-        let children = self.resource_children(
+        let tile = self.resource_scene(
             pattern.source,
-            pattern.content_viewport,
-            context.depth,
-            self.context_paint,
+            SceneInputs {
+                viewport: pattern.content_viewport,
+                transform: pattern.content_to_tile,
+                size: pattern.tile_size,
+                clips_overflow: true,
+                context_paint: self.context_paint,
+                depth: context.depth,
+            },
         )?;
-        let tile = SvgSceneInput {
-            transform: pattern.content_to_tile,
-            clips_overflow: true,
-            root_mask: None,
-            children,
-        };
-        let pattern = SvgPattern::new(
+        let pattern = SvgPattern::from_tile(
             tile,
-            pattern.tile_size,
             pattern.grid_to_user_space,
             origin,
             tile_counts,

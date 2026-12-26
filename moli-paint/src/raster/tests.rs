@@ -54,6 +54,23 @@ fn rasterizes_into_existing_bgra_storage_with_straight_alpha() {
 }
 
 #[test]
+fn transparent_canvas_clears_reused_storage_around_partial_draws() {
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(8, 4, 1.), PaintColor::TRANSPARENT);
+    let mut bytes = [255; 8 * 4 * 4];
+    raster_snapshot_into(&snapshot, &mut bytes, RasterPixelFormat::Rgba8).unwrap();
+    assert_eq!(bytes, [0; 8 * 4 * 4]);
+
+    bytes.fill(255);
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(0., 0., 1., 1.),
+        PaintColor::BLACK,
+    ));
+    raster_snapshot_into(&snapshot, &mut bytes, RasterPixelFormat::Rgba8).unwrap();
+    assert_eq!(&bytes[..4], &[0, 0, 0, 255]);
+    assert!(bytes[4..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
 fn scene_output_checks_the_actual_raster_tile_region() {
     use moli_layout::{PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
@@ -2287,12 +2304,285 @@ fn replacing_a_backdrop_input_repaints_the_filtered_bgra_viewport() {
     let mut actual = vec![0; layout.byte_len];
     let mut expected = actual.clone();
     let format = RasterPixelFormat::Bgra8;
-    raster_snapshot_into(&first, &mut actual, format).unwrap();
+    let mut cache = RasterCache::default();
+    cache
+        .raster_rows_into(&first, &mut actual, format, 0..layout.height)
+        .unwrap();
     raster_snapshot_into(&second, &mut expected, format).unwrap();
     let at = (10 * 50 + 25) * 4;
     assert_ne!(&actual[at..at + 4], &expected[at..at + 4]);
-    raster_snapshot_rows_into(&second, &mut actual, format, rows).unwrap();
+    cache
+        .raster_rows_into(&second, &mut actual, format, rows)
+        .unwrap();
     assert_eq!(actual, expected);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_renderer_reuses_only_preparation_state_across_full_paints() {
+    let mut cache = RasterCache::default();
+    let mut text = snapshot(80, 60, 2.0);
+    let run = ahem_run(&mut text, None, 0.0);
+    text.push_fragment(PaintFragment::TextShadow(moli_layout::PaintTextShadow {
+        run: run.clone(),
+        color: RED,
+        offset: PaintPoint::new(4.0, 2.0),
+        blur_radius: 8.0,
+    }));
+    text.push_fragment(PaintFragment::GlyphRun(run));
+    let mut clear = snapshot(80, 60, 2.0);
+    clear.canvas_color = PaintColor::TRANSPARENT;
+    let resized = snapshot(60, 80, 2.0);
+    let mut pixels = vec![0; 160 * 120 * 4];
+    let mut previous = None;
+    for scene in [&text, &clear, &text, &resized, &text] {
+        let expected = raster_snapshot(scene).unwrap();
+        let layout = cache
+            .raster_rows_into(
+                scene,
+                &mut pixels,
+                RasterPixelFormat::Rgba8,
+                0..expected.height,
+            )
+            .unwrap();
+        assert!(pixels == expected.rgba);
+        let viewport = cache.viewport.as_ref().unwrap();
+        assert_eq!(viewport.layout, layout);
+        let backend = std::ptr::from_ref(viewport.backend.as_ref());
+        if let Some((last_layout, last_backend)) = previous
+            && last_layout == layout
+        {
+            assert_eq!(last_backend, backend);
+        }
+        previous = Some((layout, backend));
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_renderer_releases_converted_canvas_sources_after_each_frame() {
+    let mut cache = RasterCache::default();
+    let mut pixels = [0; 4 * 4 * 4];
+    for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+        let source = Arc::new(moli_image::RgbaImage::try_new(4, 4, color.repeat(16)).unwrap());
+        let mut frame = snapshot(4, 4, 1.0);
+        let image = frame.add_image(source.clone());
+        frame.push_fragment(PaintFragment::Image(PaintImage {
+            image,
+            destination: PaintRect::new(0., 0., 4., 4.),
+            sampling: PaintImageSampling::Nearest,
+            transform: PaintTransform2D::IDENTITY,
+        }));
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..4)
+            .unwrap();
+        assert_eq!(pixels.as_slice(), source.rgba);
+        drop(frame);
+        assert_eq!(Arc::strong_count(&source), 1);
+        assert_eq!(Arc::weak_count(&source), 0);
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn viewport_renderer_discards_failed_recordings() {
+    let mut cache = RasterCache::default();
+    let mut scene = snapshot(80, 60, 1.0);
+    let mut pixels = vec![0; 80 * 60 * 4];
+    let format = RasterPixelFormat::Rgba8;
+    let layout = cache
+        .raster_rows_into(&scene, &mut pixels, format, 0..60)
+        .unwrap();
+    assert!(cache.viewport.is_some());
+    scene.push_fragment(backdrop(
+        PaintRect::new(0., 0., 80., 60.),
+        vec![PaintFilter::Blur(2.)],
+    ));
+    let mut resources = cache.resources(layout.byte_len);
+    resources.viewport = true;
+    resources.remaining_bytes = 0;
+    let result = render_snapshot_with_resources(&scene, layout, 1, &mut pixels, &mut resources);
+    assert!(matches!(
+        result,
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
+    assert!(cache.viewport.is_none());
+    cache
+        .raster_rows_into(&scene, &mut pixels, format, 0..60)
+        .unwrap();
+    assert!(pixels == raster_snapshot(&scene).unwrap().rgba);
+}
+
+#[cfg(feature = "molio")]
+fn blurred_letters(width: u32, height: u32, dpr: f32) -> PaintSnapshot {
+    let mut frame = snapshot(width, height, dpr);
+    let mut run = ahem_run(&mut frame, None, 0.);
+    run.transform = PaintTransform2D::translation(-1.25, 2.5);
+    let shadow = moli_layout::PaintTextShadow {
+        run,
+        color: PaintColor::new(0.33, 0.72, 0.85, 0.74),
+        offset: PaintPoint::new(3.75, -1.125),
+        blur_radius: 8.,
+    };
+    frame.push_fragment(PaintFragment::TextShadow(shadow));
+    frame
+}
+
+#[cfg(feature = "molio")]
+fn assert_viewport_shadow_matches(cache: &mut RasterCache, frame: &PaintSnapshot) {
+    let expected = raster_snapshot(frame).unwrap();
+    let mut pixels = vec![73; expected.rgba.len()];
+    cache
+        .raster_rows_into(
+            frame,
+            &mut pixels,
+            RasterPixelFormat::Rgba8,
+            0..expected.height,
+        )
+        .unwrap();
+    if let Some(index) = pixels.iter().zip(&expected.rgba).position(|(a, b)| a != b) {
+        panic!(
+            "{}x{} shadow mismatch at ({}, {}), channel {}: {} vs {}",
+            expected.width,
+            expected.height,
+            index / 4 % expected.width as usize,
+            index / 4 / expected.width as usize,
+            index % 4,
+            pixels[index],
+            expected.rgba[index]
+        );
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn repeated_text_shadows_preserve_alpha_clipping_and_device_phase() {
+    for scale in [1., 1.25, 2.] {
+        let mut frame = blurred_letters(84, 60, scale);
+        let mut cache = RasterCache::default();
+        for i in 0..5 {
+            frame.canvas_color = if i % 2 == 0 {
+                PaintColor::TRANSPARENT
+            } else {
+                PaintColor::new(0.11, 0.18, 0.38, 0.94)
+            };
+            assert_viewport_shadow_matches(&mut cache, &frame);
+        }
+        assert!(cache.text_shadows.used_bitmap());
+        // Change only the parent clip and opacity on an already warm entry.
+        frame.fragments.insert(
+            0,
+            PaintFragment::push_clip(PaintRect::new(25.125, 4.5, 21.75, 37.)),
+        );
+        frame.push_fragment(PaintFragment::PopLayer);
+        assert_viewport_shadow_matches(&mut cache, &frame);
+        frame
+            .fragments
+            .insert(0, effect_layer(0.63, PaintBlendMode::Normal));
+        frame.push_fragment(PaintFragment::PopLayer);
+        assert_viewport_shadow_matches(&mut cache, &frame);
+        assert!(cache.text_shadows.used_bitmap());
+
+        let PaintFragment::PushLayer { filters, .. } = &mut frame.fragments[0] else {
+            unreachable!()
+        };
+        *filters = Box::new([PaintFilter::Blur(1.5)]);
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn repeated_text_shadows_track_glyphs_font_and_viewport_size() {
+    let mut cache = RasterCache::default();
+    let mut frame = blurred_letters(84, 60, 1.);
+    for _ in 0..5 {
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+    assert!(cache.text_shadows.used_bitmap());
+    // Keep the same snapshot-local font index but swap the backing font.
+    let bytes = include_bytes!("../../tests/fixtures/moli-text-stroke.ttf");
+    frame.fonts[0].font = peniko::FontData::new(Blob::from(bytes.to_vec()), 0);
+    for _ in 0..5 {
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+    assert!(cache.text_shadows.used_bitmap());
+    for i in 0..6 {
+        let PaintFragment::TextShadow(s) = &mut frame.fragments[0] else {
+            unreachable!()
+        };
+        s.offset.x += 0.75;
+        s.color = if i % 2 == 0 { RED } else { PaintColor::BLACK };
+        s.blur_radius += 1.;
+        s.run.glyphs[0].x -= 3.;
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+    assert!(!cache.text_shadows.used_bitmap());
+    for _ in 0..5 {
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+    assert!(cache.text_shadows.used_bitmap());
+    frame.viewport = PaintViewport::new(60, 84, 1.);
+    frame.surface = PaintCaptureSurface::for_viewport(frame.viewport);
+    assert_viewport_shadow_matches(&mut cache, &frame);
+    assert!(!cache.text_shadows.used_bitmap());
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn repeated_text_shadows_never_hold_paragraph_strings_or_promote_within_a_frame() {
+    let mut cache = RasterCache::default();
+    let mut frame = blurred_letters(84, 60, 1.);
+    let text: Arc<str> = Arc::from("test");
+    let PaintFragment::TextShadow(s) = &mut frame.fragments[0] else {
+        unreachable!()
+    };
+    s.run.text = Some(moli_layout::PaintTextSemantics {
+        text: text.clone(),
+        clusters: std::iter::once(0..4).collect(),
+    });
+    frame.fragments.resize(6, frame.fragments[0].clone());
+    assert_viewport_shadow_matches(&mut cache, &frame);
+    assert!(!cache.text_shadows.used_bitmap());
+    for _ in 0..5 {
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+    assert!(cache.text_shadows.used_bitmap());
+    drop(frame);
+    assert_eq!(Arc::strong_count(&text), 1);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn repeated_text_shadows_keep_a_bounded_cache_and_skip_transient_paints() {
+    let mut cache = RasterCache::default();
+    let mut frame = blurred_letters(100, 70, 1.);
+    let mut other = frame.fragments[0].clone();
+    let PaintFragment::TextShadow(shadow) = &mut other else {
+        unreachable!()
+    };
+    shadow.offset.x += 18.;
+    frame.push_fragment(other);
+    for expected in [0, 0, 0, 1, 2] {
+        assert_viewport_shadow_matches(&mut cache, &frame);
+        assert_eq!(cache.text_shadows.bitmap_count(), expected);
+    }
+    let mut cropped = frame.clone();
+    cropped.surface.css_width = 80.;
+    for _ in 0..5 {
+        assert_viewport_shadow_matches(&mut cache, &cropped);
+    }
+    assert_eq!(cache.text_shadows.bitmap_count(), 0);
+
+    // Even identical glyphs are transient when only a damage band is painted.
+    let mut pixels = raster_snapshot(&frame).unwrap().rgba;
+    for _ in 0..5 {
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 4..28)
+            .unwrap();
+    }
+    assert_eq!(cache.text_shadows.bitmap_count(), 0);
+    assert!(pixels == raster_snapshot(&frame).unwrap().rgba);
 }
 
 fn backdrop(rect: PaintRect, filters: Vec<PaintFilter>) -> PaintFragment {
@@ -2593,15 +2883,17 @@ fn backdrop_blur_and_shadow_respect_their_device_scales() {
 }
 
 #[test]
-fn opaque_blocks_and_mixed_tails_match_per_pixel_conversion() {
+fn opaque_sparse_and_mixed_blocks_match_per_pixel_conversion() {
     // Exercise varying RGB channels, transparency on either side of a
     // block boundary, and a final partial block in both channel orders.
-    let mut source: Vec<[u8; 4]> = (0..513)
+    let mut source: Vec<[u8; 4]> = (0..531)
         .map(|i| [i as u8, 47, (i * 29) as u8, 255])
         .collect();
+    source[128..255].fill([0; 4]);
     source[255][3] = 0;
     source[256][3] = 64;
-    source[512][3] = 191;
+    source[512..528].fill([0; 4]);
+    source[528][3] = 191;
     for bgra in [true, false] {
         let mut actual = source.clone();
         let mut expected = source.clone();

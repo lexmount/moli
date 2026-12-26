@@ -142,6 +142,7 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "ontransitionend",
     "ontransitionrun",
     "ontransitioncancel",
+    "onmousewheel",
     "onwheel",
     "onbeforeinput",
     "onbeforematch",
@@ -187,13 +188,22 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onwebkittransitionend",
 ];
 
-const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &["onfullscreenchange", "onfullscreenerror"];
+const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onbeforexrselect",
+    "onfullscreenchange",
+    "onfullscreenerror",
+];
 
 const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onbeforecopy",
+    "onbeforecut",
+    "onbeforepaste",
     "onfreeze",
     "onpointerlockchange",
     "onpointerlockerror",
+    "onprerenderingchange",
     "onreadystatechange",
+    "onsearch",
     "onresume",
     "onvisibilitychange",
 ];
@@ -567,6 +577,9 @@ pub(crate) fn inline_handler_event_type<'a>(
     window: bool,
 ) -> Option<&'a str> {
     let event_type = event_handler_event_type(name)?;
+    if name == "onsearch" {
+        return (!window && element.is_html_element("input")).then_some(event_type);
+    }
     // Only the HTML, SVG and MathML element interfaces mix in GlobalEventHandlers.
     if element.wrapper_prototype_name() == "Element" {
         return None;
@@ -574,6 +587,9 @@ pub(crate) fn inline_handler_event_type<'a>(
     // These IDL properties forward to Window, but have no HTML source form.
     if matches!(name, "onrejectionhandled" | "onunhandledrejection") {
         return None;
+    }
+    if matches!(name, "onbeforecopy" | "onbeforecut" | "onbeforepaste") {
+        return (!window).then_some(event_type);
     }
     let on_window = (element.is_html_element("body") || element.is_html_element("frameset"))
         && BODY_WINDOW_PROPERTIES.contains(&name);

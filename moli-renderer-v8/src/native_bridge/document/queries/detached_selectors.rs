@@ -22,8 +22,7 @@ use crate::{
     dom::{custom_elements::is_valid_custom_element_name, native::CustomElementState},
 };
 use moli_selector::{
-    DetachedStyloSelectorHost, detached_stylo_selector_matches,
-    detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,
+    DetachedStyloSelectorHost, detached_stylo_selector_matches, detached_stylo_selector_query_all,
 };
 
 #[derive(webidl::WebIdlArgs)]
@@ -315,15 +314,6 @@ fn detached_stylo_matches_selector<'s>(
     detached_stylo_selector_matches(&mut host, node, selector)
 }
 
-fn detached_stylo_matches_selector_if_uses_defined_pseudo<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    selector: &str,
-) -> Result<Option<bool>, crate::selector::SelectorError> {
-    let mut host = V8DetachedSelectorHost { scope };
-    detached_stylo_selector_matches_if_uses_defined_pseudo(&mut host, node, selector)
-}
-
 fn detached_native_query_selector_objects<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     root: v8::Local<'s, v8::Object>,
@@ -608,17 +598,6 @@ pub(in crate::native_bridge) fn bridge_detached_matches_callback<'a>(
     {
         rv.set(value);
         return;
-    }
-    match detached_stylo_matches_selector_if_uses_defined_pseudo(scope, node, &parsed.selectors) {
-        Ok(Some(is_match)) => {
-            rv.set_bool(is_match);
-            return;
-        }
-        Ok(None) => {}
-        Err(error) => {
-            throw_native_selector_error_for_selector(scope, &parsed.selectors, &error);
-            return;
-        }
     }
     if let Some(result) = detached_native_matches_selector(scope, node, &parsed.selectors) {
         match result {

@@ -185,6 +185,9 @@ pub enum LayoutAnonymousReason {
     MissingTableRow,
     MissingTableCell,
     FormControlContent,
+    TextFieldEditor,
+    TextFieldPlaceholder,
+    TextAreaPlaceholder,
     ListboxContent,
     OptgroupLabel,
     ImageFallbackContent,
@@ -201,7 +204,10 @@ impl LayoutAnonymousReason {
             Self::MissingTableRowGroup => "missing-table-row-group",
             Self::MissingTableRow => "missing-table-row",
             Self::MissingTableCell => "missing-table-cell",
-            Self::FormControlContent => "form-control-content",
+            Self::FormControlContent
+            | Self::TextFieldEditor
+            | Self::TextFieldPlaceholder
+            | Self::TextAreaPlaceholder => "form-control-content",
             Self::ListboxContent => "listbox-content",
             Self::OptgroupLabel => "optgroup-label",
             Self::ImageFallbackContent => "image-fallback-content",
@@ -594,6 +600,37 @@ impl<N> LayoutBox<N> {
             .is_some_and(LayoutElementSemantics::is_select_listbox)
     }
 
+    pub(crate) fn is_text_field_content(&self) -> bool {
+        matches!(
+            self.anonymous_reason,
+            Some(
+                LayoutAnonymousReason::TextFieldEditor
+                    | LayoutAnonymousReason::TextFieldPlaceholder
+            )
+        )
+    }
+
+    pub(crate) fn is_vertical_text_field_content(&self) -> bool {
+        self.is_text_field_content() && !self.style.uses_horizontal_writing_mode()
+    }
+
+    pub(crate) fn is_form_control_content(&self) -> bool {
+        self.is_text_field_content()
+            || matches!(
+                self.anonymous_reason,
+                Some(
+                    LayoutAnonymousReason::FormControlContent
+                        | LayoutAnonymousReason::TextAreaPlaceholder
+                )
+            )
+    }
+
+    pub(crate) fn is_text_area(&self) -> bool {
+        self.element_semantics
+            .as_ref()
+            .is_some_and(LayoutElementSemantics::is_text_area)
+    }
+
     /// Resolve the used ratio at the layout-node boundary, after both authored
     /// style and natural replaced-element sizing are available.
     pub(crate) fn resolved_aspect_ratio(&self) -> Option<taffy::ResolvedAspectRatio> {
@@ -633,6 +670,9 @@ where
     pub(crate) top_layer: Vec<LayoutBoxId>,
     /// Numeric links can survive a change to stacking context or z-order.
     pub(crate) changed_paint_order: bool,
+    /// The last document preparation saw only in-flow, source-backed
+    /// blocks. A general construction or a scoped edit consumes this proof.
+    pub(crate) ordinary_blocks: bool,
     pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
     /// Password shadows share their mask offsets between selection and projection.
     pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
@@ -642,6 +682,7 @@ where
     /// The root is the document element only for a complete document source.
     /// Subtree and synthetic sources still use the same internal root slot.
     pub(crate) root_is_document_element: bool,
+    pub(crate) unboxed_root_uses_dark_scheme: bool,
     pub(crate) quirks_mode: style::context::QuirksMode,
     pub(crate) environment: crate::LayoutEnvironment,
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
@@ -1082,11 +1123,13 @@ where
             source_mapping: HashMap::new(),
             top_layer: Vec::new(),
             changed_paint_order: false,
+            ordinary_blocks: false,
             image_box_changes: crate::ImageBoxChanges::new(true),
             password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),
             root,
             root_is_document_element,
+            unboxed_root_uses_dark_scheme: false,
             quirks_mode: style::context::QuirksMode::NoQuirks,
             environment: crate::LayoutEnvironment::default(),
             viewport_scroll_policy: ViewportScrollPolicy::default(),
@@ -1243,6 +1286,10 @@ where
                 .as_ref()
                 .is_some_and(|layouts| !layouts.is_empty());
         let retain_published_paint = retain_published_paint && paint_inputs_survive;
+        if self.ordinary_blocks {
+            // No inline contexts, table caches or pass-local images.
+            return paint_inputs_survive;
+        }
         for (id, layout_box) in self.boxes.keyed_mut() {
             let preserve_paint_lines = retain_published_paint
                 && layout_box

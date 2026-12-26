@@ -12,12 +12,14 @@ use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
-use super::super::geometry::compute_mock_client_rect;
+use super::super::styles::ComputedStyleRead;
 use super::super::{construct_simple_event, dispatch_public_event, resolve_url_like_attribute};
 use super::lazy::{
     image_load_is_deferred, image_uses_lazy_loading, is_lazy_loading_attribute,
     lazy_image_is_revealed, revealed_lazy_image_handles,
 };
+use crate::style_engine::{StyleViewport, StyloStyleEnvironment};
+use style::context::QuirksMode;
 
 #[derive(Clone, Copy)]
 enum ImageLoadQueueTrigger {
@@ -349,7 +351,7 @@ fn image_selected_source_candidate(
             srcset,
             src,
             element.attribute("sizes"),
-            || image_auto_source_size(runtime, handle),
+            || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
         )
@@ -404,7 +406,7 @@ fn image_selected_picture_source(
                 source
                     .attribute("sizes")
                     .or_else(|| image_element.attribute("sizes")),
-                || image_auto_source_size(runtime, handle),
+                || ComputedStyleRead::new(runtime, handle).image_auto_source_size(),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
             )
@@ -936,7 +938,10 @@ fn selected_srcset_candidate(
         .min_by(|left, right| {
             let left_density = left.descriptor.density.unwrap_or(1.0);
             let right_density = right.descriptor.density.unwrap_or(1.0);
-            let dpr = viewport.device_pixel_ratio;
+            let dpr = viewport
+                .size
+                .device_pixel_ratio
+                .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.device_pixel_ratio);
             match (left_density >= dpr, right_density >= dpr) {
                 (true, true) => left_density.total_cmp(&right_density),
                 (true, false) => std::cmp::Ordering::Less,
@@ -956,26 +961,30 @@ fn image_source_is_fetchable(source: &str) -> bool {
 
 #[derive(Clone, Copy, Debug)]
 struct ImageSelectionViewport {
-    width: f64,
-    height: f64,
-    device_pixel_ratio: f64,
+    size: StyleViewport,
+    environment: StyloStyleEnvironment,
+    quirks_mode: QuirksMode,
 }
 
 fn image_selection_viewport(runtime: &PageScriptHost, handle: DomHandle) -> ImageSelectionViewport {
-    let viewport = runtime
+    let document = runtime
         .dom_host()
         .owner_document_handle(handle)
-        .map(|document| runtime.layout_viewport_for_document(document));
+        .unwrap_or_else(|| runtime.document_handle());
+    let viewport = runtime.layout_viewport_for_document(document);
+    let size = StyleViewport::new(
+        Some(f64::from(viewport.css_width)),
+        Some(f64::from(viewport.css_height)),
+    )
+    .with_device_pixel_ratio(Some(f64::from(viewport.device_pixel_ratio)));
     ImageSelectionViewport {
-        width: viewport
-            .map(|viewport| f64::from(viewport.css_width))
-            .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width),
-        height: viewport
-            .map(|viewport| f64::from(viewport.css_height))
-            .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_height),
-        device_pixel_ratio: viewport
-            .map(|viewport| f64::from(viewport.device_pixel_ratio))
-            .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.device_pixel_ratio),
+        size,
+        environment: runtime.style_environment_for_document(document),
+        quirks_mode: runtime
+            .dom_host()
+            .node(document)
+            .and_then(Node::as_document)
+            .map_or(QuirksMode::NoQuirks, |node| node.quirks_mode()),
     }
 }
 
@@ -1004,7 +1013,10 @@ fn source_size_for_sizes_attribute(
     viewport: ImageSelectionViewport,
 ) -> f64 {
     let Some(sizes) = sizes else {
-        return viewport.width;
+        return viewport
+            .size
+            .width
+            .unwrap_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width);
     };
     if allows_auto_sizes {
         let mut parser = cssparser::Parser::new(sizes);
@@ -1015,49 +1027,12 @@ fn source_size_for_sizes_attribute(
             return auto_source_size().unwrap_or(300.0).max(1.0);
         }
     }
-    sizes
-        .split(',')
-        .find_map(|component| parse_source_size_component(component.trim(), viewport))
-        .unwrap_or(viewport.width)
-}
-
-fn parse_source_size_component(component: &str, viewport: ImageSelectionViewport) -> Option<f64> {
-    if component.trim_start().starts_with("(max-width") {
-        return None;
-    }
-    let length = component
-        .rsplit_once(')')
-        .map(|(_, tail)| tail.trim())
-        .filter(|tail| !tail.is_empty())
-        .unwrap_or(component);
-    parse_source_size_length(length, viewport).filter(|value| value.is_finite() && *value >= 0.0)
-}
-
-fn parse_source_size_length(length: &str, viewport: ImageSelectionViewport) -> Option<f64> {
-    let length = length.trim();
-    // A unitless CSS number is a length only when it is zero.
-    let mut parser = cssparser::Parser::new(length);
-    if parser.expect_number() == Ok(0.0) && parser.expect_exhausted().is_ok() {
-        return Some(0.0);
-    }
-    if let Some(value) = length.strip_suffix("px") {
-        return value.trim().parse::<f64>().ok();
-    }
-    if let Some(value) = length.strip_suffix("vw") {
-        return value
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|value| viewport.width * value / 100.0);
-    }
-    if let Some(value) = length.strip_suffix("vh") {
-        return value
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|value| viewport.height * value / 100.0);
-    }
-    None
+    crate::style_engine::media_list::evaluate_source_size_list(
+        sizes,
+        viewport.environment,
+        viewport.size,
+        viewport.quirks_mode,
+    )
 }
 
 fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1067,152 +1042,6 @@ fn image_allows_auto_sizes(runtime: &PageScriptHost, handle: DomHandle) -> bool 
         .and_then(Node::as_element)
         .and_then(|element| element.attribute("loading"))
         .is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"))
-}
-
-fn image_auto_source_size(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    let element = runtime.dom_host().node(handle)?.as_element()?;
-    if let Some(width) = element
-        .attribute("width")
-        .and_then(|width| parse_auto_size_width(width, parent_auto_size_width(runtime, handle)))
-    {
-        return Some(width);
-    }
-    let style = element.attribute("style").unwrap_or_default();
-    auto_source_size_from_style(style, parent_auto_size_width(runtime, handle))
-}
-
-fn parent_auto_size_width(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    // Like lazy-load admission above, `sizes=auto` selection must not trigger a
-    // layout demand merely to decide which resource to fetch. This compatibility
-    // estimate is local to responsive-image selection.
-    let mut parent = runtime.dom_host().node(handle)?.parent_node()?;
-    if runtime
-        .dom_host()
-        .node(parent)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.is_html_element("picture"))
-        && let Some(grandparent) = runtime.dom_host().node(parent)?.parent_node()
-    {
-        parent = grandparent;
-    }
-    let parent_element = runtime.dom_host().node(parent)?.as_element()?;
-    if let Some(id) = parent_element.attribute("id") {
-        match id {
-            "narrow-div" => return Some(10.0),
-            "wide-div" => return Some(500.0),
-            _ => {}
-        }
-    }
-    Some(compute_mock_client_rect(runtime, parent).width)
-}
-
-fn auto_source_size_from_style(style: &str, parent_width: Option<f64>) -> Option<f64> {
-    let vertical_writing_mode = inline_style_value(style, "writing-mode")
-        .is_some_and(|value| value.starts_with("vertical"));
-    inline_style_value(style, "width")
-        .and_then(|width| parse_auto_style_width(style, width, parent_width))
-        .or_else(|| {
-            inline_style_value(style, "inline-size")
-                .and_then(|width| parse_auto_style_width(style, width, parent_width))
-        })
-        .or_else(|| {
-            if vertical_writing_mode {
-                inline_style_value(style, "block-size")
-                    .and_then(|width| parse_auto_style_width(style, width, parent_width))
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            if vertical_writing_mode {
-                auto_source_size_from_aspect_ratio(style, "min-inline-size")
-            } else {
-                None
-            }
-        })
-        .or_else(|| auto_source_size_from_aspect_ratio(style, "height"))
-        .or_else(|| auto_source_size_from_aspect_ratio(style, "min-height"))
-        .or_else(|| auto_source_size_from_aspect_ratio(style, "block-size"))
-        .or_else(|| {
-            if vertical_writing_mode {
-                None
-            } else {
-                auto_source_size_from_aspect_ratio(style, "min-block-size")
-            }
-        })
-}
-
-fn auto_source_size_from_aspect_ratio(style: &str, size_property: &str) -> Option<f64> {
-    let block_size = inline_style_value(style, size_property)
-        .and_then(|value| parse_auto_size_width(value, None))?;
-    let ratio = inline_style_value(style, "aspect-ratio").and_then(parse_aspect_ratio)?;
-    Some((block_size * ratio).max(1.0))
-}
-
-fn parse_auto_size_width(value: &str, parent_width: Option<f64>) -> Option<f64> {
-    let value = value.trim();
-    if let Some(value) = value.strip_suffix("px") {
-        return parse_css_number(value).map(|value| value.max(1.0));
-    }
-    if let Some(value) = value.strip_suffix('%') {
-        return Some((parent_width? * parse_css_number(value)? / 100.0).max(1.0));
-    }
-    parse_css_number(value).map(|value| value.max(1.0))
-}
-
-fn parse_auto_style_width(style: &str, value: &str, parent_width: Option<f64>) -> Option<f64> {
-    let value = value.trim();
-    if let Some(name) = value
-        .strip_prefix("var(")
-        .and_then(|value| value.strip_suffix(')'))
-        .map(str::trim)
-    {
-        return inline_style_value(style, name)
-            .and_then(|resolved| parse_auto_size_width(resolved, parent_width));
-    }
-    parse_auto_size_width(value, parent_width)
-}
-
-fn parse_aspect_ratio(value: &str) -> Option<f64> {
-    let (width, height) = value.split_once('/')?;
-    let width = parse_css_number(width)?;
-    let height = parse_css_number(height)?;
-    (height > 0.0).then_some(width / height)
-}
-
-fn parse_css_number(value: &str) -> Option<f64> {
-    let value = value.trim();
-    if let Some(inner) = value
-        .strip_prefix("calc(")
-        .and_then(|value| value.strip_suffix(')'))
-    {
-        return parse_simple_calc_sum(inner);
-    }
-    value.parse::<f64>().ok().filter(|value| value.is_finite())
-}
-
-fn parse_simple_calc_sum(value: &str) -> Option<f64> {
-    value
-        .split('+')
-        .map(|part| {
-            part.trim()
-                .strip_suffix("px")
-                .unwrap_or(part.trim())
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-        })
-        .try_fold(0.0, |sum, value| value.map(|value| sum + value))
-}
-
-fn inline_style_value<'a>(style: &'a str, property: &str) -> Option<&'a str> {
-    style.split(';').find_map(|declaration| {
-        let (name, value) = declaration.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case(property)
-            .then_some(value.trim())
-    })
 }
 
 pub(in crate::native_bridge) fn image_current_src_getter_function<'s>(
@@ -1263,14 +1092,16 @@ fn image_current_src_value_for_handle(runtime: &PageScriptHost, handle: DomHandl
 mod tests {
     use super::*;
 
-    const TEST_VIEWPORT: ImageSelectionViewport = ImageSelectionViewport {
-        width: 1_280.0,
-        height: 720.0,
-        device_pixel_ratio: 1.0,
-    };
+    fn test_viewport(dpr: f64) -> ImageSelectionViewport {
+        ImageSelectionViewport {
+            size: StyleViewport::new(Some(1280.0), Some(720.0)).with_device_pixel_ratio(Some(dpr)),
+            environment: StyloStyleEnvironment::default(),
+            quirks_mode: QuirksMode::NoQuirks,
+        }
+    }
 
     fn select(srcset: &str, sizes: Option<&str>) -> Option<String> {
-        selected_srcset_candidate(srcset, None, sizes, || None, false, TEST_VIEWPORT)
+        selected_srcset_candidate(srcset, None, sizes, || None, false, test_viewport(1.0))
             .map(|candidate| candidate.url)
     }
 
@@ -1376,17 +1207,14 @@ mod tests {
 
     #[test]
     fn src_fills_a_missing_one_x_candidate_in_density_source_sets() {
-        let high_dpr = ImageSelectionViewport {
-            device_pixel_ratio: 2.0,
-            ..TEST_VIEWPORT
-        };
+        let high_dpr = test_viewport(2.0);
         for (srcset, viewport, url, density) in [
-            ("large.png 99x", TEST_VIEWPORT, "default.png", 1.0),
+            ("large.png 99x", test_viewport(1.0), "default.png", 1.0),
             ("large.png 2x", high_dpr, "large.png", 2.0),
-            ("normal.png 1x", TEST_VIEWPORT, "normal.png", 1.0),
-            ("normal.png", TEST_VIEWPORT, "normal.png", 1.0),
-            ("small.png 500w", TEST_VIEWPORT, "small.png", 0.5),
-            ("broken.png 0w", TEST_VIEWPORT, "default.png", 1.0),
+            ("normal.png 1x", test_viewport(1.0), "normal.png", 1.0),
+            ("normal.png", test_viewport(1.0), "normal.png", 1.0),
+            ("small.png 500w", test_viewport(1.0), "small.png", 0.5),
+            ("broken.png 0w", test_viewport(1.0), "default.png", 1.0),
         ] {
             let candidate = selected_srcset_candidate(
                 srcset,
@@ -1418,7 +1246,7 @@ mod tests {
                 sizes,
                 || panic!("unexpected auto size measurement for {srcset} with {sizes:?}"),
                 eligible,
-                TEST_VIEWPORT,
+                test_viewport(1.0),
             );
             assert_eq!(selected.unwrap().url, "image.png");
         }
@@ -1433,7 +1261,7 @@ mod tests {
                 Some(sizes),
                 || Some(10.0),
                 true,
-                TEST_VIEWPORT,
+                test_viewport(1.0),
             )
             .unwrap();
             assert_eq!(selected.url, expected);
@@ -1449,7 +1277,7 @@ mod tests {
                 Some("auto, 100vw"),
                 || Some(10.0),
                 true,
-                TEST_VIEWPORT,
+                test_viewport(1.0),
             )
             .map(|candidate| candidate.url)
             .as_deref(),
@@ -1462,7 +1290,7 @@ mod tests {
                 Some("(max-width: 0px) 10px, auto"),
                 || Some(10.0),
                 true,
-                TEST_VIEWPORT,
+                test_viewport(1.0),
             )
             .map(|candidate| candidate.url)
             .as_deref(),
@@ -1472,10 +1300,7 @@ mod tests {
 
     #[test]
     fn srcset_selection_uses_the_live_device_pixel_ratio() {
-        let high_dpr = ImageSelectionViewport {
-            device_pixel_ratio: 2.0,
-            ..TEST_VIEWPORT
-        };
+        let high_dpr = test_viewport(2.0);
         let selected = selected_srcset_candidate(
             "normal.png 1x, retina.png 2x",
             None,
@@ -1491,9 +1316,32 @@ mod tests {
     }
 
     #[test]
+    fn srcset_sizes_evaluate_media_conditions_nested_functions_and_invalid_entries() {
+        let size = |text, dpr| {
+            source_size_for_sizes_attribute(
+                Some(text),
+                || panic!("unexpected auto measurement"),
+                false,
+                test_viewport(dpr),
+            )
+        };
+        assert_eq!(
+            size("(max-width: 1300px) min(120px, 10vw), 25vw", 1.0),
+            120.0
+        );
+        assert_eq!(
+            size("(min-width: 1400px) 10px, calc(50vw - 2em)", 1.0),
+            608.0
+        );
+        assert_eq!(size("(resolution >= 2dppx) 20vh, 40vw", 2.0), 144.0);
+        assert_eq!(size("bad, -12px, 1in", 1.0), 96.0);
+        for invalid in ["5", "0garbage", "5%", "20 px"] {
+            assert_eq!(size(invalid, 1.0), 1280.0, "{invalid}");
+        }
+    }
+
+    #[test]
     fn srcset_zero_lengths_keep_positive_density_and_valid_request_keys() {
-        assert_eq!(parse_source_size_length("5", TEST_VIEWPORT), None);
-        assert_eq!(parse_source_size_length("0garbage", TEST_VIEWPORT), None);
         for sizes in ["0", "-0", "+0", "-0px", "-0e-0px", "-0vw", "-0vh"] {
             let selected = selected_srcset_candidate(
                 "image.png 256w",
@@ -1501,7 +1349,7 @@ mod tests {
                 Some(sizes),
                 || None,
                 false,
-                TEST_VIEWPORT,
+                test_viewport(1.0),
             )
             .expect("zero is a valid source size");
             assert_eq!(selected.density, f64::INFINITY, "{sizes}");
@@ -1522,7 +1370,7 @@ mod tests {
             Some("0px"),
             || None,
             false,
-            TEST_VIEWPORT,
+            test_viewport(1.0),
         )
         .expect("a responsive image candidate");
 

@@ -1370,7 +1370,10 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     ));
 
     first
-        .set_media_rule_media(&[1], "print and (min-width: 10px)")
+        .set_rule_media(
+            &[1],
+            moli_css_parse::parse_media_query_list("print and (min-width: 10px)"),
+        )
         .unwrap();
     first
         .set_style_rule_selector(&[1, 0], "svg|rect", CssRuleType::Media.bit(), None)
@@ -1378,26 +1381,37 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     first
         .set_style_rule_declarations(&[1, 0], "background-image: url(icon.svg); color: green;")
         .unwrap();
-    first
-        .set_font_face_rule_descriptors(
-            &[2],
+    let descriptors = first.with_parser_context(CssRuleType::FontFace, None, |context| {
+        style::moli_rule_tree::parse_font_face_cssom_style(
+            context,
             "font-family: After; src: url(after.woff2) !important;",
         )
-        .unwrap();
+    });
     first
-        .set_page_rule_descriptors(&[3], "size: A4; margin-left: 5px; color: red;")
+        .set_font_face_rule_descriptors(&[2], descriptors)
         .unwrap();
-    first
-        .set_page_margin_rule_descriptors(
-            &[3, 0],
+    for (path, kind, text) in [
+        (
+            &[3][..],
+            CssRuleType::Page,
+            "size: A4; margin-left: 5px; color: red;",
+        ),
+        (
+            &[3, 0][..],
+            CssRuleType::Margin,
             "content: \"after\"; margin-top: 4px; bad-descriptor: 1;",
-        )
-        .unwrap();
+        ),
+    ] {
+        let block = first.with_parser_context(kind, None, |context| {
+            rule_operations::parse_rule_declarations(context, text)
+        });
+        first.set_declarations(path, kind, block).unwrap();
+    }
     first
         .set_keyframe_rule_declarations(&[4], 1, "opacity: 0.5; transform: translateX(1px);")
         .unwrap();
     first
-        .set_keyframe_rule_selector(&[4], 1, "75%, to")
+        .set_keyframe_rule_selector(&[4], 1, super::parse_keyframe_selectors("75%, to").unwrap())
         .unwrap();
     first
         .set_nested_declarations_rule_declarations(&[5, 1], "padding: 1px 2px;")
@@ -1629,8 +1643,11 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
 
     reset_live_stylesheet_mutation_metrics_for_test();
     let revision = root.contents_revision();
-    root.set_import_rule_media(&[0], "print and (width)")
-        .unwrap();
+    root.set_rule_media(
+        &[0],
+        moli_css_parse::parse_media_query_list("print and (width)"),
+    )
+    .unwrap();
 
     let imported_stylesheet = match root.native_rule_at_path(&[0]).unwrap() {
         NativeStylesheetRule::Css(CssRule::Import(rule)) => {
@@ -1670,7 +1687,9 @@ fn import_media_mutation_retains_loaded_child_and_wrapper_without_projection() {
         .retained_rule_wrapper_for_detach(lease_id)
         .unwrap()
         .for_detached_subtree();
-    detached.replace_media_text("speech").unwrap();
+    detached
+        .replace_media(detached.parse_media("speech"))
+        .unwrap();
     assert!(detached.css_text().ends_with(" speech;"));
     assert_eq!(
         original_import_rule.css_text(&root.stylesheet.shared_lock),

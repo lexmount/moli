@@ -22,7 +22,7 @@ use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
     values::{
-        AtomIdent, resolved,
+        resolved,
         specified::{
             box_::{ContentVisibility, Display, DisplayInside, DisplayOutside},
             text::TextTransformCase,
@@ -132,6 +132,50 @@ pub(crate) enum ComputedDisplayKind {
     TableCell,
     ListItem,
     Other,
+}
+
+impl From<Display> for ComputedDisplayKind {
+    fn from(display: Display) -> Self {
+        if display.is_none() {
+            Self::None
+        } else if display.is_contents() {
+            Self::Contents
+        } else if display.is_list_item() {
+            Self::ListItem
+        } else if display.inside() == DisplayInside::TableRow {
+            Self::TableRow
+        } else if display.inside() == DisplayInside::TableCell {
+            Self::TableCell
+        } else if matches!(
+            display.inside(),
+            DisplayInside::TableRowGroup
+                | DisplayInside::TableColumn
+                | DisplayInside::TableColumnGroup
+                | DisplayInside::TableHeaderGroup
+                | DisplayInside::TableFooterGroup
+        ) {
+            Self::TableInternal
+        } else if display.inside() == DisplayInside::Table {
+            if display.outside() == DisplayOutside::Inline {
+                Self::InlineTable
+            } else {
+                Self::Table
+            }
+        } else if display.outside() == DisplayOutside::Inline {
+            if display.is_inline_flow() {
+                Self::Inline
+            } else {
+                Self::InlineAtomic
+            }
+        } else if matches!(
+            display.outside(),
+            DisplayOutside::Block | DisplayOutside::TableCaption
+        ) {
+            Self::Block
+        } else {
+            Self::Other
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,46 +345,7 @@ impl StyloComputedStyleSnapshot {
     }
 
     pub(crate) fn rendered_style_facts(&self) -> ComputedRenderedStyleFacts {
-        let display = self.primary.clone_display();
-        let display = if display.is_none() {
-            ComputedDisplayKind::None
-        } else if display.is_contents() {
-            ComputedDisplayKind::Contents
-        } else if display.is_list_item() {
-            ComputedDisplayKind::ListItem
-        } else if display.inside() == DisplayInside::TableRow {
-            ComputedDisplayKind::TableRow
-        } else if display.inside() == DisplayInside::TableCell {
-            ComputedDisplayKind::TableCell
-        } else if matches!(
-            display.inside(),
-            DisplayInside::TableRowGroup
-                | DisplayInside::TableColumn
-                | DisplayInside::TableColumnGroup
-                | DisplayInside::TableHeaderGroup
-                | DisplayInside::TableFooterGroup
-        ) {
-            ComputedDisplayKind::TableInternal
-        } else if display.inside() == DisplayInside::Table {
-            if display.outside() == DisplayOutside::Inline {
-                ComputedDisplayKind::InlineTable
-            } else {
-                ComputedDisplayKind::Table
-            }
-        } else if display.outside() == DisplayOutside::Inline {
-            if display.is_inline_flow() {
-                ComputedDisplayKind::Inline
-            } else {
-                ComputedDisplayKind::InlineAtomic
-            }
-        } else if matches!(
-            display.outside(),
-            DisplayOutside::Block | DisplayOutside::TableCaption
-        ) {
-            ComputedDisplayKind::Block
-        } else {
-            ComputedDisplayKind::Other
-        };
+        let display = ComputedDisplayKind::from(self.primary.clone_display());
         let text_transform = match self.primary.clone_text_transform().case() {
             TextTransformCase::None => ComputedTextTransformKind::None,
             TextTransformCase::Uppercase => ComputedTextTransformKind::Uppercase,
@@ -416,7 +421,7 @@ impl StyloComputedStyleSnapshot {
         serialize_resolved_computed_property(&self.primary, property_id)
     }
 
-    pub(crate) fn custom_property_names(&self) -> Vec<String> {
+    pub(crate) fn custom_property_names(&self) -> Vec<style::custom_properties::Name> {
         computed_custom_property_names_for_style(&self.primary)
     }
 }
@@ -456,13 +461,14 @@ pub(super) fn retained_current_element_state(
     })?
 }
 
+#[cfg(test)]
 pub(super) fn computed_style_property_value(
     engine: &MoliStyleEngine,
     host: &DomHost,
     document_url: &url::Url,
     handle: DomHandle,
     property: &str,
-    pseudo_element: Option<&str>,
+    pseudo_element: Option<&PseudoElement>,
     inputs: &FullStyleWorldSnapshot,
     document_context: StyleSourceDocumentContext<'_>,
     read_document: DomHandle,
@@ -483,17 +489,13 @@ pub(super) fn computed_style_property_value(
         owner_document,
         document_context,
     );
-    let pseudo_element = match pseudo_element {
-        Some(pseudo_element) => Some(stylo_pseudo_element_for_computed_style(pseudo_element)?),
-        None => None,
-    };
     let style_system_key = StyleWorldKey::new_for_observation(
         inputs,
         viewport,
         super::StyleTreeScopeVersions::current(host, Some(owner_document)),
     );
     if property.starts_with("--") {
-        if let Some(ref pseudo_element) = pseudo_element
+        if let Some(pseudo_element) = pseudo_element
             && pseudo_element.is_lazy()
         {
             return with_lazily_resolved_pseudo_style(
@@ -514,12 +516,12 @@ pub(super) fn computed_style_property_value(
             handle,
             &style_system_key,
             inputs,
-            pseudo_element.as_ref(),
+            pseudo_element,
             |style, _styles| serialize_computed_custom_property(style, property),
         );
     }
     let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-    if let Some(ref pseudo_element) = pseudo_element
+    if let Some(pseudo_element) = pseudo_element
         && pseudo_element.is_lazy()
     {
         return with_lazily_resolved_pseudo_style(
@@ -540,7 +542,7 @@ pub(super) fn computed_style_property_value(
         handle,
         &style_system_key,
         inputs,
-        pseudo_element.as_ref(),
+        pseudo_element,
         |style, _styles| serialize_resolved_computed_property(style, property_id),
     )
 }
@@ -732,7 +734,7 @@ pub(super) fn computed_pseudo_style_snapshot_from_current_observation(
     host: &DomHost,
     document_url: &url::Url,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
     document_context: StyleSourceDocumentContext<'_>,
     read_document: DomHandle,
 ) -> Option<StyloComputedStyleSnapshot> {
@@ -746,7 +748,6 @@ pub(super) fn computed_pseudo_style_snapshot_from_current_observation(
         Some(pseudo_element),
         document_context,
     );
-    let pseudo_element = stylo_pseudo_element_for_computed_style(pseudo_element)?;
     let world = engine.world_for_document(owner_document);
     let quirks_mode = host
         .node(owner_document)
@@ -761,7 +762,7 @@ pub(super) fn computed_pseudo_style_snapshot_from_current_observation(
             handle,
             &world,
             quirks_mode,
-            &pseudo_element,
+            pseudo_element,
             |style| Some(StyloComputedStyleSnapshot::from_primary(style.clone())),
         );
     }
@@ -772,7 +773,7 @@ pub(super) fn computed_pseudo_style_snapshot_from_current_observation(
         handle,
         &world,
         quirks_mode,
-        Some(&pseudo_element),
+        Some(pseudo_element),
         |style, _styles| Some(StyloComputedStyleSnapshot::from_primary(style.clone())),
     )
 }
@@ -809,7 +810,9 @@ fn computed_style_snapshot_after_style_update_with_key(
     )
 }
 
-fn computed_custom_property_names_for_style(style: &ComputedValues) -> Vec<String> {
+fn computed_custom_property_names_for_style(
+    style: &ComputedValues,
+) -> Vec<style::custom_properties::Name> {
     let custom_properties = style.custom_properties();
     let property_count = custom_properties.inherited.len() + custom_properties.non_inherited.len();
     let mut seen = HashSet::with_capacity(property_count);
@@ -822,14 +825,8 @@ fn computed_custom_property_names_for_style(style: &ComputedValues) -> Vec<Strin
         // Stylo's maps are copy-on-write chains. Walk each chain once, but
         // publish a name only when its effective entry is live; an older
         // ancestor entry may be shadowed by a tombstone in the child map.
-        if seen.insert(name)
-            && custom_properties
-                .inherited
-                .get(name)
-                .or_else(|| custom_properties.non_inherited.get(name))
-                .is_some()
-        {
-            names.push(format!("--{name}"));
+        if seen.insert(name) && custom_properties.get_for_cssom(name).is_some() {
+            names.push(name.clone());
         }
     }
     names
@@ -947,7 +944,7 @@ fn record_screen_restyle<E: TElement>(
     element: E,
     previous: &ElementStyles,
     data: &ElementData,
-    child_hint: RestyleHint,
+    unchecked_recascade: bool,
     restyles_children: impl FnOnce() -> bool,
 ) -> ServoRestyleDamage {
     let handle = DomHandle::new(element.as_node().debug_id());
@@ -978,7 +975,7 @@ fn record_screen_restyle<E: TElement>(
                 // First styles request recascade too. The reconstruction
                 // damage below already covers that entire new subtree.
                 || (old_primary.is_some()
-                    && child_hint.will_recascade_subtree()
+                    && unchecked_recascade
                     && !changed_flags.contains(decoration)
                     && element
                         .traversal_children()
@@ -1024,6 +1021,7 @@ pub(crate) fn published_style_difference(
     difference
 }
 
+#[cfg(test)]
 fn with_lazily_resolved_pseudo_style<R>(
     engine: &MoliStyleEngine,
     host: &DomHost,
@@ -1154,7 +1152,7 @@ fn computed_style_read_trace(
     owner_document: DomHandle,
     read_document: DomHandle,
     property: &str,
-    pseudo_element: Option<&str>,
+    pseudo_element: Option<&PseudoElement>,
     document_context: StyleSourceDocumentContext<'_>,
 ) -> ComputedStyleReadTrace {
     ComputedStyleReadTrace {
@@ -1163,7 +1161,7 @@ fn computed_style_read_trace(
         owner_document,
         read_document,
         property: property.to_owned(),
-        pseudo_element: pseudo_element.map(str::to_owned),
+        pseudo_element: pseudo_element.map(cssparser::ToCss::to_css_string),
         document_context_documents: document_context.documents(),
         drain_documents: document_context.documents_with_owner(owner_document),
     }
@@ -1175,7 +1173,7 @@ fn trace_computed_style_read(
     owner_document: DomHandle,
     read_document: DomHandle,
     property: &str,
-    pseudo_element: Option<&str>,
+    pseudo_element: Option<&PseudoElement>,
     document_context: StyleSourceDocumentContext<'_>,
 ) {
     if !moli_trace::style_invalidation_trace_enabled() {
@@ -1210,7 +1208,7 @@ pub(super) fn computed_style_read_trace_for_test(
     handle: DomHandle,
     read_document: DomHandle,
     property: &str,
-    pseudo_element: Option<&str>,
+    pseudo_element: Option<&PseudoElement>,
     document_context: StyleSourceDocumentContext<'_>,
 ) -> Option<ComputedStyleReadTrace> {
     Some(computed_style_read_trace(
@@ -1305,70 +1303,6 @@ fn style_resolution_base_url(
         .unwrap_or_else(|| document_url.clone())
 }
 
-pub(crate) fn animation_pseudo_element(selector: &str) -> Option<PseudoElement> {
-    let name = selector.strip_prefix(':')?;
-    let name = match name.strip_prefix(':') {
-        Some(name) => name,
-        None if matches!(
-            name.to_ascii_lowercase().as_str(),
-            "before" | "after" | "first-letter" | "first-line"
-        ) =>
-        {
-            name
-        }
-        None => return None,
-    };
-    // Functional pseudo-elements may contain a case-sensitive custom name.
-    let mut name = name.to_owned();
-    let end = name.find('(').unwrap_or(name.len());
-    name[..end].make_ascii_lowercase();
-    stylo_pseudo_element_for_computed_style(&name)
-}
-
-fn stylo_pseudo_element_for_computed_style(pseudo_element: &str) -> Option<PseudoElement> {
-    match pseudo_element {
-        "before" => Some(PseudoElement::Before),
-        "after" => Some(PseudoElement::After),
-        "backdrop" => Some(PseudoElement::Backdrop),
-        "checkmark" => Some(PseudoElement::Checkmark),
-        "details-content" => Some(PseudoElement::DetailsContent),
-        "first-letter" => Some(PseudoElement::FirstLetter),
-        "first-line" => Some(PseudoElement::FirstLine),
-        "selection" => Some(PseudoElement::Selection),
-        "file-selector-button" => Some(PseudoElement::FileSelectorButton),
-        "grammar-error" => Some(PseudoElement::GrammarError),
-        "marker" => Some(PseudoElement::Marker),
-        "picker(select)" => Some(PseudoElement::Picker),
-        "picker-icon" => Some(PseudoElement::PickerIcon),
-        "placeholder" => Some(PseudoElement::Placeholder),
-        "spelling-error" => Some(PseudoElement::SpellingError),
-        "view-transition" => Some(PseudoElement::ViewTransition),
-        _ => {
-            if let Some(name) = functional_pseudo_name(pseudo_element, "highlight") {
-                return Some(PseudoElement::Highlight(AtomIdent::from(name)));
-            }
-            if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-group") {
-                return Some(PseudoElement::ViewTransitionGroup(AtomIdent::from(name)));
-            }
-            if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-image-pair")
-            {
-                return Some(PseudoElement::ViewTransitionImagePair(AtomIdent::from(
-                    name,
-                )));
-            }
-            if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-old") {
-                return Some(PseudoElement::ViewTransitionOld(AtomIdent::from(name)));
-            }
-            if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-new") {
-                return Some(PseudoElement::ViewTransitionNew(AtomIdent::from(name)));
-            }
-            None
-        }
-    }
-}
-
-use moli_css_parse::functional_pseudo_name;
-
 fn serialize_raw_computed_property(
     style: &ComputedValues,
     property_id: PropertyId,
@@ -1404,21 +1338,8 @@ fn serialize_computed_custom_property(style: &ComputedValues, property: &str) ->
     let PropertyId::Custom(name) = PropertyId::parse_enabled_for_all_content(property).ok()? else {
         return None;
     };
-    let custom_properties = style.custom_properties();
-    custom_properties
-        .inherited
-        .get(&name)
-        .or_else(|| custom_properties.non_inherited.get(&name))?;
-    let property_id = PropertyId::Custom(name);
-    let mut context = resolved::Context {
-        style,
-        for_property: property_id.clone(),
-        current_longhand: None,
-    };
-    let mut serialized = String::new();
-    style
-        .computed_or_resolved_property_value(property_id, Some(&mut context), &mut serialized)
-        .ok()?;
+    style.custom_properties().get_for_cssom(&name)?;
+    let serialized = serialize_resolved_computed_property(style, PropertyId::Custom(name))?;
     if serialized.is_empty() {
         return Some(" ".to_owned());
     }

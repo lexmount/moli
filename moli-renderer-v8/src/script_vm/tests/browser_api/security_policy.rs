@@ -1590,3 +1590,209 @@ document.addEventListener("securitypolicyviolation", event => {
         );
     }
 }
+
+#[tokio::test]
+async fn local_dedicated_workers_inherit_csp_for_nested_worker_creation() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (policy, parent, child, outcome) in [
+        ("worker-src blob:", "blob", "data", "error"),
+        ("worker-src data:", "data", "blob", "error"),
+        ("worker-src blob: data:", "blob", "data", "ran"),
+    ] {
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://worker-csp.test/", &loader);
+        vm.set_response_content_security_policies(&[policy.to_owned()]);
+        vm.eval(&format!(r#"
+            globalThis.result = '';
+            globalThis.documentViolations = 0;
+            document.addEventListener('securitypolicyviolation', () => ++documentViolations);
+            const source = `
+                const violations = [];
+                addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+                const url = '{child}' === 'data' ? 'data:text/javascript,postMessage(1)'
+                    : URL.createObjectURL(new Blob(['postMessage(1)'], {{type:'text/javascript'}}));
+                const nested = new Worker(url);
+                nested.onmessage = () => postMessage('ran');
+                nested.onerror = () => postMessage('error:' + violations.join());
+            `;
+            const url = '{parent}' === 'data' ? 'data:text/javascript,' + encodeURIComponent(source)
+                : URL.createObjectURL(new Blob([source], {{type:'text/javascript'}}));
+            const worker = new Worker(url);
+            worker.onmessage = e => {{ result = e.data; worker.terminate(); }};
+            worker.onerror = () => result = 'parent failed';
+        "#)).unwrap();
+        let expected = if outcome == "error" {
+            "error:worker-src"
+        } else {
+            "ran"
+        };
+        advance_page_task_executor_until_eval_equals(&mut vm, &loader, "result", expected, policy)
+            .await;
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(vm.eval("documentViolations").unwrap(), "0");
+    }
+}
+
+#[tokio::test]
+async fn document_csp_decides_whether_a_dedicated_worker_starts() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (policy, is_report_only, outcomes, violations) in [
+        (
+            "default-src 'none'; script-src 'unsafe-inline'",
+            false,
+            "blob error,data error,http error",
+            "worker-src blob enforce,worker-src data enforce,worker-src https enforce",
+        ),
+        (
+            "script-src 'none'; worker-src blob: data:",
+            false,
+            "blob ran,data ran,http error",
+            "worker-src https enforce",
+        ),
+        (
+            "worker-src https:",
+            true,
+            "blob ran,data ran",
+            "worker-src blob report,worker-src data report",
+        ),
+    ] {
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://worker-csp.test/", &loader);
+        let policies = [policy.to_owned()];
+        if is_report_only {
+            vm.set_response_content_security_report_only_policies(&policies);
+        } else {
+            vm.set_response_content_security_policies(&policies);
+        }
+        // An HTTP worker is only created where the policy refuses it before a request.
+        vm.eval(&format!("globalThis.asksHttp = {}", !is_report_only))
+            .unwrap();
+        vm.eval(
+            r#"
+            globalThis.violations = [];
+            document.addEventListener("securitypolicyviolation", event => violations.push(
+                `${event.effectiveDirective} ${event.blockedURI.split(":")[0]} ${event.disposition}`));
+
+            const source = "postMessage(1)";
+            const urls = {
+                blob: URL.createObjectURL(new Blob([source])),
+                data: `data:text/javascript,${source}`,
+                ...(asksHttp && { http: "https://worker-csp.test/worker.js" }),
+            };
+            const run = url => new Promise(resolve => {
+                const worker = new Worker(url);
+                worker.onmessage = () => resolve("ran");
+                worker.onerror = event => resolve(event.type);
+            });
+            globalThis.outcomes = "";
+            Promise.all(Object.entries(urls).map(async ([name, url]) => `${name} ${await run(url)}`))
+                .then(results => outcomes = results.join());
+            "#,
+        )
+        .unwrap();
+
+        advance_page_task_executor_until_eval_equals(
+            &mut vm, &loader, "outcomes", outcomes, policy,
+        )
+        .await;
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(
+            vm.eval("violations.sort().join()").unwrap(),
+            violations,
+            "{policy}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dedicated_worker_checks_the_creator_origin_before_csp() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for report_only in [false, true] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://worker-csp.test/page",
+            &loader,
+        );
+        let policies = ["worker-src 'none'".to_owned()];
+        if report_only {
+            vm.set_response_content_security_report_only_policies(&policies);
+        } else {
+            vm.set_response_content_security_policies(&policies);
+        }
+        let result = vm.eval(r#"
+            globalThis.violations = [];
+            document.addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+            const base = document.createElement('base');
+            base.href = 'https://other.test/';
+            document.head.appendChild(base);
+            const attempt = (url, type) => {
+                try {
+                    new Worker(url, {type});
+                    return 'started';
+                } catch (e) {
+                    return [e instanceof DOMException, e.name, e.code].join('/');
+                }
+            };
+            [attempt('child.js', 'classic'), attempt('https://worker-csp.test:444/w.js', 'module'),
+             attempt('blob:https://other.test/id', 'classic'), attempt('https://[', 'classic')].join()
+        "#).unwrap();
+        assert_eq!(
+            result,
+            "true/SecurityError/18,true/SecurityError/18,true/SecurityError/18,true/SyntaxError/12"
+        );
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(vm.eval("violations.join()").unwrap(), "");
+        assert!(vm.dedicated_worker_execution_contexts_for_test().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let page = format!("http://{}/page", listener.local_addr().unwrap());
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&page, &loader);
+    vm.set_response_content_security_policies(&[
+        "worker-src 'none'".to_owned(),
+        "child-src 'none'".to_owned(),
+    ]);
+    vm.set_response_content_security_report_only_policies(&["worker-src data:".to_owned()]);
+    vm.eval(
+        r#"
+        globalThis.result = '';
+        const violations = [];
+        document.addEventListener('securitypolicyviolation', e =>
+            violations.push([e.effectiveDirective, e.disposition, e.originalPolicy]));
+        let constructing = true;
+        const base = document.createElement('base');
+        base.href = 'https://other.test/';
+        document.head.appendChild(base);
+        const worker = new Worker(location.origin + '/blocked.js', {type:'module'});
+        worker.onerror = e => {
+            const before = e.defaultPrevented;
+            e.preventDefault();
+            result = [constructing, e.target === worker, e.constructor.name, e.isTrusted,
+                      e.bubbles, e.cancelable, before, e.defaultPrevented].join();
+        };
+        constructing = false;
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "result",
+        "false,true,Event,true,false,true,false,true",
+        "CSP worker error",
+    )
+    .await;
+    vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+    assert_eq!(
+        vm.eval("JSON.stringify(violations)").unwrap(),
+        r#"[["worker-src","enforce","worker-src 'none'"],["worker-src","enforce","child-src 'none'"],["worker-src","report","worker-src data:"]]"#
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

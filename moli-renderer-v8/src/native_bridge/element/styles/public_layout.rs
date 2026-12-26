@@ -5,10 +5,7 @@ use super::declaration::{
     ComputedStyleRead, StyleComputationContext, style_property_value_for_pseudo_with_context,
     style_property_value_with_context,
 };
-use super::{
-    DomHandle, PageScriptHost, StyleMode, style_object_computation_context,
-    style_object_pseudo_element,
-};
+use super::{DomHandle, PageScriptHost, StyleMode, style_object_computation_context};
 use crate::{css_style::canonical_style_property_name, util::v8_string};
 
 pub(super) enum StyleReadTarget<'a> {
@@ -148,6 +145,7 @@ pub(super) fn read_live_style_property<'s>(
     runtime: &PageScriptHost,
     handle: DomHandle,
     mode: StyleMode,
+    pseudo: Option<&style::selector_parser::PseudoElement>,
     property: &str,
 ) -> Option<String> {
     let context = live_style_read_context(
@@ -158,10 +156,10 @@ pub(super) fn read_live_style_property<'s>(
         mode,
         StyleReadTarget::Property(property),
     )?;
-    Some(match style_object_pseudo_element(scope, style, mode) {
-        Some(pseudo) => style_property_value_for_pseudo_with_context(
-            runtime, handle, &pseudo, property, context,
-        ),
+    Some(match pseudo {
+        Some(pseudo) => {
+            style_property_value_for_pseudo_with_context(runtime, handle, pseudo, property, context)
+        }
         None => style_property_value_with_context(runtime, handle, mode, property, context),
     })
 }

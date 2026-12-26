@@ -213,10 +213,7 @@ fn native_input<'s>(
     if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
         let value = values::css_unit_value_number(scope, object)?;
         if !value.is_finite() {
-            return Some(TypedInput::Math(format!(
-                "calc({})",
-                values::serialize(scope, object)?
-            )));
+            return Some(TypedInput::Math(math::snapshot(scope, object)?));
         }
         let unit = values::css_unit_value_unit(scope, object)?;
         return Some(TypedInput::Unit { value, unit });
@@ -230,9 +227,9 @@ fn native_input<'s>(
         if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
             TypedInput::Unparsed(unparsed::serialize(scope, object)?)
         } else if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
-            TypedInput::Math(math::serialize(scope, object)?)
+            TypedInput::Math(math::snapshot(scope, object)?)
         } else if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
-            TypedInput::Transform(transforms::serialize(scope, object)?)
+            TypedInput::Transform(transforms::snapshot(scope, object)?)
         } else if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
             TypedInput::Image(moli_webapi::css_values::serialize_style_value(
                 scope, object,

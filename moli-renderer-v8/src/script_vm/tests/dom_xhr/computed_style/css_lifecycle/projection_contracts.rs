@@ -280,6 +280,69 @@ fn commit_styles_uses_physical_longhands_and_only_publishes_changes() {
 }
 
 #[test]
+fn commit_styles_preserves_transform_units_and_custom_property_tokens() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+                @property --Distance { syntax: "<length>"; inherits: false; initial-value: 0px; }
+            </style><div id=box style="width:200px"></div>"#,
+            r#"
+            const map = box.attributeStyleMap;
+            map.set('opacity', CSS.percent(50));
+            const animation = box.animate({
+                opacity: [0, 1],
+                transform: ['translateX(25%)', 'translateX(75%)'],
+                '--Distance': ['10px', '30px'],
+                '--Token': ['alpha', 'beta']
+            }, 1000);
+            animation.pause();
+            animation.currentTime = 500;
+            animation.commitStyles();
+            animation.cancel();
+            const translation = map.get('transform')[0].x;
+            JSON.stringify([
+                map.get('opacity').unit, map.get('opacity').value,
+                translation.unit, translation.value,
+                map.get('--Distance') instanceof CSSUnparsedValue,
+                box.style.getPropertyValue('--Distance'),
+                getComputedStyle(box).getPropertyValue('--Distance'),
+                map.get('--Token') instanceof CSSUnparsedValue,
+                box.style.getPropertyValue('--Token').trim()
+            ]);
+            "#,
+        ),
+        r#"["number",0.5,"percent",50,true,"20px","20px",true,"beta"]"#,
+    );
+}
+
+#[test]
+fn commit_styles_removes_effective_zoom_without_resolving_percentages_or_line_height() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><div id=box style="zoom:2"></div>"#,
+            r#"
+            const animation = box.animate({
+                width: ['10px', '30px'],
+                height: ['10%', '30%'],
+                lineHeight: ['1', '2'],
+                transform: ['translateX(10px)', 'translateX(30px)']
+            }, 1000);
+            animation.pause();
+            animation.currentTime = 500;
+            const sampled = getComputedStyle(box).transform;
+            animation.commitStyles();
+            animation.cancel();
+            JSON.stringify([
+                sampled, box.style.width, box.style.height, box.style.lineHeight,
+                box.style.transform, getComputedStyle(box).transform
+            ]);
+            "#,
+        ),
+        r#"["matrix(1, 0, 0, 1, 20, 0)","20px","20%","1.5","translateX(20px)","matrix(1, 0, 0, 1, 20, 0)"]"#,
+    );
+}
+
+#[test]
 fn commit_styles_resolves_matrix_interpolation_against_the_used_box() {
     assert_eq!(
         sample(

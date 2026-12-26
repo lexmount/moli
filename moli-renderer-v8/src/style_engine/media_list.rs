@@ -1,10 +1,5 @@
 use style::context::QuirksMode;
 
-pub(crate) use moli_css_parse::{
-    append_media_query_list_medium, delete_media_query_list_medium, media_query_list_items,
-    normalize_media_query_list, parse_media_query_list_with_context,
-};
-
 use super::stylesheet::new_style_device_with_viewport;
 use super::{StyleViewport, StyloStyleEnvironment};
 
@@ -38,43 +33,72 @@ pub(crate) fn evaluate_media_query_list_with_context(
     moli_css_parse::evaluate_media_query_list(media_text, &device, base_url, quirks_mode)
 }
 
+pub(crate) fn evaluate_parsed_media_list(
+    media: &style::media_queries::MediaList,
+    environment: StyloStyleEnvironment,
+    viewport: StyleViewport,
+    quirks_mode: QuirksMode,
+) -> bool {
+    if media.is_empty() {
+        return true;
+    }
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    media.evaluate(
+        &device,
+        quirks_mode,
+        &mut style::stylesheets::CustomMediaEvaluator::none(),
+    )
+}
+
+pub(crate) fn evaluate_source_size_list(
+    sizes: &str,
+    environment: StyloStyleEnvironment,
+    viewport: StyleViewport,
+    quirks_mode: QuirksMode,
+) -> f64 {
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let device = new_style_device_with_viewport(viewport, environment, quirks_mode);
+    moli_css_parse::evaluate_source_size_list(sizes, &device, quirks_mode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moli_css_parse::{
+        append_media_query_list_medium as append, delete_media_query_list_medium as delete,
+        parse_media_query_list as parse,
+    };
 
     #[test]
     fn media_query_list_normalization_uses_stylo_serialization() {
+        use style_traits::ToCss;
+
+        let list = parse("screen  and  (min-width: 480px),print");
+        assert_eq!(list.to_css_string(), "screen and (min-width: 480px), print");
         assert_eq!(
-            normalize_media_query_list("screen  and  (min-width: 480px),print"),
-            "screen and (min-width: 480px), print"
+            list.media_queries[0].to_css_string(),
+            "screen and (min-width: 480px)"
         );
-        assert_eq!(normalize_media_query_list("spEech"), "speech");
-        assert_eq!(normalize_media_query_list("all and (WiDtH)"), "(width)");
-        assert_eq!(normalize_media_query_list("all and (cOLor)"), "(color)");
-        assert_eq!(
-            normalize_media_query_list("all and (not-a-real-feature)"),
-            "(not-a-real-feature)"
-        );
-        assert_eq!(
-            media_query_list_items("screen and (min-width: 480px), print"),
-            vec!["screen and (min-width: 480px)", "print"]
-        );
+        assert_eq!(list.media_queries[1].to_css_string(), "print");
+        for (query, expected) in [
+            ("spEech", "speech"),
+            ("all and (WiDtH)", "(width)"),
+            ("all and (cOLor)", "(color)"),
+            ("all and (not-a-real-feature)", "(not-a-real-feature)"),
+        ] {
+            assert_eq!(parse(query).to_css_string(), expected);
+        }
     }
 
     #[test]
     fn media_query_list_mutation_follows_cssom_order_and_lookup() {
-        assert_eq!(
-            append_media_query_list_medium("screen, print", "screen"),
-            None
-        );
-        assert_eq!(
-            delete_media_query_list_medium("screen, print", "screen")
-                .expect("screen query exists")
-                .as_deref(),
-            Some("print")
-        );
-        assert!(delete_media_query_list_medium("screen", "print").is_err());
-        assert!(append_media_query_list_medium("screen", "").is_none());
+        let mut list = parse("screen, print");
+        assert!(!append(&mut list, parse("screen")));
+        assert_eq!(delete(&mut list, parse("screen")), Ok(true));
+        assert_eq!(style_traits::ToCss::to_css_string(&list), "print");
+        assert!(delete(&mut list, parse("screen")).is_err());
+        assert!(!append(&mut list, parse("")));
     }
 
     #[test]

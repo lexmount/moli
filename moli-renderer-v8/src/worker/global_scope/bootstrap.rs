@@ -178,8 +178,7 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     // V8 bypasses the callback for primitive strings unless this fast path is disabled.
     let has_string_code_generation_policy = {
         let state = state.borrow();
-        !state.content_security_policies.is_empty()
-            || !state.content_security_report_only_policies.is_empty()
+        !state.script_csp.enforce.is_empty() || !state.script_csp.report_only.is_empty()
     };
     if has_string_code_generation_policy {
         scope

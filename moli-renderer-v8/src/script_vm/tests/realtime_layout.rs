@@ -9,6 +9,7 @@ mod subgrid;
 mod svg_contents;
 #[cfg(feature = "devtools")]
 mod svg_queries;
+mod text_fields;
 mod viewport_reuse;
 
 fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
@@ -882,6 +883,43 @@ fn realtime_hit_testing_follows_pointer_events_and_visibility_changes() {
         assert_eq!(vm.eval(hit).unwrap(), "false", "{declaration}");
         vm.eval("target.removeAttribute('style')").unwrap();
         assert_eq!(vm.eval(hit).unwrap(), "true", "{declaration}");
+    }
+}
+
+#[test]
+fn z_index_orders_only_the_boxes_it_applies_to() {
+    for (case, container, first, second, expected) in [
+        ("no z-index", "", "", "", "second"),
+        ("static box above", "", "z-index: 1", "", "second"),
+        ("static box below", "", "", "z-index: -1", "second"),
+        (
+            "positioned box",
+            "",
+            "z-index: 1; position: relative",
+            "",
+            "first",
+        ),
+        ("flex item", "display: flex", "z-index: 1", "", "first"),
+        ("grid item", "display: grid", "z-index: 1", "", "first"),
+    ] {
+        let mut vm = realtime_vm(&format!(
+            r#"<!doctype html><style>
+                 body {{ margin: 0 }}
+                 #container {{ flex-direction: column; {container} }}
+                 #container > div {{ height: 50px; opacity: 0.9 }}
+                 #second {{ margin-top: -50px }}
+               </style>
+               <div id="container">
+                 <div id="first" style="{first}"></div>
+                 <div id="second" style="{second}"></div>
+               </div>"#
+        ));
+
+        assert_eq!(
+            vm.eval("document.elementFromPoint(20, 20).id").unwrap(),
+            expected,
+            "{case}"
+        );
     }
 }
 
@@ -2843,6 +2881,70 @@ fn shadow_style_only_changes_reuse_layout_until_a_box_changes() {
 }
 
 #[test]
+fn inherited_custom_property_checks_the_consuming_boxes_before_reuse() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(r#"
+            const root = document.getElementById('counter').attachShadow({mode:'open'});
+            root.innerHTML = '<div style="--x:0px;--w:40px"><div><div style="transform:translateX(var(--x));width:var(--w)"></div></div></div>';
+            const row = root.firstElementChild;
+            const digit = row.firstChild.firstChild;
+            const position = () => [digit.getBoundingClientRect().left, digit.offsetWidth].join(',');
+            position()
+        "#).unwrap(),
+        "0,40"
+    );
+    let before = solves();
+    assert_eq!(
+        vm.eval("row.style.setProperty('--x','12px'); position()")
+            .unwrap(),
+        "12,40"
+    );
+    assert_eq!(solves(), before);
+    assert_eq!(
+        vm.eval("row.style.setProperty('--w','60px'); position()")
+            .unwrap(),
+        "12,60"
+    );
+    assert!(solves() > before);
+}
+
+#[test]
+fn inherited_custom_property_updates_pseudos_and_slotted_children_after_fallback() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #outer { --w:24px }
+            #item { width:var(--w) }
+            #badge { display:inline-block }
+            #badge::after { display:inline-block; width:var(--w); content:"" }
+        </style><div id=outer><div id=badge></div><div id=capsule><div id=item></div></div></div>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const root=capsule.attachShadow({mode:'open'});
+            root.innerHTML='<section><slot></slot></section>';
+            const read=()=>[badge.offsetWidth,item.offsetWidth].join(',');
+            read()
+        "#
+        )
+        .unwrap(),
+        "24,24"
+    );
+    assert_eq!(
+        vm.eval("outer.style.setProperty('--w','42px'); read()")
+            .unwrap(),
+        "42,42"
+    );
+    assert_eq!(
+        vm.eval("outer.style.setProperty('--w','16px'); getComputedStyle(outer).getPropertyValue('--w'); read()").unwrap(),
+        "16,16"
+    );
+}
+
+#[test]
 fn shadow_style_changes_still_reach_assigned_children() {
     let mut vm =
         realtime_vm("<!doctype html><div id=counter><div id=digit style='width:2em'></div></div>");
@@ -2864,4 +2966,51 @@ fn shadow_style_changes_still_reach_assigned_children() {
         .unwrap(),
         "20,40,34"
     );
+}
+
+#[test]
+fn unchanged_child_position_reuses_layout_and_reports_both_mutations() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(r#"
+            const root = document.getElementById('counter').attachShadow({mode:'open'});
+            root.innerHTML = '<style>span{display:inline-block;width:10px}span:first-child{width:20px}</style><div><span>1</span><span>2</span></div>';
+            const digits = root.querySelector('div');
+            const [first, last] = digits.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(digits, {childList:true});
+            const position = () => [last.getBoundingClientRect().left, last.offsetWidth].join(',');
+            const recordsMatch = (node, prev, next) => {
+                const records = observer.takeRecords();
+                return records.length === 2 &&
+                    records[0].removedNodes[0] === node && records[1].addedNodes[0] === node &&
+                    records.every(r => r.previousSibling === prev && r.nextSibling === next);
+            };
+            position()
+        "#).unwrap(),
+        "20,10"
+    );
+    let before = solves();
+    for action in [
+        "digits.appendChild(last); recordsMatch(last, first, null)",
+        "digits.insertBefore(first, last); recordsMatch(first, null, last)",
+        "digits.append(last); recordsMatch(last, first, null)",
+        "digits.prepend(first); recordsMatch(first, null, last)",
+    ] {
+        assert_eq!(vm.eval(action).unwrap(), "true", "{action}");
+        assert_eq!(vm.eval("position()").unwrap(), "20,10", "{action}");
+        assert_eq!(solves(), before, "{action}");
+    }
+    assert_eq!(vm.eval("digits.append(first); position()").unwrap(), "0,20");
+    assert!(solves() > before);
+
+    let reordered = solves();
+    assert_eq!(
+        vm.eval("last.style.width='42px'; digits.insertBefore(last, first); position()")
+            .unwrap(),
+        "0,42"
+    );
+    assert!(solves() > reordered);
 }

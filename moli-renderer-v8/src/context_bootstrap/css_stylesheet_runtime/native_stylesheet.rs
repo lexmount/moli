@@ -161,25 +161,11 @@ pub(crate) fn css_rule_native_keyframe_selector_text<'s>(
     with_css_rule_native_binding(scope, rule, |binding| binding.keyframe_selector_text())?
 }
 
-pub(crate) fn css_rule_native_style_has_child_rules<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<bool> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.style_has_child_rules())?
-}
-
 pub(crate) fn css_rule_native_condition_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<crate::live_stylesheet::LiveStylesheetConditionRuleRead> {
     with_css_rule_native_binding(scope, rule, |binding| binding.condition_rule_read())?
-}
-
-pub(super) fn css_rule_native_custom_media_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<moli_css_parse::CssCustomMediaRuleView> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.custom_media_rule_view())?
 }
 
 pub(crate) fn css_rule_native_layer_read<'s>(
@@ -214,13 +200,6 @@ pub(crate) fn css_rule_native_keyframes_name<'s>(
     rule: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
     with_css_rule_native_binding(scope, rule, |binding| binding.keyframes_name())?
-}
-
-pub(crate) fn css_rule_native_page_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetPageRuleRead> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.page_rule_read())?
 }
 
 pub(crate) fn css_rule_attached_native_path<'s>(
@@ -407,26 +386,6 @@ pub(crate) fn delete_css_style_sheet_live_keyframe_rule<'s>(
     require_css_style_sheet_live_stylesheet(scope, sheet).delete_keyframe_rule(parent_path, index)
 }
 
-pub(crate) fn set_css_style_sheet_live_media_rule_media<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    media_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_media_rule_media(rule_path, media_text)
-}
-
-pub(crate) fn set_css_style_sheet_live_import_rule_media<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    media_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_import_rule_media(rule_path, media_text)
-}
-
 pub(crate) fn set_css_style_sheet_live_font_feature_values_rule_font_family<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -486,26 +445,6 @@ pub(crate) fn set_css_style_sheet_live_style_rule_selector<'s>(
     )
 }
 
-pub(crate) fn set_css_style_sheet_live_font_face_rule_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    descriptor_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_font_face_rule_descriptors(rule_path, descriptor_text)
-}
-
-pub(crate) fn set_css_style_sheet_live_page_rule_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    descriptor_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_page_rule_descriptors(rule_path, descriptor_text)
-}
-
 pub(crate) fn set_css_style_sheet_live_page_rule_selectors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -516,27 +455,17 @@ pub(crate) fn set_css_style_sheet_live_page_rule_selectors<'s>(
         .set_page_rule_selectors(rule_path, selector_text)
 }
 
-pub(crate) fn set_css_style_sheet_live_page_margin_rule_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    descriptor_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_page_margin_rule_descriptors(rule_path, descriptor_text)
-}
-
 pub(crate) fn set_css_style_sheet_live_keyframe_rule_selector<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
     parent_path: &[usize],
     index: usize,
-    selector_text: &str,
+    selectors: style::stylesheets::keyframes_rule::KeyframeSelectors,
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet).set_keyframe_rule_selector(
         parent_path,
         index,
-        selector_text,
+        selectors,
     )
 }
 

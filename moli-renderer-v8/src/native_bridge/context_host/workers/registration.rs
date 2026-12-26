@@ -15,24 +15,12 @@ use crate::service_worker_runtime::{ServiceWorkerClientId, ServiceWorkerRequestD
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{DedicatedWorkerId, SubresourcePolicyContext};
 use crate::worker::{
-    WorkerGlobalKind, WorkerHandle, WorkerNetworkPolicy, WorkerRuntimeEvent, WorkerScriptKind,
-    WorkerScriptSource, WorkerSecureContextPolicy, WorkerSpawnOptions, spawn_worker_with_options,
+    LoadedWorkerScript, WorkerGlobalKind, WorkerHandle, WorkerNetworkPolicy, WorkerRuntimeEvent,
+    WorkerScriptCsp, WorkerScriptKind, WorkerScriptSource, WorkerSecureContextPolicy,
+    WorkerSpawnOptions, spawn_worker_with_options,
 };
 use moli_storage_key::MoliStorageKey;
 use url::Url;
-
-struct LoadedWorkerScript {
-    final_url: Url,
-    source: WorkerScriptSource,
-    network_response: crate::protocol_types::NavigationResponse,
-    response_referrer_policy: Option<String>,
-    network_partition_key: Option<String>,
-    policy_context: SubresourcePolicyContext,
-    content_security_policies: Vec<ContentSecurityPolicy>,
-    content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    content_security_reporting_endpoints:
-        crate::content_security_policy::ContentSecurityPolicyReportingEndpoints,
-}
 
 struct WorkerScriptLoadFailure {
     error_message: String,
@@ -341,19 +329,8 @@ impl PageScriptHost {
                             .resolve(final_url);
                     let _ = client_event_producer.send(
                         RendererDedicatedWorkerClientEvent::ScriptLoaded {
-                            script_url: final_url.to_string(),
-                            script_source: loaded.source,
-                            network_response: Box::new(loaded.network_response),
-                            script_kind,
+                            script: Box::new(loaded),
                             secure_context,
-                            response_referrer_policy: loaded.response_referrer_policy,
-                            network_partition_key: loaded.network_partition_key,
-                            policy_context: loaded.policy_context,
-                            content_security_policies: loaded.content_security_policies,
-                            content_security_report_only_policies: loaded
-                                .content_security_report_only_policies,
-                            content_security_reporting_endpoints: loaded
-                                .content_security_reporting_endpoints,
                         },
                     );
                 }
@@ -456,21 +433,27 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn dedicated_worker_network_policy(
+        &self,
+        secure_context: bool,
+        network_partition_key: Option<String>,
+    ) -> WorkerNetworkPolicy {
+        WorkerNetworkPolicy {
+            secure_context: WorkerSecureContextPolicy::Inherited(secure_context),
+            permission_overrides: self.permission_overrides().to_vec(),
+            extra_http_headers: self.extra_http_headers().clone(),
+            network_offline: self.network_offline(),
+            blocked_url_patterns: self.blocked_url_patterns().to_vec(),
+            network_partition_key,
+            hardware_concurrency_override: self.navigator_overrides().queries.hardware_concurrency,
+        }
+    }
+
     pub(crate) fn finish_loading_worker(
         &mut self,
         worker_id: DedicatedWorkerId,
-        script_url: String,
-        script_source: WorkerScriptSource,
-        network_response: Option<Box<crate::protocol_types::NavigationResponse>>,
-        script_kind: WorkerScriptKind,
+        script: LoadedWorkerScript,
         secure_context: bool,
-        response_referrer_policy: Option<String>,
-        network_partition_key: Option<String>,
-        policy_context: SubresourcePolicyContext,
-        content_security_policies: Vec<ContentSecurityPolicy>,
-        content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-        content_security_reporting_endpoints:
-            crate::content_security_policy::ContentSecurityPolicyReportingEndpoints,
     ) -> bool {
         struct FinishLoadingWorkerSpawn {
             pending_messages: Vec<V8StructuredClonePayload>,
@@ -548,29 +531,21 @@ impl PageScriptHost {
             }
             FinishLoadingAction::Spawn(spawn) => *spawn,
         };
-        let network_policy = WorkerNetworkPolicy {
-            secure_context: WorkerSecureContextPolicy::Inherited(secure_context),
-            permission_overrides: self.permission_overrides().to_vec(),
-            extra_http_headers: self.extra_http_headers().clone(),
-            network_offline: self.network_offline(),
-            blocked_url_patterns: self.blocked_url_patterns().to_vec(),
-            network_partition_key,
-            hardware_concurrency_override: self.navigator_overrides().queries.hardware_concurrency,
-        };
+        let network_policy =
+            self.dedicated_worker_network_policy(secure_context, script.network_partition_key);
+        let script_url = script.final_url.to_string();
         let mut spawn_options = WorkerSpawnOptions::with_source_and_request_client(
-            script_source,
+            script.source,
             script_url.clone(),
             request_client,
         )
         .with_interception_context(self.dedicated_worker_interception_context(worker_id))
-        .with_script_kind(script_kind)
+        .with_script_kind(script.kind)
         .with_module_credentials_mode(module_credentials_mode)
-        .with_referrer_policy(response_referrer_policy)
-        .with_content_security_policies(content_security_policies)
-        .with_content_security_report_only_policies(content_security_report_only_policies)
-        .with_content_security_reporting_endpoints(content_security_reporting_endpoints)
+        .with_referrer_policy(script.response_referrer_policy)
+        .with_script_csp(script.csp)
         .with_network_policy(network_policy)
-        .with_policy_context(policy_context)
+        .with_policy_context(script.policy_context)
         .with_worker_context_runtime(self.browser_context_runtime().worker_context_runtime())
         .with_service_worker_runtime(self.browser_context_runtime().service_worker_runtime())
         .with_global_kind(WorkerGlobalKind::Dedicated { name })
@@ -628,10 +603,12 @@ impl PageScriptHost {
         state.execution = WorkerExecutionState::Running {
             handle: worker_handle,
         };
-        if let Some(response) = network_response {
-            self.record_dedicated_worker_target_script_loaded(worker_id, script_url, response);
-            self.publish_live_turn_output_prefix();
-        }
+        self.record_dedicated_worker_target_script_loaded(
+            worker_id,
+            script_url,
+            Box::new(script.network_response),
+        );
+        self.publish_live_turn_output_prefix();
         if !self
             .browser_context_runtime()
             .dedicated_worker_waits_for_debugger()
@@ -1194,18 +1171,15 @@ async fn fetch_worker_script_source(
 ) -> Result<LoadedWorkerScript, WorkerScriptLoadFailure> {
     let mut request_url = script_url.clone();
     request_url.set_fragment(None);
-    let mut request = moli_fetch::Request::new("GET", request_url.as_str(), None, vec![])
-        .map_err(WorkerScriptLoadFailure::without_response)?
-        .with_request_mode(moli_fetch::RequestMode::SameOrigin)
-        .with_browser_request_metadata(moli_fetch::BrowserRequestMetadata::Worker)
-        .with_page_network_policy()
-        .with_network_partition_key(network_partition_key.clone())
-        .with_initiator_url(initiator_url)
-        .with_request_origin(moli_url::WebOrigin::from_url(initiator_url))
-        .with_credentials_mode(match script_kind {
-            WorkerScriptKind::Classic => moli_fetch::RequestCredentialsMode::SameOrigin,
-            WorkerScriptKind::Module => module_credentials_mode,
-        });
+    let mut request = crate::worker::dedicated_worker_script_request(
+        &request_url,
+        initiator_url,
+        moli_url::WebOrigin::from_url(initiator_url),
+        network_partition_key.clone(),
+        script_kind,
+        module_credentials_mode,
+    )
+    .map_err(WorkerScriptLoadFailure::without_response)?;
     if let Some(document_referrer_policy) = document_referrer_policy {
         request = request.with_script_fetch_metadata(moli_fetch::ScriptFetchRequestMetadata {
             document_referrer_policy: Some(document_referrer_policy),
@@ -1283,55 +1257,57 @@ fn loaded_worker_script_from_navigation_response(
     {
         return Err(WorkerScriptLoadFailure::with_response(error, response));
     }
-    let content_security_policies =
-        crate::content_security_policy::content_security_policy_headers(&response.headers);
-    let content_security_report_only_policies =
-        crate::content_security_policy::content_security_policy_report_only_headers(
-            &response.headers,
-        );
-    let content_security_reporting_endpoints =
-        crate::content_security_policy::content_security_policy_reporting_endpoints_from_headers(
-            &response.headers,
-            &response.final_url,
-        );
-    let response_referrer_policy =
-        crate::referrer_policy::response_referrer_policy_from_headers(&response.headers);
-    let policy_context =
-        dedicated_worker_policy_context_from_headers(&response.headers, creator_policy_context);
-    if script_kind == WorkerScriptKind::Module
+    let source = if script_kind == WorkerScriptKind::Module
         && crate::worker::worker_response_has_webassembly_mime(&response.headers)
     {
-        return Ok(LoadedWorkerScript {
-            final_url: response.final_url.clone(),
-            source: WorkerScriptSource::binary(response.clone_body_bytes()),
-            response_referrer_policy,
-            network_partition_key,
-            policy_context,
-            content_security_policies,
-            content_security_report_only_policies,
-            content_security_reporting_endpoints,
-            network_response: response,
-        });
-    }
-    if let Err(error) = crate::worker::ensure_worker_script_mime_acceptable(
-        &response.final_url,
-        &response.headers,
-        response.body_bytes(),
-    ) {
-        return Err(WorkerScriptLoadFailure::with_response(error, response));
-    }
-
+        WorkerScriptSource::binary(response.clone_body_bytes())
+    } else {
+        if let Err(error) = crate::worker::ensure_worker_script_mime_acceptable(
+            &response.final_url,
+            &response.headers,
+            response.body_bytes(),
+        ) {
+            return Err(WorkerScriptLoadFailure::with_response(error, response));
+        }
+        WorkerScriptSource::text(response.body_text().to_owned())
+    };
     Ok(LoadedWorkerScript {
         final_url: response.final_url.clone(),
-        source: WorkerScriptSource::text(response.body_text().to_owned()),
-        response_referrer_policy,
+        source,
+        kind: script_kind,
+        response_referrer_policy: crate::referrer_policy::response_referrer_policy_from_headers(
+            &response.headers,
+        ),
         network_partition_key,
-        policy_context,
-        content_security_policies,
-        content_security_report_only_policies,
-        content_security_reporting_endpoints,
+        policy_context: dedicated_worker_policy_context_from_headers(
+            &response.headers,
+            creator_policy_context,
+        ),
+        csp: WorkerScriptCsp::from_response(&response.headers, &response.final_url),
         network_response: response,
     })
+}
+
+#[cfg(test)]
+impl LoadedWorkerScript {
+    pub(crate) fn for_test(source: &str) -> Self {
+        let url = Url::parse("https://example.com/worker.js").unwrap();
+        let response = crate::protocol_types::NavigationResponse::from_text_body(
+            url.clone(),
+            200,
+            vec![("Content-Type".into(), b"application/javascript".to_vec())],
+            source.to_owned(),
+        );
+        loaded_worker_script_from_navigation_response(
+            response,
+            &url,
+            None,
+            Default::default(),
+            WorkerScriptKind::Classic,
+            false,
+        )
+        .unwrap_or_else(|error| panic!("{}", error.error_message))
+    }
 }
 
 fn dedicated_worker_policy_context_from_headers(

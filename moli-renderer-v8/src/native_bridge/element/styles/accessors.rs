@@ -6,8 +6,8 @@ use super::declaration::{
 };
 use super::public_layout::{StyleReadTarget, live_style_read_context};
 use super::{
-    style_object_forces_empty_computed, style_object_lists_empty_computed_names,
-    style_object_property_count_with_context,
+    style_object_lists_empty_computed_names, style_object_property_count_with_context,
+    style_object_read_target,
 };
 use crate::style_engine::computed_longhand_count;
 use crate::{css_style::CssStyleDeclarationCssTextArgs, webidl};
@@ -30,9 +30,8 @@ fn set_style_length<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, style, mode) {
-        let length = if style_object_lists_empty_computed_names(scope, runtime, style, mode, handle)
-        {
+    if let Err(reason) = style_object_read_target(scope, style, mode) {
+        let length = if style_object_lists_empty_computed_names(runtime, handle, reason) {
             computed_longhand_count()
         } else {
             0
@@ -68,7 +67,7 @@ fn set_style_css_text<'s>(
         throw_style_declaration_illegal_invocation(scope, "get", "cssText");
         return;
     };
-    if style_object_forces_empty_computed(scope, style, mode) {
+    if style_object_read_target(scope, style, mode).is_err() {
         rv.set(v8::String::empty(scope).into());
         return;
     }

@@ -884,6 +884,24 @@ fn computed_style_custom_property_names_use_iframe_viewport() {
 }
 
 #[test]
+fn computed_font_family_preserves_list_boundaries_and_literal_generics() {
+    let mut vm = new_storage_html_test_vm("https://computed-family-list.test/");
+    let result = vm
+        .eval(
+            r##"(() => {
+        const element = document.body.appendChild(document.createElement('span'));
+        element.style.fontFamily = '"New Century Schoolbook", "serif", "x,y", "34J", "--custom", "Foo -1", "-Valid 日本語", monospace';
+        return getComputedStyle(element).fontFamily;
+    })()"##,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"New Century Schoolbook, "serif", "x,y", "34J", "--custom", "Foo -1", -Valid 日本語, monospace"#
+    );
+}
+
+#[test]
 fn computed_font_family_preserves_reserved_leading_identifiers() {
     let mut vm = new_storage_html_test_vm("https://computed-family-keywords.test/");
     let result = vm.eval(r##"
@@ -2449,4 +2467,84 @@ fn computed_map_keeps_shadow_layers_together_and_resolves_the_sampled_color() {
         "#).unwrap(),
         "rgb(255, 0, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1|rgb(0, 255, 0) 1px 2px 0px|rgb(0, 255, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1px 2px"
     );
+}
+
+#[test]
+fn computed_style_uses_resolved_colors_and_shadow_layers_from_the_same_sample() {
+    let mut vm = new_parsed_test_vm("https://cssom-colors.test/", "<!doctype html><body>");
+    assert_eq!(vm.eval(r#"(() => {
+ const el=document.body;
+ el.style.cssText = 'color: #123; background-color: #1234; border: solid currentColor; outline-color: rebeccapurple; box-shadow: 1px 2px currentcolor, 2px 3px LinkText; text-shadow: 1px 1px MenuText; font-size: 13.5px; line-height:1.25';
+ const cs = getComputedStyle(el);
+ const out = ['color','backgroundColor','borderTopColor','outlineColor','boxShadow','textShadow','lineHeight'].map(k=>cs[k]);
+ el.style.color='rgb(90,60,30)';
+ out.push(cs.boxShadow);
+ el.style.textShadow='1px 1px NotMenuText';
+ out.push(cs.textShadow);
+ el.style.textShadow='1px 1px color-mix(in srgb, rgb(0,0,0), white)';
+ out.push(cs.textShadow);
+ return out.join("|");
+})()"#).unwrap(),
+        concat!(
+            "rgb(17, 34, 51)|rgba(17, 34, 51, 0.267)|rgb(17, 34, 51)|rgb(102, 51, 153)|",
+            "rgb(17, 34, 51) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|16.875px|",
+            "rgb(90, 60, 30) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|color(srgb 0.5 0.5 0.5) 1px 1px 0px"
+        ));
+}
+
+#[test]
+fn computed_style_box_lengths_use_the_winning_declaration_and_update_the_basis() {
+    let mut vm = new_parsed_test_vm("https://cssom-box-values.test/", "<!doctype html><body>");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    assert_eq!(vm.eval(r#"
+(() => {
+    const sheet = document.createElement('style');
+    sheet.textContent = `
+        #parent { width: 400px; height: 200px }
+        #child {
+           position: relative; font-size: 12px;
+           width: 50% !important; height: 25% !important;
+           margin-left: calc(10% + 2px) !important; right: 1.5em !important;
+        }
+    `;
+    document.head.appendChild(sheet);
+    const parent = document.createElement('div'), child = document.createElement('div');
+    parent.id = 'parent'; child.id = 'child';
+    child.style.cssText = 'width: 10%; height: 70%; margin-left: 20%; right: 9px';
+    parent.appendChild(child);
+    document.body.appendChild(parent);
+    const style = getComputedStyle(child);
+    const read = () => [style.width, style.height, style.marginLeft, style.left, style.right].join(',');
+    const first = read();
+    parent.style.width = '500px';
+    parent.style.height = '320px';
+    return first + '|' + read();
+})()
+"#).unwrap(), "200px,50px,42px,-18px,18px|250px,80px,52px,-18px,18px");
+}
+
+#[test]
+fn custom_function_definitions_follow_owner_replacement_and_media_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        r#"<!doctype html><style>@function --f() { result: first; }</style>
+        <style id=owner>@function --f() { result: second; }</style>
+        <div id=target style="--v: --f()"></div>"#,
+    );
+    assert_eq!(vm.eval(r#"
+        const map = target.computedStyleMap(), style = getComputedStyle(target);
+        const read = () => [String(map.get('--v')).trim(), style.getPropertyValue('--v').trim()].join('/');
+        const values = [read()];
+        owner.sheet.insertRule('div { color: green }');
+        values.push(read());
+        owner.sheet.media.mediaText = 'print';
+        values.push(read());
+        owner.textContent = '@function --f() { result: replacement; }';
+        values.push(read());
+        owner.remove();
+        values.push(read());
+        values.join(',');
+    "#).unwrap(), "second/second,second/second,first/first,replacement/replacement,first/first");
 }

@@ -77,31 +77,13 @@ impl ScriptVm {
         let propagates_to_window = task.propagates_to_window();
         match task.into_event() {
             RendererDedicatedWorkerClientEvent::ScriptLoaded {
-                script_url,
-                script_source,
-                network_response,
-                script_kind,
+                script,
                 secure_context,
-                response_referrer_policy,
-                network_partition_key,
-                policy_context,
-                content_security_policies,
-                content_security_report_only_policies,
-                content_security_reporting_endpoints,
             } => {
                 let handled = self._context_host.borrow_mut().finish_loading_worker(
                     worker_id,
-                    script_url,
-                    script_source,
-                    Some(network_response),
-                    script_kind,
+                    *script,
                     secure_context,
-                    response_referrer_policy,
-                    network_partition_key,
-                    policy_context,
-                    content_security_policies,
-                    content_security_report_only_policies,
-                    content_security_reporting_endpoints,
                 );
                 Ok(if handled {
                     DedicatedWorkerClientEventBodyEffect::StateTransitionApplied

@@ -554,6 +554,36 @@ fn create_event_legacy_aliases_create_uninitialized_events() {
 }
 
 #[test]
+fn beforexrselect_handlers_are_cancelable_and_idl_only() {
+    let mut vm = new_parsed_test_vm(
+        "https://beforexrselect-global-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const host = document.body.appendChild(document.createElement('div'));
+  if ('onbeforexrselect' in host.attachShadow({mode:'open'})) return 'shadow';
+  host.setAttribute('onbeforexrselect', 'this.ranInline = true');
+  host.dispatchEvent(new Event('beforexrselect'));
+  if (host.ranInline || host.onbeforexrselect !== null) return 'source';
+  const seen = [];
+  host.onbeforexrselect = e => { seen.push('node'); e.preventDefault(); };
+  document.onbeforexrselect = e => seen.push(e.defaultPrevented);
+  window.onbeforexrselect = () => seen.push('window');
+  if (host.dispatchEvent(new Event('beforexrselect', {bubbles:true, cancelable:true}))) return 'cancel';
+  host.onbeforexrselect = null;
+  host.dispatchEvent(new Event('beforexrselect'));
+  return seen.join(',') === 'node,true,window' ? 'ok' : seen.join(',');
+})()
+"##,
+        )
+        .expect("install beforexrselect as an IDL event handler");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn legacy_text_event_is_illegal_to_construct_and_uses_idl_initializer_defaults() {
     let mut vm = new_storage_test_vm("https://legacy-text-event.test/");
 
@@ -1098,6 +1128,38 @@ fn event_dispatch_internal_flags_are_not_script_writable() {
 }
 
 #[test]
+fn mousewheel_handler_is_distinct_from_wheel_and_accepts_inline_source() {
+    let mut vm = new_parsed_test_vm(
+        "https://mousewheel-global-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const box = document.body.appendChild(document.createElement('div'));
+  box.setAttribute('onmousewheel', 'this.seen = event.type; return false;');
+  if (box.dispatchEvent(new Event('mousewheel', {cancelable:true})) || box.seen !== 'mousewheel') return 'inline';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  for (const target of [box, svg, document]) {
+    let count = 0;
+    target.onmousewheel = () => ++count;
+    target.dispatchEvent(new Event('wheel'));
+    if (count) return 'wheel';
+    target.dispatchEvent(new Event('mousewheel'));
+    target.onmousewheel = null;
+    target.dispatchEvent(new Event('mousewheel'));
+    if (count !== 1) return 'handler';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("register mousewheel on document and element handler surfaces");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn toggle_event_source_follows_the_listener_scope_and_subsequent_moves() {
     let mut vm = new_parsed_test_vm(
         "https://toggle-event-source-follows-the.test/base.html",
@@ -1159,6 +1221,34 @@ fn callable_proxy_event_listener_does_not_require_a_string_function_name() {
         .expect("callable Proxy listener should register and dispatch");
 
     assert_eq!(result, "function:probe");
+}
+
+#[test]
+fn document_selection_uses_native_window_even_if_default_view_is_shadowed() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-native-document-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const doc = w.document;
+  const get = Document.prototype.getSelection;
+  let reads = 0;
+  Object.defineProperty(doc, 'defaultView', {get() { ++reads; throw Error('shadow'); }});
+  const selection = get.call(doc);
+  if (!(selection instanceof w.Selection) || selection !== w.getSelection()) return 'realm';
+  if (selection === document.getSelection() || get.call(doc) !== selection) return 'identity';
+  const detached = document.implementation.createHTMLDocument('other');
+  Object.defineProperty(detached, 'defaultView', {value: window});
+  return !reads && get.call(detached) === null ? 'ok' : 'windowless';
+})()
+"##,
+        )
+        .expect("resolve Document.getSelection through its associated window");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1397,6 +1487,43 @@ fn event_listener_object_identity_uses_dynamic_handle_event_without_hidden_cache
 }
 
 #[test]
+fn search_handler_dispatch_bubbles_from_the_input_to_its_document_and_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://search-event-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.body.appendChild(document.createElement('input'));
+  input.type = 'search';
+  if (!Object.hasOwn(Element.prototype, 'onsearch') || input.onsearch !== null) return 'element';
+  input.setAttribute('onsearch', 'this.inlineRan = true');
+  input.dispatchEvent(new Event('search'));
+  if (!input.inlineRan) return 'inline';
+  const div = document.createElement('div');
+  div.setAttribute('onsearch', 'this.inlineRan = true');
+  div.dispatchEvent(new Event('search'));
+  if (div.inlineRan) return 'inline on div';
+  const calls = [];
+  for (const [target, label] of [[input,'input'],[document,'document'],[window,'window']]) {
+    target.onsearch = function(e) { if (this === target && e.target === input) calls.push(label); };
+  }
+  input.dispatchEvent(new Event('search', {bubbles: true}));
+  input.onsearch = null;
+  input.dispatchEvent(new Event('search'));
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  if (child.onsearch !== null) return 'child';
+  return calls.join(',') === 'input,document,window' ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register search handlers on elements, documents and windows");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_open_retires_window_document_and_descendant_event_callbacks() {
     let mut vm = new_storage_test_vm("https://document-open-event-callbacks.test/");
 
@@ -1427,6 +1554,33 @@ fn document_open_retires_window_document_and_descendant_event_callbacks() {
         .expect("document.open event callback retirement probe should evaluate");
 
     assert_eq!(result, r#"{"calls":[],"windowOnclick":null}"#);
+}
+
+#[test]
+fn document_prerenderingchange_preserves_handler_order_and_ownership() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-prerendering-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const key = 'onprerenderingchange';
+  if (key in window || key in document.body || document[key] !== null) return 'exposure';
+  const calls = [];
+  document[key] = () => calls.push('old');
+  document.addEventListener('prerenderingchange', () => calls.push('listener'));
+  document[key] = function(e) { if (this === document && e.target === this) calls.push('new'); };
+  document.dispatchEvent(new Event('prerenderingchange'));
+  document[key] = null;
+  document.dispatchEvent(new Event('prerenderingchange'));
+  return calls.join(',') === 'new,listener,listener' ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register prerenderingchange handlers on Document");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -2000,6 +2154,35 @@ fn selection_tracks_associated_range_document_across_realms() {
 }
 
 #[test]
+fn empty_selection_get_composed_ranges_observes_dictionary_side_effects() {
+    let mut vm = new_parsed_test_vm(
+        "https://composed-ranges-empty-conversion.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const s = getSelection();
+  s.removeAllRanges();
+  const thrown = {};
+  let reads = 0;
+  const options = {get shadowRoots(){ ++reads; throw thrown; }};
+  try { s.getComposedRanges(options); return 'missing error'; } catch (e) { if (e !== thrown) throw e; }
+  try { Selection.prototype.getComposedRanges.call({}, options); return 'brand'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  if (reads !== 1 || s.rangeCount) return 'reads';
+  const text = document.body.appendChild(document.createTextNode('abc'));
+  const result = s.getComposedRanges({get shadowRoots(){ s.collapse(text, 2); return []; }});
+  return result.length === 1 && result[0].startContainer === text && result[0].startOffset === 2 ? 'ok' : 'snapshot';
+})()
+"##,
+        )
+        .expect("convert getComposedRanges options before checking for ranges");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_syncs_all_associations_after_shadow_host_adoption() {
     for child_first in [false, true] {
         let mut vm = new_storage_test_vm("https://selection-range-adoption.test/");
@@ -2046,6 +2229,41 @@ fn standalone_event_targets_invoke_capture_before_bubble() {
 }
 
 #[test]
+fn legacy_before_clipboard_handlers_cancel_dispatch_and_support_content_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://before-clipboard-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const element = document.body.appendChild(document.createElement('div'));
+  for (const type of ['beforecopy', 'beforecut', 'beforepaste']) {
+    const key = 'on' + type;
+    if (!Object.hasOwn(Element.prototype, key) || key in window) return 'owner';
+    for (const target of [element, document]) {
+      let calls = 0;
+      target[key] = function(e) { if (this === target && e.type === type) ++calls; return false; };
+      if (target.dispatchEvent(new Event(type, {cancelable:true})) || calls !== 1) return 'cancel';
+      target[key] = null;
+      target.dispatchEvent(new Event(type));
+      if (calls !== 1) return 'clear';
+    }
+    element.setAttribute(key, 'this.lastType = event.type');
+    element.dispatchEvent(new Event(type));
+    if (element.lastType !== type) return 'inline';
+    element.removeAttribute(key);
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose legacy beforecopy, beforecut and beforepaste handlers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
     let mut vm = new_storage_test_vm("https://sparse-dispatch.test/");
     let result = vm
@@ -2082,6 +2300,35 @@ fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
         result,
         "main:1:true:3:true:true|button:2:true:3:true:true|section:3:true:3:true:true|true|0"
     );
+}
+
+#[test]
+fn document_webkit_visibility_aliases_observe_the_receiver_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-prefixed-visibility.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const detached = document.implementation.createHTMLDocument('offline');
+  for (const key of ['hidden', 'visibilityState']) {
+    const alias = 'webkit' + key[0].toUpperCase() + key.slice(1);
+    const d = Object.getOwnPropertyDescriptor(Document.prototype, alias);
+    if (!d || !d.enumerable || d.set !== undefined) return 'descriptor';
+    for (const doc of [document, frame.contentDocument, detached]) {
+      if (d.get.call(doc) !== doc[key] || doc[alias] !== doc[key]) return alias;
+    }
+    try { d.get.call(frame); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose WebKit visibility aliases on Document");
+    assert_eq!(result, "ok");
 }
 
 #[test]

@@ -12,8 +12,8 @@ use super::{
 /// Complete source projection used to construct a fresh Document style world.
 ///
 /// Normal observations use `IncrementalStyleWorldUpdate`; this full snapshot
-/// is reserved for the first observation, true world replacement, isolated
-/// provenance queries, and the full-rebuild test oracle.
+/// is reserved for the first observation, true world replacement,
+/// custom function lookups, and the full-rebuild test oracle.
 #[derive(Clone, Debug)]
 pub(crate) struct FullStyleWorldSnapshot {
     pub(crate) document_stylesheet_sources: Vec<StyloStylesheetSource>,
@@ -21,31 +21,6 @@ pub(crate) struct FullStyleWorldSnapshot {
     pub(crate) script_custom_property_registrations: Vec<CssCustomPropertyRegistrationRecord>,
     pub(crate) environment: StyloStyleEnvironment,
     pub(crate) quirks_mode: QuirksMode,
-}
-
-impl FullStyleWorldSnapshot {
-    /// Makes a snapshot safe to consume under a different Stylo
-    /// `SharedRwLock`. Text sources already have no lock-bound rule tree;
-    /// live sources are converted to independently parsed text projections.
-    pub(crate) fn independent_style_engine_projection(&self) -> Self {
-        let project_sources = |sources: &[StyloStylesheetSource]| {
-            sources
-                .iter()
-                .map(StyloStylesheetSource::independent_text_projection)
-                .collect()
-        };
-        Self {
-            document_stylesheet_sources: project_sources(&self.document_stylesheet_sources),
-            shadow_stylesheet_sources: self
-                .shadow_stylesheet_sources
-                .iter()
-                .map(|(root, sources)| (*root, project_sources(sources)))
-                .collect(),
-            script_custom_property_registrations: self.script_custom_property_registrations.clone(),
-            environment: self.environment,
-            quirks_mode: self.quirks_mode,
-        }
-    }
 }
 
 impl Default for FullStyleWorldSnapshot {

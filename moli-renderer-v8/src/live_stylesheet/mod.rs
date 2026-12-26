@@ -17,7 +17,7 @@ use style::{
     invalidation::stylesheets::RuleChangeKind,
     media_queries::MediaList,
     parser::{NestingContext, ParserContext},
-    properties::{PropertyDeclarationBlock, parse_property_declaration_list},
+    properties::PropertyDeclarationBlock,
     selector_parser::{SelectorImpl, SelectorParser},
     servo_arc::Arc as ServoArc,
     shared_lock::{DeepCloneWithLock, Locked, SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard},
@@ -36,16 +36,15 @@ use style_traits::{CssStringWriter, ParsingMode, ToCss};
 use moli_crypto::Sha256Context;
 use moli_css_parse::{
     CssContainerConditionView, CssCounterStyleProperty, CssRuleInsertError,
-    StylesheetImportPlaceholderLoader, parse_font_face_cssom_rule_with_stylo_context,
-    parse_page_selectors_with_stylo_context,
+    StylesheetImportPlaceholderLoader, parse_page_selectors_with_stylo_context,
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
-#[cfg(test)]
-use moli_css_parse::{
-    CssRuleSnapshot, css_rule_snapshot_from_native_with_stylo,
-    keyframe_rule_snapshot_from_native_with_stylo,
-};
 use moli_stylesheet_blocking::StylesheetImportParsedResponse;
+#[cfg(test)]
+use style::moli_rule_tree::{
+    CssStylesheetRuleView as CssRuleSnapshot, keyframe_rule_view_from_native,
+    stylesheet_rule_view_from_native,
+};
 
 /// Exact mutation history is an optimization, not a correctness cache. A
 /// consumer older than this window detects the generation gap and performs a
@@ -279,8 +278,8 @@ impl NativeStylesheetRule {
         note_recursive_rule_snapshot_for_test();
         let guard = shared_lock.read();
         match self {
-            Self::Css(rule) => css_rule_snapshot_from_native_with_stylo(rule, &guard),
-            Self::Keyframe(rule) => keyframe_rule_snapshot_from_native_with_stylo(rule, &guard),
+            Self::Css(rule) => stylesheet_rule_view_from_native(rule, &guard),
+            Self::Keyframe(rule) => keyframe_rule_view_from_native(rule, &guard),
         }
     }
 
@@ -312,9 +311,6 @@ impl NativeStylesheetRule {
                 }
                 serialize_page_rule_css_text(&selector, &block)
             }
-            Self::Css(CssRule::CustomMedia(rule)) => {
-                moli_css_parse::CssCustomMediaRuleView::from_rule(rule, &guard).css_text()
-            }
             Self::Css(rule) => rule.to_css_string(&guard),
             Self::Keyframe(rule) => rule.read_with(&guard).to_css_string(&guard),
         }
@@ -329,6 +325,8 @@ impl NativeStylesheetRule {
             Self::Css(CssRule::Style(rule)) => rule.read_with(&guard).block.clone(),
             Self::Css(CssRule::NestedDeclarations(rule)) => rule.read_with(&guard).block.clone(),
             Self::Keyframe(rule) => rule.read_with(&guard).block.clone(),
+            Self::Css(CssRule::Page(rule)) => rule.read_with(&guard).block.clone(),
+            Self::Css(CssRule::Margin(rule)) => rule.block.clone(),
             _ => return None,
         })
     }
@@ -349,14 +347,6 @@ impl NativeStylesheetRule {
         };
         let guard = shared_lock.read();
         Some(rule.read_with(&guard).selector.to_css_string())
-    }
-
-    fn style_has_child_rules(&self, shared_lock: &SharedRwLock) -> Option<bool> {
-        let Self::Css(rule @ CssRule::Style(_)) = self else {
-            return None;
-        };
-        let guard = shared_lock.read();
-        Some(!rule.children(&guard).is_empty())
     }
 
     fn condition_rule_read(
@@ -433,16 +423,13 @@ impl NativeStylesheetRule {
         Some(rule.read_with(&guard).name.as_atom().to_string())
     }
 
-    fn page_rule_read(&self, shared_lock: &SharedRwLock) -> Option<LiveStylesheetPageRuleRead> {
+    fn page_selector_text(&self, shared_lock: &SharedRwLock) -> Option<String> {
         let Self::Css(CssRule::Page(rule)) = self else {
             return None;
         };
         let guard = shared_lock.read();
         let rule = rule.read_with(&guard);
-        Some(LiveStylesheetPageRuleRead {
-            selector_text: rule.selectors.to_css_string(),
-            declaration_text: serialize_declaration_block(&rule.block, &guard),
-        })
+        Some(rule.selectors.to_css_string())
     }
 
     fn ptr_eq(&self, other: &Self) -> bool {
@@ -542,12 +529,15 @@ impl StylesheetRuleWrapperBinding {
         self
     }
 
-    pub(crate) fn replace_media_text(&self, text: &str) -> Result<(), CssRuleInsertError> {
-        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
+    pub(crate) fn parse_media(&self, text: &str) -> MediaList {
+        moli_css_parse::parse_media_query_list_with_context(
             text,
             &self.url_data.0,
             self.quirks_mode,
-        );
+        )
+    }
+
+    pub(crate) fn replace_media(&self, media: MediaList) -> Result<(), CssRuleInsertError> {
         self.rule.replace_media(&self.shared_lock, media)
     }
 
@@ -634,22 +624,26 @@ impl StylesheetRuleWrapperBinding {
         self.rule.keyframe_selector_text(&self.shared_lock)
     }
 
-    pub(crate) fn style_has_child_rules(&self) -> Option<bool> {
-        self.rule.style_has_child_rules(&self.shared_lock)
+    pub(crate) fn with_media_list<R>(&self, read: impl FnOnce(&MediaList) -> R) -> Option<R> {
+        let (lock, media) = self.rule.media_list(&self.shared_lock)?;
+        let guard = lock.read();
+        Some(read(media.read_with(&guard)))
+    }
+
+    pub(crate) fn supports_rule_matches(&self) -> bool {
+        // Stylo evaluated the condition with the sheet's namespaces at parse time.
+        matches!(&self.rule, NativeStylesheetRule::Css(CssRule::Supports(rule)) if rule.enabled)
     }
 
     pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
         self.rule.condition_rule_read(&self.shared_lock)
     }
 
-    pub(crate) fn custom_media_rule_view(&self) -> Option<moli_css_parse::CssCustomMediaRuleView> {
+    pub(crate) fn custom_media_rule(&self) -> Option<&style::stylesheets::CustomMediaRule> {
         let NativeStylesheetRule::Css(CssRule::CustomMedia(rule)) = &self.rule else {
             return None;
         };
-        let guard = self.shared_lock.read();
-        Some(moli_css_parse::CssCustomMediaRuleView::from_rule(
-            rule, &guard,
-        ))
+        Some(rule)
     }
 
     pub(crate) fn layer_rule_read(&self) -> Option<LiveStylesheetLayerRuleRead> {
@@ -681,8 +675,8 @@ impl StylesheetRuleWrapperBinding {
         self.rule.keyframes_name(&self.shared_lock)
     }
 
-    pub(crate) fn page_rule_read(&self) -> Option<LiveStylesheetPageRuleRead> {
-        self.rule.page_rule_read(&self.shared_lock)
+    pub(crate) fn page_selector_text(&self) -> Option<String> {
+        self.rule.page_selector_text(&self.shared_lock)
     }
 
     #[cfg(test)]
@@ -755,12 +749,6 @@ pub(crate) struct LiveStylesheetLayerRuleRead {
     pub(crate) rule_type: CssRuleType,
     pub(crate) name: Option<String>,
     pub(crate) names: Vec<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct LiveStylesheetPageRuleRead {
-    pub(crate) selector_text: String,
-    pub(crate) declaration_text: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1440,9 +1428,9 @@ impl LiveStylesheet {
         &self.base_url
     }
 
-    pub(crate) fn media_text(&self) -> String {
+    pub(crate) fn with_media_list<R>(&self, read: impl FnOnce(&MediaList) -> R) -> R {
         let guard = self.stylesheet.shared_lock.read();
-        self.cssom_media().read_with(&guard).to_css_string()
+        read(self.cssom_media().read_with(&guard))
     }
 
     pub(crate) fn contents_revision(&self) -> u64 {
@@ -1486,16 +1474,19 @@ impl LiveStylesheet {
         StdArc::clone(&self.derived_state)
     }
 
-    pub(crate) fn set_media_text(&self, media_text: &str) -> LiveStylesheetRuntimeStateChange {
-        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
-            media_text,
-            &self.base_url,
-            self.quirks_mode,
-        );
+    pub(crate) fn parse_media(&self, text: &str) -> MediaList {
+        moli_css_parse::parse_media_query_list_with_context(text, &self.base_url, self.quirks_mode)
+    }
+
+    pub(crate) fn set_media_text(&self, text: &str) -> LiveStylesheetRuntimeStateChange {
+        self.set_media(self.parse_media(text))
+    }
+
+    pub(crate) fn set_media(&self, media: MediaList) -> LiveStylesheetRuntimeStateChange {
         let shared_lock = &self.stylesheet.shared_lock;
         let mut guard = shared_lock.write();
         let current = self.cssom_media().write_with(&mut guard);
-        if current.to_css_string() == media.to_css_string() {
+        if current.media_queries == media.media_queries {
             return LiveStylesheetRuntimeStateChange::Unchanged;
         }
         *current = media;
@@ -1653,10 +1644,10 @@ impl LiveStylesheet {
                 .push(crate::style_engine::StylesheetFontFaceRuleProjection {
                 rule_identity: identity,
                 rule_fingerprint: native_rule.rule_fingerprint.clone(),
-                descriptor: native_rule.descriptor.clone(),
+                descriptors: native_rule.descriptors.clone(),
                 resource:
                     crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
-                        &native_rule.rule_fingerprint,
+                        &native_rule.descriptors,
                         native_rule.sources.clone(),
                     )
                     .map(|resource| {

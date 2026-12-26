@@ -9,24 +9,12 @@ mod matrix;
 mod reification;
 mod serialization;
 
-pub(super) use reification::from_native;
+pub(super) use reification::{from_native, from_specified, snapshot};
 pub(super) use serialization::serialize;
 
 const OPERANDS_SLOT: &str = "__moliCssTransformOperands";
 const KIND_SLOT: &str = "__moliCssTransformKind";
 const IS_2D_SLOT: &str = "__moliCssTransformIs2D";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Translate,
-    Rotate,
-    Scale,
-    Skew,
-    SkewX,
-    SkewY,
-    Perspective,
-    Matrix,
-}
 
 impl Kind {
     fn fixed_dimension(self) -> Option<bool> {
@@ -38,83 +26,91 @@ impl Kind {
     }
 }
 
-macro_rules! component {
-    ($declaration:ident, $interface:ident, $callback:ident, $kind:ident) => {
-        #[derive(WebApiObject)]
-        #[webapi(interface = web_api_interfaces::$interface)]
-        struct $declaration<'s> {
-            #[webapi(slot = OPERANDS_SLOT)]
-            operands: v8::Local<'s, v8::Array>,
-            #[webapi(slot = IS_2D_SLOT)]
-            is_2d: bool,
-            #[webapi(slot = KIND_SLOT)]
-            kind: u32,
-        }
+macro_rules! components {
+    ($($spec:ident: $kind:ident, $interface:ident, $object:ident, $prototype:ident, $length:literal,
+        { $($name:ident => $getter:ident, $setter:ident);+ });+ $(;)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(in crate::context_bootstrap) enum Kind { $($kind,)+ }
 
-        pub(in crate::context_bootstrap) fn $callback<'s>(
+        class_templates!(CssTransform, $($spec: $kind, $interface, $object, $prototype, $length);+);
+        $(
+            #[derive(WebApiObject)]
+            #[webapi(interface = web_api_interfaces::$interface)]
+            struct $object<'s> {
+                #[webapi(slot = OPERANDS_SLOT)]
+                operands: v8::Local<'s, v8::Array>,
+                #[webapi(slot = IS_2D_SLOT)]
+                is_2d: bool,
+                #[webapi(slot = KIND_SLOT)]
+                kind: u32,
+            }
+            impl $object<'_> {
+                fn construct<'s>(
+                    scope: &mut v8::PinScope<'s, '_>,
+                    args: v8::FunctionCallbackArguments<'s>,
+                    mut rv: v8::ReturnValue<'_, v8::Value>,
+                ) {
+                    let Some((operands, is_2d)) = arguments::constructor(scope, &args, Kind::$kind) else { return; };
+                    $object::new(operands, is_2d, Kind::$kind as u32)
+                        .initialize(scope, args.this()).expect("CSS transform should initialize");
+                    rv.set(args.this().into());
+                }
+            }
+
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            struct $prototype {
+                $(#[webapi(accessor_property, getter = $getter, setter = $setter)] $name: (),)+
+            }
+        )+
+
+        fn bind_component<'s>(
             scope: &mut v8::PinScope<'s, '_>,
-            args: v8::FunctionCallbackArguments<'s>,
-            mut rv: v8::ReturnValue<'_, v8::Value>,
-        ) {
-            let Some((operands, is_2d)) = arguments::constructor(scope, &args, Kind::$kind) else {
-                return;
-            };
-            $declaration::new(operands, is_2d, Kind::$kind as u32)
-                .initialize(scope, args.this())
-                .expect("CSS transform component should initialize");
-            rv.set(args.this().into());
+            kind: Kind,
+            items: v8::Local<'s, v8::Array>,
+            is_2d: bool,
+        ) -> v8::Local<'s, v8::Object> {
+            match kind {
+                $(Kind::$kind => $object::new(items, is_2d, kind as u32).bind(scope),)+
+            }.expect("CSS transform should bind")
         }
     };
 }
 
-component!(
-    TranslateDeclaration,
-    CSSTranslate,
-    css_translate_constructor_callback,
-    Translate
-);
-component!(
-    RotateDeclaration,
-    CSSRotate,
-    css_rotate_constructor_callback,
-    Rotate
-);
-component!(
-    ScaleDeclaration,
-    CSSScale,
-    css_scale_constructor_callback,
-    Scale
-);
-component!(
-    SkewDeclaration,
-    CSSSkew,
-    css_skew_constructor_callback,
-    Skew
-);
-component!(
-    SkewXDeclaration,
-    CSSSkewX,
-    css_skew_x_constructor_callback,
-    SkewX
-);
-component!(
-    SkewYDeclaration,
-    CSSSkewY,
-    css_skew_y_constructor_callback,
-    SkewY
-);
-component!(
-    PerspectiveDeclaration,
-    CSSPerspective,
-    css_perspective_constructor_callback,
-    Perspective
-);
-component!(
-    MatrixDeclaration,
-    CSSMatrixComponent,
-    css_matrix_component_constructor_callback,
-    Matrix
-);
+components! {
+    TRANSLATE: Translate, CSSTranslate, TranslateDeclaration, TranslatePrototype, 2, {
+        x => first_getter, first_setter;
+        y => second_getter, second_setter;
+        z => third_getter, third_setter
+    };
+    ROTATE: Rotate, CSSRotate, RotateDeclaration, RotatePrototype, 1, {
+        x => first_getter, first_setter;
+        y => second_getter, second_setter;
+        z => third_getter, third_setter;
+        angle => fourth_getter, fourth_setter
+    };
+    SCALE: Scale, CSSScale, ScaleDeclaration, ScalePrototype, 2, {
+        x => first_getter, first_setter;
+        y => second_getter, second_setter;
+        z => third_getter, third_setter
+    };
+    SKEW: Skew, CSSSkew, SkewDeclaration, SkewPrototype, 2, {
+        ax => first_getter, first_setter;
+        ay => second_getter, second_setter
+    };
+    SKEW_X: SkewX, CSSSkewX, SkewXDeclaration, SkewXPrototype, 1, {
+        ax => first_getter, first_setter
+    };
+    SKEW_Y: SkewY, CSSSkewY, SkewYDeclaration, SkewYPrototype, 1, {
+        ay => first_getter, first_setter
+    };
+    PERSPECTIVE: Perspective, CSSPerspective, PerspectiveDeclaration, PerspectivePrototype, 1, {
+        length => first_getter, first_setter
+    };
+    MATRIX_COMPONENT: Matrix, CSSMatrixComponent, MatrixDeclaration, MatrixPrototype, 1, {
+        matrix => first_getter, first_setter
+    };
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSTransformValue)]
@@ -155,24 +151,6 @@ struct ValuePrototype {
     iterator: (),
 }
 
-macro_rules! attributes {
-    ($prototype:ident, $interface:ident, $($name:ident => $getter:ident, $setter:ident);+ $(;)?) => {
-        #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
-        struct $prototype {
-            $(#[webapi(accessor_property, getter = $getter, setter = $setter)] $name: (),)+
-        }
-    };
-}
-attributes!(TranslatePrototype, CSSTranslate, x => first_getter, first_setter; y => second_getter, second_setter; z => third_getter, third_setter);
-attributes!(RotatePrototype, CSSRotate, x => first_getter, first_setter; y => second_getter, second_setter; z => third_getter, third_setter; angle => fourth_getter, fourth_setter);
-attributes!(ScalePrototype, CSSScale, x => first_getter, first_setter; y => second_getter, second_setter; z => third_getter, third_setter);
-attributes!(SkewPrototype, CSSSkew, ax => first_getter, first_setter; ay => second_getter, second_setter);
-attributes!(SkewXPrototype, CSSSkewX, ax => first_getter, first_setter);
-attributes!(SkewYPrototype, CSSSkewY, ay => first_getter, first_setter);
-attributes!(PerspectivePrototype, CSSPerspective, length => first_getter, first_setter);
-attributes!(MatrixPrototype, CSSMatrixComponent, matrix => first_getter, first_setter);
-
 pub(super) fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
@@ -187,32 +165,8 @@ pub(super) fn install<'s>(
         "CSSTransformComponent" => {
             ComponentPrototype::initialize_prototype_template(scope, prototype)
         }
-        "CSSTranslate" => TranslatePrototype::initialize_prototype_template(scope, prototype),
-        "CSSRotate" => RotatePrototype::initialize_prototype_template(scope, prototype),
-        "CSSScale" => ScalePrototype::initialize_prototype_template(scope, prototype),
-        "CSSSkew" => SkewPrototype::initialize_prototype_template(scope, prototype),
-        "CSSSkewX" => SkewXPrototype::initialize_prototype_template(scope, prototype),
-        "CSSSkewY" => SkewYPrototype::initialize_prototype_template(scope, prototype),
-        "CSSPerspective" => PerspectivePrototype::initialize_prototype_template(scope, prototype),
-        "CSSMatrixComponent" => MatrixPrototype::initialize_prototype_template(scope, prototype),
-        _ => {}
+        _ => install_class(scope, prototype, name),
     }
-}
-
-fn kind<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<Kind> {
-    let index = get_private_value(scope, object, KIND_SLOT)?.uint32_value(scope)?;
-    [
-        Kind::Translate,
-        Kind::Rotate,
-        Kind::Scale,
-        Kind::Skew,
-        Kind::SkewX,
-        Kind::SkewY,
-        Kind::Perspective,
-        Kind::Matrix,
-    ]
-    .get(index as usize)
-    .copied()
 }
 
 fn operands<'s>(

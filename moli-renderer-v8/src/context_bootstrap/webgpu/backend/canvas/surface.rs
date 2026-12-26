@@ -322,13 +322,13 @@ pub(in crate::context_bootstrap::webgpu) fn present_bitmap<'s>(
     scope: &mut Scope<'s, '_>,
     canvas: Obj<'s>,
 ) -> Option<()> {
-    use crate::context_bootstrap::canvas::{canvas_like_origin_clean, canvas_like_pixels_copy};
+    use crate::context_bootstrap::canvas::{canvas_like_origin_clean, present_offscreen_bitmap};
     attr(scope, canvas, BITMAP_QUEUED, v8::undefined(scope).into());
     let surface = surface(scope, canvas)?;
     let size = canvas_like_dimensions(scope, canvas)?;
     let clean = canvas_like_origin_clean(scope, canvas);
-    let image = canvas_like_pixels_copy(scope, canvas)
-        .and_then(|(bytes, w, h)| RgbaImage::try_new(w, h, bytes).ok())
+    let image = present_offscreen_bitmap(scope, canvas)
+        .and_then(|bytes| RgbaImage::try_new(size.0, size.1, bytes).ok())
         .map(Arc::new);
     let mut p = surface.0.lock();
     p.frame = Some(Frame::Bitmap { size, image, clean });

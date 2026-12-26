@@ -1,136 +1,293 @@
 use super::*;
-pub(super) fn resolve_moli_computed_style_value(
+use style::computed_values::position::T as Position;
+use style::logical_geometry::{PhysicalAxis, PhysicalSide};
+use style::values::computed::{
+    CSSPixelLength, LengthPercentage,
+    length::{Margin, Size},
+    position::Inset,
+};
+use style::values::specified::box_::Display;
+
+pub(super) fn resolved_transform(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    style: &ComputedValues,
+    resolution: StyleResolutionContext<'_>,
+) -> Option<String> {
+    use crate::native_bridge::element::geometry;
+    geometry::resolved_transform_matrix(style, || {
+        if runtime.layout_policy().uses_real_layout() {
+            return geometry::transform_reference_box(runtime, handle, style);
+        }
+        // Mock rectangles are synthetic. Prefer actual author dimensions.
+        let dimension = |axis| cascaded_dimension(runtime, handle, style, resolution, axis);
+        let width = dimension(PhysicalAxis::Horizontal);
+        let height = dimension(PhysicalAxis::Vertical);
+        let fallback = (width.is_none() || height.is_none())
+            .then(|| geometry::transform_reference_box(runtime, handle, style))
+            .flatten();
+        Some(moli_layout::LayoutSize::new(
+            width
+                .map(|v| v as f32)
+                .or_else(|| fallback.map(|size| size.width))
+                .unwrap_or_default(),
+            height
+                .map(|v| v as f32)
+                .or_else(|| fallback.map(|size| size.height))
+                .unwrap_or_default(),
+        ))
+    })
+}
+
+impl ComputedStyleRead<'_> {
+    /// Source selection can run during layout. Use the computed physical
+    /// dimensions and their containing block without requesting a layout flush.
+    pub(in crate::native_bridge::element) fn image_auto_source_size(&self) -> Option<f64> {
+        use style::values::{computed::length::MaxSize, generics::position::PreferredRatio};
+        let style = self.computed_values()?;
+        let resolution = self.resolution_context();
+        let length = |value: &LengthPercentage, axis| {
+            css_length(&style, value, || {
+                containing_block_dimension(
+                    self.runtime,
+                    self.handle,
+                    self.context,
+                    resolution,
+                    axis,
+                    0,
+                )
+            })
+        };
+        let size = |value: Size, axis| match value {
+            Size::LengthPercentage(v) => length(&v.0, axis),
+            _ => None,
+        };
+        let width = size(style.clone_width(), PhysicalAxis::Horizontal).or_else(|| {
+            let PreferredRatio::Ratio(ratio) = style.get_position().aspect_ratio.ratio else {
+                return None;
+            };
+            let ratio = f64::from(ratio.0.0) / f64::from(ratio.1.0);
+            let height = size(style.clone_height(), PhysicalAxis::Vertical)
+                .or_else(|| size(style.clone_min_height(), PhysicalAxis::Vertical))?;
+            (ratio.is_finite() && ratio > 0.0).then_some(height * ratio)
+        });
+        // The default intrinsic width for auto-sized lazy images is 300px.
+        let mut width = width.unwrap_or(300.0);
+        if let MaxSize::LengthPercentage(max) = style.clone_max_width()
+            && let Some(max) = length(&max.0, PhysicalAxis::Horizontal)
+        {
+            width = width.min(max);
+        }
+        if let Some(min) = size(style.clone_min_width(), PhysicalAxis::Horizontal) {
+            width = width.max(min);
+        }
+        Some(width)
+    }
+
+    /// Read both frame axes from one sample in the parent viewport.
+    pub(in crate::native_bridge::element::styles) fn frame_dimensions(
+        &self,
+    ) -> (Option<f64>, Option<f64>) {
+        self.with_style_sample(None, |read, snapshot| {
+            let resolution =
+                StyleResolutionContext::observed(read.context, read, read.handle, snapshot);
+            let dimension = |axis| {
+                used_dimension(read.runtime, read.handle, resolution, axis)
+                    .or_else(|| {
+                        // An inline replaced frame can have a definite CSS size
+                        // before it has a layout box, including in detached trees.
+                        let style = snapshot?.computed_values_ref();
+                        let viewport = read.context.viewport();
+                        let (size, basis) = match axis {
+                            PhysicalAxis::Horizontal => (style.clone_width(), viewport.width),
+                            PhysicalAxis::Vertical => (style.clone_height(), viewport.height),
+                        };
+                        let Size::LengthPercentage(value) = size else {
+                            return None;
+                        };
+                        css_length(style, &value.0, || basis)
+                    })
+                    .filter(|value| *value > 0.0 && value.is_finite())
+            };
+            (
+                dimension(PhysicalAxis::Horizontal),
+                dimension(PhysicalAxis::Vertical),
+            )
+        })
+    }
+}
+
+/// Use layout's sampled box when available. In documents without a layout
+/// snapshot, resolve the cascaded lengths against their actual basis.
+pub(super) fn resolved_box_property(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    serialized: String,
-    context: StyleComputationContext,
+    style: Option<&ComputedValues>,
     resolution: StyleResolutionContext<'_>,
-) -> String {
-    let value = serialized.as_str();
-    if property == "accent-color" && value.eq_ignore_ascii_case("auto") {
-        return "auto".to_owned();
+) -> Option<String> {
+    // Resolve automatic minimums even in a boxless document. In the
+    // absence of a snapshot both axes have their initial value, auto.
+    if matches!(property, "min-width" | "min-height") {
+        let auto = style.is_none_or(|style| match property {
+            "min-width" => style.get_position().min_width.is_auto(),
+            _ => style.get_position().min_height.is_auto(),
+        });
+        return auto.then(|| resolve_computed_auto_min_size(runtime, handle, resolution));
     }
-    if color_property_is_resolved_color(property) {
-        return normalize_computed_color(value);
+    if resolution.computation.boxless_document {
+        return None;
     }
-    if matches!(property, "box-shadow" | "text-shadow") {
-        let current_color = resolution.computed_property(runtime, handle, "color");
-        return normalize_computed_color_functions(value, Some(&current_color));
+    if matches!(property, "grid-template-columns" | "grid-template-rows") {
+        return resolved_grid_template_tracks(runtime, handle, property);
     }
-    if matches!(property, "transform" | "-webkit-transform")
-        && let Some(transform) = computed_transform_matrix_value(value)
-    {
-        return transform;
-    }
-    if property == "animation-duration" {
-        return resolve_computed_animation_duration(runtime, handle, value);
-    }
-    if property == "zoom"
-        && let Some(zoom) =
-            resolve_computed_zoom_with_resolution(runtime, handle, value, resolution)
-    {
-        return zoom;
-    }
-    if property == "font-family" {
-        return normalize_cssom_font_family_value(value).unwrap_or(serialized);
-    }
-    if context.boxless_document
-        && (matches!(
-            property,
-            "width"
-                | "height"
-                | "inline-size"
-                | "block-size"
-                | "left"
-                | "right"
-                | "top"
-                | "bottom"
-                | "grid-template-columns"
-                | "grid-template-rows"
-        ) || ["margin-", "padding-", "inset-"]
-            .iter()
-            .any(|prefix| property.starts_with(prefix)))
-    {
-        return serialized;
-    }
-    if matches!(property, "grid-template-columns" | "grid-template-rows")
-        && let Some(tracks) = resolved_grid_template_tracks(runtime, handle, property)
-    {
-        return tracks;
-    }
-    if matches!(property, "width" | "height" | "inline-size" | "block-size")
-        && let Some(size) = match resolution.observation {
-            Some(observation) => observation.used_size(handle),
-            None => used_size_from_layout_snapshot(runtime, handle),
-        }
-    {
-        let value = match property {
-            "width" => size.width,
-            "height" => size.height,
-            "inline-size" => size.inline_size,
-            "block-size" => size.block_size,
-            _ => unreachable!(),
-        };
-        return format_non_negative_used_css_px(f64::from(value));
-    }
-    if property == "width"
-        && let Some(width) =
-            resolve_computed_width_with_inline_fallback(runtime, handle, value, context, resolution)
-    {
-        return width;
-    }
-    if property == "height"
-        && let Some(height) = resolve_computed_height_with_inline_fallback(
-            runtime, handle, value, context, resolution,
-        )
-    {
-        return height;
-    }
-    if property == "line-height"
-        && let Some(line_height) =
-            resolve_computed_line_height_with_resolution(runtime, handle, value, resolution)
-    {
-        return line_height;
-    }
-    if matches!(property, "margin-left" | "margin-right") {
-        // Layout has already resolved these against the sampled containing
-        // block. Its canonical width can differ while it is animated.
-        if (value == "auto" || value.contains('%'))
-            && let Some((left, right)) =
-                used_horizontal_margins_from_layout_snapshot(runtime, handle)
-        {
-            let margin = if property == "margin-left" {
-                left
+    let style = style?;
+    match property {
+        "width" | "height" | "inline-size" | "block-size" => {
+            // A published box retains its writing axes until layout refreshes.
+            // A later style mutation must not remap its logical dimensions.
+            let px = if let Some(size) = resolution.observation.used_size(handle) {
+                f64::from(match property {
+                    "width" => size.width,
+                    "height" => size.height,
+                    "inline-size" => size.inline_size,
+                    "block-size" => size.block_size,
+                    _ => unreachable!(),
+                })
             } else {
-                right
+                let axis = match property {
+                    "width" => PhysicalAxis::Horizontal,
+                    "height" => PhysicalAxis::Vertical,
+                    _ if (property == "inline-size") == style.writing_mode.is_horizontal() => {
+                        PhysicalAxis::Horizontal
+                    }
+                    _ => PhysicalAxis::Vertical,
+                };
+                cascaded_dimension(runtime, handle, style, resolution, axis)?
             };
-            // An over-constrained block can report a negative trailing
-            // auto margin even when layout distributed no free space.
-            if value != "auto" || margin != 0.0 {
-                return format_css_px(f64::from(margin));
+            Some(format_non_negative_used_css_px(px))
+        }
+        "margin-left" | "margin-right" => {
+            let (left, right) = (style.clone_margin_left(), style.clone_margin_right());
+            let (margin, other) = if property == "margin-left" {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            // An over-constrained auto margin can be negative even when
+            // layout distributed no free space.
+            if (margin.is_auto()
+                || matches!(&margin, Margin::LengthPercentage(v) if v.has_percentage()))
+                && let Some((left, right)) =
+                    used_horizontal_margins_from_layout_snapshot(runtime, handle)
+            {
+                let px = if property == "margin-left" {
+                    left
+                } else {
+                    right
+                };
+                if !margin.is_auto() || px != 0.0 {
+                    return Some(format_css_px(f64::from(px)));
+                }
             }
+            let basis = || {
+                containing_block_dimension(
+                    runtime,
+                    handle,
+                    resolution.computation,
+                    resolution,
+                    PhysicalAxis::Horizontal,
+                    0,
+                )
+            };
+            let px = match margin {
+                Margin::LengthPercentage(v) => css_length(style, &v, basis)?,
+                Margin::Auto => {
+                    let parent_width = runtime
+                        .dom_host()
+                        .node(handle)
+                        .and_then(Node::parent_node)
+                        .and_then(|parent| resolution.observation.used_size(parent))
+                        .map(|size| f64::from(size.width))
+                        .or_else(basis)?;
+                    let available = parent_width
+                        - used_dimension(runtime, handle, resolution, PhysicalAxis::Horizontal)?;
+                    match other {
+                        Margin::Auto => available / 2.0,
+                        Margin::LengthPercentage(v) => {
+                            available - css_length(style, &v, || Some(parent_width))?
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            };
+            Some(format_css_px(px))
         }
-        if let Some(margin) = resolve_computed_horizontal_auto_margin(
-            runtime, handle, property, value, context, resolution,
+        "left" | "right" | "top" | "bottom" => {
+            resolve_computed_inset(runtime, handle, property, style, resolution)
+        }
+        _ => None,
+    }
+}
+
+fn css_length(
+    style: &ComputedValues,
+    length: &LengthPercentage,
+    basis: impl FnOnce() -> Option<f64>,
+) -> Option<f64> {
+    let zoom = style.effective_zoom;
+    let px = match length.to_length() {
+        Some(px) => px,
+        None => length.resolve(CSSPixelLength::new(zoom.zoom(basis()? as f32))),
+    };
+    Some(f64::from(zoom.unzoom(px.px())))
+}
+
+fn used_dimension(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    resolution: StyleResolutionContext<'_>,
+    axis: PhysicalAxis,
+) -> Option<f64> {
+    if let Some(size) = resolution.observation.used_size(handle) {
+        return Some(f64::from(match axis {
+            PhysicalAxis::Horizontal => size.width,
+            PhysicalAxis::Vertical => size.height,
+        }));
+    }
+    resolution.with_style(handle, |snapshot| {
+        cascaded_dimension(
+            runtime,
+            handle,
+            snapshot.computed_values_ref(),
+            resolution,
+            axis,
         )
-        .or_else(|| {
-            resolve_computed_horizontal_margin_with_inline_fallback(
-                runtime, handle, property, value, context, resolution,
-            )
-        }) {
-            return margin;
-        }
+    })
+}
+
+fn cascaded_dimension(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    style: &ComputedValues,
+    resolution: StyleResolutionContext<'_>,
+    axis: PhysicalAxis,
+) -> Option<f64> {
+    let display = style.clone_display();
+    if display.is_none() || display.is_contents() || display.is_inline_flow() {
+        return None;
     }
-    if matches!(property, "left" | "right" | "top" | "bottom")
-        && let Some(inset) = resolve_computed_inset(runtime, handle, property, value, resolution)
-    {
-        return inset;
-    }
-    if matches!(property, "min-width" | "min-height") && (value.is_empty() || value == "auto") {
-        return resolve_computed_auto_min_size(runtime, handle, resolution);
-    }
-    serialized
+    let size = match axis {
+        PhysicalAxis::Horizontal => style.clone_width(),
+        PhysicalAxis::Vertical => style.clone_height(),
+    };
+    let Size::LengthPercentage(v) = size else {
+        return None;
+    };
+    css_length(style, &v.0, || {
+        containing_block_dimension(runtime, handle, resolution.computation, resolution, axis, 0)
+    })
 }
 
 fn resolved_grid_template_tracks(
@@ -208,138 +365,10 @@ fn serialize_used_grid_track_list(
     (size_index == tracks.used_track_sizes.len()).then(|| components.join(" "))
 }
 
-pub(super) fn computed_axis_position_shorthand_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    use style::properties::LonghandId;
-
-    let axes = match property {
-        "background-position" => [
-            LonghandId::BackgroundPositionX,
-            LonghandId::BackgroundPositionY,
-        ],
-        "mask-position" => [LonghandId::MaskPositionX, LonghandId::MaskPositionY],
-        _ => return None,
-    };
-    let [horizontal, vertical] = axes.map(|axis| {
-        let property = axis.cssom_name();
-        let value = resolution.raw_property(runtime, handle, property);
-        if value.is_empty() {
-            computed_style_default_value(runtime, handle, property)
-        } else {
-            value
-        }
-    });
-    let horizontal_layers =
-        top_level_comma_separated_component_values(&horizontal).unwrap_or_else(|| vec![horizontal]);
-    let vertical_layers =
-        top_level_comma_separated_component_values(&vertical).unwrap_or_else(|| vec![vertical]);
-    if horizontal_layers.len() != vertical_layers.len() {
-        return None;
-    }
-    Some(
-        horizontal_layers
-            .iter()
-            .zip(vertical_layers.iter())
-            .map(|(horizontal, vertical)| format!("{} {}", horizontal.trim(), vertical.trim()))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
-pub(super) fn resolve_computed_animation_duration(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-) -> String {
-    if !value
-        .split(',')
-        .any(|component| component.trim().eq_ignore_ascii_case("auto"))
-    {
-        return value.to_owned();
-    }
-    let initial_timeline = animation_timeline_is_initial_auto(runtime, handle);
-    value
-        .split(',')
-        .map(|component| {
-            let component = component.trim();
-            if initial_timeline && component.eq_ignore_ascii_case("auto") {
-                "0s"
-            } else {
-                component
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-pub(super) fn resolve_computed_zoom_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("normal") {
-        return Some("1".to_owned());
-    }
-    let zoom = resolve_css_zoom_numeric(
-        value,
-        css_numeric_context_with_viewport_and_resolution(
-            runtime,
-            handle,
-            resolution.computation.viewport(),
-            resolution,
-        ),
-    )?;
-    if zoom < 0.0 {
-        return None;
-    }
-    if zoom == 0.0 {
-        return Some("1".to_owned());
-    }
-    Some(format_css_number(zoom))
-}
-
-fn resolve_css_zoom_numeric(
-    value: &str,
-    context: moli_css_parse::CssNumericContext,
-) -> Option<f64> {
-    moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::LengthPercentage {
-            basis: 1.0,
-            unitless: moli_css_parse::UnitlessLength::Any,
-        },
-        context,
-    )
-    .and_then(moli_css_parse::CssNumericValue::px_length)
-    .or_else(|| {
-        moli_css_parse::resolve_css_numeric(value, moli_css_parse::CssNumericKind::Number, context)
-            .and_then(moli_css_parse::CssNumericValue::number)
-    })
-}
-
-fn animation_timeline_is_initial_auto(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let Some(entry) = inline_style_entry_for_inline_style(runtime, handle, "animation-timeline")
-    else {
-        return true;
-    };
-    let timelines = top_level_comma_separated_component_values(&entry.value)
-        .unwrap_or_else(|| vec![entry.value]);
-    matches!(
-        timelines.as_slice(),
-        [timeline] if timeline.trim().eq_ignore_ascii_case("auto")
-    )
-}
-
 pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo_with_context(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
     property: &str,
     context: StyleComputationContext,
 ) -> String {
@@ -356,119 +385,74 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
     );
     match property.as_str() {
         "left" | "right" | "top" | "bottom" => value.unwrap_or_default(),
-        "background-color" => value
-            .map(|value| normalize_computed_color(&value))
-            .unwrap_or_else(|| computed_style_default_value(runtime, handle, &property)),
-        "accent-color" => value
-            .map(|value| {
-                if value.eq_ignore_ascii_case("auto") {
-                    "auto".to_owned()
-                } else {
-                    normalize_computed_color(&value)
-                }
-            })
-            .unwrap_or_else(|| computed_style_default_value(runtime, handle, &property)),
-        "color" | "caret-color" | "outline-color" => value
-            .map(|value| normalize_computed_color(&value))
-            .unwrap_or_else(|| {
-                inherited_computed_style_value(runtime, handle, &property, "rgb(0, 0, 0)")
-            }),
-        "width" => value
-            .filter(|value| !value.is_empty())
-            .map(|value| resolve_computed_pseudo_width(runtime, handle, &value))
-            .unwrap_or_else(|| "auto".to_owned()),
-        "height" | "min-width" | "min-height" => value
+        "background-color" | "accent-color" => {
+            value.unwrap_or_else(|| computed_style_default_value(runtime, handle, &property))
+        }
+        "color" | "caret-color" | "outline-color" => value.unwrap_or_else(|| {
+            inherited_computed_style_value(runtime, handle, &property, "rgb(0, 0, 0)")
+        }),
+        "width" | "height" | "min-width" | "min-height" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "auto".to_owned()),
-        "text-decoration-thickness" | "text-underline-offset" => value
-            .filter(|value| !value.is_empty())
-            .and_then(|value| {
-                resolve_computed_text_decoration_length(runtime, handle, &property, &value)
-            })
-            .unwrap_or_else(|| computed_style_default_value(runtime, handle, &property)),
+        "text-decoration-thickness" | "text-underline-offset" => {
+            value.unwrap_or_else(|| computed_style_default_value(runtime, handle, &property))
+        }
         "position" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "static".to_owned()),
         "display" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| default_pseudo_display(runtime, handle, pseudo_element)),
-        // A normal marker generates the list item’s counter or bullet.
-        "content" if pseudo_element == "marker" => value.unwrap_or_else(|| "normal".to_owned()),
-        "content" => match value.as_deref() {
-            Some("normal") | None => "none".to_owned(),
-            Some(value) => value.to_owned(),
-        },
-        _ if color_property_is_resolved_color(&property) => value
-            .map(|value| normalize_computed_color(&value))
-            .unwrap_or_else(|| normalize_computed_color("currentcolor")),
+        "content" => value.unwrap_or_else(|| {
+            if pseudo_element.is_marker() {
+                "normal"
+            } else {
+                "none"
+            }
+            .to_owned()
+        }),
+        _ if color_property_is_resolved_color(&property) => {
+            value.unwrap_or_else(|| "rgb(0, 0, 0)".to_owned())
+        }
         _ => value.unwrap_or_default(),
     }
 }
 
-fn resolve_computed_text_decoration_length(
+pub(super) fn resolved_pseudo_width(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    property: &str,
-    value: &str,
+    style: &ComputedValues,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("auto")
-        || (property == "text-decoration-thickness" && value.eq_ignore_ascii_case("from-font"))
-    {
-        return Some(value.to_ascii_lowercase());
-    }
-    resolve_computed_font_relative_length(runtime, handle, value)
-        .or_else(|| parse_css_px(value).map(format_css_px))
-}
-
-fn resolve_computed_pseudo_width(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-) -> String {
-    if !value.contains('%') {
-        return value.to_owned();
-    }
-    let Some(basis) = computed_pseudo_width_basis(runtime, handle) else {
-        return value.to_owned();
+    let Size::LengthPercentage(width) = style.clone_width() else {
+        return None;
     };
-    moli_css_parse::resolve_length_percentage(
-        value,
-        basis,
-        moli_css_parse::UnitlessLength::ZeroOnly,
-    )
+    css_length(style, &width.0, || {
+        let mut current = Some(handle);
+        while let Some(element) = current {
+            if let Some(width) =
+                used_dimension(runtime, element, resolution, PhysicalAxis::Horizontal)
+            {
+                return Some(width);
+            }
+            current = flat_tree_element_parent(runtime, element);
+        }
+        None
+    })
     .map(format_css_px)
-    .unwrap_or_else(|| value.to_owned())
-}
-
-fn computed_pseudo_width_basis(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    let width = style_property_value(runtime, handle, StyleMode::Computed, "width");
-    if let Some(px) = width.strip_suffix("px")
-        && let Some(width) = moli_css_parse::parse_number(px)
-    {
-        return Some(width);
-    }
-    let parent = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::parent_node)?;
-    runtime.dom_host().node(parent).and_then(Node::as_element)?;
-    computed_pseudo_width_basis(runtime, parent)
 }
 
 fn default_pseudo_display(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
 ) -> String {
-    if matches!(pseudo_element, "before" | "after") {
-        let parent_display = style_property_value(runtime, handle, StyleMode::Computed, "display");
-        if matches!(
-            parent_display.as_str(),
-            "flex" | "inline-flex" | "grid" | "inline-grid"
-        ) {
-            return "block".to_owned();
-        }
+    if pseudo_element.is_before_or_after()
+        && ComputedStyleRead::new(runtime, handle)
+            .display()
+            .is_item_container()
+    {
+        return "block".to_owned();
     }
     "inline".to_owned()
 }
@@ -501,24 +485,6 @@ pub(super) fn color_property_is_resolved_color(property: &str) -> bool {
         || border_color_property(property)
 }
 
-fn resolve_computed_inset(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if let Some(length) = resolve_computed_font_relative_length(runtime, handle, value) {
-        return Some(length);
-    }
-    if let Some(length) =
-        resolve_computed_inset_length_percentage(runtime, handle, property, value, resolution)
-    {
-        return Some(length);
-    }
-    resolve_computed_auto_inset(runtime, handle, property, value, resolution)
-}
-
 fn resolve_computed_auto_min_size(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -527,18 +493,17 @@ fn resolve_computed_auto_min_size(
     if display_none_ancestor(runtime, handle, resolution) {
         return "0px".to_owned();
     }
-    let aspect_ratio = resolution.raw_property(runtime, handle, "aspect-ratio");
-    if !aspect_ratio.is_empty() && aspect_ratio != "auto" {
+    use style::values::generics::position::PreferredRatio;
+    if resolution.sampled_values(handle).is_some_and(|style| {
+        matches!(
+            style.get_position().aspect_ratio.ratio,
+            PreferredRatio::Ratio(_)
+        )
+    }) || flat_tree_element_parent(runtime, handle)
+        .and_then(|parent| resolution.sampled_values(parent))
+        .is_some_and(|style| style.clone_display().is_item_container())
+    {
         return "auto".to_owned();
-    }
-    if let Some(parent) = flat_tree_element_parent(runtime, handle) {
-        let parent_display = resolution.computed_property(runtime, parent, "display");
-        if matches!(
-            parent_display.as_str(),
-            "flex" | "inline-flex" | "grid" | "inline-grid"
-        ) {
-            return "auto".to_owned();
-        }
     }
     "0px".to_owned()
 }
@@ -550,7 +515,10 @@ fn display_none_ancestor(
 ) -> bool {
     let mut current = Some(handle);
     while let Some(candidate) = current {
-        if resolution.computed_property(runtime, candidate, "display") == "none" {
+        if resolution
+            .sampled_values(candidate)
+            .is_some_and(|style| style.clone_display().is_none())
+        {
             return true;
         }
         current = flat_tree_element_parent(runtime, candidate);
@@ -558,145 +526,70 @@ fn display_none_ancestor(
     false
 }
 
-fn resolve_computed_font_relative_length(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-) -> Option<String> {
-    let value = value.trim().to_ascii_lowercase();
-    let (raw_number, font_size) = if let Some(number) = value.strip_suffix("rem") {
-        (
-            number,
-            runtime
-                .dom_host()
-                .document_element_handle()
-                .and_then(|document_element| computed_font_size_px(runtime, document_element))
-                .unwrap_or(16.0),
-        )
-    } else {
-        let number = value.strip_suffix("em")?;
-        (
-            number,
-            computed_font_size_px(runtime, handle).unwrap_or(16.0),
-        )
-    };
-    let multiplier = moli_css_parse::parse_number(raw_number)?;
-    Some(format_css_px(multiplier * font_size))
-}
-
-fn resolve_computed_inset_length_percentage(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let value = value.trim();
-    if !value.contains('%') && !value.to_ascii_lowercase().starts_with("calc(") {
-        return None;
-    }
-    let position = computed_position_with_resolution(runtime, handle, resolution);
-    let basis = match position.as_str() {
-        "relative" | "sticky" | "absolute" | "fixed" => {
-            computed_inset_containing_block_size(runtime, handle, &position, property)?
-        }
-        _ => return None,
-    };
-    let resolved = moli_css_parse::resolve_length_percentage(
-        value,
-        basis,
-        moli_css_parse::UnitlessLength::ZeroOnly,
-    )?;
-    Some(format_css_px(resolved))
-}
-
-fn computed_position(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    let read = ComputedStyleRead::new(runtime, handle);
-    computed_position_with_resolution(runtime, handle, read.resolution_context())
-}
-
-fn computed_position_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    let position = resolution.computed_property(runtime, handle, "position");
-    if position.is_empty() {
-        "static".to_owned()
-    } else {
-        position
-    }
-}
-
-fn computed_direction(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    let read = ComputedStyleRead::new(runtime, handle);
-    computed_direction_with_resolution(runtime, handle, read.resolution_context())
-}
-
 pub(super) fn computed_direction_with_resolution(
     runtime: &PageScriptHost,
     handle: DomHandle,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let direction = resolution.raw_property(runtime, handle, "direction");
-    if matches!(direction.as_str(), "ltr" | "rtl") {
-        return direction;
+    if let Some(style) = resolution.sampled_values(handle) {
+        return if style.writing_mode.is_bidi_ltr() {
+            "ltr"
+        } else {
+            "rtl"
+        }
+        .to_owned();
     }
     html_directionality(runtime.dom_host(), handle)
         .as_str()
         .to_owned()
 }
 
-pub(super) fn raw_stylo_computed_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> String {
-    ComputedStyleRead::new(runtime, handle)
-        .raw_primary_property(property)
-        .unwrap_or_default()
-}
-
 fn computed_inset_containing_block_size(
     runtime: &PageScriptHost,
+    resolution: StyleResolutionContext<'_>,
     handle: DomHandle,
-    position: &str,
+    position: Position,
     property: &str,
 ) -> Option<f64> {
-    let containing_block = computed_inset_containing_block(runtime, handle, position)?;
+    let containing_block = computed_inset_containing_block(runtime, handle, position, resolution)?;
     let rect = computed_style_geometry_rect(runtime, containing_block)?;
     let vertical = matches!(property, "top" | "bottom");
     let mut size = if vertical { rect.height } else { rect.width };
-    if position == "absolute"
+    if position == Position::Absolute
         && !vertical
-        && let Some(inline_width) = inline_text_containing_block_width(runtime, containing_block)
+        && let Some(inline_width) =
+            inline_text_containing_block_width(runtime, containing_block, resolution)
         && inline_width > size
     {
         size = inline_width;
     }
-    if matches!(position, "relative" | "sticky") {
-        size -= computed_box_component_px(
-            runtime,
-            containing_block,
-            if vertical {
-                "padding-top"
-            } else {
-                "padding-left"
-            },
-            "padding",
-            if vertical { 0 } else { 3 },
-        );
-        size -= computed_box_component_px(
-            runtime,
-            containing_block,
-            if vertical {
-                "padding-bottom"
-            } else {
-                "padding-right"
-            },
-            "padding",
-            if vertical { 2 } else { 1 },
-        );
+    if matches!(position, Position::Relative | Position::Sticky) {
+        size -= resolution
+            .with_style(containing_block, |snapshot| {
+                let style = snapshot.computed_values_ref();
+                let sides = if vertical {
+                    [style.clone_padding_top(), style.clone_padding_bottom()]
+                } else {
+                    [style.clone_padding_left(), style.clone_padding_right()]
+                };
+                let basis = || {
+                    containing_block_dimension(
+                        runtime,
+                        containing_block,
+                        resolution.computation,
+                        resolution,
+                        PhysicalAxis::Horizontal,
+                        0,
+                    )
+                };
+                Some(
+                    sides
+                        .iter()
+                        .filter_map(|side| css_length(style, &side.0, basis))
+                        .sum::<f64>(),
+                )
+            })
+            .unwrap_or_default();
     }
     Some(size)
 }
@@ -704,9 +597,10 @@ fn computed_inset_containing_block_size(
 fn inline_text_containing_block_width(
     runtime: &PageScriptHost,
     containing_block: DomHandle,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<f64> {
-    let display = style_property_value(runtime, containing_block, StyleMode::Computed, "display");
-    if display != "inline" {
+    let style = resolution.sampled_values(containing_block)?;
+    if style.clone_display() != Display::Inline {
         return None;
     }
     let text = runtime.dom_host().text_content(containing_block)?;
@@ -714,160 +608,133 @@ fn inline_text_containing_block_width(
     if collapsed.is_empty() {
         return None;
     }
-    let font_size = computed_font_size_px(runtime, containing_block).unwrap_or(16.0);
+    let size = style.clone_font_size().computed_size().px();
+    let font_size = f64::from(style.effective_zoom.unzoom(size));
     Some((collapsed.chars().count() as f64 + 1.0) * font_size)
 }
 
 fn computed_inset_containing_block(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    position: &str,
+    position: Position,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<DomHandle> {
-    match position {
-        "absolute" => flat_ancestor_chain(runtime, handle)
-            .into_iter()
-            .find(|ancestor| {
-                !matches!(
-                    computed_position(runtime, *ancestor).as_str(),
-                    "static" | ""
-                )
-            }),
-        "fixed" => flat_ancestor_chain(runtime, handle)
-            .into_iter()
-            .find(|ancestor| {
-                let transform =
-                    style_property_value(runtime, *ancestor, StyleMode::Computed, "transform");
-                !transform.is_empty() && transform != "none"
-            }),
-        "sticky" => flat_ancestor_chain(runtime, handle)
-            .into_iter()
-            .find(|ancestor| {
-                let overflow =
-                    style_property_value(runtime, *ancestor, StyleMode::Computed, "overflow");
-                !matches!(overflow.as_str(), "" | "visible" | "clip")
+    let dom = runtime.dom_host();
+    let parent = dom.flat_tree_parent(handle);
+    if !matches!(
+        position,
+        Position::Absolute | Position::Fixed | Position::Sticky
+    ) {
+        return parent;
+    }
+    let ancestor = std::iter::successors(parent, |node| dom.flat_tree_parent(*node)).find(|node| {
+        resolution
+            .sampled_values(*node)
+            .is_some_and(|style| match position {
+                Position::Absolute => style.clone_position() != Position::Static,
+                Position::Fixed => !style.get_box().transform.0.is_empty(),
+                Position::Sticky => {
+                    style.clone_overflow_x().is_scrollable()
+                        || style.clone_overflow_y().is_scrollable()
+                }
+                _ => false,
             })
-            .or_else(|| runtime.dom_host().node(handle).and_then(Node::parent_node)),
-        _ => runtime.dom_host().node(handle).and_then(Node::parent_node),
+    });
+    if position == Position::Sticky {
+        ancestor.or(parent)
+    } else {
+        ancestor
     }
 }
 
-fn flat_ancestor_chain(runtime: &PageScriptHost, handle: DomHandle) -> Vec<DomHandle> {
-    let mut ancestors = Vec::new();
-    let mut current = runtime.dom_host().node(handle).and_then(Node::parent_node);
-    while let Some(handle) = current {
-        ancestors.push(handle);
-        current = runtime.dom_host().node(handle).and_then(Node::parent_node);
-    }
-    ancestors
-}
-
-fn computed_box_component_px(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    longhand: &str,
-    shorthand: &str,
-    shorthand_index: usize,
-) -> f64 {
-    parse_css_px(&style_property_value(
-        runtime,
-        handle,
-        StyleMode::Computed,
-        longhand,
-    ))
-    .or_else(|| {
-        let shorthand = style_property_value(runtime, handle, StyleMode::Computed, shorthand);
-        box_shorthand_component(&shorthand, shorthand_index).and_then(|value| parse_css_px(&value))
-    })
-    .unwrap_or(0.0)
-}
-
-fn resolve_computed_auto_inset(
+fn resolve_computed_inset(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    value: &str,
+    style: &ComputedValues,
     resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
-    if !value.is_empty() && !value.eq_ignore_ascii_case("auto") {
-        return None;
+    let (inset, opposite, axis) = match property {
+        "left" => (
+            style.clone_left(),
+            style.clone_right(),
+            PhysicalAxis::Horizontal,
+        ),
+        "right" => (
+            style.clone_right(),
+            style.clone_left(),
+            PhysicalAxis::Horizontal,
+        ),
+        "top" => (
+            style.clone_top(),
+            style.clone_bottom(),
+            PhysicalAxis::Vertical,
+        ),
+        "bottom" => (
+            style.clone_bottom(),
+            style.clone_top(),
+            PhysicalAxis::Vertical,
+        ),
+        _ => return None,
+    };
+    let position = style.clone_position();
+    let basis =
+        || computed_inset_containing_block_size(runtime, resolution, handle, position, property);
+    match inset {
+        Inset::LengthPercentage(v) => {
+            return css_length(style, &v, || {
+                if position != Position::Static {
+                    basis()
+                } else {
+                    None
+                }
+            })
+            .map(format_css_px);
+        }
+        Inset::Auto if position == Position::Relative || position.is_absolutely_positioned() => {}
+        _ => return None,
     }
-    let position = computed_position_with_resolution(runtime, handle, resolution);
-    if !matches!(position.as_str(), "relative" | "absolute" | "fixed") {
-        return None;
-    }
-    if (value.is_empty() || value.eq_ignore_ascii_case("auto"))
-        && position == "absolute"
+    if position == Position::Absolute
         && property == "left"
-        && (computed_inset_containing_block(runtime, handle, &position).is_some_and(|container| {
-            style_property_value(runtime, container, StyleMode::Computed, "display") == "grid"
-        }) || grid_column_is_positioned(runtime, handle))
+        && (!style.clone_grid_column_start().is_auto()
+            || !style.clone_grid_column_end().is_auto()
+            || computed_inset_containing_block(runtime, handle, position, resolution)
+                .and_then(|container| resolution.sampled_values(container))
+                .is_some_and(|style| style.clone_display() == Display::Grid))
     {
         return Some("0px".to_owned());
     }
-    let opposite = opposite_inset_property(property)?;
-    let opposite_value = resolution.raw_property(runtime, handle, opposite);
-    if value.is_empty()
-        && position != "relative"
-        && (opposite_value.is_empty() || opposite_value.eq_ignore_ascii_case("auto"))
-    {
-        return None;
+    let v = match opposite {
+        Inset::Auto => {
+            return Some(resolve_computed_both_auto_inset(
+                runtime, handle, property, position, resolution,
+            ));
+        }
+        Inset::LengthPercentage(v) => v,
+        _ => return None,
+    };
+    if position == Position::Relative {
+        return css_length(style, &v, basis).map(|px| format_css_px(-px));
     }
-    if opposite_value.is_empty() || opposite_value.eq_ignore_ascii_case("auto") {
-        return Some(resolve_computed_both_auto_inset(
-            runtime, handle, property, &position,
-        ));
-    }
-    let opposite = parse_css_px(&opposite_value)
-        .or_else(|| {
-            resolve_computed_font_relative_length(runtime, handle, &opposite_value)
-                .and_then(|value| parse_css_px(&value))
-        })
-        .or_else(|| {
-            resolve_computed_inset_length_percentage(
-                runtime,
-                handle,
-                opposite,
-                &opposite_value,
-                resolution,
-            )
-            .and_then(|value| parse_css_px(&value))
-        })?;
-    if position == "relative" {
-        return Some(format_css_px(-opposite));
-    }
-    let containing_block_size =
-        computed_inset_containing_block_size(runtime, handle, &position, property)?;
-    let own_size = computed_auto_inset_own_size(runtime, handle, property).unwrap_or(0.0);
-    Some(format_css_px(containing_block_size - opposite - own_size))
-}
-
-fn grid_column_is_positioned(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    ["grid-column-start", "grid-column-end"]
-        .into_iter()
-        .map(|property| raw_stylo_computed_style_value(runtime, handle, property))
-        .any(|value| !value.is_empty() && value != "auto")
-}
-
-fn opposite_inset_property(property: &str) -> Option<&'static str> {
-    match property {
-        "top" => Some("bottom"),
-        "right" => Some("left"),
-        "bottom" => Some("top"),
-        "left" => Some("right"),
-        _ => None,
-    }
+    let size = basis()?;
+    let opposite = css_length(style, &v, || Some(size))?;
+    let own_size = used_dimension(runtime, handle, resolution, axis).unwrap_or(0.);
+    Some(format_css_px(size - opposite - own_size))
 }
 
 fn resolve_computed_both_auto_inset(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    position: &str,
+    position: Position,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    if position == "relative" {
+    if position == Position::Relative {
         return "0px".to_owned();
     }
-    let Some(containing_block) = computed_inset_containing_block(runtime, handle, position) else {
+    let Some(containing_block) =
+        computed_inset_containing_block(runtime, handle, position, resolution)
+    else {
         return "0px".to_owned();
     };
     let Some(rect) = computed_style_geometry_rect(runtime, containing_block) else {
@@ -879,7 +746,7 @@ fn resolve_computed_both_auto_inset(
         rect.width
     };
     let static_offset = static_position_offset(runtime, containing_block, property, position);
-    if inset_uses_start_static_position(runtime, containing_block, property) {
+    if inset_uses_start_static_position(resolution, containing_block, property) {
         format_css_px(static_offset)
     } else {
         format_css_px(containing_block_size - static_offset)
@@ -890,13 +757,13 @@ fn static_position_offset(
     runtime: &PageScriptHost,
     containing_block: DomHandle,
     property: &str,
-    position: &str,
+    position: Position,
 ) -> f64 {
     if let Some(offset) = runtime_static_position_offset(runtime, containing_block, property) {
         return offset;
     }
     match (position, matches!(property, "top" | "bottom")) {
-        ("fixed", _) => 0.0,
+        (Position::Fixed, _) => 0.0,
         (_, true) => 15.0,
         (_, false) => 30.0,
     }
@@ -928,303 +795,30 @@ fn computed_style_geometry_rect(runtime: &PageScriptHost, handle: DomHandle) -> 
 }
 
 fn inset_uses_start_static_position(
-    runtime: &PageScriptHost,
+    resolution: StyleResolutionContext<'_>,
     containing_block: DomHandle,
     property: &str,
 ) -> bool {
-    let writing_mode = style_property_value(
-        runtime,
-        containing_block,
-        StyleMode::Computed,
-        "writing-mode",
-    );
-    let direction = computed_direction(runtime, containing_block);
-    let writing_mode = if writing_mode.is_empty() {
-        "horizontal-tb"
-    } else {
-        writing_mode.as_str()
+    let side = match property {
+        "top" => PhysicalSide::Top,
+        "right" => PhysicalSide::Right,
+        "bottom" => PhysicalSide::Bottom,
+        "left" => PhysicalSide::Left,
+        _ => return false,
     };
-    let direction = if direction == "rtl" { "rtl" } else { "ltr" };
-    match (writing_mode, direction, property) {
-        ("horizontal-tb", _, "top") => true,
-        ("horizontal-tb", _, "bottom") => false,
-        ("horizontal-tb", "ltr", "left") => true,
-        ("horizontal-tb", "ltr", "right") => false,
-        ("horizontal-tb", "rtl", "left") => false,
-        ("horizontal-tb", "rtl", "right") => true,
-        ("vertical-lr", _, "left") => true,
-        ("vertical-lr", _, "right") => false,
-        ("vertical-rl", _, "left") => false,
-        ("vertical-rl", _, "right") => true,
-        ("vertical-lr" | "vertical-rl", "ltr", "top") => true,
-        ("vertical-lr" | "vertical-rl", "ltr", "bottom") => false,
-        ("vertical-lr" | "vertical-rl", "rtl", "top") => false,
-        ("vertical-lr" | "vertical-rl", "rtl", "bottom") => true,
-        (_, _, "top" | "left") => true,
-        _ => false,
-    }
-}
-
-fn computed_auto_inset_own_size(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<f64> {
-    let size_property = if matches!(property, "top" | "bottom") {
-        "height"
-    } else {
-        "width"
+    let Some(style) = resolution.sampled_values(containing_block) else {
+        return matches!(side, PhysicalSide::Top | PhysicalSide::Left);
     };
-    let value = style_property_value(runtime, handle, StyleMode::Computed, size_property);
-    parse_css_px(&value).or_else(|| {
-        resolve_computed_font_relative_length(runtime, handle, &value)
-            .and_then(|value| parse_css_px(&value))
-    })
+    let mode = style.writing_mode;
+    side == mode.block_start_physical_side() || side == mode.inline_start_physical_side()
 }
 
-fn resolve_computed_horizontal_auto_margin(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if !value.eq_ignore_ascii_case("auto") {
-        return None;
-    }
-    let parent_width = resolution
-        .observation
-        .and_then(|read| {
-            let parent = runtime.dom_host().node(handle)?.parent_node()?;
-            Some(f64::from(read.used_size(parent)?.width))
-        })
-        .or_else(|| {
-            containing_block_width_with_resolution(runtime, handle, context, resolution, 0)
-        })?;
-    let own_width = parse_css_px(&resolution.computed_property(runtime, handle, "width"))?;
-    let other_property = if property == "margin-left" {
-        "margin-right"
-    } else {
-        "margin-left"
-    };
-    let other = resolution.raw_property(runtime, handle, other_property);
-    let other_margin = if other.eq_ignore_ascii_case("auto") {
-        None
-    } else {
-        parse_css_px(&other).or(Some(0.0))
-    };
-    let available = parent_width - own_width - other_margin.unwrap_or(0.0);
-    let resolved = if other_margin.is_none() {
-        available / 2.0
-    } else {
-        available
-    };
-    Some(format_css_px(resolved))
-}
-
-fn resolve_computed_horizontal_margin(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if value.eq_ignore_ascii_case("auto") {
-        return None;
-    }
-    let parent_width =
-        containing_block_width_with_resolution(runtime, handle, context, resolution, 0)?;
-    let resolved = resolve_length_percentage_with_context(
-        value,
-        parent_width,
-        css_numeric_context_with_viewport_and_resolution(
-            runtime,
-            handle,
-            context.viewport(),
-            resolution,
-        ),
-    )?;
-    Some(format_css_px(resolved))
-}
-
-fn resolve_computed_horizontal_margin_with_inline_fallback(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if computed_length_percentage_value_needs_moli_context(value) {
-        inline_style_entry_for_inline_style(runtime, handle, property)
-            .and_then(|entry| {
-                resolve_computed_horizontal_margin(
-                    runtime,
-                    handle,
-                    &entry.value,
-                    context,
-                    resolution,
-                )
-            })
-            .or_else(|| {
-                resolve_computed_horizontal_margin(runtime, handle, value, context, resolution)
-            })
-    } else {
-        resolve_computed_horizontal_margin(runtime, handle, value, context, resolution).or_else(
-            || {
-                inline_style_entry_for_inline_style(runtime, handle, property).and_then(|entry| {
-                    resolve_computed_horizontal_margin(
-                        runtime,
-                        handle,
-                        &entry.value,
-                        context,
-                        resolution,
-                    )
-                })
-            },
-        )
-    }
-}
-
-fn resolve_computed_line_height_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("normal") || parse_css_px(value).is_some() {
-        return None;
-    }
-    let font_size =
-        computed_font_size_px_with_resolution(runtime, handle, resolution).unwrap_or(16.0);
-    if let Some(percent) = parse_css_percent(value) {
-        return Some(format_css_px(font_size * percent / 100.0));
-    }
-    let multiplier = moli_css_parse::parse_number(value)?;
-    Some(format_css_px(font_size * multiplier))
-}
-
-pub(super) fn computed_line_height_px_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    let value = resolution.raw_property(runtime, handle, "line-height");
-    if let Some(px) = parse_css_px(&value) {
-        return Some(px);
-    }
-    resolve_computed_line_height_with_resolution(runtime, handle, &value, resolution)
-        .and_then(|value| parse_css_px(&value))
-}
-
-fn computed_font_size_px(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    let read = ComputedStyleRead::new(runtime, handle);
-    computed_font_size_px_with_resolution(runtime, handle, read.resolution_context())
-}
-
-pub(super) fn inline_font_size_px(runtime: &PageScriptHost, handle: DomHandle) -> Option<f64> {
-    parse_css_px(&style_property_value(
-        runtime,
-        handle,
-        StyleMode::Inline,
-        "font-size",
-    ))
-}
-
-pub(super) fn computed_font_size_px_with_resolution(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    computed_font_size_px_with_resolution_and_depth(runtime, handle, resolution, 0)
-}
-
-fn computed_font_size_px_with_resolution_and_depth(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-    depth: usize,
-) -> Option<f64> {
-    if depth > 32 {
-        return None;
-    }
-    parse_css_px(&resolution.computed_property(runtime, handle, "font-size")).or_else(|| {
-        inherited_style_parent(runtime, handle)
-            .filter(|parent| *parent != handle)
-            .and_then(|parent| {
-                computed_font_size_px_with_resolution_and_depth(
-                    runtime,
-                    parent,
-                    resolution,
-                    depth + 1,
-                )
-            })
-    })
-}
-
-fn resolve_computed_width(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if element_has_no_used_box_size(runtime, handle, resolution) {
-        return None;
-    }
-    let viewport = context.viewport();
-    let parent_width =
-        containing_block_width_with_resolution(runtime, handle, context, resolution, 0)?;
-    let resolved = resolve_length_percentage_with_context(
-        value,
-        parent_width,
-        css_numeric_context_with_viewport_and_resolution(runtime, handle, viewport, resolution),
-    )?;
-    Some(format_non_negative_used_css_px(resolved))
-}
-
-fn resolve_computed_width_with_inline_fallback(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if computed_length_percentage_value_needs_moli_context(value) {
-        inline_style_entry_for_inline_style(runtime, handle, "width")
-            .and_then(|entry| {
-                resolve_computed_width(runtime, handle, &entry.value, context, resolution)
-            })
-            .or_else(|| resolve_computed_width(runtime, handle, value, context, resolution))
-    } else {
-        resolve_computed_width(runtime, handle, value, context, resolution).or_else(|| {
-            inline_style_entry_for_inline_style(runtime, handle, "width").and_then(|entry| {
-                resolve_computed_width(runtime, handle, &entry.value, context, resolution)
-            })
-        })
-    }
-}
-
-fn element_has_no_used_box_size(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> bool {
-    matches!(
-        resolution
-            .computed_property(runtime, handle, "display")
-            .as_str(),
-        "none" | "contents" | "inline"
-    )
-}
-
-fn containing_block_width_with_resolution(
+fn containing_block_dimension(
     runtime: &PageScriptHost,
     handle: DomHandle,
     context: StyleComputationContext,
     resolution: StyleResolutionContext<'_>,
+    axis: PhysicalAxis,
     depth: usize,
 ) -> Option<f64> {
     if depth > 32 {
@@ -1234,193 +828,29 @@ fn containing_block_width_with_resolution(
         .dom_host()
         .node(handle)
         .and_then(Node::parent_node)?;
-    if let Some(width) = raw_computed_width_px(runtime, parent, resolution) {
-        return Some(width);
-    }
-    let parent_is_viewport_box = runtime.dom_host().node(parent).is_some_and(|node| {
-        node.is_html_element_named("body") || node.is_html_element_named("html")
-    });
-    if let Some(percent) = raw_computed_width_percent(runtime, parent, resolution) {
-        let viewport_width = context.viewport_width();
-        let parent_parent_width = if parent_is_viewport_box {
-            viewport_width
-                .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_width)
-        } else {
-            containing_block_width_with_resolution(runtime, parent, context, resolution, depth + 1)?
+    let basis = || {
+        if runtime.dom_host().node(parent).is_some_and(|node| {
+            node.is_html_element_named("body") || node.is_html_element_named("html")
+        }) {
+            let default = moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
+            return Some(match axis {
+                PhysicalAxis::Horizontal => context.viewport_width().unwrap_or(default.inner_width),
+                PhysicalAxis::Vertical => context.viewport().height.unwrap_or(default.inner_height),
+            });
+        }
+        containing_block_dimension(runtime, parent, context, resolution, axis, depth + 1)
+    };
+    resolution.with_style(parent, |snapshot| {
+        let style = snapshot.computed_values_ref();
+        let dimension = match axis {
+            PhysicalAxis::Horizontal => style.clone_width(),
+            PhysicalAxis::Vertical => style.clone_height(),
         };
-        return Some(parent_parent_width * percent / 100.0);
-    }
-    if parent_is_viewport_box {
-        return Some(
-            context
-                .viewport_width()
-                .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_width),
-        );
-    }
-    containing_block_width_with_resolution(runtime, parent, context, resolution, depth + 1)
-}
-
-fn resolve_computed_height(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if element_has_no_used_box_size(runtime, handle, resolution) {
-        return None;
-    }
-    if value.eq_ignore_ascii_case("auto") {
-        return None;
-    }
-    let viewport = context.viewport();
-    let parent_height = containing_block_height(runtime, handle, context, resolution, 0)?;
-    let resolved = resolve_length_percentage_with_context(
-        value,
-        parent_height,
-        css_numeric_context_with_viewport_and_resolution(runtime, handle, viewport, resolution),
-    )?;
-    Some(format_non_negative_used_css_px(resolved))
-}
-
-fn resolve_computed_height_with_inline_fallback(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    value: &str,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    if computed_length_percentage_value_needs_moli_context(value) {
-        inline_style_entry_for_inline_style(runtime, handle, "height")
-            .and_then(|entry| {
-                resolve_computed_height(runtime, handle, &entry.value, context, resolution)
-            })
-            .or_else(|| resolve_computed_height(runtime, handle, value, context, resolution))
-    } else {
-        resolve_computed_height(runtime, handle, value, context, resolution).or_else(|| {
-            inline_style_entry_for_inline_style(runtime, handle, "height").and_then(|entry| {
-                resolve_computed_height(runtime, handle, &entry.value, context, resolution)
-            })
-        })
-    }
-}
-
-fn computed_length_percentage_value_needs_moli_context(value: &str) -> bool {
-    value.contains('%')
-}
-
-fn resolve_length_percentage_with_context(
-    value: &str,
-    basis: f64,
-    context: moli_css_parse::CssNumericContext,
-) -> Option<f64> {
-    moli_css_parse::resolve_css_numeric(
-        value,
-        moli_css_parse::CssNumericKind::LengthPercentage {
-            basis,
-            unitless: moli_css_parse::UnitlessLength::ZeroOnly,
-        },
-        context,
-    )?
-    .px_length()
-}
-
-fn containing_block_height(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    context: StyleComputationContext,
-    resolution: StyleResolutionContext<'_>,
-    depth: usize,
-) -> Option<f64> {
-    if depth > 32 {
-        return None;
-    }
-    let parent = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::parent_node)?;
-    if let Some(height) = raw_computed_height_px(runtime, parent, resolution) {
-        return Some(height);
-    }
-    let parent_is_viewport_box = runtime.dom_host().node(parent).is_some_and(|node| {
-        node.is_html_element_named("body") || node.is_html_element_named("html")
-    });
-    if let Some(percent) = raw_computed_height_percent(runtime, parent, resolution) {
-        let viewport_height = context
-            .viewport()
-            .height
-            .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_height);
-        let parent_parent_height = if parent_is_viewport_box {
-            viewport_height
-        } else {
-            containing_block_height(runtime, parent, context, resolution, depth + 1)?
+        let Size::LengthPercentage(length) = dimension else {
+            return basis();
         };
-        return Some(parent_parent_height * percent / 100.0);
-    }
-    if parent_is_viewport_box {
-        return Some(
-            context
-                .viewport()
-                .height
-                .unwrap_or(moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE.inner_height),
-        );
-    }
-    containing_block_height(runtime, parent, context, resolution, depth + 1)
-}
-
-fn raw_computed_width_px(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    parse_css_px(&resolution.raw_property(runtime, handle, "width"))
-}
-
-fn raw_computed_width_percent(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    parse_css_percent(&resolution.raw_property(runtime, handle, "width"))
-}
-
-fn raw_computed_height_px(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    parse_css_px(&resolution.raw_property(runtime, handle, "height"))
-}
-
-fn raw_computed_height_percent(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<f64> {
-    parse_css_percent(&resolution.raw_property(runtime, handle, "height"))
-}
-
-fn parse_css_px(value: &str) -> Option<f64> {
-    let value = value.trim();
-    if value == "0" {
-        return Some(0.0);
-    }
-    value
-        .strip_suffix("px")?
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-}
-
-fn parse_css_percent(value: &str) -> Option<f64> {
-    value
-        .trim()
-        .strip_suffix('%')?
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+        css_length(style, &length.0, basis)
+    })
 }
 
 pub(super) fn format_css_px(value: f64) -> String {
@@ -1436,110 +866,3 @@ fn format_non_negative_used_css_px(value: f64) -> String {
     }
     format_css_px(value)
 }
-
-pub(super) fn normalize_computed_color(value: &str) -> String {
-    let value = value.trim();
-    if let Some((red, green, blue)) = system_color_rgb(value) {
-        return format!("rgb({red}, {green}, {blue})");
-    }
-    if let Some((red, green, blue)) = css_named_color_rgb(value) {
-        return format!("rgb({red}, {green}, {blue})");
-    }
-    if value.eq_ignore_ascii_case("currentcolor") {
-        return "rgb(0, 0, 0)".to_owned();
-    }
-    if value.eq_ignore_ascii_case("transparent") {
-        return "rgba(0, 0, 0, 0)".to_owned();
-    }
-    if let Some((red, green, blue)) = css_hex_color_rgb(value) {
-        return format!("rgb({red}, {green}, {blue})");
-    }
-    value.to_owned()
-}
-
-pub(super) fn resolve_computed_color_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> String {
-    if value.eq_ignore_ascii_case("currentcolor") && property != "color" {
-        return resolution.computed_property(runtime, handle, "color");
-    }
-    normalize_computed_color(value)
-}
-
-// Shadow colors are computed from the same sample for CSSOM and Typed OM.
-pub(super) fn normalize_computed_color_functions(
-    value: &str,
-    current_color: Option<&str>,
-) -> String {
-    top_level_comma_separated_component_values(value)
-        .map(|layers| {
-            layers
-                .into_iter()
-                .map(|layer| normalize_computed_color_function_layer(&layer, current_color))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_else(|| normalize_computed_color_function_layer(value, current_color))
-}
-
-fn normalize_computed_color_function_layer(value: &str, current_color: Option<&str>) -> String {
-    let Some(components) = box_shorthand_value_components(value) else {
-        return value.to_owned();
-    };
-    let mut color_component_index = None;
-    let mut normalized = components
-        .into_iter()
-        .enumerate()
-        .map(|(index, component)| {
-            system_color_rgb(&component)
-                .map(|(red, green, blue)| {
-                    color_component_index.get_or_insert(index);
-                    format!("rgb({red}, {green}, {blue})")
-                })
-                .or_else(|| {
-                    component.eq_ignore_ascii_case("currentcolor").then(|| {
-                        color_component_index.get_or_insert(index);
-                        current_color.unwrap_or(&component).to_owned()
-                    })
-                })
-                .unwrap_or(component)
-        })
-        .collect::<Vec<_>>();
-    if let Some(index) = color_component_index
-        && index > 0
-        && index < normalized.len()
-    {
-        let color = normalized.remove(index);
-        normalized.insert(0, color);
-    }
-    normalized.join(" ")
-}
-
-pub(super) fn css_hex_color_rgb(value: &str) -> Option<(u8, u8, u8)> {
-    let hex = value.strip_prefix('#')?;
-    if !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
-        return None;
-    }
-    match hex.len() {
-        3 => {
-            let mut chars = hex.chars();
-            let red = chars.next()?.to_digit(16)? as u8;
-            let green = chars.next()?.to_digit(16)? as u8;
-            let blue = chars.next()?.to_digit(16)? as u8;
-            Some((red * 17, green * 17, blue * 17))
-        }
-        6 => {
-            let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            Some((red, green, blue))
-        }
-        _ => None,
-    }
-}
-
-pub(super) use moli_canvas::css_named_color_rgb;

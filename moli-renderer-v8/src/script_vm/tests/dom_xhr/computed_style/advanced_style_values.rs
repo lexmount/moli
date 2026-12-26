@@ -185,6 +185,34 @@ fn computed_style_serializes_text_decoration_longhands() {
 }
 
 #[test]
+fn computed_decoration_paints_respect_priority_and_substitution() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint.test/",
+        r#"<style>#target { text-decoration-fill: blue !important;
+            text-decoration-stroke: context-fill !important }</style>
+        <div id=target style="text-decoration-fill:red; text-decoration-stroke:context-stroke"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const read = () => [s.textDecorationFill, s.textDecorationStroke].join('|');
+        const before = read();
+        document.querySelector('style').remove();
+        const after = read();
+        el.style.cssText = '--paint: red; text-decoration-stroke:var(--paint)';
+        return [before, after, read()].join(';');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "rgb(0, 0, 255)|context-fill;red|context-stroke;match-text|rgb(255, 0, 0)"
+    );
+}
+
+#[test]
 fn computed_style_serializes_text_decoration_paint_and_webkit_text_stroke() {
     let mut vm = new_parsed_test_vm(
         "https://css-fill-stroke-computed.test/",
@@ -475,6 +503,98 @@ fn computed_font_variant_serializes_from_computed_longhands() {
 }
 
 #[test]
+fn computed_ranges_zoom_and_decoration_follow_the_same_live_cascade() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-cascade.test/",
+        r#"<style>#target { animation-range-start: entry 25% !important;
+            animation-range-end: exit 75% !important; zoom: 2 !important;
+            text-decoration-line: overline !important; }</style>
+        <div id=target style="animation-range: cover 10% contain 80%; zoom: 1.5;
+            text-decoration-line: underline"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const target = document.querySelector('#target');
+        const s = getComputedStyle(target);
+        const read = () => [s.animationRangeStart, s.animationRangeEnd, s.animationRange,
+                            s.zoom, s.textDecorationLine].join('|');
+        const before = read();
+        document.querySelector('style').remove();
+        return before + ';' + read();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "entry 25%|exit 75%|entry 25% exit 75%|2|overline;cover 10%|contain 80%|cover 10% contain 80%|1.5|underline"
+    );
+}
+
+#[test]
+fn computed_positions_keep_layers_and_resolve_zoom_once() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-position.test/",
+        r#"<div id=target style="zoom: 2; font-size: 10px;
+            background-image: none, none; mask-image: none, none;
+            background-position: 1em 25%, 35% 5px; mask-position: 2em 10%, 70% 4px;
+            animation-range: entry 2em exit 3em"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const read = () => [s.backgroundPosition, s.maskPosition, s.animationRange].join('|');
+        const before = read();
+        el.style.fontSize = '15px';
+        return before + ';' + read();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "10px 25%, 35% 5px|20px 10%, 70% 4px|entry 20px exit 30px;15px 25%, 35% 5px|30px 10%, 70% 4px|entry 30px exit 45px"
+    );
+}
+
+#[test]
+fn computed_shorthands_coordinate_lists_without_changing_longhands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-lists.test/",
+        r#"<div id=target style="animation-name: a, b, c; animation-duration: 1s, 2s;
+           transition-property: opacity, width, height; transition-duration: 1s, 2s;
+           background-position-x: 5%, 10%; mask-position: 5px 6px; mask-size: cover"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el = document.querySelector('#target');
+        const s = getComputedStyle(el);
+        const values = [s.animation, s.animationDuration, s.transition, s.transitionDuration,
+            s.backgroundPosition, s.backgroundPositionX];
+        el.style.animationName = 'a';
+        el.style.maskImage = 'none, none';
+        el.style.backgroundImage = 'linear-gradient(white, red), none';
+        values.push(s.animation, s.maskPosition, s.mask, s.backgroundPosition, s.background);
+        el.style.animationTimeline = 'scroll()';
+        values.push(s.animation);
+        return values.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "1s a, 2s b, 1s c|1s, 2s|opacity 1s, width 2s, height 1s|1s, 2s|",
+            "5% 0%|5%, 10%|1s a|5px 6px, 5px 6px|5px 6px / cover, 5px 6px / cover|5% 0%, 10% 0%|",
+            "linear-gradient(rgb(255, 255, 255), rgb(255, 0, 0)) repeat scroll 5% 0% / auto padding-box border-box, ",
+            "rgba(0, 0, 0, 0) none repeat scroll 10% 0% / auto padding-box border-box|"
+        )
+    );
+}
+
+#[test]
 fn computed_style_resolves_zoom() {
     let mut vm = new_parsed_test_vm(
         "https://css-zoom-computed.test/",
@@ -522,6 +642,38 @@ fn computed_style_resolves_zoom() {
         .expect("zoom computed longhand should evaluate");
 
     assert_eq!(result, "true|1|1.5|1.5|1|1|1|0.5|0.5|0.5");
+}
+
+#[test]
+fn computed_animation_and_transition_lists_follow_the_cascade_and_timeline() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-animation-lists.test/",
+        r#"<style>
+           #t {
+              animation-duration: auto, 3s !important;
+              animation-delay: -2s !important;
+              animation-iteration-count: 7, infinite !important;
+              transition-duration: 400ms !important;
+              transition-delay: -250ms !important;
+              animation-timeline: --t !important;
+           }
+        </style>
+        <div id=t style="animation-duration: 1s; animation-delay: 2s; animation-iteration-count: 3;
+                         transition-duration: 1s; transition-delay: 2s; animation-timeline: auto"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+                const cs = getComputedStyle(document.getElementById("t"));
+                const read = () => [cs.animationDuration, cs.animationDelay, cs.animationIterationCount,
+                    cs.transitionDuration, cs.transitionDelay].join("|");
+                const first = read();
+                document.querySelector("style").remove();
+                return first + ";" + read();
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "auto, 3s|-2s|7, infinite|0.4s|-0.25s;1s|2s|3|1s|2s");
 }
 
 #[test]
@@ -633,6 +785,33 @@ fn computed_style_resolves_animation_math_against_query_container_width() {
     assert_eq!(
         result,
         "true|true|true|calc(10s + (5s * sign(2cqw - 10px)))|calc(10s + (5s * sign(2cqw - 10px)))|calc(10 + (5 * sign(2cqw - 10px)))|5s|5s|5"
+    );
+}
+
+#[test]
+fn computed_timing_functions_follow_the_cascade_for_longhands_and_shorthands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-easing-cascade.test/",
+        r#"<style>
+            #target {animation-timing-function: step-start !important;
+                     transition-timing-function: steps(3, jump-both) !important}
+        </style><div id="target" style="animation: spin 1s ease-in; transition: width 2s ease-out"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const el=document.getElementById('target');
+        const style=getComputedStyle(el);
+        return [style.animationTimingFunction,style.transitionTimingFunction,
+                style.animation.includes('steps(1, start)'),
+                style.transition.includes('steps(3, jump-both)'),
+                el.style.animationTimingFunction,el.style.transitionTimingFunction].join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "steps(1, start)|steps(3, jump-both)|true|true|ease-in|ease-out"
     );
 }
 
@@ -1184,6 +1363,41 @@ fn svg_special_presentation_attributes_follow_element_scopes_and_cascade() {
 }
 
 #[test]
+fn computed_transform_uses_the_current_reference_box_and_css_pixels() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-transform-box.test/",
+        r#"<div id=target style="width:100px;height:60px;zoom:2;transform:translate(calc(50% - 2px), 25%)"></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"(() => {
+        const target = document.querySelector('#target');
+        const style = getComputedStyle(target);
+        const values = [style.transform];
+        target.style.width = '160px';
+        values.push(style.transform);
+        target.style.transform = 'translate3d(5px, 10px, 8px)';
+        values.push(style.transform);
+        target.style.transform = 'perspective(100px)';
+        values.push(style.transform);
+        target.style.transform = 'none';
+        values.push(style.transform);
+        return values.join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "matrix(1, 0, 0, 1, 48, 15)|matrix(1, 0, 0, 1, 78, 15)|",
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 10, 8, 1)|",
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.01, 0, 0, 0, 1)|none"
+        )
+    );
+}
+
+#[test]
 fn computed_transform_scale_serializes_as_matrix() {
     let mut vm = new_parsed_test_vm(
         "https://computed-transform-scale.test/",
@@ -1584,7 +1798,70 @@ fn computed_custom_functions_resolve_shadow_scoped_container_queries() {
 }
 
 #[test]
-fn custom_function_provenance_probe_preserves_the_retained_style_world() {
+fn computed_custom_functions_match_native_container_ranges_and_cascade_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-container.test/",
+        r#"<!doctype html><style>
+        @function --answer() {
+            result: fallback;
+            @container (width: 60px) { result: equal; }
+            @container card (40px < width < 70px) and (height >= 20px) { result: range; }
+            @container card (width > 70px) { result: large; }
+        }
+        #parent { container: card / size; width: 60px !important; height: 25px; }
+        #target { --v: --answer(); }
+        </style><div id="parent" style="width: 99px"><div id="target"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    assert_eq!(vm.eval(r#"(() => {
+        const p = document.getElementById('parent');
+        const read = () => getComputedStyle(document.getElementById('target')).getPropertyValue('--v');
+        const results = [read()];
+        p.style.height = '10px';
+        results.push(read());
+        p.style.setProperty('width', '80px', 'important');
+        results.push(read());
+        p.style.containerName = 'other';
+        results.push(read());
+        return results.join('|');
+    })()"#).unwrap(), "range|equal|large|fallback");
+}
+
+#[test]
+fn custom_functions_use_cascade_scope_for_identical_tokens_and_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-scope.test/",
+        r#"
+        <!doctype html><style>
+            @function --answer() { result: outer; }
+            #host { --x: --answer(); }
+        </style><div id="host"></div>
+    "#,
+    );
+    let result = vm.eval(r##"
+        (() => {
+          const host = document.querySelector("#host");
+          const root = host.attachShadow({mode: "open"});
+          root.innerHTML = '<style>@function --answer() { result: inner; } :host { --x: --answer(); } :host(.override) { --x: --answer() !important; }</style><span></span>';
+          const child = root.querySelector("span");
+          const read = el => [getComputedStyle(el).getPropertyValue("--x"), String(el.computedStyleMap().get("--x"))];
+          const results = [...read(host), ...read(child)];
+          host.className = "override";
+          results.push(...read(host), ...read(child));
+          host.className = "";
+          child.style.setProperty("--x", "--answer()");
+          results.push(...read(child));
+          return results.join("|");
+        })()
+    "##).unwrap();
+    assert_eq!(
+        result,
+        "outer|outer|outer|outer|inner|inner|inner|inner|inner|inner"
+    );
+}
+
+#[test]
+fn custom_function_scope_lookup_preserves_the_retained_style_world() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-retained-world.test/",
         r#"<!doctype html><style>
@@ -1606,33 +1883,33 @@ fn custom_function_provenance_probe_preserves_the_retained_style_world() {
         vm.eval(
             "getComputedStyle(document.getElementById('target')).getPropertyValue('--resolved')",
         )
-        .expect("custom function should resolve through the isolated provenance probe"),
+        .expect("custom function should resolve from the sampled rule tree"),
         "42px"
     );
     assert_eq!(
         vm.retained_stylist_identity_for_document_for_test(document),
         stylist_identity,
-        "a compatibility probe must not replace the Document Stylist"
+        "scope lookup must not replace the Document Stylist"
     );
     assert_eq!(
         vm.retained_style_system_rebuild_count_for_document_for_test(document),
         rebuilds,
-        "a compatibility probe must not rebuild the retained style world"
+        "scope lookup must not rebuild the retained style world"
     );
     assert_eq!(
         vm.retained_style_system_update_count_for_document_for_test(document),
         updates,
-        "a compatibility probe must not flush the retained style world"
+        "scope lookup must not flush the retained style world"
     );
     assert_eq!(
         vm.eval("getComputedStyle(document.getElementById('target')).color")
-            .expect("the retained world should remain readable after the probe"),
+            .expect("the retained world should remain readable after the lookup"),
         "rgb(1, 2, 3)"
     );
 }
 
 #[test]
-fn raw_custom_function_scanner_respects_owner_media_changes() {
+fn custom_function_respects_owner_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-owner-media.test/",
         r#"<!doctype html>
@@ -1677,7 +1954,7 @@ fn raw_custom_function_scanner_respects_owner_media_changes() {
 }
 
 #[test]
-fn raw_custom_function_scanner_filters_shadow_owner_media() {
+fn custom_function_filters_shadow_owner_media() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-custom-function-owner-media.test/",
         "<!doctype html><body></body>",
@@ -1861,4 +2138,71 @@ fn relative_colors_preserve_none_when_origin_and_inheritance_change() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn nested_custom_functions_use_the_defining_tree_and_the_elements_variables() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-trees.test/",
+        r#"<!doctype html><div id=host></div>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const outer = host.attachShadow({mode: 'open'});
+          outer.innerHTML = `<style>
+            @function --a() { result: 24px; }
+            @function --b() { result: --a(); }
+            @function --c() { result: var(--local); }
+          </style><section></section>`;
+          const inner = outer.querySelector('section').attachShadow({mode:'open'});
+          inner.innerHTML = `<style>
+            @function --a() { result: --b(); }
+            @function --d() { result: inner; }
+            div { --sample: --b() --a() --c(); --local: --d(); width: --b(); }
+          </style><div></div>`;
+          const target = inner.querySelector("div");
+          const computed = getComputedStyle(target);
+          return [computed.getPropertyValue('--sample'), String(target.computedStyleMap().get('--sample')), computed.width].join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(result, "24px 24px inner|24px 24px inner|24px");
+}
+
+#[test]
+fn custom_function_rules_follow_native_cascade_and_live_cssom_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-rules.test/",
+        r#"<!doctype html><style id=owner>
+          @layer base, override;
+          @layer override { @function --answer() { result: override; } }
+          @layer base { @function --answer() { result: base; } }
+          @media print { @function --answer() { result: print; } }
+          @function --loop() { result: --loop(); }
+          @function --missing() {}
+          #target {
+            --value: var(--fallback, --answer());
+            --recursive: --loop();
+            --empty: --missing();
+            --valid: var(--recursive, safe) var(--empty, fallback);
+          }
+        </style><div id=target></div>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const sheet = owner.sheet;
+          const style = getComputedStyle(target);
+          const map = target.computedStyleMap();
+          const read = () => [style.getPropertyValue('--value'), String(map.get('--value'))].join('/');
+          const values = [read(), style.getPropertyValue('--valid')];
+          const index = sheet.insertRule('@function --answer() { result: new; }', sheet.cssRules.length);
+          values.push(sheet.cssRules[index].cssText, read());
+          sheet.deleteRule(index);
+          values.push(read());
+          return values.join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        "override/override|safe fallback|@function --answer() { result: new; }|new/new|override/override"
+    );
 }

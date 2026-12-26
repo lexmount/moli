@@ -38,7 +38,8 @@ struct SecurePointerEventPrototypeRuntimeDeclaration {
     #[webapi(
         method = "getCoalescedEvents",
         length = 0,
-        callback = subclasses::pointer_event_get_coalesced_events_callback
+        receiver = [crate::web_api_interfaces::PointerEvent],
+        resolved_callback = subclasses::pointer_event_get_coalesced_events_callback
     )]
     get_coalesced_events: (),
 }
@@ -122,11 +123,7 @@ pub(crate) fn construct_worker_error_event<'s>(
     filename: &str,
     lineno: u32,
     colno: u32,
-    kind: crate::worker::WorkerParentErrorEventKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if matches!(kind, crate::worker::WorkerParentErrorEventKind::Event) {
-        return construct_original_event(scope, "error");
-    }
     // A runtime error crossing the worker boundary has no originating
     // Window world or JS exception. Preserve that on rewrap and redispatch.
     let event = construct_original_error_event(

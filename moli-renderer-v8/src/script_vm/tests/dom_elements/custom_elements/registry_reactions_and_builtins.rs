@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn custom_element_construction_requires_the_matching_html_interface() {
+    let mut vm = new_storage_html_test_vm("https://example.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  window.addEventListener('error', event => event.preventDefault());
+  const autonomous = document.body.appendChild(document.createElement('x-wrong-interface'));
+  const builtIn = document.body.appendChild(document.createElement('button', {is: 'x-wrong-button'}));
+  const valid = document.body.appendChild(document.createElement('button', {is: 'x-right-button'}));
+  let badCalls = 0;
+  class WrongAutonomous extends HTMLParagraphElement {
+    constructor() { super(); ++badCalls; }
+  }
+  class WrongBuiltIn extends HTMLElement {
+    constructor() { super(); ++badCalls; }
+  }
+  class RightButton extends HTMLButtonElement {}
+  customElements.define('x-wrong-interface', WrongAutonomous);
+  customElements.define('x-wrong-button', WrongBuiltIn, {extends: 'button'});
+  customElements.define('x-right-button', RightButton, {extends: 'button'});
+  return JSON.stringify([
+    autonomous.matches(':defined'), builtIn instanceof WrongBuiltIn, badCalls,
+    document.createElement('x-wrong-interface') instanceof WrongAutonomous,
+    valid instanceof RightButton,
+    document.createElement('button', {is: 'x-right-button'}) instanceof RightButton,
+  ]);
+})()
+"#,
+        )
+        .expect("custom element construction reports invalid super calls");
+    assert_eq!(result, "[false,false,0,false,true,true]");
+}
+
+#[test]
 fn scoped_registry_define_upgrades_associated_connected_nodes() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

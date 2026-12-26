@@ -10,8 +10,10 @@ use crate::{
     LayoutSourceUpdates,
 };
 
+mod blocks;
 #[cfg(test)]
 mod tests;
+pub(crate) use blocks::{ordinary_block, refresh_block_styles};
 
 // Keeping a size container's box does not freeze its size. Document
 // measurement still checks query feedback, and scoped layout rejects

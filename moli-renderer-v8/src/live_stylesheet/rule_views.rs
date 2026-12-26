@@ -1,32 +1,22 @@
 use super::*;
 use moli_css_parse::{
-    CssFontFaceRuleView, CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView,
-    CssImportRuleView, CssMarginRuleView, CssNamespaceRuleView, CssPropertyRuleView,
+    CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
+    CssNamespaceRuleView, CssPropertyRuleView,
 };
 
 impl StylesheetRuleWrapperBinding {
-    pub(crate) fn font_face_view(&self) -> Option<CssFontFaceRuleView> {
+    pub(crate) fn with_font_face<R>(&self, read: impl FnOnce(&FontFaceRule) -> R) -> Option<R> {
         let NativeStylesheetRule::Css(CssRule::FontFace(rule)) = &self.rule else {
             return None;
         };
-        let guard = self.shared_lock.read();
-        let rule = rule.read_with(&guard);
-        Some(CssFontFaceRuleView {
-            css_text: rule.to_css_string(&guard),
-            style_text: rule.style_css_text(),
-        })
+        Some(read(rule.read_with(&self.shared_lock.read())))
     }
 
-    pub(crate) fn margin_view(&self) -> Option<CssMarginRuleView> {
+    pub(crate) fn margin_name(&self) -> Option<String> {
         let NativeStylesheetRule::Css(CssRule::Margin(rule)) = &self.rule else {
             return None;
         };
-        let guard = self.shared_lock.read();
-        Some(CssMarginRuleView {
-            css_text: rule.to_css_string(&guard),
-            name: rule.name().to_owned(),
-            style_text: serialize_declaration_block(&rule.block, &guard),
-        })
+        Some(rule.name().to_owned())
     }
 
     pub(crate) fn namespace_view(&self) -> Option<CssNamespaceRuleView> {

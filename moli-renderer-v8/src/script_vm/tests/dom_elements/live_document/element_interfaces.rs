@@ -291,6 +291,37 @@ fn specialized_element_methods_live_on_owner_prototypes() {
 }
 
 #[test]
+fn borrowed_get_attribute_names_creates_fresh_ordered_arrays_in_the_element_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-names-receiver-array.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[window,w], [w,window]]) {
+    const el = owner.document.createElement('div');
+    const names = caller.Element.prototype.getAttributeNames;
+    const first = names.call(el);
+    el.setAttribute('DATA-x', 'x');
+    el.setAttributeNS('urn:n', 'n:flag', 'y');
+    const second = names.call(el);
+    if (!(first instanceof owner.Array) || !(second instanceof owner.Array)) return 'realm';
+    if (first.length || first === second || second.join() !== 'data-x,n:flag') return 'snapshot';
+    second.pop();
+    if (names.call(el).length !== 2) return 'live';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("allocate getAttributeNames snapshots in the element realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_specialized_element_surfaces_are_inherited() {
     let mut vm = new_parsed_test_vm(
         "https://detached-specialized-owner-prototypes.test/base/page.html",
@@ -439,6 +470,41 @@ fn detached_specialized_element_surfaces_are_inherited() {
         )
         .expect("detached specialized owner prototype inventory should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn video_picture_in_picture_handlers_are_independent_and_video_only() {
+    let mut vm = new_parsed_test_vm(
+        "https://video-picture-in-picture-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const video = document.createElement('video');
+  const audio = document.createElement('audio');
+  const calls = [];
+  for (const type of ['enterpictureinpicture', 'leavepictureinpicture']) {
+    const prop = 'on' + type;
+    if (video[prop] !== null || prop in audio) return 'scope';
+    const d = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, prop);
+    try { d.set.call(audio, () => {}); return 'receiver'; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+    video[prop] = () => calls.push('old');
+    video.addEventListener(type, () => calls.push('listener'));
+    video[prop] = function(e) { if (this === video && e.type === type) calls.push(type); };
+    video.dispatchEvent(new Event(type));
+    video[prop] = null;
+    video.dispatchEvent(new Event(type));
+  }
+  const expected = 'enterpictureinpicture,listener,listener,leavepictureinpicture,listener,listener';
+  return calls.join(',') === expected ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register picture-in-picture handlers on video elements");
     assert_eq!(result, "ok");
 }
 
@@ -648,6 +714,33 @@ fn html_form_and_target_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn element_timing_enumerates_on_element_and_reflects_for_html_and_svg() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-timing-enumeration.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  if (!Object.keys(Element.prototype).includes('elementTiming')) return 'enumerability';
+  const {get,set} = Object.getOwnPropertyDescriptor(Element.prototype, 'elementTiming');
+  for (const el of [document.createElement('img'), document.createElementNS('http://www.w3.org/2000/svg', 'image')]) {
+    if (Object.hasOwn(el, 'elementTiming') || get.call(el) !== '') return 'owner';
+    set.call(el, 'hero');
+    if (el.getAttribute('elementtiming') !== 'hero') return 'write';
+    el.removeAttribute('elementtiming');
+    if (el.elementTiming !== '') return 'remove';
+  }
+  try { get.call(document); return 'brand'; } catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("expose elementTiming as an enumerable Element attribute");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_rel_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
@@ -717,6 +810,35 @@ fn html_rel_accessors_live_on_owner_prototypes() {
         )
         .expect("rel owner prototype accessors should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn legacy_image_and_audio_factories_keep_optional_arguments_and_zero_arity() {
+    let mut vm = new_parsed_test_vm(
+        "https://optional-media-factories.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const w of [window, child]) {
+    for (const factory of [w.Image, w.Audio]) {
+      const d = Object.getOwnPropertyDescriptor(factory, 'length');
+      if (d.value !== 0 || d.writable || d.enumerable || !d.configurable) return factory.name;
+    }
+    const img = new w.Image(23, 31);
+    if (img.getAttribute('width') !== '23' || img.getAttribute('height') !== '31') return 'dimensions';
+    if (new w.Image().hasAttribute('width') || new w.Audio().hasAttribute('src')) return 'omitted';
+    if (new w.Audio('song.wav').getAttribute('src') !== 'song.wav') return 'audio';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("report zero required arguments for Image and Audio");
     assert_eq!(result, "ok");
 }
 
@@ -800,6 +922,34 @@ fn legacy_boolean_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn virtual_keyboard_policy_canonicalizes_only_known_keywords() {
+    let mut vm = new_parsed_test_vm(
+        "https://html-virtual-keyboard-policy.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const node = document.createElement('textarea');
+  if (node.virtualKeyboardPolicy !== '') return 'initial';
+  for (const [raw, value] of [['MaNuAl', 'manual'], ['AUTO', 'auto'], [' manual ', ''], ['never', '']]) {
+    node.virtualKeyboardPolicy = raw;
+    if (node.getAttribute('virtualkeyboardpolicy') !== raw || node.virtualKeyboardPolicy !== value) return raw;
+  }
+  node.setAttribute('virtualkeyboardpolicy', 'MANUAL');
+  if (node.cloneNode().virtualKeyboardPolicy !== 'manual') return 'clone';
+  const {get} = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'virtualKeyboardPolicy');
+  try { get.call(document.createElementNS('http://www.w3.org/2000/svg', 'text')); return 'receiver'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'error'; }
+})()
+"##,
+        )
+        .expect("reflect virtualKeyboardPolicy using its known keywords");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_and_meta_legacy_metadata_reflect_on_native_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://metadata-reflection.test/",
@@ -841,6 +991,36 @@ fn link_and_meta_legacy_metadata_reflect_on_native_owner_prototypes() {
 }
 
 #[test]
+fn iframe_allow_payment_request_is_a_separate_boolean_reflection() {
+    let mut vm = new_parsed_test_vm(
+        "https://iframe-allow-payment-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.createElement('iframe');
+  frame.allow = 'fullscreen';
+  frame.setAttributeNS('urn:flags', 'x:allowpaymentrequest', 'yes');
+  if (frame.allowPaymentRequest !== false) return 'namespace';
+  frame.setAttribute('allowpaymentrequest', 'false');
+  if (!frame.allowPaymentRequest || !frame.cloneNode().allowPaymentRequest) return 'presence';
+  frame.allowPaymentRequest = null;
+  if (frame.hasAttribute('allowpaymentrequest') || !frame.hasAttributeNS('urn:flags', 'allowpaymentrequest')) return 'remove';
+  frame.allowPaymentRequest = true;
+  if (frame.getAttribute('allowpaymentrequest') !== '' || frame.allow !== 'fullscreen') return 'flags';
+  const {set} = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'allowPaymentRequest');
+  try { set.call(document.createElement('frame'), true); return 'frame brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("reflect the legacy iframe allowPaymentRequest flag");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn meter_progress_content_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-meter-progress-content-reflection.test/");
     let result = vm
@@ -866,6 +1046,36 @@ fn meter_progress_content_reflection() {
         )
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn anchor_href_translate_is_a_live_dom_string_local_to_the_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://anchor-href-translate.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.createElement('a');
+  if (link.hrefTranslate !== '' || 'hrefTranslate' in document.createElement('area')) return 'exposure';
+  link.hrefTranslate = 'zh-\ud83c\udf10';
+  if (link.getAttribute('hreftranslate') !== 'zh-\ud83c\udf10') return 'write';
+  link.setAttribute('hreftranslate', 'fr-CA');
+  if (link.hrefTranslate !== 'fr-CA' || link.cloneNode().hrefTranslate !== 'fr-CA') return 'read';
+  link.removeAttribute('hreftranslate');
+  if (link.hrefTranslate !== '') return 'removed';
+  let conversions = 0;
+  const setter = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, 'hrefTranslate').set;
+  try { setter.call(document.body, {toString() { ++conversions; return 'en'; }}); return 'receiver'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return conversions ? 'converted' : 'ok';
+})()
+"##,
+        )
+        .expect("reflect hrefTranslate on HTMLAnchorElement");
+    assert_eq!(result, "ok");
 }
 
 #[test]

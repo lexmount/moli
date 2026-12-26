@@ -615,14 +615,22 @@ pub(crate) fn dispatch_shared_worker_client_error<'s>(
     worker: v8::Local<'s, v8::Object>,
     error_event: &SharedWorkerClientError,
 ) -> bool {
-    let Some(event) = crate::context_bootstrap::construct_worker_error_event(
-        scope,
-        error_event.message(),
-        error_event.filename(),
-        error_event.lineno(),
-        error_event.colno(),
-        error_event.event_kind(),
-    ) else {
+    use crate::worker::WorkerParentErrorEventKind;
+    let event = match error_event.event_kind() {
+        WorkerParentErrorEventKind::Event => {
+            crate::context_bootstrap::construct_original_event(scope, "error")
+        }
+        WorkerParentErrorEventKind::ErrorEvent => {
+            crate::context_bootstrap::construct_worker_error_event(
+                scope,
+                error_event.message(),
+                error_event.filename(),
+                error_event.lineno(),
+                error_event.colno(),
+            )
+        }
+    };
+    let Some(event) = event else {
         return false;
     };
     crate::context_bootstrap::mark_event_trusted(scope, event);

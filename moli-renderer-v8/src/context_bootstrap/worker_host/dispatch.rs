@@ -156,9 +156,21 @@ pub(crate) fn dispatch_worker_error_event_with_kind<'s>(
     colno: u32,
     event_kind: WorkerParentErrorEventKind,
 ) -> Option<bool> {
-    let event = crate::context_bootstrap::construct_worker_error_event(
-        scope, message, filename, lineno, colno, event_kind,
-    )?;
+    let event = match event_kind {
+        WorkerParentErrorEventKind::Event => moli_webapi::events::construct_native_event(
+            scope,
+            "error",
+            moli_webapi::events::init::EventInit {
+                cancelable: true,
+                ..Default::default()
+            },
+        ),
+        WorkerParentErrorEventKind::ErrorEvent => {
+            crate::context_bootstrap::construct_worker_error_event(
+                scope, message, filename, lineno, colno,
+            )
+        }
+    }?;
     crate::context_bootstrap::mark_event_trusted(scope, event);
     Some(
         crate::context_bootstrap::dispatch_simple_event_target_event_with_checkpoint(

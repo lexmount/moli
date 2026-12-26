@@ -1,5 +1,6 @@
 use super::*;
 pub(crate) use crate::webidl::dom_string_property_value as cssom_dom_string_property_value;
+use style::stylesheets::CssRuleTypes;
 
 pub(crate) fn object_list_contains<'s>(
     objects: &[v8::Local<'s, v8::Object>],
@@ -38,19 +39,23 @@ pub(crate) fn constructor_document_base_url(
         .or_else(|| Some(host.document_url().clone()))
 }
 
-pub(crate) fn stylo_containing_rule_type_bits_for_parent_rule<'s>(
+pub(crate) fn rule_nesting_for_parent<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     parent_rule: v8::Local<'s, v8::Object>,
-) -> Option<u32> {
-    let mut bits = 0;
+) -> Option<(CssRuleTypes, Option<CssRuleType>)> {
+    let mut containing = CssRuleTypes::default();
+    let mut relative = None;
     let mut current = Some(parent_rule);
     while let Some(rule) = current {
         let rule_type = stylo_rule_type_for_css_rule_object(scope, rule)?;
-        bits |= rule_type.bit();
-        current = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+        containing.insert(rule_type);
+        // The innermost style rule or @scope determines relative selector parsing.
+        if relative.is_none() && matches!(rule_type, CssRuleType::Style | CssRuleType::Scope) {
+            relative = Some(rule_type);
+        }
+        current = get_private_object(scope, rule, CSS_RULE_PARENT_RULE_SLOT);
     }
-    Some(bits)
+    Some((containing, relative))
 }
 
 pub(crate) fn stylo_containing_rule_type_for_stylo_rule_type(
@@ -59,69 +64,6 @@ pub(crate) fn stylo_containing_rule_type_for_stylo_rule_type(
     (rule_type != CssRuleType::Keyframes
         && css_rule_nested_rules_slot_for_stylo_rule_type(rule_type).is_some())
     .then_some(rule_type)
-}
-
-pub(crate) fn css_nested_rule_block_with_stylo_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-    parent_rule: v8::Local<'s, v8::Object>,
-    block_text: &str,
-    rule_type: CssRuleType,
-    style_rule_context: StyleRuleSelectorContext,
-    wants_first_declaration_block: bool,
-) -> Option<CssDetachedRuleListMutation> {
-    let containing_rule_type_bits =
-        stylo_containing_rule_type_bits_for_parent_rule(scope, parent_rule)?;
-    let namespace_rule_texts = parent_style_sheet
-        .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-        .unwrap_or_default()
-        .stylo_parent_rule_texts();
-    parse_nested_rule_block_snapshots_with_stylo(
-        &namespace_rule_texts,
-        block_text,
-        rule_type,
-        containing_rule_type_bits,
-        stylo_parse_relative_rule_type(style_rule_context),
-        wants_first_declaration_block,
-    )
-    .ok()
-}
-
-#[cfg(test)]
-pub(crate) fn css_stylo_rule_type_is_insertable(rule_type: CssRuleType) -> Option<bool> {
-    match rule_type {
-        CssRuleType::Import
-        | CssRuleType::Namespace
-        | CssRuleType::LayerBlock
-        | CssRuleType::LayerStatement
-        | CssRuleType::Media
-        | CssRuleType::Supports
-        | CssRuleType::Container
-        | CssRuleType::Scope
-        | CssRuleType::StartingStyle
-        | CssRuleType::FontFace
-        | CssRuleType::FontFeatureValues
-        | CssRuleType::FontPaletteValues
-        | CssRuleType::Keyframes
-        | CssRuleType::Page
-        | CssRuleType::CounterStyle
-        | CssRuleType::Property => Some(true),
-        CssRuleType::Style => None,
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn css_function_rule_text_is_insertable(css_text: &str) -> bool {
-    single_custom_css_function_projection(css_text)
-        .is_some_and(|rule| rule.block.is_some() && css_function_rule_name(&rule.prelude).is_some())
-}
-
-#[cfg(test)]
-pub(crate) fn css_function_rule_name(prelude: &str) -> Option<&str> {
-    let trimmed = prelude.trim();
-    let name = trimmed.strip_suffix("()")?.trim();
-    (name.starts_with("--") && name.len() > 2).then_some(name)
 }
 
 pub(crate) fn set_private_string(
@@ -208,40 +150,16 @@ pub(crate) fn private_u64<'s>(
         })
 }
 
-pub(crate) fn css_rule_snapshots_contain_nested_rules(rule_snapshots: &[CssRuleSnapshot]) -> bool {
-    rule_snapshots
-        .iter()
-        .any(|rule_snapshot| rule_snapshot.rule_type != CssRuleType::NestedDeclarations)
-}
-
-pub(crate) fn lightweight_css_style_object_css_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> String {
-    lightweight_css_style_css_text(scope, style).unwrap_or_else(|| {
-        style
-            .get(scope, v8str(scope, "cssText").into())
-            .and_then(|value| value.to_string(scope))
-            .map(|value| value.to_rust_string_lossy(scope))
-            .unwrap_or_default()
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn keyframes_name_candidate_matches(name: &str, serialized_name: &str) -> bool {
-    css_keyframes_rule_name_from_css_text(&format!("@keyframes {serialized_name} {{}}"))
-        .is_some_and(|parsed_name| parsed_name == name)
-}
-
 pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let matches = css_condition_rule_read_from_object(scope, instance.target())
-        .filter(|view| view.rule_type == CssRuleType::Supports)
-        .is_some_and(|view| css_supports_condition_text(&view.condition_text));
+    let matches = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.supports_rule_matches()
+    })
+    .unwrap_or(false);
     rv.set_bool(matches);
 }
 
@@ -274,12 +192,4 @@ pub(crate) fn forward_rule_style<'s>(
         crate::util::v8str(scope, "cssText").into(),
         args.get(0),
     );
-}
-
-pub(crate) fn set_style_object_css_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    css_text: &str,
-) {
-    let _ = set_lightweight_css_style_css_text(scope, style, css_text);
 }

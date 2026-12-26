@@ -45,6 +45,8 @@ pub(super) fn live_url_search_params_iterator<'s>(
     target: v8::Local<'s, v8::Object>,
     kind: SearchParamsIteratorKind,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    let context = target.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let iterator = UrlSearchParamsIteratorDeclaration::new(target, 0, kind.as_str())
         .bind(scope)
         .ok()?;

@@ -119,8 +119,7 @@ pub(crate) use styles::iframe_width_attribute_viewport_width;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::marker_hosts_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-    STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
+    ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
     cache_computed_style_target, computed_style_target_context, iframe_handle_viewport,
     style_viewport_for_document,
 };
@@ -150,7 +149,7 @@ pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_AC
 pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
-pub(super) use geometry::resolve_interpolated_transform;
+pub(super) use geometry::committed_transform;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
 pub(crate) use geometry::{
@@ -171,9 +170,9 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, commit_animation_style_values,
+    ComputedStyleExportValues, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    raw_inline_style_property_value, style_property_value,
+    with_inline_longhand,
 };
 
 use super::document::{
@@ -435,7 +434,7 @@ pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
 };
 pub(in crate::native_bridge) use rendered_state::can_load_embedded_document;
-pub(crate) use rendered_state::selection_text_display;
+pub(crate) use rendered_state::selection_text_style;
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 
 pub use geometry::ClientRect;
@@ -673,7 +672,7 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    MapValueSelection, StyleMapValue, computed_style_map_entries_from_object,
+    MapValueSelection, StyleMapEntries, StyleMapValue, computed_style_map_entries_from_object,
     computed_style_map_has_from_object, computed_style_map_values_from_object,
     computed_style_property_names_from_object, edit_inline_style_declaration,
     is_live_style_declaration_object, live_style_named_property_value,
@@ -687,7 +686,7 @@ pub(super) use styles::{
 };
 pub(crate) use stylesheets::{
     detach_cached_style_sheet_for_element, detach_cached_style_sheet_if_live_stylesheet_changed,
-    style_sheet_for_element, style_sheet_getter_function, sync_cached_style_sheet_media_from_owner,
+    style_sheet_for_element, style_sheet_getter_function,
 };
 
 use stylesheets::{

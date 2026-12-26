@@ -84,10 +84,11 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         }
         "CSSRuleList" => {
             CssRuleListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            install_css_rule_list_indexed_property_handler(scope, template);
+            indexed::configure::<RuleList>(template.instance_template(scope));
         }
         "MediaList" => {
             MediaListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            indexed::configure::<MediaItems>(template.instance_template(scope));
         }
         "CSSRule" => {
             CssRuleConstantsDeclaration::initialize_template(scope, template);
@@ -150,7 +151,7 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         }
         "CSSKeyframesRule" => {
             CssKeyframesRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            install_css_keyframes_rule_indexed_property_handler(scope, template);
+            indexed::configure::<KeyframesList>(template.instance_template(scope));
         }
         "CSSKeyframeRule" => {
             CssKeyframeRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);

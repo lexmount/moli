@@ -1,30 +1,23 @@
-use crate::cssom_selector::{
-    dom_api_selector_list_has_only_known_pseudo_elements,
-    selector_list_has_invalid_terminal_pseudo_element_chain,
+use cssparser::{CowRcStr, Parser};
+use selectors::parser::{
+    Component, ParseRelative, Parser as SelectorParserTrait, Selector, SelectorList,
+    SelectorParseErrorKind,
 };
-use cssparser::ToCss;
-use selectors::parser::{ParseRelative, Selector};
 use style::{
-    Namespace, Prefix,
-    selector_parser::{SelectorImpl, SelectorParser},
-    stylesheets::{Namespaces, UrlExtraData},
+    selector_parser::{NonTSPseudoClass, PseudoElement, SelectorImpl, SelectorParser},
+    stylesheets::{Namespaces, Origin, UrlExtraData},
 };
+use style_traits::{ParseError, StyleParseErrorKind};
 use url::Url;
 
-use crate::{StyleRuleNamespaceContext, dom::native::DomHost, selector::SelectorError};
+use crate::{SelectorError, dom::native::DomHost};
 
-type StyleRuleSelectorList = selectors::parser::SelectorList<SelectorImpl>;
-pub(crate) type DomApiSelectorList = selectors::parser::SelectorList<SelectorImpl>;
+pub(crate) type DomApiSelectorList = SelectorList<SelectorImpl>;
 
-pub(crate) enum ParsedDomApiSelectorList {
-    EmptyKnownPseudoElement,
-    Parsed(DomApiSelectorList),
-}
-
-pub(crate) fn parse_dom_api_selector_list(
+pub(super) fn parse_dom_api_selector_list(
     host: &DomHost,
     selector: &str,
-) -> Result<ParsedDomApiSelectorList, SelectorError> {
+) -> Result<Option<DomApiSelectorList>, SelectorError> {
     let url = host
         .document_url()
         .cloned()
@@ -35,271 +28,101 @@ pub(crate) fn parse_dom_api_selector_list(
 pub(crate) fn parse_dom_api_selector_list_for_url(
     selector: &str,
     url: Url,
-) -> Result<ParsedDomApiSelectorList, SelectorError> {
-    if selector_list_has_invalid_terminal_pseudo_element_chain(selector) {
-        return Err(SelectorError::syntax(
-            "terminal pseudo-elements cannot be chained",
-        ));
-    }
-    if dom_api_selector_list_has_only_known_pseudo_elements(selector) {
-        return Ok(ParsedDomApiSelectorList::EmptyKnownPseudoElement);
-    }
+) -> Result<Option<DomApiSelectorList>, SelectorError> {
+    let url_data = UrlExtraData::from(url);
+    let namespaces = Namespaces::default();
+    let parser = DomSelectorParser(SelectorParser {
+        stylesheet_origin: Origin::Author,
+        namespaces: &namespaces,
+        url_data: &url_data,
+        for_supports_rule: false,
+    });
 
-    // Validate the whole selector list before excluding pseudo-element branches.
-    let parsed = parse_dom_api_selector_list_text_for_url(selector, url)?;
+    // Only filter pseudo-element branches after the entire list has been validated.
+    let parsed = DomApiSelectorList::parse(&parser, &mut Parser::new(selector), ParseRelative::No)
+        .map_err(|error| SelectorError::syntax(format!("{error:?}")))?;
     let targets_pseudo =
         |s: &Selector<SelectorImpl>| s.has_pseudo_element() || s.is_part() || s.is_slotted();
     if !parsed.slice().iter().any(targets_pseudo) {
-        return Ok(ParsedDomApiSelectorList::Parsed(parsed));
+        return Ok(Some(parsed));
     }
-
     let elements: Vec<_> = parsed
         .slice()
         .iter()
         .filter(|s| !targets_pseudo(s))
         .cloned()
         .collect();
-    if elements.is_empty() {
-        return Ok(ParsedDomApiSelectorList::EmptyKnownPseudoElement);
-    }
-    Ok(ParsedDomApiSelectorList::Parsed(
-        DomApiSelectorList::from_iter(elements.into_iter()),
-    ))
+    Ok((!elements.is_empty()).then(|| DomApiSelectorList::from_iter(elements.into_iter())))
 }
 
-fn parse_dom_api_selector_list_text_for_url(
-    selector: &str,
-    url: Url,
-) -> Result<DomApiSelectorList, SelectorError> {
-    let url_data = UrlExtraData::from(url);
-    let namespaces = style::stylesheets::Namespaces::default();
-    let parser = SelectorParser {
-        stylesheet_origin: style::stylesheets::Origin::Author,
-        namespaces: &namespaces,
-        url_data: &url_data,
-        for_supports_rule: false,
-    };
-    let input = selector;
-    selectors::parser::SelectorList::parse(
-        &parser,
-        &mut cssparser::Parser::new(input),
-        ParseRelative::No,
-    )
-    .map_err(|error| SelectorError::syntax(format!("{error:?}")))
-}
+/// DOM queries need syntax validation even for pseudo-elements that Servo cannot style.
+/// These terminal pseudos share ::selection's parsing restrictions. The enclosing
+/// selector is discarded before any matching or caching can observe this representation.
+struct DomSelectorParser<'a>(SelectorParser<'a>);
 
-pub(crate) fn validate_style_rule_selector_list(selector: &str) -> Result<(), SelectorError> {
-    parse_style_rule_selector_list_for_url(
-        selector,
-        Url::parse("about:blank").expect("about:blank is valid"),
-        false,
-    )
-    .map(|_| ())
-}
+impl<'i> SelectorParserTrait<'i> for DomSelectorParser<'_> {
+    type Impl = SelectorImpl;
+    type Error = StyleParseErrorKind;
 
-pub(crate) fn validate_supports_selector_list(selector: &str) -> Result<(), SelectorError> {
-    parse_style_rule_selector_list_for_url(
-        selector,
-        Url::parse("about:blank").expect("about:blank is valid"),
-        true,
-    )
-    .map(|_| ())
-}
-
-pub(crate) fn validate_supports_selector_condition_argument(
-    selector: &str,
-) -> Result<(), SelectorError> {
-    let selector = selector.trim();
-    if selector.is_empty() {
-        return Err(SelectorError::syntax(
-            "CSS.supports selector() requires a selector argument",
-        ));
-    }
-    if has_top_level_selector_list_comma(selector) {
-        return Err(SelectorError::syntax(
-            "CSS.supports selector() accepts a single selector argument",
-        ));
-    }
-    validate_supports_selector_list(selector)
-}
-
-pub(crate) fn validate_style_rule_selector_list_with_namespaces(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-) -> Result<(), SelectorError> {
-    parse_style_rule_selector_list_for_url_and_namespaces(
-        selector,
-        Url::parse("about:blank").expect("about:blank is valid"),
-        namespace_context,
-        false,
-    )
-    .map(|_| ())
-}
-
-pub(crate) fn normalize_scope_selector_list(selector: &str) -> Result<String, SelectorError> {
-    normalize_style_rule_selector_list(selector, ParseRelative::No)
-}
-
-pub(crate) fn normalize_scope_end_selector_list(selector: &str) -> Result<String, SelectorError> {
-    normalize_style_rule_selector_list(selector, ParseRelative::ForScope)
-}
-
-pub(crate) fn normalize_nested_style_rule_selector_list_with_namespaces(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-) -> Result<String, SelectorError> {
-    normalize_style_rule_selector_list_with_namespaces(
-        selector,
-        namespace_context,
-        ParseRelative::ForNesting,
-    )
-}
-
-pub(crate) fn normalize_scope_style_rule_selector_list_with_namespaces(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-) -> Result<String, SelectorError> {
-    normalize_style_rule_selector_list_with_namespaces(
-        selector,
-        namespace_context,
-        ParseRelative::ForScope,
-    )
-}
-
-fn parse_style_rule_selector_list_for_url(
-    selector: &str,
-    url: Url,
-    for_supports_rule: bool,
-) -> Result<StyleRuleSelectorList, SelectorError> {
-    parse_style_rule_selector_list_for_url_and_namespaces(
-        selector,
-        url,
-        &StyleRuleNamespaceContext::default(),
-        for_supports_rule,
-    )
-}
-
-fn normalize_style_rule_selector_list(
-    selector: &str,
-    parse_relative: ParseRelative,
-) -> Result<String, SelectorError> {
-    normalize_style_rule_selector_list_with_namespaces(
-        selector,
-        &StyleRuleNamespaceContext::default(),
-        parse_relative,
-    )
-}
-
-fn normalize_style_rule_selector_list_with_namespaces(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-    parse_relative: ParseRelative,
-) -> Result<String, SelectorError> {
-    let selector_list = parse_style_rule_selector_list_for_url_and_namespaces_with_relative(
-        selector,
-        Url::parse("about:blank").expect("about:blank is valid"),
-        namespace_context,
-        false,
-        parse_relative,
-    )?;
-    if selector_list
-        .slice()
-        .iter()
-        .any(|selector| selector.has_pseudo_element())
-    {
-        return Err(SelectorError::syntax(
-            "scope selectors cannot contain pseudo-elements",
-        ));
-    }
-    let mut css_text = String::new();
-    selector_list
-        .to_css(&mut css_text)
-        .map_err(|_| SelectorError::syntax("failed to serialize selector"))?;
-    Ok(css_text)
-}
-
-fn parse_style_rule_selector_list_for_url_and_namespaces(
-    selector: &str,
-    url: Url,
-    namespace_context: &StyleRuleNamespaceContext,
-    for_supports_rule: bool,
-) -> Result<StyleRuleSelectorList, SelectorError> {
-    parse_style_rule_selector_list_for_url_and_namespaces_with_relative(
-        selector,
-        url,
-        namespace_context,
-        for_supports_rule,
-        ParseRelative::No,
-    )
-}
-
-fn parse_style_rule_selector_list_for_url_and_namespaces_with_relative(
-    selector: &str,
-    url: Url,
-    namespace_context: &StyleRuleNamespaceContext,
-    for_supports_rule: bool,
-    parse_relative: ParseRelative,
-) -> Result<StyleRuleSelectorList, SelectorError> {
-    if selector_list_has_invalid_terminal_pseudo_element_chain(selector) {
-        return Err(SelectorError::syntax(
-            "terminal pseudo-elements cannot be chained",
-        ));
-    }
-    let url_data = UrlExtraData::from(url);
-    let namespaces = selector_namespaces(namespace_context);
-    let parser = SelectorParser {
-        stylesheet_origin: style::stylesheets::Origin::Author,
-        namespaces: &namespaces,
-        url_data: &url_data,
-        for_supports_rule,
-    };
-    let input = selector;
-    selectors::parser::SelectorList::parse(
-        &parser,
-        &mut cssparser::Parser::new(input),
-        parse_relative,
-    )
-    .map_err(|error| SelectorError::syntax(format!("{error:?}")))
-}
-
-fn selector_namespaces(namespace_context: &StyleRuleNamespaceContext) -> Namespaces {
-    let mut namespaces = Namespaces {
-        default: namespace_context
-            .default_namespace_uri
-            .as_deref()
-            .map(Namespace::from),
-        ..Default::default()
-    };
-    for (prefix, namespace_uri) in &namespace_context.namespace_prefixes {
-        namespaces.prefixes.insert(
-            Prefix::from(prefix.as_str()),
-            Namespace::from(namespace_uri.as_str()),
-        );
-    }
-    namespaces
-}
-
-fn has_top_level_selector_list_comma(selector: &str) -> bool {
-    let mut quote = None;
-    let mut escaped = false;
-    let mut paren_depth = 0usize;
-    let mut bracket_depth = 0usize;
-    for ch in selector.chars() {
-        if escaped {
-            escaped = false;
-            continue;
+    fn parse_pseudo_element(&self, name: CowRcStr<'i>) -> Result<PseudoElement, ParseError> {
+        if name.eq_ignore_ascii_case("cue") || name.eq_ignore_ascii_case("target-text") {
+            return Ok(PseudoElement::Selection);
         }
-        match ch {
-            '\\' => escaped = true,
-            '\'' | '"' if quote == Some(ch) => quote = None,
-            '\'' | '"' if quote.is_none() => quote = Some(ch),
-            '(' if quote.is_none() => paren_depth += 1,
-            ')' if quote.is_none() => paren_depth = paren_depth.saturating_sub(1),
-            '[' if quote.is_none() => bracket_depth += 1,
-            ']' if quote.is_none() => bracket_depth = bracket_depth.saturating_sub(1),
-            ',' if quote.is_none() && paren_depth == 0 && bracket_depth == 0 => return true,
-            _ => {}
-        }
+        self.0.parse_pseudo_element(name)
     }
-    false
+
+    fn parse_functional_pseudo_element(
+        &self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<PseudoElement, ParseError> {
+        if !name.eq_ignore_ascii_case("cue") {
+            return self.0.parse_functional_pseudo_element(name, input);
+        }
+        let args = DomApiSelectorList::parse_disallow_pseudo(&self.0, input, ParseRelative::No)?;
+        if args
+            .slice()
+            .iter()
+            .any(|s| s.iter_raw_match_order().any(Component::is_combinator))
+        {
+            return Err(ParseError::custom(SelectorParseErrorKind::InvalidState));
+        }
+        Ok(PseudoElement::Selection)
+    }
+
+    fn parse_non_ts_pseudo_class(
+        &self,
+        name: CowRcStr<'i>,
+    ) -> Result<NonTSPseudoClass, ParseError> {
+        self.0.parse_non_ts_pseudo_class(name)
+    }
+
+    fn parse_non_ts_functional_pseudo_class(
+        &self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        after_part: bool,
+    ) -> Result<NonTSPseudoClass, ParseError> {
+        self.0
+            .parse_non_ts_functional_pseudo_class(name, input, after_part)
+    }
+
+    fn parse_is_and_where(&self) -> bool {
+        self.0.parse_is_and_where()
+    }
+    fn parse_has(&self) -> bool {
+        self.0.parse_has()
+    }
+    fn parse_parent_selector(&self) -> bool {
+        self.0.parse_parent_selector()
+    }
+    fn parse_part(&self) -> bool {
+        self.0.parse_part()
+    }
+    fn parse_host(&self) -> bool {
+        self.0.parse_host()
+    }
+    fn parse_slotted(&self) -> bool {
+        self.0.parse_slotted()
+    }
 }

@@ -124,7 +124,7 @@ fn computed_style_read_trace_records_owner_read_and_drain_documents() {
         detached,
         detached_document,
         "color",
-        Some("::before"),
+        Some(&style::selector_parser::PseudoElement::Before),
         StyleSourceDocumentContext::for_root_document(active_document),
     )
     .expect("detached element should have an owner document");

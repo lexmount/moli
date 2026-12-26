@@ -1,6 +1,7 @@
 use super::*;
 use crate::native_bridge::element::StyleMapValue;
 use crate::web_api_interfaces;
+use style::moli_declaration_block::SpecifiedInput;
 use style::typed_om::{NumericValue, TypedValue};
 use style_traits::ToCss;
 
@@ -29,7 +30,13 @@ pub(super) fn bind<'s>(
     property: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let value = match item {
-        StyleMapValue::SpecifiedUnit(unit) => {
+        StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
+            return math::from_expression(scope, &nodes, true);
+        }
+        StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
+            return transforms::from_specified(scope, &ops);
+        }
+        StyleMapValue::Specified(SpecifiedInput::Unit(unit)) => {
             let calc = unit.is_calculation();
             let object = unit_value(scope, unit.value, unit.unit);
             return if calc {

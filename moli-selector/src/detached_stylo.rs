@@ -15,9 +15,8 @@ use style::{
 use url::Url;
 
 use crate::{
-    cssom_selector::dom_api_selector_list_uses_defined_pseudo_class,
-    selector::SelectorError,
-    stylo::{ParsedDomApiSelectorList, parse_dom_api_selector_list_for_url},
+    SelectorError,
+    stylo::{DomApiSelectorList, parse_dom_api_selector_list_for_url},
 };
 
 const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
@@ -92,9 +91,8 @@ pub fn detached_stylo_selector_query_all<Host>(
 where
     Host: DetachedStyloSelectorHost,
 {
-    let selector_list = match parse_detached_dom_api_selector_list(host, root, selector)? {
-        ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(Vec::new()),
-        ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+    let Some(selector_list) = parse_detached_dom_api_selector_list(host, root, selector)? else {
+        return Ok(Vec::new());
     };
     let tree = DetachedStyloTree::new(host, root);
     let scope_element = (tree.node_type(root) == Some(1)).then(|| tree.element(root));
@@ -126,9 +124,8 @@ where
     Host: DetachedStyloSelectorHost,
 {
     let root = detached_selector_root_for_node(host, node);
-    let selector_list = match parse_detached_dom_api_selector_list(host, root, selector)? {
-        ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(false),
-        ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+    let Some(selector_list) = parse_detached_dom_api_selector_list(host, root, selector)? else {
+        return Ok(false);
     };
     let tree = DetachedStyloTree::new(host, root);
     if tree.node_type(node) != Some(1) {
@@ -142,25 +139,11 @@ where
     ))
 }
 
-pub fn detached_stylo_selector_matches_if_uses_defined_pseudo<Host>(
-    host: &mut Host,
-    node: Host::Node,
-    selector: &str,
-) -> Result<Option<bool>, SelectorError>
-where
-    Host: DetachedStyloSelectorHost,
-{
-    if !dom_api_selector_list_uses_defined_pseudo_class(selector) {
-        return Ok(None);
-    }
-    detached_stylo_selector_matches(host, node, selector).map(Some)
-}
-
 fn parse_detached_dom_api_selector_list<Host>(
     host: &mut Host,
     root: Host::Node,
     selector: &str,
-) -> Result<ParsedDomApiSelectorList, SelectorError>
+) -> Result<Option<DomApiSelectorList>, SelectorError>
 where
     Host: DetachedStyloSelectorHost,
 {
@@ -172,7 +155,7 @@ where
 
 fn detached_stylo_element_matches<Host>(
     element: &DetachedStyloElement<'_, Host>,
-    selector_list: &selectors::parser::SelectorList<SelectorImpl>,
+    selector_list: &DomApiSelectorList,
     scope_element: Option<DetachedStyloElement<'_, Host>>,
 ) -> bool
 where
@@ -645,7 +628,7 @@ mod tests {
 
     use super::{
         DetachedStyloSelectorHost, detached_stylo_selector_matches,
-        detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,
+        detached_stylo_selector_query_all,
     };
 
     #[derive(Clone, Debug)]
@@ -868,27 +851,31 @@ mod tests {
     }
 
     #[test]
-    fn detached_defined_pseudo_routing_probe_stays_in_selector_crate() {
+    fn detached_defined_checks_use_the_runtime_state_inside_selector_lists() {
         let mut host = TestHost::default();
         let document = host.push(None, TestNode::document());
-        let html = host.push(Some(document), TestNode::element("html"));
-        let body = host.push(Some(html), TestNode::element("body"));
-        let unresolved = host.push(Some(body), TestNode::element("x-late"));
-        host.nodes[unresolved].defined = false;
-
-        assert_eq!(
-            detached_stylo_selector_matches_if_uses_defined_pseudo(
-                &mut host, unresolved, "x-late",
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            detached_stylo_selector_matches_if_uses_defined_pseudo(
-                &mut host, unresolved, ":defined",
-            )
-            .unwrap(),
-            Some(false)
-        );
+        let unresolved = host.push(Some(document), TestNode::element("x-late"));
+        for defined in [false, true] {
+            host.nodes[unresolved].defined = defined;
+            for selector in ["x-late:Defined", ":is(:DEFINED, .other)", r":\64 efined"] {
+                assert_eq!(
+                    detached_stylo_selector_matches(&mut host, unresolved, selector).unwrap(),
+                    defined,
+                    "{selector}"
+                );
+            }
+        }
+        for selector in [".defined", "[data-x=':defined']"] {
+            assert!(
+                !detached_stylo_selector_matches(&mut host, unresolved, selector).unwrap(),
+                "{selector}"
+            );
+        }
+        for selector in ["div:definedish", "div::defined"] {
+            assert!(
+                detached_stylo_selector_matches(&mut host, unresolved, selector).is_err(),
+                "{selector}"
+            );
+        }
     }
 }
