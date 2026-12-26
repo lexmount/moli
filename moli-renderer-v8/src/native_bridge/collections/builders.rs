@@ -150,6 +150,15 @@ struct FormControlsCollectionPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLAllCollection)]
 struct HtmlAllCollectionPrototypeDeclaration {
+    #[webapi(accessor_property, enumerable, resolved_getter = collection_length_getter)]
+    length: (),
+
+    #[webapi(method, length = 1, enumerable, callback = html_all_collection_named_item_callback)]
+    named_item: (),
+
+    #[webapi(method, enumerable, callback = html_all_collection_item_callback)]
+    item: (),
+
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
         symbol = "iterator"
@@ -398,13 +407,20 @@ fn instantiate_live_collection_wrapper<'s>(
     collection_id: u32,
     collection_kind: CollectionKind,
 ) -> v8::Local<'s, v8::Object> {
-    let template = {
-        let host = unsafe { &mut *runtime_ptr };
-        host.native_bridge_mut().live_collection_wrapper_template()
-    };
-    let wrapper = template
-        .new_instance(scope)
-        .expect("failed to instantiate live collection wrapper");
+    let wrapper = if collection_kind == CollectionKind::HtmlAllCollection {
+        // Only document.all is callable and has [[IsHTMLDDA]]. Keep these flags
+        // off the template shared by ordinary live collections.
+        let template = build_live_collection_wrapper_template(scope);
+        template.mark_as_undetectable();
+        template.set_call_as_function_handler_with_data(html_all_collection_item_callback, None);
+        template.new_instance(scope)
+    } else {
+        unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .live_collection_wrapper_template()
+            .new_instance(scope)
+    }
+    .expect("failed to instantiate live collection wrapper");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
         wrapper.set_internal_field(0, runtime_external.into()),
@@ -419,43 +435,6 @@ fn instantiate_live_collection_wrapper<'s>(
     );
     set_collection_prototype(scope, wrapper, collection_kind);
     wrapper
-}
-
-fn document_all_named_collection_parts(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> Option<(*mut PageScriptHost, u32)> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    let (runtime_ptr, descriptor) = live_collection_descriptor_from_object(scope, object).ok()?;
-    if descriptor.collection_kind != CollectionKind::HtmlCollection
-        || descriptor.query_kind != LiveCollectionQueryKind::DocumentAllNamedItems
-    {
-        return None;
-    }
-    Some((runtime_ptr, object_collection_id(scope, object).ok()?))
-}
-
-pub(in crate::native_bridge) fn is_document_all_named_collection_value(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> bool {
-    document_all_named_collection_parts(scope, value).is_some()
-}
-
-pub(in crate::native_bridge) fn build_fresh_document_all_named_collection_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let (runtime_ptr, collection_id) = document_all_named_collection_parts(scope, value)?;
-    Some(
-        instantiate_live_collection_wrapper(
-            scope,
-            runtime_ptr,
-            collection_id,
-            CollectionKind::HtmlCollection,
-        )
-        .into(),
-    )
 }
 
 fn define_html_collection_named_properties(

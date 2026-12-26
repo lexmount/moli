@@ -327,6 +327,14 @@ fn live_collection_has_named_property(
         return false;
     }
     let host = unsafe { &*runtime_ptr };
+    if descriptor.collection_kind == CollectionKind::HtmlAllCollection {
+        return !crate::native_bridge::named_access::document_all_named_item_handles(
+            host.dom_host(),
+            descriptor.root,
+            &key,
+        )
+        .is_empty();
+    }
     matching_items(host, &descriptor.resolve(host), &key)
         .next()
         .is_some()

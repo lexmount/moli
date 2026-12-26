@@ -16,6 +16,13 @@ struct CollectionNamedItemArgs {
     name: String,
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLAllCollection.namedItem")]
+struct HtmlAllCollectionNamedItemArgs {
+    #[webidl(required)]
+    name: String,
+}
+
 pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -161,6 +168,48 @@ pub(super) fn form_controls_named_item_callback<'s>(
         instance.target(),
         parsed.name,
         CollectionKind::FormControlsCollection,
+    ) {
+        Some(value) => rv.set(value),
+        None => rv.set_null(),
+    }
+}
+
+// Both [[Call]] and item() use the same optional name-or-index argument.
+pub(super) fn html_all_collection_item_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if args.get(0).is_undefined() {
+        rv.set_null();
+        return;
+    }
+    let Some(key) = callback_arg_string(scope, &args, 0) else {
+        return;
+    };
+    let value = match array_index_property_name(&key) {
+        Some(index) => collection_value_at(scope, args.this(), index as usize),
+        None => collection_named_value(scope, args.this(), key, CollectionKind::HtmlAllCollection),
+    };
+    match value {
+        Some(value) => rv.set(value),
+        None => rv.set_null(),
+    }
+}
+
+pub(super) fn html_all_collection_named_item_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<HtmlAllCollectionNamedItemArgs>(scope, &args) else {
+        return;
+    };
+    match collection_named_value(
+        scope,
+        args.this(),
+        parsed.name,
+        CollectionKind::HtmlAllCollection,
     ) {
         Some(value) => rv.set(value),
         None => rv.set_null(),

@@ -1,4 +1,7 @@
 use super::*;
+use crate::native_bridge::named_access::{
+    LegacyNamedAccessKind, document_all_named_item_handles, html_element_name_attribute_is_exposed,
+};
 use indexmap::IndexSet;
 
 pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
@@ -96,6 +99,7 @@ pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDe
     matches!(
         descriptor.collection_kind,
         CollectionKind::HtmlCollection
+            | CollectionKind::HtmlAllCollection
             | CollectionKind::FormControlsCollection
             | CollectionKind::OptionsCollection
     )
@@ -124,8 +128,15 @@ pub(super) fn named_item_value<'s>(
     interface: CollectionKind,
 ) -> Option<v8::Local<'s, v8::Value>> {
     // A borrowed HTMLCollection.namedItem always returns the first hit.
-    // Only the form controls getter needs to distinguish one match from many.
-    let single = {
+    let single = if interface == CollectionKind::HtmlAllCollection {
+        let host = unsafe { &*runtime_ptr };
+        let handles = document_all_named_item_handles(host.dom_host(), descriptor.root, &key);
+        match handles.as_slice() {
+            [] => return None,
+            [only] => Some(*only),
+            _ => None,
+        }
+    } else {
         let host = unsafe { &*runtime_ptr };
         let handles = descriptor.resolve(host);
         let mut matches = matching_items(host, &handles, &key);
@@ -139,9 +150,20 @@ pub(super) fn named_item_value<'s>(
     if let Some(handle) = single {
         return wrapped_handle_value(scope, runtime_ptr, handle);
     }
+    let (collection_kind, query_kind) = if interface == CollectionKind::HtmlAllCollection {
+        (
+            CollectionKind::HtmlCollection,
+            LiveCollectionQueryKind::DocumentAllNamedItems,
+        )
+    } else {
+        (
+            CollectionKind::RadioNodeList,
+            LiveCollectionQueryKind::FormControlsByName,
+        )
+    };
     let group = LiveCollectionDescriptor {
-        collection_kind: CollectionKind::RadioNodeList,
-        query_kind: LiveCollectionQueryKind::FormControlsByName,
+        collection_kind,
+        query_kind,
         root: descriptor.root,
         query: Some(key),
         include_root: false,
@@ -164,16 +186,20 @@ pub(in crate::native_bridge::collections) fn named_item_property_names(
         let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
             continue;
         };
+        let expose_name = element.namespace() == "http://www.w3.org/1999/xhtml"
+            && (descriptor.collection_kind != CollectionKind::HtmlAllCollection
+                || html_element_name_attribute_is_exposed(
+                    element.local_name(),
+                    LegacyNamedAccessKind::DocumentAll,
+                ));
         for value in [
             element.id(),
-            (element.namespace() == "http://www.w3.org/1999/xhtml")
-                .then(|| element.name_attribute())
-                .flatten(),
+            element.name_attribute().filter(|_| expose_name),
         ]
         .into_iter()
         .flatten()
         {
-            if value == "length" || is_array_index_property_name(value) {
+            if value.is_empty() || value == "length" || is_array_index_property_name(value) {
                 continue;
             }
             names.insert(value.to_owned());
