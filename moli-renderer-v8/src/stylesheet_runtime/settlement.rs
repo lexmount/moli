@@ -230,7 +230,7 @@ impl DocumentRuntime {
             // load-delay settlement still follow the normal terminal path.
             let ready_response = terminal.ready_response();
             let stylesheet_text = ready_response
-                .map(|response| response.body_text().to_owned())
+                .map(|response| response.body_text())
                 .unwrap_or_default();
             let stylesheet_base_url = match terminal.physical() {
                 crate::stylesheet_blocking::StylesheetPhysicalOutcome::Response(response) => {
@@ -246,8 +246,8 @@ impl DocumentRuntime {
             } else {
                 host.prepare_linked_stylesheet_resource(
                     load.owner(),
-                    &stylesheet_text,
-                    stylesheet_base_url.clone(),
+                    stylesheet_text,
+                    stylesheet_base_url,
                     request_url.clone(),
                     terminal.origin_clean().unwrap_or(false),
                     None,
@@ -299,9 +299,14 @@ impl DocumentRuntime {
             if request_url.scheme() != "data" && document == Some(self.document_handle()) {
                 linked_stylesheet_import_urls.extend(import_urls);
             }
+            let Some(sheet) = prepared
+                .as_ref()
+                .and_then(|prepared| prepared.source().parsed_stylesheet())
+            else {
+                continue;
+            };
             for resource in crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-                &stylesheet_text,
-                &stylesheet_base_url,
+                &sheet,
                 optional_resource_fetch_mask,
             ) {
                 let Some(binding) = document.and_then(|document| {

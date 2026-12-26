@@ -193,9 +193,8 @@ pub(crate) struct NativeStylesheetFontFaceRuleProjection {
     /// context that owns this rule. Imported rules therefore retain the base
     /// URL of their imported stylesheet rather than inheriting the root base.
     pub(crate) sources: Vec<moli_css_parse::CssFontSource>,
-    /// URL of the stylesheet whose text holds the rule: the `@import` URL for
-    /// imported rules, else the root sheet's URL data. Chromium sends it as
-    /// the font request's Referer (inline sheets: equal to the document base).
+    /// The font request's referrer is the containing stylesheet's response
+    /// URL after redirects, or the document base for inline stylesheets.
     pub(crate) stylesheet_url: url::Url,
 }
 
@@ -304,17 +303,18 @@ fn collect_font_face_rule_projections(
             });
             continue;
         }
-        // Rules inside an imported sheet were written in that sheet.
-        let imported_url = match rule {
-            CssRule::Import(import) => import.read_with(guard).url.url().map(|url| (**url).clone()),
-            _ => None,
+        let (children, base) = match rule {
+            CssRule::Import(import) => {
+                // The @import rule keeps its original URL across redirects.
+                let Some(sheet) = import.read_with(guard).stylesheet.as_sheet() else {
+                    continue;
+                };
+                let contents = sheet.contents(guard);
+                (contents.rules(guard), contents.url_data.0.as_ref())
+            }
+            _ => (rule.children(guard), stylesheet_url),
         };
-        collect_font_face_rule_projections(
-            rule.children(guard),
-            imported_url.as_ref().unwrap_or(stylesheet_url),
-            guard,
-            projections,
-        );
+        collect_font_face_rule_projections(children, base, guard, projections);
     }
 }
 

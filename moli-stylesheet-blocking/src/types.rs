@@ -368,6 +368,11 @@ impl StylesheetImportParsedResponse {
         Self(Arc::new(Mutex::new(Some(stylesheet))))
     }
 
+    /// Inspect the detached rules before installation transfers the parse.
+    pub fn snapshot(&self) -> Option<moli_css_parse::CssNativeStylesheet> {
+        self.0.lock().clone()
+    }
+
     pub fn take_if(
         &self,
         matches: impl FnOnce(&moli_css_parse::CssNativeStylesheet) -> bool,

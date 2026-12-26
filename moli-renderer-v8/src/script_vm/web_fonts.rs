@@ -346,14 +346,15 @@ mod tests {
     }
 
     fn resource(css: &str) -> StylesheetLoadBlockingResource {
-        stylesheet_load_blocking_font_resources(
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
             css,
             &Url::parse("https://example.test/style.css").unwrap(),
-            OptionalResourceFetchMask::FONT,
-        )
-        .into_iter()
-        .next()
-        .expect("fixture should contain one downloadable font")
+            style::context::QuirksMode::NoQuirks,
+        );
+        stylesheet_load_blocking_font_resources(&sheet, OptionalResourceFetchMask::FONT)
+            .into_iter()
+            .next()
+            .expect("fixture should contain one downloadable font")
     }
 
     fn terminal(

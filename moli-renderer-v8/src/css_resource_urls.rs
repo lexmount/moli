@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use moli_crypto::sha256_hex;
+use moli_crypto::Sha256Context;
 use moli_css_parse::CssFontSource;
 use moli_layout::WebFontFace;
 use url::Url;
@@ -223,31 +223,18 @@ impl CompletedStylesheetWebFont {
 
 /// Discovers load-blocking web fonts from a newly completed stylesheet.
 ///
-/// CSS images deliberately do not use this text-scanning path. Paint layout
+/// CSS images deliberately do not use this rule traversal. Paint layout
 /// reports the computed image URLs of boxes that actually participate in the
 /// rendered tree, so unmatched rules and `display: none` subtrees never start
 /// image requests merely because their URL appears in stylesheet text.
 pub(crate) fn stylesheet_load_blocking_font_resources(
-    css_text: &str,
-    base_url: &Url,
+    stylesheet: &moli_css_parse::CssNativeStylesheet,
     optional_resource_fetch_mask: OptionalResourceFetchMask,
 ) -> Vec<StylesheetLoadBlockingResource> {
     if !optional_resource_fetch_mask.contains(OptionalResourceFetchMask::FONT) {
         return Vec::new();
     }
-    stylesheet_web_font_resources(css_text, base_url)
-}
-
-fn stylesheet_web_font_resources(
-    css_text: &str,
-    base_url: &Url,
-) -> Vec<StylesheetLoadBlockingResource> {
-    let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
-        css_text,
-        base_url,
-        style::context::QuirksMode::NoQuirks,
-    );
-    crate::style_engine::native_font_face_rules_for_stylesheet(&stylesheet)
+    crate::style_engine::native_font_face_rules_for_stylesheet(stylesheet)
         .into_iter()
         .filter_map(|rule| {
             stylesheet_web_font_resource_with_resolved_sources(&rule.descriptors, rule.sources)
@@ -274,17 +261,17 @@ pub(crate) fn stylesheet_web_font_resource_with_resolved_sources(
     // Resource identity includes the complete resolved source list, independently
     // of mutable face descriptors and declaration/registration identity.
     // Length-prefix strings so source boundaries cannot collide.
-    let mut slot_material = Vec::new();
+    let mut digest = Sha256Context::new();
     for source in &sources {
         let (kind, value) = match source {
             CssFontSource::Local(value) => (0, value.as_str()),
             CssFontSource::Url(value) => (1, value.as_str()),
         };
-        slot_material.push(kind);
-        slot_material.extend_from_slice(&(value.len() as u64).to_le_bytes());
-        slot_material.extend_from_slice(value.as_bytes());
+        digest.update([kind]);
+        digest.update((value.len() as u64).to_le_bytes());
+        digest.update(value.as_bytes());
     }
-    let slot = format!("stylesheet-font:{}", sha256_hex(&slot_material));
+    let slot = format!("stylesheet-font:{}", digest.finish_hex());
     Some(StylesheetLoadBlockingResource::Font(StylesheetWebFont {
         resource_key: slot,
         registration_slot: format!(
@@ -308,11 +295,26 @@ mod tests {
     use moli_layout::{WebFontStyle, WebFontUnicodeRange};
     use style::servo_arc::Arc as ServoArc;
 
+    fn font_resources(
+        css: &str,
+        url: &Url,
+        mask: OptionalResourceFetchMask,
+    ) -> Vec<StylesheetLoadBlockingResource> {
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+            css,
+            url,
+            style::context::QuirksMode::NoQuirks,
+        );
+        stylesheet_load_blocking_font_resources(&sheet, mask)
+    }
+
     fn stylesheet_web_font_resource(
         css: &str,
         url: &Url,
     ) -> Option<StylesheetLoadBlockingResource> {
-        stylesheet_web_font_resources(css, url).into_iter().next()
+        font_resources(css, url, OptionalResourceFetchMask::FONT)
+            .into_iter()
+            .next()
     }
 
     fn native_descriptors(css: &str) -> Arc<style::font_face::Descriptors> {
@@ -385,7 +387,7 @@ mod tests {
 
     #[test]
     fn local_only_declarations_do_not_require_a_network_url() {
-        let resources = stylesheet_load_blocking_font_resources(
+        let resources = font_resources(
             r#"@font-face { font-family: LocalOnly; src: local("First"), local("Second"); }"#,
             &base_url(),
             OptionalResourceFetchMask::FONT,
@@ -405,7 +407,7 @@ mod tests {
 
     #[test]
     fn selects_one_supported_source_per_font_face_and_keeps_descriptors() {
-        let resources = stylesheet_load_blocking_font_resources(
+        let resources = font_resources(
             r#"
                 @font-face {
                     font-family: Demo;
@@ -471,7 +473,7 @@ mod tests {
 
     #[test]
     fn invalid_unicode_range_falls_back_to_the_full_font_face_range() {
-        let resources = stylesheet_load_blocking_font_resources(
+        let resources = font_resources(
             r#"
                 @font-face {
                     font-family: Demo;
@@ -597,6 +599,11 @@ mod tests {
         };
         let url = ServoArc::new(Url::parse("https://example.test/font.woff2").unwrap());
         let other = ServoArc::new(Url::parse("https://example.test/other.woff2").unwrap());
+        // Preserve the key of the original length-prefixed byte stream.
+        assert_eq!(
+            slot(vec![Local("First".into()), SourceUrl(url.clone())]),
+            "stylesheet-font:3376db90dca8f1d605476b2e243a92f0278be547a17081766aff326f9c91c67e",
+        );
         assert_ne!(
             slot(vec![SourceUrl(url.clone()), SourceUrl(other.clone())]),
             slot(vec![SourceUrl(other.clone()), SourceUrl(url.clone())]),
@@ -617,7 +624,7 @@ mod tests {
             body { background-image: url(images/hero.png); }
         "#;
         let selected = |mask| {
-            stylesheet_load_blocking_font_resources(css, &base_url(), mask)
+            font_resources(css, &base_url(), mask)
                 .into_iter()
                 .map(|resource| {
                     (
@@ -659,7 +666,7 @@ mod tests {
 
     #[test]
     fn legacy_variations_format_hints_select_their_container_format() {
-        let resources = stylesheet_load_blocking_font_resources(
+        let resources = font_resources(
             r#"
                 @font-face { font-family: Variable; src: url(fonts/variable.woff2) format('woff2-variations'); }
                 @font-face { font-family: VariableTtf;

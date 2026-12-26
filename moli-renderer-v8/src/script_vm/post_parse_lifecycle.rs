@@ -2398,23 +2398,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stylesheet_images_are_not_discovered_from_raw_css_text() {
+    fn stylesheet_font_discovery_ignores_background_images() {
         let stylesheet_base_url =
             Url::parse("https://example.test/assets/app.css").expect("stylesheet url");
         let stylesheet_text = "#hero { background-image: url(hero.png); }";
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+            stylesheet_text,
+            &stylesheet_base_url,
+            style::context::QuirksMode::NoQuirks,
+        );
 
         assert!(
             crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-                stylesheet_text,
-                &stylesheet_base_url,
+                &sheet,
                 crate::protocol_types::OptionalResourceFetchMask::NONE,
             )
             .is_empty()
         );
 
         let resources = crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-            stylesheet_text,
-            &stylesheet_base_url,
+            &sheet,
             crate::protocol_types::OptionalResourceFetchMask::IMAGE,
         );
 
@@ -2434,10 +2437,21 @@ mod tests {
             }
             body { background-image: url(hero.png); }
         "#;
-
-        let resources = crate::css_resource_urls::stylesheet_load_blocking_font_resources(
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
             stylesheet_text,
             &stylesheet_base_url,
+            style::context::QuirksMode::NoQuirks,
+        );
+
+        assert!(
+            crate::css_resource_urls::stylesheet_load_blocking_font_resources(
+                &sheet,
+                crate::protocol_types::OptionalResourceFetchMask::IMAGE,
+            )
+            .is_empty()
+        );
+        let resources = crate::css_resource_urls::stylesheet_load_blocking_font_resources(
+            &sheet,
             crate::protocol_types::OptionalResourceFetchMask::FONT,
         );
 

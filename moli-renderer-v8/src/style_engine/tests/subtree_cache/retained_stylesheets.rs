@@ -621,7 +621,7 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
         AllowImportRules::Yes,
         engine.author_shared_lock(),
     );
-    let responses = vec![
+    let mut responses = vec![
         crate::live_stylesheet::LiveStylesheetImportResponse {
             request_url: url::Url::parse("https://example.test/theme/first/imported.css").unwrap(),
             response_url: url::Url::parse("https://example.test/theme/first/imported.css").unwrap(),
@@ -670,6 +670,17 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
             origin_clean: true,
         },
     ];
+    let early_resources = responses
+        .iter_mut()
+        .flat_map(|response| {
+            crate::css_resource_urls::stylesheet_load_blocking_font_resources(
+                &response.stylesheet_for_discovery(QuirksMode::NoQuirks),
+                crate::protocol_types::OptionalResourceFetchMask::FONT,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(early_resources.len(), 3);
+    crate::live_stylesheet::reset_live_stylesheet_parse_count_for_test();
     assert_eq!(
         registry.install_import_graph(
             root.id(),
@@ -681,6 +692,18 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
         Some(true),
         "the nested redirected import graph should install completely",
     );
+    assert_eq!(
+        crate::live_stylesheet::live_stylesheet_parse_count_for_test(),
+        0
+    );
+    assert!(responses.iter().all(|response| {
+        response
+            .parsed_stylesheet
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .is_none()
+    }));
 
     let source = StyloStylesheetSource::from_live_stylesheet(&root).with_source_id(Some(
         StyleSourceId::document_adopted_style_sheet(document, 73),
@@ -704,50 +727,41 @@ fn retained_imported_font_resources_keep_each_import_parser_base_and_response_sl
                 resource
                     .request_url()
                     .expect("URL-backed font fixture")
-                    .as_str()
-                    .to_owned(),
-                resource
-                    .web_font()
-                    .expect("font manifest entry")
-                    .resource_key()
-                    .to_owned(),
+                    .as_str(),
+                resource.web_font().expect("font manifest entry"),
             )
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(
-        retained_by_url.keys().cloned().collect::<Vec<_>>(),
+        retained_by_url.keys().copied().collect::<Vec<_>>(),
         [
-            "https://assets.example.test/fonts/nested.woff2".to_owned(),
-            "https://example.test/theme/first/fonts/shared.woff2".to_owned(),
-            "https://example.test/theme/second/fonts/shared.woff2".to_owned(),
+            "https://assets.example.test/fonts/nested.woff2",
+            "https://example.test/theme/first/fonts/shared.woff2",
+            "https://example.test/theme/second/fonts/shared.woff2",
         ],
         "every imported rule must retain its own response/parser base, including redirects",
     );
+    assert_eq!(
+        retained_by_url["https://assets.example.test/fonts/nested.woff2"]
+            .stylesheet_url()
+            .map(url::Url::as_str),
+        Some("https://assets.example.test/styles/nested.css"),
+        "the nested font's referrer must follow both redirects",
+    );
     assert_ne!(
-        retained_by_url["https://example.test/theme/first/fonts/shared.woff2"],
-        retained_by_url["https://example.test/theme/second/fonts/shared.woff2"],
+        retained_by_url["https://example.test/theme/first/fonts/shared.woff2"].resource_key(),
+        retained_by_url["https://example.test/theme/second/fonts/shared.woff2"].resource_key(),
         "the same relative src in different imported directories needs distinct slots",
     );
 
-    for response in responses {
-        for early in crate::css_resource_urls::stylesheet_load_blocking_font_resources(
-            &response.css_text,
-            &response.response_url,
-            crate::protocol_types::OptionalResourceFetchMask::FONT,
-        ) {
-            let retained_slot = &retained_by_url[early
-                .request_url()
-                .expect("URL-backed font fixture")
-                .as_str()];
-            assert_eq!(
-                retained_slot,
-                early
-                    .web_font()
-                    .expect("early response font")
-                    .resource_key(),
-                "response-time discovery and retained reconciliation must share a source key",
-            );
-        }
+    for early in early_resources {
+        let retained = retained_by_url[early
+            .request_url()
+            .expect("URL-backed font fixture")
+            .as_str()];
+        let early = early.web_font().expect("early response font");
+        assert_eq!(retained.resource_key(), early.resource_key());
+        assert_eq!(retained.stylesheet_url(), early.stylesheet_url());
     }
 }
 
