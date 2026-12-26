@@ -769,6 +769,58 @@ fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
         "input:true:a:input|textarea:true:a:input|div:true:a:input"
     );
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_typing_at_plain_link_edges_preserves_the_link() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-link-edge.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host=document.querySelector('div');
+        host.focus();
+        let link,live;
+        function prepare(attr,offset){
+            host.innerHTML='<a '+attr+'>abc</a>';
+            link=host.firstChild;
+            live=new Range();
+            live.selectNodeContents(link.firstChild);
+            getSelection().collapse(link.firstChild,offset);
+        }
+    "#,
+    )
+    .unwrap();
+    for (attr, offset, expected) in [
+        ("href=x", 0, r#"xy<a href="x">abc</a>"#),
+        ("href=x", 3, r#"<a href="x">abc</a>xy"#),
+        ("href=x", 1, r#"<a href="x">axybc</a>"#),
+        ("name=x", 3, r#"<a name="x">abcxy</a>"#),
+    ] {
+        vm.eval(&format!("prepare('{attr}',{offset})")).unwrap();
+        for key in ["x", "y"] {
+            vm.dispatch_key_event(
+                "keydown",
+                key,
+                &format!("Key{}", key.to_ascii_uppercase()),
+                key,
+                0,
+                false,
+                true,
+            )
+            .unwrap();
+        }
+        assert_eq!(vm.eval("host.innerHTML").unwrap(), expected);
+        if attr == "href=x" && offset != 1 {
+            assert_eq!(
+                vm.eval("link===host.querySelector('a') && String(live)==='abc'")
+                    .unwrap(),
+                "true"
+            );
+        }
+    }
+}
+
 #[test]
 fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() {
     let mut vm = new_parsed_test_vm(

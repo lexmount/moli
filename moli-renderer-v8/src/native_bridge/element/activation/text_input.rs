@@ -155,6 +155,17 @@ pub(crate) fn perform_text_input(
     let Some(editing_host) = contenteditable_editing_host(runtime, edit_target) else {
         return false;
     };
+    if matches!(source, TextInputSource::Keyboard)
+        && matches!(input_type, TextEditInputType::InsertText)
+        && !text.is_empty()
+        && let Some(boundary) = plain_link_typing_boundary(runtime, document, editing_host)
+    {
+        let window = scope.get_current_context().global(scope);
+        if let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
+        {
+            crate::context_bootstrap::set_document_selection(scope, selection, boundary, boundary);
+        }
+    }
     replace_contenteditable_selection_after_beforeinput(
         scope,
         runtime_ptr,
@@ -162,4 +173,48 @@ pub(crate) fn perform_text_input(
         text,
         input_type,
     )
+}
+
+fn plain_link_typing_boundary(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+) -> Option<crate::native_bridge::SelectionBoundarySnapshot> {
+    use super::super::{StyleMode, style_property_value};
+    let selected = runtime.document_selection_snapshot(document)?;
+    if selected.start != selected.end {
+        return None;
+    }
+    let text = selected.start.container;
+    let dom = runtime.dom_host();
+    dom.node(text)?.as_text()?;
+    let link = dom.parent_node(text)?;
+    let element = dom.node(link)?.as_element()?;
+    if !element.is_html_element("a")
+        || !element.has_attribute("href")
+        || link == host
+        || contenteditable_editing_host(runtime, link) != Some(host)
+    {
+        return None;
+    }
+    let after = selected.start.offset != 0;
+    if after {
+        if dom.next_sibling(text).is_some()
+            || selected.start.offset as usize != runtime.character_data_utf16_units(text)?.len()
+        {
+            return None;
+        }
+    } else if dom.first_child(link) != Some(text) {
+        return None;
+    }
+    if style_property_value(runtime, link, StyleMode::Computed, "display") != "inline" {
+        return None;
+    }
+    let parent = dom.parent_node(link)?;
+    let offset =
+        dom.child_handles(parent).position(|child| child == link)? as u32 + u32::from(after);
+    Some(crate::native_bridge::SelectionBoundarySnapshot {
+        container: parent,
+        offset,
+    })
 }
