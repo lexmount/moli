@@ -58,6 +58,15 @@
           reset(`head ${token} tail`);
           return proto.remove.call(list, token) === undefined && state('head tail', ['head', 'tail']);
         });
+        check(`${name} toggle round trip`, () => {
+          reset('head');
+          return list.toggle(token) === true && state(`head ${token}`, ['head', token]) &&
+            list.toggle(token) === false && state('head', ['head']);
+        });
+        check(`${name} toggle no-op keeps original attribute`, () => {
+          reset(` ${token}  ${token} `);
+          return list.toggle(token, true) === true && state(` ${token}  ${token} `, [token]);
+        });
       }
     }
   }
