@@ -542,3 +542,50 @@ fn custom_properties_resolve_attr_var_and_env_fallbacks() {
     assert_eq!(result["checks"], 4, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn typed_attr_cycles_depend_on_the_selected_fallback() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-fallback.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const attributes = {
+    'data-present': '29',
+    'data-cycle': 'attr(data-cycle type(*))', 'data-dead-var': 'var(--dead)',
+  };
+  const make = () => {
+    const element = document.createElement('div');
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    element.style.setProperty('--dead', 'var(--dead)');
+    document.body.appendChild(element);
+    return element;
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property);
+  for (const [label, expression, expected] of [
+    ['used attribute cycle', 'attr(data-missing type(<integer>), attr(data-cycle type(<integer>), 7))', '7'],
+    ['unused attribute cycle', 'attr(data-present type(<integer>), attr(data-cycle type(<integer>), 7))', '29'],
+    ['used cycle inside var fallback', 'var(--missing, attr(data-cycle type(<integer>), 7))', '7'],
+    ['invalid custom variable inside attribute', 'attr(data-missing type(<integer>), attr(data-dead-var type(<integer>), 7))', '7'],
+  ]) {
+    const element = make();
+    element.style.zIndex = expression;
+    equal(value(element, 'z-index'), expected, label);
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr fallback probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 4, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
