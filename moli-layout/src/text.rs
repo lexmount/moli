@@ -610,13 +610,13 @@ impl WebFontFace {
     /// Fontique's scalar overrides describe the physical internal family;
     /// they must not reduce a CSS range to one point for family selection.
     pub fn with_css_descriptors(mut self, weight: &str, stretch: &str, style: &str) -> Self {
-        let capabilities = WebFontCapabilities::new(weight, stretch, style);
+        let (capabilities, style) = WebFontCapabilities::parse_descriptors(weight, stretch, style);
         self.weight = Some(capabilities.weight.min);
         self.stretch = Some(capabilities.width.min);
-        self.style = Some(match style.split_ascii_whitespace().next() {
-            Some("italic") => WebFontStyle::Italic,
-            Some("oblique") => WebFontStyle::Oblique(Some(capabilities.slope.min)),
-            _ => WebFontStyle::Normal,
+        self.style = Some(match style {
+            style::values::computed::font::FontStyle::ITALIC => WebFontStyle::Italic,
+            style::values::computed::font::FontStyle::NORMAL => WebFontStyle::Normal,
+            _ => WebFontStyle::Oblique(Some(capabilities.slope.min)),
         });
         self.capabilities = Some(capabilities);
         self

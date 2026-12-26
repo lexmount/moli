@@ -1,21 +1,34 @@
 use std::cmp::Ordering;
 
-use crate::{CssNumericContext, CssNumericKind, UnitlessAngle};
+use style::{
+    font_face::{FontStyleRange, FontWeightRange, FontWidthRange},
+    parser::{Parse, ParserContext},
+    properties::shorthands::font,
+    stylesheets::CssRuleType,
+    values::{
+        computed::font::{FontStyle, FontWeight, FontWidth},
+        specified::font::{self as specified, SpecifiedFontStyle},
+    },
+};
 
-fn components(mut value: &str) -> Vec<&str> {
-    let mut values = Vec::new();
-    while !value.trim_start().is_empty() {
-        value = value.trim_start();
-        let word_end = value.find(char::is_whitespace).unwrap_or(value.len());
-        let len = if value.find('(').is_some_and(|index| index < word_end) {
-            crate::balanced_function_len(value).unwrap_or(value.len())
-        } else {
-            word_end
-        };
-        values.push(&value[..len]);
-        value = &value[len..];
+fn descriptor<T: Parse>(context: &ParserContext, value: &str) -> Option<T> {
+    cssparser::Parser::new(value)
+        .parse_entirely(|input| T::parse(context, input))
+        .ok()
+}
+
+fn slope(style: FontStyle) -> f32 {
+    // Matching treats italic like the default oblique slope, while shaping
+    // still needs the actual italic face.
+    if style == FontStyle::ITALIC {
+        14.0
+    } else {
+        style.oblique_degrees()
     }
-    values
+}
+
+fn width_percent(width: FontWidth) -> f32 {
+    width.to_percentage().0 * 100.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,13 +43,6 @@ impl FontSelectionRange {
             min: first.min(second),
             max: first.max(second),
         }
-    }
-
-    fn parse(value: &str, parse: impl Fn(&str) -> Option<f32>, initial: f32) -> Self {
-        let mut values = components(value).into_iter();
-        let min = values.next().and_then(&parse).unwrap_or(initial);
-        let max = values.next().and_then(parse).unwrap_or(min);
-        Self::new(min, max)
     }
 
     fn contains(self, value: f32) -> bool {
@@ -131,62 +137,67 @@ pub struct FontSelectionCapabilities {
 
 impl FontSelectionCapabilities {
     pub fn new(weight: &str, stretch: &str, style: &str) -> Self {
-        let angles = components(style);
-        let angle = |value: &str| {
-            crate::resolve_css_numeric(
-                value,
-                CssNumericKind::Angle(UnitlessAngle::ZeroOnly),
-                CssNumericContext::default(),
-            )
-            .and_then(|value| value.angle_degrees())
-            .map(|value| (value as f32).clamp(-90.0, 90.0))
-        };
-        let min = match angles.first().copied() {
-            Some("italic") => 14.0,
-            Some("oblique") => angles.get(1).and_then(|value| angle(value)).unwrap_or(14.0),
-            _ => 0.0,
-        };
-        let max = angles.get(2).and_then(|value| angle(value)).unwrap_or(min);
-        let weight_value = |value: &str| match value {
-            // FontFaceSet resolves relative weights against initial normal.
-            "bolder" => Some(700.0),
-            "lighter" => Some(100.0),
-            _ => crate::resolve_css_number(value, None)
-                .map(|value| (value as f32).clamp(1.0, 1000.0))
-                .or(match value {
-                    "normal" => Some(400.0),
-                    "bold" => Some(700.0),
-                    _ => None,
-                }),
-        };
-        let width_value = |value: &str| {
-            match value {
-                "ultra-condensed" => Some(50.0),
-                "extra-condensed" => Some(62.5),
-                "condensed" => Some(75.0),
-                "semi-condensed" => Some(87.5),
-                "normal" => Some(100.0),
-                "semi-expanded" => Some(112.5),
-                "expanded" => Some(125.0),
-                "extra-expanded" => Some(150.0),
-                "ultra-expanded" => Some(200.0),
-                _ => None,
-            }
-            .or_else(|| {
-                crate::resolve_css_numeric(
-                    value,
-                    CssNumericKind::Percentage,
-                    CssNumericContext::default(),
-                )
-                .and_then(|value| value.percentage())
-                .map(|value| value as f32)
-            })
-        };
-        Self {
-            width: FontSelectionRange::parse(stretch, width_value, 100.0),
-            slope: FontSelectionRange::new(min, max),
-            weight: FontSelectionRange::parse(weight, weight_value, 400.0),
+        Self::parse_descriptors(weight, stretch, style).0
+    }
+
+    pub fn parse_descriptors(weight: &str, stretch: &str, style: &str) -> (Self, FontStyle) {
+        crate::stylo_stylesheet::with_descriptor_declaration_context(
+            CssRuleType::FontFace,
+            |context| {
+                Some(Self::from_ranges(
+                    descriptor::<FontWeightRange>(context, weight).as_ref(),
+                    descriptor::<FontWidthRange>(context, stretch).as_ref(),
+                    descriptor::<FontStyleRange>(context, style).as_ref(),
+                ))
+            },
+        )
+        .unwrap_or_else(|| Self::from_ranges(None, None, None))
+    }
+
+    pub fn from_ranges(
+        weight: Option<&FontWeightRange>,
+        width: Option<&FontWidthRange>,
+        style: Option<&FontStyleRange>,
+    ) -> (Self, FontStyle) {
+        let mut result = Self::single(400.0, 100.0, 0.0);
+        if let Some(range) = weight.and_then(FontWeightRange::compute) {
+            result.weight = FontSelectionRange::new(range.0.value(), range.1.value());
         }
+        if let Some(range) = width.and_then(FontWidthRange::compute) {
+            result.width = FontSelectionRange::new(width_percent(range.0), width_percent(range.1));
+        }
+        let mut first = FontStyle::NORMAL;
+        if let Some(range) = style.and_then(FontStyleRange::compute) {
+            first = range.0;
+            result.slope = FontSelectionRange::new(slope(first), slope(range.1));
+        }
+        (result, first)
+    }
+
+    pub(crate) fn from_shorthand(font: &font::Longhands) -> Self {
+        // FontFaceSet resolves relative weights against initial normal.
+        let weight = match &font.font_weight {
+            specified::FontWeight::Absolute(value) => value.compute().unwrap_or(FontWeight::NORMAL),
+            specified::FontWeight::Bolder => FontWeight::NORMAL.bolder(),
+            specified::FontWeight::Lighter => FontWeight::NORMAL.lighter(),
+            specified::FontWeight::System(_) => FontWeight::NORMAL,
+        };
+        let width = match &font.font_width {
+            specified::FontWidth::Keyword(keyword) => keyword.compute(),
+            specified::FontWidth::Width(value) => value
+                .compute()
+                .map(|v| FontWidth::from_percentage(v.0))
+                .unwrap_or(FontWidth::NORMAL),
+            specified::FontWidth::System(_) => FontWidth::NORMAL,
+        };
+        let style = match &font.font_style {
+            specified::FontStyle::Specified(SpecifiedFontStyle::Italic) => FontStyle::ITALIC,
+            specified::FontStyle::Specified(SpecifiedFontStyle::Oblique(angle)) => {
+                FontStyle::oblique(angle.degrees().unwrap_or_default())
+            }
+            specified::FontStyle::System(_) => FontStyle::NORMAL,
+        };
+        Self::single(weight.value(), width_percent(width), slope(style))
     }
 
     /// Capabilities from a single font or one computed style request.
