@@ -1,0 +1,77 @@
+(owner, callee, kind, label, references) => {
+  const rows = [];
+  const assert = (ok, message = 'assertion failed') => {
+    if (!ok) throw Error(message);
+  };
+  const check = (name, run) => {
+    try {
+      run();
+      rows.push({ name: label + ': ' + name, passed: true });
+    } catch (error) {
+      rows.push({ name: label + ': ' + name, passed: false, error: String(error) });
+    }
+  };
+  const make = (settings = {}) => {
+    const canvas = kind === 'element' ? owner.document.createElement('canvas') : new owner.OffscreenCanvas(4, 4);
+    canvas.width = 4;
+    canvas.height = 4;
+    return [canvas, canvas.getContext('2d', settings)];
+  };
+  const proto =
+    callee[kind === 'element' ? 'CanvasRenderingContext2D' : 'OffscreenCanvasRenderingContext2D'].prototype;
+  const call = (context, name, ...args) => Reflect.apply(proto[name], context, args);
+  const pixel = (context, x = 1, y = 1) => Array.from(call(context, 'getImageData', x, y, 1, 1).data);
+  const near = (actual, expected, tolerance = 3) =>
+    assert(
+      actual.every((v, i) => Math.abs(v - expected[i]) <= tolerance),
+      actual + ' != ' + expected
+    );
+  const upload = (context, rgba) => {
+    const data = new owner.Uint8ClampedArray(64);
+    for (let i = 0; i < 64; i += 4) data.set(rgba, i);
+    call(context, 'putImageData', new owner.ImageData(data, 4, 4), 0, 0);
+  };
+  const golden = references
+    .split('\n')
+    .filter(row => row.trim() && !row.startsWith('#'))
+    .map(row => {
+      const [operation, ...numbers] = row.trim().split(/\s+/);
+      const channels = numbers.map(Number);
+      return {
+        operation,
+        source: channels.slice(0, 4),
+        destination: channels.slice(4, 8),
+        expected: channels.slice(8),
+      };
+    });
+  for (const drawing of ['image', 'rect', 'fill', 'stroke', 'strokeRect']) {
+    for (const [index, ref] of golden.entries()) {
+      check(`Chromium vector ${index} ${drawing} ${ref.operation}`, () => {
+        const [, context] = make();
+        upload(context, ref.destination);
+        context.globalCompositeOperation = ref.operation;
+        context.fillStyle =
+          context.strokeStyle = `rgba(${ref.source.slice(0, 3).join(',')},${ref.source[3] / 255})`;
+        context.lineWidth = 4;
+        if (drawing === 'image') {
+          const source = new owner.OffscreenCanvas(1, 1),
+            sourceContext = source.getContext('2d');
+          sourceContext.putImageData(new owner.ImageData(new owner.Uint8ClampedArray(ref.source), 1, 1), 0, 0);
+          context.imageSmoothingEnabled = false;
+          call(context, 'drawImage', source, 0, 0, 4, 4);
+        } else if (drawing === 'rect') call(context, 'fillRect', 0, 0, 4, 4);
+        else if (drawing === 'fill') {
+          call(context, 'rect', 0, 0, 4, 4);
+          call(context, 'fill');
+        } else if (drawing === 'strokeRect') call(context, 'strokeRect', 0, 0, 4, 4);
+        else {
+          call(context, 'moveTo', 0, 1);
+          call(context, 'lineTo', 4, 1);
+          call(context, 'stroke');
+        }
+        near(pixel(context), ref.expected);
+      });
+    }
+  }
+  return rows;
+}
