@@ -31,7 +31,8 @@ pub use color::{
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
 pub use cssom_property::{
-    parse_cssom_property, parse_cssom_property_without_document, parse_typed_property,
+    cssom_border_components, parse_cssom_property, parse_cssom_property_without_document,
+    parse_typed_property,
 };
 pub use declaration::{
     CssDeclaration, DeclarationParseOptions, parse_declaration_list,

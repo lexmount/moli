@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::OnceLock};
 
-use cssparser::{ParseError, Parser, SourcePosition, ToCss, Token, TokenSerializationType};
+use cssparser::{ParseError, Parser, SourcePosition, Token};
 use moli_css_parse::{
     CssDeclaration, DeclarationParseOptions, canonical_style_property_name,
     ensure_stylo_browser_compat_prefs, escape_top_level_semicolons, parse_declaration_list,
@@ -10,7 +10,12 @@ use moli_css_parse::{
 };
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use style::{
-    context::QuirksMode, moli_declaration_block::style_context, stylesheets::UrlExtraData,
+    context::QuirksMode,
+    moli_declaration_block::{style_context, with_detached_style_context},
+    parser::{Parse, ParserContext},
+    properties::CSSWideKeyword,
+    stylesheets::UrlExtraData,
+    values::specified::{BorderSideWidth, BorderStyle, Color},
 };
 
 use super::NativeNodeId;
@@ -282,17 +287,10 @@ pub fn webkit_transform_origin_compat_value_is_supported(property: &str, value: 
     if value.is_empty() {
         return false;
     }
-    if is_css_wide_keyword_value(value) {
+    if CSSWideKeyword::parse(&mut Parser::new(value)).is_ok() {
         return true;
     }
     pdb_value_fragment_is_supported("transform-origin", value)
-}
-
-fn is_css_wide_keyword_value(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
-    )
 }
 
 fn pdb_value_fragment_is_supported(property: &str, value: &str) -> bool {
@@ -559,197 +557,51 @@ fn consume_nested_css_component(input: &mut Parser<'_>) -> Option<()> {
     Some(())
 }
 
-pub fn background_shorthand_color(value: &str) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Ident(value) if ident_is_background_color_keyword(&value) => {
-                return Some(value.to_string());
+// Public component queries report only explicitly supplied tokens. Keep the
+// spelling of author colors (e.g. hex colors) and skip unrelated nested blocks.
+fn authored_component(
+    value: &str,
+    parse: impl Fn(&ParserContext, &mut Parser) -> bool,
+) -> Option<&str> {
+    with_detached_style_context(|context| {
+        let mut input = Parser::new(value);
+        while !input.is_exhausted() {
+            input.skip_whitespace();
+            let start = input.position();
+            if input
+                .try_parse(|p| parse(context, p).then_some(()).ok_or(()))
+                .is_ok()
+            {
+                return Some(input.slice_from(start));
             }
-            Token::Hash(value) | Token::IDHash(value) => {
-                return Some(format!("#{value}"));
-            }
-            Token::Function(name) if function_is_color(&name) => {
-                return shorthand_component_function_text(&mut input, &name);
-            }
-            _ => {}
+            input.next().ok()?;
         }
-    }
-    None
+        None
+    })
 }
+
+pub fn background_shorthand_color(value: &str) -> Option<String> {
+    authored_component(value, |context, input| Color::parse(context, input).is_ok())
+        .map(str::to_owned)
+}
+
+pub use background_shorthand_color as border_shorthand_color;
 
 pub fn border_shorthand_width(value: &str) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Ident(value)
-                if matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "thin" | "medium" | "thick"
-                ) =>
-            {
-                return Some(value.to_ascii_lowercase());
-            }
-            Token::Dimension { value, .. } if value >= 0.0 => {
-                let mut css_text = String::new();
-                token.to_css(&mut css_text).ok()?;
-                return Some(css_text);
-            }
-            Token::Function(name)
-                if matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "calc" | "min" | "max" | "clamp"
-                ) =>
-            {
-                return shorthand_component_function_text(&mut input, &name);
-            }
-            Token::Number { value: 0.0, .. } => {
-                return Some("0px".to_owned());
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-pub fn border_shorthand_color(value: &str) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Ident(value)
-                if ident_is_background_color_keyword(&value) || ident_is_system_color(&value) =>
-            {
-                return Some(value.to_string());
-            }
-            Token::Hash(value) | Token::IDHash(value) => {
-                return Some(format!("#{value}"));
-            }
-            Token::Function(name) if function_is_color(&name) => {
-                return shorthand_component_function_text(&mut input, &name);
-            }
-            _ => {}
-        }
-    }
-    None
+    authored_component(value, |context, input| {
+        BorderSideWidth::parse(context, input).is_ok()
+    })
+    .map(str::to_owned)
 }
 
 pub fn border_shorthand_style(value: &str) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        match token {
-            Token::WhiteSpace(_) | Token::Comment(_) => {}
-            Token::Ident(value)
-                if matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "none"
-                        | "hidden"
-                        | "dotted"
-                        | "dashed"
-                        | "solid"
-                        | "double"
-                        | "groove"
-                        | "ridge"
-                        | "inset"
-                        | "outset"
-                ) =>
-            {
-                return Some(value.to_ascii_lowercase());
-            }
-            _ => {}
-        }
-    }
-    None
+    authored_component(value, |_, input| BorderStyle::parse(input).is_ok())
+        .map(str::to_ascii_lowercase)
 }
 
-fn ident_is_background_color_keyword(value: &str) -> bool {
-    value.eq_ignore_ascii_case("transparent")
-        || value.eq_ignore_ascii_case("currentcolor")
-        || cssparser::color::parse_named_color(value).is_ok()
-}
-
-fn function_is_color(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color"
-    )
-}
-
-pub fn ident_is_system_color(value: &str) -> bool {
-    moli_css_parse::is_css_system_color_keyword(value)
-}
-
-pub fn system_color_rgb(value: &str) -> Option<(u8, u8, u8)> {
-    moli_css_parse::css_system_color_srgb(value)
-}
-
-fn shorthand_component_function_text(input: &mut Parser<'_>, name: &str) -> Option<String> {
-    let mut css_text = String::new();
-    css_text.push_str(name);
-    css_text.push('(');
-    input
-        .parse_nested_block(|nested| {
-            serialize_shorthand_component_values(
-                nested,
-                &mut css_text,
-                TokenSerializationType::Nothing,
-            )
-            .map(|_| ())
-            .ok_or_else(|| cssparser::ParseError::<()>::custom(()))
-        })
-        .ok()?;
-    css_text.push(')');
-    Some(css_text)
-}
-
-fn serialize_shorthand_component_values<'i>(
-    input: &mut Parser<'i>,
-    css_text: &mut String,
-    mut previous_token: TokenSerializationType,
-) -> Option<TokenSerializationType> {
-    let mut pending_whitespace = false;
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-            pending_whitespace = true;
-            continue;
-        }
-
-        let token_type = token.serialization_type();
-        if pending_whitespace {
-            if !css_text.ends_with([' ', '{', '(', '[']) {
-                css_text.push(' ');
-            }
-        } else if previous_token.needs_separator_when_before(token_type) {
-            css_text.push_str("/**/");
-        }
-        pending_whitespace = false;
-        previous_token = token_type;
-        token.to_css(css_text).ok()?;
-        let closing_token = match token {
-            Token::Function(_) | Token::ParenthesisBlock => Some(Token::CloseParenthesis),
-            Token::SquareBracketBlock => Some(Token::CloseSquareBracket),
-            Token::CurlyBracketBlock => Some(Token::CloseCurlyBracket),
-            _ => None,
-        };
-        if let Some(closing_token) = closing_token {
-            let nested: Result<TokenSerializationType, ParseError<()>> =
-                input.parse_nested_block(|input| {
-                    serialize_shorthand_component_values(input, css_text, previous_token)
-                        .ok_or_else(|| cssparser::ParseError::<()>::custom(()))
-                });
-            nested.ok()?;
-            closing_token.to_css(css_text).ok()?;
-            previous_token = closing_token.serialization_type();
-        }
-    }
-    Some(previous_token)
-}
+pub use moli_css_parse::{
+    css_system_color_srgb as system_color_rgb, is_css_system_color_keyword as ident_is_system_color,
+};
 
 pub fn parse_css_declaration_list(style_text: &str) -> Vec<CssStyleEntry> {
     parse_declaration_list(style_text, CSSOM_DECLARATION_PARSE_OPTIONS)
@@ -997,12 +849,9 @@ fn overriding_later_flex_longhands<'a>(
 }
 
 pub fn css_wide_keyword(value: &str) -> Option<String> {
-    let lowered = value.trim().to_ascii_lowercase();
-    matches!(
-        lowered.as_str(),
-        "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
-    )
-    .then_some(lowered)
+    CSSWideKeyword::parse(&mut Parser::new(value))
+        .ok()
+        .map(|keyword| keyword.to_str().to_owned())
 }
 
 fn collect_overflow_shorthand_entry(
@@ -1319,7 +1168,7 @@ fn serialize_border_with_later_override(entries: &[CssStyleEntry]) -> Option<Vec
         .iter()
         .enumerate()
         .find(|(_, entry)| entry.name == "border")?;
-    let base = border_components(&border.value);
+    let base = border_components(&border.value)?;
     if let Some((style_index, style)) = entries
         .iter()
         .enumerate()
@@ -1390,7 +1239,7 @@ fn serialize_border_with_later_override(entries: &[CssStyleEntry]) -> Option<Vec
         .skip(border_index + 1)
         .find(|(_, entry)| entry.name == "border-top")
     {
-        let side_components = border_components(&side.value);
+        let side_components = border_components(&side.value)?;
         if side.priority == border.priority && side_components == base {
             return Some(replace_indexes(entries, &[], &[side_index]));
         }
@@ -1401,6 +1250,7 @@ fn serialize_border_with_later_override(entries: &[CssStyleEntry]) -> Option<Vec
                 side_index,
                 border,
                 side,
+                &base,
             ));
         }
         if side.priority == border.priority {
@@ -1440,8 +1290,9 @@ fn border_with_important_top_override(
     side_index: usize,
     border: &CssStyleEntry,
     side: &CssStyleEntry,
+    base: &BorderComponents,
 ) -> Vec<CssStyleEntry> {
-    let side_value = serialize_border_side_value(&border_components(&border.value));
+    let side_value = serialize_border_side_value(base);
     let replacements = [
         (
             border_index,
@@ -1761,7 +1612,7 @@ fn serialize_border_side_entries(entries: &[CssStyleEntry]) -> Option<Vec<CssSty
         }
         priority = Some(entry.priority);
         indexes.push(index);
-        sides.push(border_components(&entry.value));
+        sides.push(border_components(&entry.value)?);
     }
     let min_index = indexes.iter().copied().min()?;
     let max_index = indexes.iter().copied().max()?;
@@ -1835,12 +1686,13 @@ fn border_component_entries(sides: &[BorderComponents; 4], priority: bool) -> Ve
     .collect()
 }
 
-fn border_components(value: &str) -> BorderComponents {
-    BorderComponents {
-        width: border_shorthand_width(value).unwrap_or_else(|| "medium".to_owned()),
-        style: border_shorthand_style(value).unwrap_or_else(|| "none".to_owned()),
-        color: border_shorthand_color(value).unwrap_or_else(|| "currentcolor".to_owned()),
-    }
+fn border_components(value: &str) -> Option<BorderComponents> {
+    let (width, style, color) = moli_css_parse::cssom_border_components(value)?;
+    Some(BorderComponents {
+        width,
+        style,
+        color,
+    })
 }
 
 fn serialize_border_edge_component_entries(
@@ -2366,6 +2218,26 @@ mod tests {
         );
         assert_eq!(border_shorthand_style("DOTTED").as_deref(), Some("dotted"));
         assert_eq!(border_shorthand_style("1px red").as_deref(), None);
+    }
+
+    #[test]
+    fn border_projection_preserves_substitutions_and_uses_complete_css_grammar() {
+        let entries = parse_css_declaration_list("border: var(--edge); border-top: 1px;");
+        assert_eq!(
+            serialize_css_style_entries(&entries),
+            "border: var(--edge); border-top: 1px;"
+        );
+        let components = border_components(r"2px s\6flid color-mix(in srgb, red, blue)").unwrap();
+        assert_eq!(components.width, "2px");
+        assert_eq!(components.style, "solid");
+        assert!(components.color.starts_with("color-mix("));
+        assert!(border_components("4deg solid red").is_none());
+        assert!(border_components("dotted solid").is_none());
+        assert_eq!(
+            css_wide_keyword(r" \69 nherit/**/").as_deref(),
+            Some("inherit")
+        );
+        assert_eq!(css_wide_keyword("unset auto"), None);
     }
 
     #[test]

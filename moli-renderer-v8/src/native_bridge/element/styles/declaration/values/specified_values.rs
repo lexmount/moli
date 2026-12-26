@@ -338,17 +338,6 @@ pub(super) fn inline_style_entry_for_inline_style(
     inline_style_entry(runtime, handle, property)
 }
 
-pub(super) fn inline_style_property_value_for_inline_style(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-) -> Option<String> {
-    runtime
-        .element_inline_style_declaration_state(handle)
-        .and_then(|state| state.block.property_value(property))
-        .filter(|value| !value.is_empty())
-}
-
 /// Detached elements and mock flow use only inline hints. Inspect the
 /// already parsed declaration without triggering a style or layout update.
 pub(crate) fn with_inline_longhand<T>(
