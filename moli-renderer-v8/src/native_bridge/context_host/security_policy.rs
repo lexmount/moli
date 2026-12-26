@@ -436,7 +436,7 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.cross_origin_isolated()
     }
 
-    pub(crate) fn check_service_worker_registration_csp_for_owner(
+    pub(crate) fn check_worker_script_csp_for_owner(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         owner: OwnerDispatchScope,
@@ -450,7 +450,7 @@ impl PageScriptHost {
             .and_then(|origin| url::Url::parse(&origin).ok());
         // SAFETY: this host and the DocumentRuntime are owned by the same ScriptVm.
         let (report_only, enforced) = unsafe { &*self.document_runtime }
-            .service_worker_registration_csp_check_for_document(
+            .worker_script_csp_check_for_document(
                 document.document_handle,
                 &document.document_url,
                 origin.as_ref(),

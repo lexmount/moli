@@ -969,7 +969,7 @@ impl DocumentRuntime {
         )
     }
 
-    pub(crate) fn service_worker_registration_csp_check_for_document(
+    pub(crate) fn worker_script_csp_check_for_document(
         &self,
         document_handle: Option<DomHandle>,
         document_url: &Url,
