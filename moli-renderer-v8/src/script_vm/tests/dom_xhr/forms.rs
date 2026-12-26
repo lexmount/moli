@@ -8034,12 +8034,16 @@ fn picking_an_option_dirties_only_the_pick_even_on_reselection() {
         )
         .unwrap();
     assert_eq!(result, r#"["two",-1,"three","one",["input","change"]]"#);
-    vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
-        .unwrap();
-    assert_eq!(vm.eval("select.value").unwrap(), "two");
-    assert_eq!(
-        vm.eval("third.defaultSelected = false; third.defaultSelected = true; select.value")
-            .unwrap(),
-        "three"
-    );
+
+    #[cfg(feature = "devtools")]
+    {
+        vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("select.value").unwrap(), "two");
+        assert_eq!(
+            vm.eval("third.defaultSelected = false; third.defaultSelected = true; select.value")
+                .unwrap(),
+            "three"
+        );
+    }
 }
