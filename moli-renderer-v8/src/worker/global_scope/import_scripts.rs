@@ -465,7 +465,7 @@ pub(super) fn worker_import_scripts_callback<'s>(
     }
     let require_trusted_types_for_script =
         crate::content_security_policy::content_security_policy_requires_trusted_types_for_script(
-            &state.borrow().content_security_policies,
+            &state.borrow().script_csp.enforce,
         );
     let mut prepared = Vec::with_capacity(args.length() as usize);
     for i in 0..args.length() {

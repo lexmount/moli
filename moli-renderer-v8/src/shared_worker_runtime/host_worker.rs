@@ -67,13 +67,11 @@ impl RendererSharedWorkerHost {
             execution_policy.module_static_import_content_security_policies,
         )
         .with_referrer_policy(script.response_referrer_policy)
-        .with_content_security_policies(script.response_content_security_policies)
-        .with_content_security_report_only_policies(
-            script.response_content_security_report_only_policies,
-        )
-        .with_content_security_reporting_endpoints(
-            script.response_content_security_reporting_endpoints,
-        )
+        .with_script_csp(crate::worker::WorkerScriptCsp {
+            enforce: script.response_content_security_policies,
+            report_only: script.response_content_security_report_only_policies,
+            endpoints: script.response_content_security_reporting_endpoints,
+        })
         .with_module_credentials_mode(execution_policy.module_credentials_mode)
         .with_network_policy(execution_policy.network_policy)
         .with_policy_context(policy_context)

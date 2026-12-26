@@ -1752,10 +1752,17 @@ async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
     listener.set_nonblocking(true).unwrap();
     let page = format!("http://{}/page", listener.local_addr().unwrap());
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(&page, &loader);
-    vm.set_response_content_security_policies(&["worker-src 'none'".to_owned()]);
+    vm.set_response_content_security_policies(&[
+        "worker-src 'none'".to_owned(),
+        "child-src 'none'".to_owned(),
+    ]);
+    vm.set_response_content_security_report_only_policies(&["worker-src data:".to_owned()]);
     vm.eval(
         r#"
         globalThis.result = '';
+        const violations = [];
+        document.addEventListener('securitypolicyviolation', e =>
+            violations.push([e.effectiveDirective, e.disposition, e.originalPolicy]));
         let constructing = true;
         const base = document.createElement('base');
         base.href = 'https://other.test/';
@@ -1779,6 +1786,11 @@ async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
         "CSP worker error",
     )
     .await;
+    vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+    assert_eq!(
+        vm.eval("JSON.stringify(violations)").unwrap(),
+        r#"[["worker-src","enforce","worker-src 'none'"],["worker-src","enforce","child-src 'none'"],["worker-src","report","worker-src data:"]]"#
+    );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

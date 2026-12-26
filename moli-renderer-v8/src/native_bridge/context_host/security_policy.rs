@@ -436,74 +436,49 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.cross_origin_isolated()
     }
 
-    pub(crate) fn local_worker_script_csp(
-        &self,
+    /// Return the same policy snapshot for local workers and static imports.
+    /// A blocked request has no script to initialize.
+    pub(crate) fn check_worker_script_csp_for_owner(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         owner: OwnerDispatchScope,
-    ) -> crate::worker::WorkerScriptCsp {
-        // SAFETY: the owning ScriptVm keeps the DocumentRuntime alive.
+        script_url: &url::Url,
+    ) -> Option<crate::worker::WorkerScriptCsp> {
+        // SAFETY: this host and the DocumentRuntime are owned by the same ScriptVm.
         let runtime = unsafe { &*self.document_runtime };
         if runtime.bypass_content_security_policy() {
-            return Default::default();
+            return Some(Default::default());
         }
         let Some(document) = self.owner_document_policy_snapshot(owner) else {
-            return Default::default();
+            return Some(Default::default());
         };
         let policy = document.policy_container;
         let mut enforce = policy.response_content_security_policies;
         if let Some(handle) = document.document_handle {
             let origin = self
                 .window_document_origin(owner)
-                .and_then(|origin| url::Url::parse(&origin).ok())
-                .unwrap_or(document.document_url);
+                .and_then(|origin| url::Url::parse(&origin).ok());
             enforce.extend(
                 runtime
                     .meta_content_security_policies_for_document(handle)
                     .into_iter()
-                    .map(|policy| policy.with_self_origin(&origin)),
+                    .map(|policy| {
+                        policy.with_self_origin(origin.as_ref().unwrap_or(&document.document_url))
+                    }),
             );
         }
-        crate::worker::WorkerScriptCsp {
+        let csp = crate::worker::WorkerScriptCsp {
             enforce,
             report_only: policy.response_content_security_report_only_policies,
             endpoints: policy.content_security_reporting_endpoints,
-        }
-    }
-
-    pub(crate) fn check_worker_script_csp_for_owner(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        owner: OwnerDispatchScope,
-        script_url: &url::Url,
-    ) -> DocumentCspOutcome {
-        let Some(document) = self.owner_document_policy_snapshot(owner) else {
-            return DocumentCspOutcome::Allowed;
         };
-        let origin = self
-            .window_document_origin(owner)
-            .and_then(|origin| url::Url::parse(&origin).ok());
-        // SAFETY: this host and the DocumentRuntime are owned by the same ScriptVm.
-        let (report_only, enforced) = unsafe { &*self.document_runtime }
-            .worker_script_csp_check_for_document(
-                document.document_handle,
-                &document.document_url,
-                origin.as_ref(),
-                &document.policy_container,
-                script_url,
-            )
-            .into_violations();
         let host_ptr: *mut Self = self;
-        if let Some(violation) = report_only {
+        let allowed = csp.allows_worker_script(&document.document_url, script_url, |violation| {
             self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
                 scope, host_ptr, owner, &violation,
             );
-        }
-        let Some(violation) = enforced else {
-            return DocumentCspOutcome::Allowed;
-        };
-        self.dispatch_content_security_policy_violation_event_for_owner_best_effort(
-            scope, host_ptr, owner, &violation,
-        );
-        DocumentCspOutcome::Blocked(violation)
+        });
+        allowed.then_some(csp)
     }
 
     pub(crate) fn check_top_document_subresource_csp<'s>(
