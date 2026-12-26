@@ -234,6 +234,51 @@ fn change_after_edit_compares_the_final_script_value_on_blur() {
     assert_eq!(result, "ok");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn tab_from_a_negative_index_moves_forward() {
+    let mut vm = new_parsed_test_vm(
+        "https://tab.test/",
+        r#"<!doctype html><button id="first"></button><button id="before"></button><div tabindex="-1" id="start"><button disabled></button><button id="inside"></button></div><button id="last"></button>"#,
+    );
+    vm.eval(r#"document.getElementById('start').focus()"#)
+        .unwrap();
+    let (modifiers, expected) = (0, "inside");
+    vm.dispatch_key_event("keydown", "Tab", "Tab", "", modifiers, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), expected);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn tab_from_a_negative_index_moves_backward() {
+    let mut vm = new_parsed_test_vm(
+        "https://tab.test/",
+        r#"<!doctype html><button id="first"></button><button id="before"></button><div tabindex="-1" id="start"><button disabled></button><button id="inside"></button></div><button id="last"></button>"#,
+    );
+    vm.eval(r#"document.getElementById('start').focus()"#)
+        .unwrap();
+    let (modifiers, expected) = (8, "before");
+    vm.dispatch_key_event("keydown", "Tab", "Tab", "", modifiers, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), expected);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn tab_from_a_negative_index_uses_slot_assignment_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://tab.test/",
+        r#"<!doctype html><button id="first"></button><div id="host"><button slot="after" id="next"></button><span tabindex="-1" id="start"></span></div><button id="last"></button>"#,
+    );
+    vm.eval(r#"document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<slot></slot><slot name="after"></slot>';
+ document.getElementById('start').focus()"#).unwrap();
+    let (modifiers, expected) = (0, "next");
+    vm.dispatch_key_event("keydown", "Tab", "Tab", "", modifiers, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), expected);
+}
+
 #[test]
 fn blur_callbacks_keep_focus_within_on_common_flat_tree_ancestors() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
