@@ -1,6 +1,5 @@
 use super::*;
-use crate::css_custom_function::{CustomCssProjectionRule, custom_function_body};
-use style::stylesheets::container_rule::ContainerConditions;
+use crate::css_custom_function::CustomCssFunction;
 
 impl ComputedStyleRead<'_> {
     /// Evaluate the token stream already selected by the style sample. Only
@@ -32,29 +31,29 @@ impl ComputedStyleRead<'_> {
             &inputs,
             scope,
             self.context.viewport(),
+            &calls,
         );
-        // A definition with container queries can require a style walk.
-        // Evaluate each distinct name once, including failed lookups.
-        if calls.iter().any(|(_, name)| {
-            functions
-                .get(name.as_ref())
-                .is_some_and(|f| !f.container_results.is_empty())
-        }) {
+        if functions.is_empty() {
+            return None;
+        }
+        if functions.values().any(|f| !f.container_results.is_empty()) {
             // Size dependencies hidden inside a function do not tag the
             // consuming custom property as using container units.
             let _ = self.read_after_measuring_containers();
         }
-        let mut evaluated = HashMap::new();
-        for (_, name) in &calls {
-            evaluated.entry(name.as_ref()).or_insert_with(|| {
-                let function = functions.get(name.as_ref())?;
-                evaluate_custom_function(self.runtime, handle, function)
-            });
-        }
+        let evaluated: HashMap<_, _> = functions
+            .iter()
+            .filter_map(|(&name, function)| {
+                Some((
+                    name,
+                    evaluate_custom_function(self.runtime, handle, function)?,
+                ))
+            })
+            .collect();
         let mut parts = Vec::new();
         let mut offset = 0;
         for (range, name) in &calls {
-            if let Some(replacement) = evaluated[name.as_ref()].as_deref() {
+            if let Some(replacement) = evaluated.get(name.as_ref()) {
                 parts.push(&value[offset..range.start]);
                 parts.push(replacement);
                 offset = range.end;
@@ -102,164 +101,62 @@ fn collect_custom_calls<'i>(
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct CustomCssFunction {
-    pub(super) result: Option<String>,
-    pub(super) container_results: Vec<CustomCssFunctionContainerResult>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct CustomCssFunctionContainerResult {
-    pub(super) conditions: ContainerConditions,
-    pub(super) result: String,
-}
-
-fn visible_custom_functions_for_scope(
+fn visible_custom_functions_for_scope<'a>(
     runtime: &PageScriptHost,
     inputs: &FullStyleWorldSnapshot,
     scope: DomHandle,
     viewport: StyleViewport,
-) -> HashMap<String, CustomCssFunction> {
+    calls: &'a [(std::ops::Range<usize>, cssparser::CowRcStr<'_>)],
+) -> HashMap<&'a str, std::sync::Arc<CustomCssFunction>> {
     let mut functions = HashMap::new();
-    for source in inputs
-        .document_stylesheet_sources
-        .iter()
-        .filter(|source| source.media_matches(inputs.environment, viewport))
-    {
-        collect_custom_functions_from_stylesheet_source(runtime, source, &mut functions);
-    }
-    if runtime
-        .dom_host()
-        .node(scope)
-        .is_some_and(Node::is_document)
-    {
-        return functions;
-    }
-    let shadow_chain = shadow_root_ancestor_chain(runtime, scope);
-    for (root, sources) in &inputs.shadow_stylesheet_sources {
-        if shadow_chain.contains(root) {
-            for source in sources
-                .iter()
-                .filter(|source| source.media_matches(inputs.environment, viewport))
-            {
-                collect_custom_functions_from_stylesheet_source(runtime, source, &mut functions);
+    // Visit the innermost scope and latest sheets first. Only look up
+    // referenced names, regardless of how many functions a sheet defines.
+    let mut visit = |sources: &[crate::style_engine::StyloStylesheetSource]| {
+        for source in sources.iter().rev() {
+            let owner = source
+                .owner_style_sheet_owner()
+                .and_then(|id| runtime.owner_style_sheet_processing_source(id));
+            let input = owner.as_ref().map_or(source, |owner| owner.source());
+            let Some(definitions) = input.custom_functions() else {
+                continue;
+            };
+            if definitions.is_empty() || !source.media_matches(inputs.environment, viewport) {
+                continue;
+            }
+            for (_, name) in calls {
+                if let Some(function) = definitions.get(name.as_ref()) {
+                    functions
+                        .entry(name.as_ref())
+                        .or_insert_with(|| function.clone());
+                }
             }
         }
-    }
-    functions
-}
-
-fn collect_custom_functions_from_stylesheet_source(
-    runtime: &PageScriptHost,
-    source: &StyloStylesheetSource,
-    functions: &mut HashMap<String, CustomCssFunction>,
-) {
-    if let Some(owner) = source.owner_style_sheet_owner()
-        && let Some(processing_source) = runtime.owner_style_sheet_processing_source(owner)
-    {
-        // `@function` is a renderer compatibility extension that Stylo does not
-        // retain in its parsed rule tree. Inline owners therefore project this
-        // extension from their immutable processing input while cascade and
-        // CSSOM continue to share the live Stylo stylesheet.
-        collect_custom_functions_from_css(processing_source.css_text(), functions);
-        return;
-    }
-    collect_custom_functions_from_css(&source.serialized_css_text(), functions);
-}
-
-fn shadow_root_ancestor_chain(runtime: &PageScriptHost, scope: DomHandle) -> Vec<DomHandle> {
-    let mut chain = Vec::new();
+    };
     let mut current = Some(scope);
-    while let Some(root) = current {
-        if !runtime.dom_host().is_shadow_root(root) {
-            break;
+    while let Some(root) = current.filter(|root| runtime.dom_host().is_shadow_root(*root)) {
+        if let Some((_, sources)) = inputs
+            .shadow_stylesheet_sources
+            .iter()
+            .find(|(id, _)| *id == root)
+        {
+            visit(sources);
         }
-        chain.push(root);
         current = runtime
             .dom_host()
             .shadow_root_host(root)
             .and_then(|host| runtime.dom_host().containing_shadow_root(host));
     }
-    chain.reverse();
-    chain
+    visit(&inputs.document_stylesheet_sources);
+    functions
 }
 
-pub(super) fn collect_custom_functions_from_css(
-    css_text: &str,
-    functions: &mut HashMap<String, CustomCssFunction>,
-) {
-    for rule in custom_css_projection_at_rules(css_text) {
-        if rule.name.eq_ignore_ascii_case("function")
-            && let Some(name) = custom_function_name(&rule.prelude)
-            && let Some(function) =
-                parse_custom_css_function(rule.block.as_deref().unwrap_or_default())
-        {
-            functions.insert(name, function);
-        }
-    }
-}
-
-fn custom_function_name(prelude: &str) -> Option<String> {
-    let mut input = Parser::new(prelude);
-    let name = input.expect_function().ok()?.to_string();
-    input
-        .parse_nested_block(|args| {
-            args.expect_exhausted()
-                .map_err(cssparser::ParseError::<()>::from)
-        })
-        .ok()?;
-    (name.starts_with("--") && name.len() > 2).then_some(name)
-}
-
-fn parse_custom_css_function(block: &str) -> Option<CustomCssFunction> {
-    let mut result = None;
-    let mut container_results = Vec::new();
-    for item in custom_function_body(block) {
-        match item {
-            CustomCssProjectionRule::Result(value) => {
-                result = Some(value);
-                // A later unconditional result overrides all previous branches.
-                container_results.clear();
-            }
-            CustomCssProjectionRule::AtRule(rule) => {
-                let rule = rule.into_rule();
-                if !rule.name.eq_ignore_ascii_case("container") {
-                    continue;
-                }
-                let Some(conditions) =
-                    moli_css_parse::parse_container_rule_with_stylo(&rule.css_text, Clone::clone)
-                else {
-                    continue;
-                };
-                let Some(result) = rule.block.as_deref().and_then(|body| {
-                    custom_function_body(body)
-                        .into_iter()
-                        .rev()
-                        .find_map(|item| match item {
-                            CustomCssProjectionRule::Result(value) => Some(value),
-                            _ => None,
-                        })
-                }) else {
-                    continue;
-                };
-                container_results.push(CustomCssFunctionContainerResult { conditions, result });
-            }
-            CustomCssProjectionRule::Qualified => {}
-        }
-    }
-    (result.is_some() || !container_results.is_empty()).then_some(CustomCssFunction {
-        result,
-        container_results,
-    })
-}
-
-fn evaluate_custom_function(
+fn evaluate_custom_function<'a>(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    function: &CustomCssFunction,
-) -> Option<String> {
+    function: &'a CustomCssFunction,
+) -> Option<&'a str> {
     if function.container_results.is_empty() {
-        return function.result.clone();
+        return function.result.as_deref();
     }
     runtime
         .with_query_containers(handle, |stylist, element| {
@@ -275,10 +172,10 @@ fn evaluate_custom_function(
                             .to_bool(false)
                     })
                 })
-                .map(|rule| rule.result.clone())
+                .map(|rule| rule.result.as_str())
         })
         .flatten()
-        .or_else(|| function.result.clone())
+        .or(function.result.as_deref())
 }
 
 pub(super) fn flat_tree_element_parent(
