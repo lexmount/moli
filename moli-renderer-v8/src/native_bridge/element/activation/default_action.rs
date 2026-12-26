@@ -2125,7 +2125,7 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
             .dom_host()
             .node(form_handle)
             .and_then(Node::as_element)
-            .and_then(|element| element.attribute("rel"))
+            .and_then(|element| element.attribute_ns("", "rel"))
             .unwrap_or_default();
         let mut has_opener = false;
         let mut has_noopener = false;

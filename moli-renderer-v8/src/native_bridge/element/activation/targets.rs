@@ -158,7 +158,7 @@ fn hyperlink_popup_relations(
         .dom_host()
         .node(source_handle)
         .and_then(crate::dom::native::Node::as_element)
-        .and_then(|element| element.attribute("rel"))
+        .and_then(|element| element.attribute_ns("", "rel"))
         .unwrap_or_default();
     let mut has_opener = false;
     let mut has_noopener = false;
