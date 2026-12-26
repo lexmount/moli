@@ -4014,11 +4014,13 @@ impl InlineNormalizer {
         vertical_align: InlineVerticalAlign,
     ) {
         self.flush_pending_carriage_return();
-        // Floats separate pending whitespace runs, but only an in-flow
-        // atomic box makes subsequent whitespace non-leading.
-        if matches!(role, InlineObjectRole::Atomic | InlineObjectRole::Float) {
+        // Floats and absolutely positioned descendants do not interrupt CSS
+        // whitespace collapsing or make an otherwise empty line non-empty.
+        // In particular, a hidden loading hint before an inline button must
+        // not preserve a leading space and create an extra line beside a float.
+        if role == InlineObjectRole::Atomic {
             self.flush_pending();
-            self.line_has_content |= role == InlineObjectRole::Atomic;
+            self.line_has_content = true;
         }
         self.items
             .push(InlineLogicalItem::Object(self.objects.len()));
@@ -4151,14 +4153,14 @@ mod tests {
     }
 
     #[test]
-    fn carriage_returns_separate_space_styles_at_atomic_and_float_objects() {
+    fn carriage_returns_separate_space_styles_at_atomic_objects() {
         let root = LayoutBoxId::from_index(0);
         let prefix = LayoutBoxId::from_index(1);
         let object = LayoutBoxId::from_index(2);
         let tail = LayoutBoxId::from_index(3);
         for (role, expected, tail_spaces) in [
             (InlineObjectRole::Atomic, "a  b", 1),
-            (InlineObjectRole::Float, "a  b", 1),
+            (InlineObjectRole::Float, "a b", 0),
             (InlineObjectRole::OutOfFlow, "a b", 0),
             (InlineObjectRole::StartEdge, "a b", 0),
             (InlineObjectRole::EndEdge, "a b", 0),
