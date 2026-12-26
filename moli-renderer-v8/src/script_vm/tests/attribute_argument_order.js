@@ -72,6 +72,21 @@
           }
         }
       }
+
+      for (const method of ['setAttribute', 'setAttributeNS']) {
+        for (const intoHtml of [false, true]) {
+          const html = w.document.implementation.createHTMLDocument('');
+          const xml = w.document.implementation.createDocument(null, 'root');
+          const source = intoHtml ? xml : html, target = intoHtml ? html : xml;
+          const element = source.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+          let calls = 0;
+          const value = {toString() {calls++; target.adoptNode(element); return 'value';}};
+          if (method === 'setAttribute') element[method]('DATA-CASE', value);
+          else element[method](null, 'DATA-CASE', value);
+          const name = method === 'setAttribute' && intoHtml ? 'data-case' : 'DATA-CASE';
+          check(`${realmName}/${method}/adopt-${intoHtml}`, [element.ownerDocument === target, element.getAttributeNames(), element.getAttributeNodeNS(null, name)?.value, calls], [true, [name], 'value', 1]);
+        }
+      }
     }
   } finally { frame.remove(); }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
