@@ -136,22 +136,17 @@ pub struct FontSelectionCapabilities {
 }
 
 impl FontSelectionCapabilities {
-    pub fn new(weight: &str, stretch: &str, style: &str) -> Self {
-        Self::parse_descriptors(weight, stretch, style).0
-    }
-
     pub fn parse_descriptors(weight: &str, stretch: &str, style: &str) -> (Self, FontStyle) {
         crate::stylo_stylesheet::with_descriptor_declaration_context(
             CssRuleType::FontFace,
             |context| {
-                Some(Self::from_ranges(
+                Self::from_ranges(
                     descriptor::<FontWeightRange>(context, weight).as_ref(),
                     descriptor::<FontWidthRange>(context, stretch).as_ref(),
                     descriptor::<FontStyleRange>(context, style).as_ref(),
-                ))
+                )
             },
         )
-        .unwrap_or_else(|| Self::from_ranges(None, None, None))
     }
 
     pub fn from_ranges(
@@ -237,9 +232,13 @@ impl FontSelectionCapabilities {
 mod tests {
     use super::*;
 
+    fn capabilities(weight: &str, stretch: &str, style: &str) -> FontSelectionCapabilities {
+        FontSelectionCapabilities::parse_descriptors(weight, stretch, style).0
+    }
+
     #[test]
     fn weight_search_prefers_500_then_lower_weights_before_600_for_normal() {
-        let face = |weight| FontSelectionCapabilities::new(weight, "normal", "normal");
+        let face = |weight| capabilities(weight, "normal", "normal");
         assert_eq!(
             face("500").compare(face("300"), face("400")),
             Ordering::Less
@@ -260,56 +259,39 @@ mod tests {
 
     #[test]
     fn descriptor_ranges_and_width_then_style_then_weight_control_matching() {
-        let query = FontSelectionCapabilities::new("700", "normal", "oblique 20deg");
+        let query = capabilities("700", "normal", "oblique 20deg");
         assert_eq!(
-            FontSelectionCapabilities::new("100 900", "normal", "oblique 10deg 30deg").compare(
-                FontSelectionCapabilities::new("700", "normal", "normal"),
-                query
-            ),
+            capabilities("100 900", "normal", "oblique 10deg 30deg")
+                .compare(capabilities("700", "normal", "normal"), query),
             Ordering::Less
         );
         assert_eq!(
-            FontSelectionCapabilities::new("400", "normal", "normal").compare(
-                FontSelectionCapabilities::new("700", "condensed", "oblique 20deg"),
-                query
-            ),
+            capabilities("400", "normal", "normal")
+                .compare(capabilities("700", "condensed", "oblique 20deg"), query),
             Ordering::Less
         );
-        let narrow = FontSelectionCapabilities::new("400", "75%", "normal");
-        let wide = FontSelectionCapabilities::new("400", "125%", "normal");
+        let narrow = capabilities("400", "75%", "normal");
+        let wide = capabilities("400", "125%", "normal");
         assert_eq!(
-            narrow.compare(
-                wide,
-                FontSelectionCapabilities::new("400", "normal", "normal")
-            ),
+            narrow.compare(wide, capabilities("400", "normal", "normal")),
             Ordering::Less
         );
         assert_eq!(
-            narrow.compare(
-                wide,
-                FontSelectionCapabilities::new("400", "110%", "normal")
-            ),
+            narrow.compare(wide, capabilities("400", "110%", "normal")),
             Ordering::Greater
         );
     }
 
     #[test]
     fn calculation_components_keep_whitespace_and_descriptor_range_boundaries() {
-        let ranged = FontSelectionCapabilities::new(
+        let ranged = capabilities(
             "calc(100 + 200) calc(800 - 100)",
             "calc(50% + 25%) calc(100% + 25%)",
             "oblique calc(5deg + 5deg) calc(15deg + 15deg)",
         );
-        let requested = FontSelectionCapabilities::new(
-            "calc(400 + 100)",
-            "normal",
-            "oblique calc(10deg + 10deg)",
-        );
+        let requested = capabilities("calc(400 + 100)", "normal", "oblique calc(10deg + 10deg)");
         assert_eq!(
-            ranged.compare(
-                FontSelectionCapabilities::new("400", "normal", "normal"),
-                requested
-            ),
+            ranged.compare(capabilities("400", "normal", "normal"), requested),
             Ordering::Less,
             "ranged={ranged:?}, requested={requested:?}"
         );

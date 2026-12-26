@@ -67,26 +67,28 @@ mod tests {
     use super::*;
     use moli_css_parse::{
         append_media_query_list_medium as append, delete_media_query_list_medium as delete,
-        media_query_list_items, normalize_media_query_list, parse_media_query_list as parse,
+        parse_media_query_list as parse,
     };
 
     #[test]
     fn media_query_list_normalization_uses_stylo_serialization() {
+        use style_traits::ToCss;
+
+        let list = parse("screen  and  (min-width: 480px),print");
+        assert_eq!(list.to_css_string(), "screen and (min-width: 480px), print");
         assert_eq!(
-            normalize_media_query_list("screen  and  (min-width: 480px),print"),
-            "screen and (min-width: 480px), print"
+            list.media_queries[0].to_css_string(),
+            "screen and (min-width: 480px)"
         );
-        assert_eq!(normalize_media_query_list("spEech"), "speech");
-        assert_eq!(normalize_media_query_list("all and (WiDtH)"), "(width)");
-        assert_eq!(normalize_media_query_list("all and (cOLor)"), "(color)");
-        assert_eq!(
-            normalize_media_query_list("all and (not-a-real-feature)"),
-            "(not-a-real-feature)"
-        );
-        assert_eq!(
-            media_query_list_items("screen and (min-width: 480px), print"),
-            vec!["screen and (min-width: 480px)", "print"]
-        );
+        assert_eq!(list.media_queries[1].to_css_string(), "print");
+        for (query, expected) in [
+            ("spEech", "speech"),
+            ("all and (WiDtH)", "(width)"),
+            ("all and (cOLor)", "(color)"),
+            ("all and (not-a-real-feature)", "(not-a-real-feature)"),
+        ] {
+            assert_eq!(parse(query).to_css_string(), expected);
+        }
     }
 
     #[test]
