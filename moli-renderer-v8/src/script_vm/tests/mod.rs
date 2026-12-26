@@ -2514,6 +2514,7 @@ mod worklet_interfaces;
 
 mod resource_initiator;
 mod string_timers;
+mod timer_nesting;
 
 mod history_replace_forward;
 
