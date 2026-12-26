@@ -5,12 +5,12 @@ use crate::{
         FrameModuleScriptTaskActivity,
     },
     frame_owner_model::{
-        FrameDocumentExternalClassicExecutionFollowup, FrameDocumentExternalClassicExecutionResult,
         FrameDocumentExternalClassicPrepareFollowup, FrameDocumentExternalClassicPrepareSkipReason,
-        FrameDocumentExternalClassicScriptExecution, FrameDocumentJavascriptUrlCompletion,
-        FrameDocumentJavascriptUrlExecutionFollowup, FrameDocumentJavascriptUrlExecutionResult,
+        FrameDocumentExternalClassicScriptExecution,
+        FrameDocumentExternalClassicScriptExecutionTarget, FrameDocumentJavascriptUrlCompletion,
+        FrameDocumentJavascriptUrlExecutionFollowup, FrameDocumentJavascriptUrlPostExecutionAction,
         FrameDocumentJavascriptUrlPrepareFollowup, FrameDocumentJavascriptUrlPrepareSkipReason,
-        FrameDocumentScriptExecutionFollowup, FrameDocumentScriptExecutionResult,
+        FrameDocumentScriptElementEventKind, FrameDocumentScriptExecutionResult,
         FrameDocumentScriptExecutionWork, FrameDocumentScriptPrepareFollowup,
         PendingChildDocumentScriptExecutionWork, PendingChildExternalClassicDocumentScript,
         PendingChildJavascriptUrlDocumentScript,
@@ -217,12 +217,10 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
         action: crate::frame_owner_model::FrameDocumentExternalClassicScriptExecutionAction,
     ) -> FrameDocumentScriptExecutionResult {
         let target = action.target();
-        let mut attempted_script_job = false;
-        let mut failed_script_job = false;
-        let mut source_failed = false;
-        match action.into_execution() {
+        // Exceptions are reported to the child Window. Only a source failure
+        // changes the element's load event to an error event.
+        let event_kind = match action.into_execution() {
             FrameDocumentExternalClassicScriptExecution::ScriptJob(job) => {
-                attempted_script_job = true;
                 if let Err(error) = self.hooks.execute_frame_script_job_selected_task_body(*job) {
                     tracing::warn!(
                         error = %error,
@@ -232,11 +230,10 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
                         realm_id = ?target.realm_id(),
                         "child external classic script execution failed"
                     );
-                    failed_script_job = true;
                 }
+                FrameDocumentScriptElementEventKind::Load
             }
             FrameDocumentExternalClassicScriptExecution::SourceFailure { message } => {
-                source_failed = true;
                 tracing::debug!(
                     error = %message,
                     child_handle = ?target.child_handle(),
@@ -245,16 +242,10 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
                     realm_id = ?target.realm_id(),
                     "child external classic source failed before execution"
                 );
+                FrameDocumentScriptElementEventKind::Error
             }
-        }
-        FrameDocumentScriptExecutionResult::ExternalClassic(
-            FrameDocumentExternalClassicExecutionResult::new(
-                target,
-                attempted_script_job,
-                failed_script_job,
-                source_failed,
-            ),
-        )
+        };
+        FrameDocumentScriptExecutionResult::ExternalClassic { target, event_kind }
     }
 
     fn execute_javascript_url(
@@ -286,7 +277,7 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
             }
         };
         FrameDocumentScriptExecutionResult::JavascriptUrl(
-            FrameDocumentJavascriptUrlExecutionResult::new(
+            FrameDocumentJavascriptUrlPostExecutionAction::new(
                 target,
                 url,
                 true,
@@ -299,35 +290,33 @@ impl ScriptVmChildDocumentScriptExecutionHooks<'_> {
 
     fn apply_external_classic_post_execution(
         &mut self,
-        action: crate::frame_owner_model::FrameDocumentExternalClassicPostExecutionAction,
-    ) -> FrameDocumentExternalClassicExecutionFollowup {
-        let target = action.target();
+        target: FrameDocumentExternalClassicScriptExecutionTarget,
+        event_kind: FrameDocumentScriptElementEventKind,
+    ) -> ChildDocumentScriptActivity {
         let script_event_dispatched = self
             .hooks
             .dispatch_script_element_event_for_parts_selected_task_body(
                 target.task_owner(),
                 target.realm_id(),
                 target.script_handle(),
-                action.event_kind(),
+                event_kind,
             )
             .is_ok();
-        let lifecycle_followup_queued = self.hooks.settle_child_async_classic_script_load_delay(
+        self.hooks.settle_child_async_classic_script_load_delay(
             target.child_handle(),
             target.task_owner(),
             target.load_delay(),
         );
-        FrameDocumentExternalClassicExecutionFollowup::new(
-            action.attempted_script_job(),
-            action.failed_script_job(),
-            action.source_failed(),
-            script_event_dispatched,
-            lifecycle_followup_queued,
-        )
+        if event_kind == FrameDocumentScriptElementEventKind::Load || script_event_dispatched {
+            ChildDocumentScriptActivity::ScriptOrEvent
+        } else {
+            ChildDocumentScriptActivity::NoScriptOrEvent
+        }
     }
 
     fn apply_javascript_url_post_execution(
         &mut self,
-        action: crate::frame_owner_model::FrameDocumentJavascriptUrlPostExecutionAction,
+        action: FrameDocumentJavascriptUrlPostExecutionAction,
     ) -> FrameDocumentJavascriptUrlExecutionFollowup {
         let application = self.hooks.apply_child_javascript_url_post_execution(action);
         if let Some(work) = application.initial_classic_ready_work {
@@ -347,7 +336,7 @@ impl DocumentScriptExecutionHooks for ScriptVmChildDocumentScriptExecutionHooks<
     type PreparedWork = FrameDocumentScriptExecutionWork;
     type PrepareFollowup = FrameDocumentScriptPrepareFollowup;
     type ExecutionResult = FrameDocumentScriptExecutionResult;
-    type PostExecutionFollowup = FrameDocumentScriptExecutionFollowup;
+    type PostExecutionFollowup = Self::ExecutionResult;
     type Output = ChildDocumentScriptReadyRunOutcome;
     type ExecuteFuture<'owner>
         = Pin<Box<dyn Future<Output = anyhow::Result<FrameDocumentScriptExecutionResult>> + 'owner>>
@@ -392,41 +381,20 @@ impl DocumentScriptExecutionHooks for ScriptVmChildDocumentScriptExecutionHooks<
     fn prepare_post_execution_followup(
         &mut self,
         execution_result: FrameDocumentScriptExecutionResult,
-    ) -> anyhow::Result<FrameDocumentScriptExecutionFollowup> {
-        Ok(match execution_result {
-            FrameDocumentScriptExecutionResult::ExternalClassic(result) => {
-                FrameDocumentScriptExecutionFollowup::ExternalClassic(
-                    result.into_post_execution_action(),
-                )
-            }
-            FrameDocumentScriptExecutionResult::JavascriptUrl(result) => {
-                FrameDocumentScriptExecutionFollowup::JavascriptUrl(
-                    result.into_post_execution_action(),
-                )
-            }
-            FrameDocumentScriptExecutionResult::ModuleScript(outcome) => {
-                FrameDocumentScriptExecutionFollowup::ModuleScript(outcome)
-            }
-        })
+    ) -> anyhow::Result<Self::PostExecutionFollowup> {
+        Ok(execution_result)
     }
 
     fn apply_post_execution_followup(
         &mut self,
-        followup: FrameDocumentScriptExecutionFollowup,
+        followup: Self::PostExecutionFollowup,
     ) -> anyhow::Result<ChildDocumentScriptReadyRunOutcome> {
         let (made_progress, activity) = match followup {
-            FrameDocumentScriptExecutionFollowup::ExternalClassic(action) => {
-                let followup = self.apply_external_classic_post_execution(action);
-                (
-                    followup.made_progress(),
-                    if followup.script_or_event_was_dispatched() {
-                        ChildDocumentScriptActivity::ScriptOrEvent
-                    } else {
-                        ChildDocumentScriptActivity::NoScriptOrEvent
-                    },
-                )
-            }
-            FrameDocumentScriptExecutionFollowup::JavascriptUrl(action) => {
+            FrameDocumentScriptExecutionResult::ExternalClassic { target, event_kind } => (
+                true,
+                self.apply_external_classic_post_execution(target, event_kind),
+            ),
+            FrameDocumentScriptExecutionResult::JavascriptUrl(action) => {
                 let followup = self.apply_javascript_url_post_execution(action);
                 (
                     followup.made_progress(),
@@ -437,7 +405,7 @@ impl DocumentScriptExecutionHooks for ScriptVmChildDocumentScriptExecutionHooks<
                     },
                 )
             }
-            FrameDocumentScriptExecutionFollowup::ModuleScript(outcome) => {
+            FrameDocumentScriptExecutionResult::ModuleScript(outcome) => {
                 let activity = match outcome.activity() {
                     FrameModuleScriptTaskActivity::NoScriptOrEvent => {
                         ChildDocumentScriptActivity::NoScriptOrEvent
