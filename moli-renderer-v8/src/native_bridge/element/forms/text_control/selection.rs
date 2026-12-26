@@ -139,6 +139,7 @@ pub(crate) fn replace_text_control_selection_for_insert_html(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     replacement_text: &str,
+    single_text_node: bool,
 ) -> bool {
     let multiline = unsafe { &*runtime_ptr }
         .dom_host()
@@ -157,9 +158,10 @@ pub(crate) fn replace_text_control_selection_for_insert_html(
         } else {
             TextEditInputType::InsertText
         },
-        TextControlEditEvents::InputOnly {
-            include_noop: multiline,
-            caret_start: None,
+        if multiline {
+            TextControlEditEvents::TextareaHtml { single_text_node }
+        } else {
+            TextControlEditEvents::InputOnly { caret_start: None }
         },
     )
 }
@@ -179,20 +181,15 @@ pub(crate) fn replace_text_control_selection_after_beforeinput(
         handle,
         replacement_text,
         input_type,
-        TextControlEditEvents::InputOnly {
-            include_noop: false,
-            caret_start,
-        },
+        TextControlEditEvents::InputOnly { caret_start },
     )
 }
 
 #[derive(Clone, Copy)]
 enum TextControlEditEvents {
     BeforeInputAndInput,
-    InputOnly {
-        include_noop: bool,
-        caret_start: Option<u32>,
-    },
+    TextareaHtml { single_text_node: bool },
+    InputOnly { caret_start: Option<u32> },
 }
 
 pub(crate) fn is_text_control_user_editable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -301,13 +298,8 @@ fn replace_text_control_selection_with_events(
         end,
         replacement_text,
     );
-    if matches!(
-        events,
-        TextControlEditEvents::InputOnly {
-            include_noop: false,
-            ..
-        }
-    ) && start == end
+    if matches!(events, TextControlEditEvents::InputOnly { .. })
+        && start == end
         && replacement_units.is_empty()
     {
         // The value setter also reports dirty/user-edited state changes. An
@@ -326,15 +318,24 @@ fn replace_text_control_selection_with_events(
     if changed {
         runtime.mark_text_control_change_pending(handle, &value);
     }
-    let caret_start = match events {
+    let caret = match events {
         TextControlEditEvents::InputOnly {
             caret_start: Some(start),
-            ..
-        } => start as usize,
-        _ => start,
+        } => (start as usize).saturating_add(replacement_units.len()),
+        // At the end of a textarea a directly inserted Text node keeps its
+        // final newline in the value but places the caret just before it.
+        // A maxlength truncation can leave a different newline at the end.
+        TextControlEditEvents::TextareaHtml {
+            single_text_node: true,
+        } if end == value_units.len()
+            && replacement_text.ends_with('\n')
+            && replacement_units.len() == replacement_text.encode_utf16().count() =>
+        {
+            start + replacement_units.len() - 1
+        }
+        _ => start + replacement_units.len(),
     };
-    let caret =
-        u32::try_from(caret_start.saturating_add(replacement_units.len())).unwrap_or(u32::MAX);
+    let caret = u32::try_from(caret).unwrap_or(u32::MAX);
     #[cfg(feature = "molio")]
     // ViewportEditing groups the marked range into one edit, including when
     // paste replaces an active composition. Preedit and cancel never push.
@@ -358,15 +359,7 @@ fn replace_text_control_selection_with_events(
     }
     let selection_changed =
         text_control_set_selection_range_internal(scope, runtime_ptr, handle, caret, caret);
-    if changed
-        || selection_changed
-        || matches!(
-            events,
-            TextControlEditEvents::InputOnly {
-                include_noop: true,
-                ..
-            }
-        )
+    if changed || selection_changed || matches!(events, TextControlEditEvents::TextareaHtml { .. })
     {
         // beforeinput describes the request; input describes the text actually
         // inserted after single-line normalization and maxlength truncation.
@@ -377,7 +370,12 @@ fn replace_text_control_selection_with_events(
             let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
         }
     }
-    changed || selection_changed || matches!(events, TextControlEditEvents::InputOnly { .. })
+    changed
+        || selection_changed
+        || matches!(
+            events,
+            TextControlEditEvents::InputOnly { .. } | TextControlEditEvents::TextareaHtml { .. }
+        )
 }
 
 fn text_control_user_edit_replacement_units(
