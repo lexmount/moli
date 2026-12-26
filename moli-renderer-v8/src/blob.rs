@@ -123,15 +123,15 @@ pub(super) fn revoke_object_url(
     );
 }
 
-pub(crate) fn object_url_download_data(
+pub(crate) fn object_url_data_for_node(
     host: &mut crate::native_bridge::PageScriptHost,
     handle: crate::document_runtime::DomHandle,
     url: &str,
 ) -> Option<(BlobData, String)> {
     use crate::native_bridge::OwnerDispatchScope;
 
-    // The link's Document owns the request, even when click() is called from
-    // another realm. Never authorize through the ambient JS context.
+    // The element's Document owns the request, even when the caller belongs
+    // to another realm. Never authorize through the ambient JS context.
     let context = match host.owner_dispatch_scope_for_node(handle)? {
         OwnerDispatchScope::Top => host.top_document_storage_context(),
         OwnerDispatchScope::Child(handle) => {

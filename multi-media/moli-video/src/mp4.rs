@@ -28,7 +28,11 @@ pub struct Mp4Decoder {
 
 impl Mp4Decoder {
     pub fn open(bytes: Bytes) -> Result<Self> {
-        let input = Mp4Input::open(vec![bytes])?;
+        Self::open_input(bytes.into())
+    }
+
+    pub(super) fn open_input(source: VideoInput) -> Result<Self> {
+        let input = Mp4Input::open(source)?;
         let stream = &input.format.streams()[input.video_stream];
         let decoder = H264Decoder::new(&stream.codecpar(), false)?;
         let start = if stream.start_time == ffi::AV_NOPTS_VALUE {
@@ -93,7 +97,7 @@ pub(super) struct Mp4Input {
 }
 
 impl Mp4Input {
-    pub(super) fn open(parts: Vec<Bytes>) -> Result<Self> {
+    pub(super) fn open(parts: impl Into<VideoInput>) -> Result<Self> {
         let format = open_mp4(parts)?;
         let (video_stream, stream) = format
             .streams()
@@ -145,10 +149,10 @@ impl Mp4Input {
     }
 }
 
-pub(super) fn open_mp4(parts: Vec<Bytes>) -> Result<AVFormatContextInput> {
+pub(super) fn open_mp4(parts: impl Into<VideoInput>) -> Result<AVFormatContextInput> {
     let mov =
         AVInputFormat::find(c"mov").ok_or_else(|| anyhow!("FFmpeg MP4 demuxer is unavailable"))?;
-    let io = open_memory(parts);
+    let io = open_input(parts.into())?;
     // Never let an externally supplied data reference open another input.
     let mut options = Some(AVDictionary::new(c"enable_drefs", c"0", 0));
     Ok(AVFormatContextInput::builder()
@@ -182,27 +186,98 @@ pub(super) fn as_seconds(microseconds: i64) -> f64 {
     microseconds as f64 / 1_000_000.0
 }
 
-struct MemoryInput {
-    parts: Vec<Bytes>,
+/// A seekable MP4 source. A reader runs on the decoder thread and must
+/// return exactly the requested bytes. The demuxer never sees a file name.
+pub struct VideoInput {
+    length: usize,
+    source: Source,
+}
+
+type RangeReader = Box<dyn FnMut(std::ops::Range<usize>) -> std::io::Result<Bytes> + Send>;
+
+enum Source {
+    Parts(Vec<Bytes>),
+    Ranges(RangeReader),
+}
+
+impl VideoInput {
+    pub fn from_ranges(
+        length: usize,
+        reader: impl FnMut(std::ops::Range<usize>) -> std::io::Result<Bytes> + Send + 'static,
+    ) -> Self {
+        Self {
+            length,
+            source: Source::Ranges(Box::new(reader)),
+        }
+    }
+}
+
+impl From<Bytes> for VideoInput {
+    fn from(bytes: Bytes) -> Self {
+        vec![bytes].into()
+    }
+}
+
+impl From<Vec<Bytes>> for VideoInput {
+    fn from(parts: Vec<Bytes>) -> Self {
+        Self {
+            length: parts
+                .iter()
+                .fold(0usize, |n, part| n.saturating_add(part.len())),
+            source: Source::Parts(parts),
+        }
+    }
+}
+
+const AVIO_BUFFER_SIZE: usize = 32 * 1024;
+
+struct InputCursor {
+    source: Source,
     position: i64,
     len: i64,
 }
 
-impl MemoryInput {
+impl InputCursor {
     fn read(&mut self, out: &mut [u8]) -> i32 {
+        if self.position >= self.len || out.is_empty() {
+            return ffi::AVERROR_EOF;
+        }
         let mut start = self.position as usize;
         let mut written = 0;
-        for part in &self.parts {
-            if start >= part.len() {
-                start -= part.len();
-                continue;
+        match &mut self.source {
+            Source::Ranges(read) => {
+                let count = out
+                    .len()
+                    .min((self.len - self.position) as usize)
+                    .min(AVIO_BUFFER_SIZE);
+                let range = start..start + count;
+                // The callback crosses an AVIO C boundary. A failed or short
+                // source read must surface as an I/O error, never a partial frame.
+                let Ok(Ok(bytes)) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(range)))
+                else {
+                    return -(ffi::EIO as i32);
+                };
+                if bytes.len() != count {
+                    return -(ffi::EIO as i32);
+                }
+                out[..count].copy_from_slice(&bytes);
+                written = count;
             }
-            let n = (part.len() - start).min(out.len() - written);
-            out[written..written + n].copy_from_slice(&part[start..start + n]);
-            written += n;
-            start = 0;
-            if written == out.len() {
-                break;
+            Source::Parts(parts) => {
+                for part in parts {
+                    if start >= part.len() {
+                        start -= part.len();
+                        continue;
+                    }
+                    let n = (part.len() - start).min(out.len() - written);
+                    out[written..written + n].copy_from_slice(&part[start..start + n]);
+                    written += n;
+                    start = 0;
+                    if written == out.len() {
+                        break;
+                    }
+                }
             }
         }
         self.position += written as i64;
@@ -233,16 +308,16 @@ impl MemoryInput {
     }
 }
 
-fn open_memory(parts: Vec<Bytes>) -> AVIOContextCustom {
-    let len = parts.iter().map(|part| part.len() as i64).sum();
-    let input = Arc::new(Mutex::new(MemoryInput {
-        parts,
+fn open_input(input: VideoInput) -> Result<AVIOContextCustom> {
+    let len = i64::try_from(input.length)?;
+    let input = Arc::new(Mutex::new(InputCursor {
+        source: input.source,
         position: 0,
         len,
     }));
     let reader = input.clone();
-    AVIOContextCustom::alloc_context(
-        AVMem::new(32 * 1024),
+    Ok(AVIOContextCustom::alloc_context(
+        AVMem::new(AVIO_BUFFER_SIZE),
         false,
         Vec::new(),
         Some(Box::new(move |_, out| reader.lock().read(out))),
@@ -250,12 +325,49 @@ fn open_memory(parts: Vec<Bytes>) -> AVIOContextCustom {
         Some(Box::new(move |_, offset, whence| {
             input.lock().seek(offset, whence)
         })),
-    )
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_input_decodes_and_seeks_without_reading_the_whole_resource() {
+        let fixture = Bytes::from_static(include_bytes!("../tests/fixtures/primary-colors.mp4"));
+        let len = fixture.len() + 4 * 1024 * 1024;
+        let mut bytes = fixture.to_vec();
+        bytes.extend_from_slice(&(4u32 * 1024 * 1024).to_be_bytes());
+        bytes.extend_from_slice(b"free");
+        bytes.resize(len, 0);
+        let bytes = Bytes::from(bytes);
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let log = reads.clone();
+        let source = VideoInput::from_ranges(len, move |range| {
+            log.lock().push(range.clone());
+            Ok(bytes.slice(range))
+        });
+        let mut decoder = Mp4Decoder::open_input(source).unwrap();
+        assert_eq!(decoder.next_frame().unwrap().unwrap().timestamp, 0.0);
+        decoder.seek(1.0).unwrap();
+        assert!(decoder.next_frame().unwrap().is_some());
+        let reads = reads.lock();
+        assert!(reads.iter().all(|range| range.len() <= AVIO_BUFFER_SIZE));
+        assert!(reads.iter().map(|range| range.len()).sum::<usize>() < len);
+    }
+
+    #[test]
+    fn range_input_rejects_short_reads_without_advancing() {
+        let mut cursor = InputCursor {
+            source: Source::Ranges(Box::new(|_| Ok(Bytes::new()))),
+            position: 0,
+            len: 8,
+        };
+        assert_eq!(cursor.read(&mut [0; 8]), -(ffi::EIO as i32));
+        assert_eq!(cursor.position, 0);
+        assert_eq!(cursor.seek(8, 0), 8);
+        assert_eq!(cursor.read(&mut [0; 8]), ffi::AVERROR_EOF);
+    }
 
     #[test]
     fn drains_and_seeks_h264_frames_in_presentation_order() {
