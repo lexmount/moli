@@ -53,6 +53,17 @@
       globalThis.Event = function() { throw new Error('author Event constructor called'); };
       try { doc.close(); } finally { globalThis.Event = priorEvent; }
       equal(name + ' close readiness', doc.readyState, 'complete');
+      const closedRoot = doc.documentElement;
+      doc.close();
+      equal(name + ' repeated close keeps tree', doc.documentElement === closedRoot, true);
+      doc.writeln('<p id="replacement">new</p>');
+      equal(name + ' implicit open replaces previous tree', doc.getElementById('keep'), null);
+      equal(name + ' implicit open creates body', doc.body?.textContent, 'new\n');
+      doc.close();
+      doc.open();
+      doc.write('<script>globalThis.__windowlessStreamScriptRan = true;</scr' + 'ipt>');
+      doc.close();
+      equal(name + ' scripts remain inert', globalThis.__windowlessStreamScriptRan, undefined);
       equal(name + ' main Document unchanged', document.body === mainBody, true);
       equal(name + ' no browsing context', doc.defaultView, null);
     } catch (error) {
