@@ -309,7 +309,14 @@ async fn history_traversal_detach_releases_pending_admission_and_ignores_late_ca
     "#,
     )
     .unwrap();
-    assert_eq!(vm.eval("child.document.readyState").unwrap(), "complete");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "child.document.readyState",
+        "complete",
+        "child document completion before traversal",
+    )
+    .await;
     vm.eval(
         r#"
         globalThis.log = [];
