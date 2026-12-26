@@ -1197,6 +1197,7 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         policy_name: &str,
+        is_duplicate: bool,
     ) -> bool {
         if let Some(policy) = self.isolated_world_trusted_types_policy(scope.get_current_context())
         {
@@ -1218,6 +1219,7 @@ impl PageScriptHost {
                 .policy_container
                 .content_security_reporting_endpoints,
             policy_name,
+            is_duplicate,
         )
     }
 
