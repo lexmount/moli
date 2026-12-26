@@ -261,3 +261,17 @@ fn step_easings_distinguish_specified_keywords_from_computed_functions() {
     assert_eq!(result["failures"], serde_json::json!([]));
     assert_eq!(result["checks"], 1047);
 }
+
+#[test]
+fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-shorthand-writes.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_shorthand_writes.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 324);
+}
