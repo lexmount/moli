@@ -3,9 +3,9 @@ use crate::{
     RasterPixelFormat, raster_buffer_layout, raster_snapshot_into, raster_snapshot_rows_into,
 };
 use moli_layout::{
-    PaintBlendMode, PaintBrush, PaintColor, PaintCompositeMode, PaintCornerRadii,
-    PaintCornerRadius, PaintFilter, PaintImage, PaintImageSampling, PaintRect, PaintShape,
-    PaintTransform2D, PaintViewport,
+    PaintBlendMode, PaintBoxShadow, PaintBrush, PaintColor, PaintCompositeMode, PaintCornerRadii,
+    PaintCornerRadius, PaintFilter, PaintImage, PaintImageSampling, PaintPoint, PaintRect,
+    PaintShape, PaintTextDecoration, PaintTextDecorationStyle, PaintTransform2D, PaintViewport,
 };
 use std::sync::Arc;
 
@@ -24,15 +24,22 @@ fn assert_repaint(old: &PaintSnapshot, new: &PaintSnapshot) -> Vec<Range<u32>> {
     let surface = new.surface;
     let layout =
         raster_buffer_layout(surface.css_width, surface.css_height, surface.device_scale).unwrap();
-    let rows = raster_damage_ranges(old, new, layout);
+    let rows = repaint_ranges(old, new, layout);
     let mut actual = vec![0; layout.byte_len];
     let mut expected = actual.clone();
     let format = RasterPixelFormat::Bgra8;
     raster_snapshot_into(old, &mut actual, format).unwrap();
     raster_snapshot_into(new, &mut expected, format).unwrap();
     assert!(actual != expected, "the fixture must change visible pixels");
-    crate::RasterCache::default()
-        .raster_ranges_into(new, &mut actual, format, &rows)
+    crate::ViewportPlan::new(Some(old), new)
+        .unwrap()
+        .render_into(
+            &mut crate::RasterCache::default(),
+            &mut actual,
+            format,
+            None,
+            std::iter::empty(),
+        )
         .unwrap();
     let mismatch = actual
         .as_chunks::<4>()
@@ -74,6 +81,102 @@ fn moving_a_transformed_fill_repaints_both_extents_under_clips_and_occlusion() {
 }
 
 #[test]
+fn moving_shadows_repaint_the_old_and_new_masks() {
+    for (inset, blur, spread) in [(false, 5.5, 2.), (true, 4., 3.), (false, 0., -1.)] {
+        let mut old = PaintSnapshot::new(PaintViewport::new(64, 256, 1.25), PaintColor::WHITE);
+        let shadow = |y| {
+            PaintFragment::BoxShadow(PaintBoxShadow {
+                rect: PaintRect::new(6., 2., 35., 17.),
+                radii: PaintCornerRadii::all(PaintCornerRadius::new(5., 5.)),
+                color: RED,
+                offset: PaintPoint::new(3.5, -4.25),
+                blur_radius: blur,
+                spread_radius: spread,
+                inset,
+                transform: PaintTransform2D::new([1., 0.3, -0.1, 1., 5., y]),
+            })
+        };
+        old.push_fragment(shadow(23.25));
+        old.push_fragment(fill(121., BLUE));
+        let mut new = old.clone();
+        new.fragments[0] = shadow(201.75);
+        let rows = assert_repaint(&old, &new);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].end < 120 && rows[1].start > 200);
+        assert_eq!(assert_repaint(&new, &old), rows);
+        new.fragments.remove(0);
+        assert_eq!(assert_repaint(&old, &new), rows[..1]);
+        assert_eq!(assert_repaint(&new, &old), rows[..1]);
+    }
+}
+
+#[test]
+fn decoration_damage_includes_caps_and_thin_waves_after_scaling() {
+    use PaintTextDecorationStyle::*;
+    for (style, thickness) in [
+        (Solid, 2.),
+        (Double, 3.),
+        (Dotted, 3.),
+        (Dashed, 2.),
+        (Wavy, 0.2),
+        (Wavy, 4.),
+    ] {
+        let mut old = PaintSnapshot::new(PaintViewport::new(64, 256, 2.), PaintColor::WHITE);
+        old.push_fragment(fill(150., BLUE));
+        let mut new = old.clone();
+        new.fragments.insert(
+            0,
+            PaintFragment::TextDecoration(PaintTextDecoration {
+                x: 6.,
+                y: 0.,
+                width: 40.5,
+                thickness,
+                color: RED,
+                style,
+                transform: PaintTransform2D::new([1., -0.25, 0., 2., 0., 70.25]),
+            }),
+        );
+        let rows = assert_repaint(&old, &new);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].start > 0 && rows[0].end < 220);
+        assert_eq!(assert_repaint(&new, &old), rows);
+    }
+}
+
+#[test]
+fn empty_shadow_masks_and_invisible_decorations_do_not_dirty_the_viewport() {
+    let old = frame();
+    let mut new = old.clone();
+    new.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
+        rect: PaintRect::new(10., 120., 0., 0.),
+        radii: PaintCornerRadii::ZERO,
+        color: RED,
+        offset: PaintPoint::ZERO,
+        blur_radius: 4.,
+        spread_radius: 0.,
+        inset: false,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    new.push_fragment(PaintFragment::TextDecoration(PaintTextDecoration {
+        x: 4.,
+        y: 64.,
+        width: 40.,
+        thickness: 0.,
+        color: BLUE,
+        style: PaintTextDecorationStyle::Wavy,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    for (before, after) in [(&old, &new), (&new, &old)] {
+        let plan = crate::ViewportPlan::new(Some(before), after).unwrap();
+        assert!(plan.repaint_rows().is_empty(), "{:?}", plan.repaint_rows());
+    }
+    assert_eq!(
+        crate::raster_snapshot(&old).unwrap().rgba,
+        crate::raster_snapshot(&new).unwrap().rgba
+    );
+}
+
+#[test]
 fn inserting_and_removing_fills_keeps_the_unchanged_suffix() {
     let mut old = frame();
     old.push_fragment(fill(116., BLUE));
@@ -96,11 +199,11 @@ fn nearby_and_repeated_edits_merge_without_filling_unaffected_gaps() {
         }
     }
     assert_eq!(
-        raster_damage_ranges(&old, &new, layout),
+        repaint_ranges(&old, &new, layout),
         [48..64, 79..96, 188..204],
     );
     new.push_fragment(fill(66., RED));
-    assert_eq!(raster_damage_ranges(&old, &new, layout), [48..96, 188..204]);
+    assert_eq!(repaint_ranges(&old, &new, layout), [48..96, 188..204]);
 }
 
 #[test]
@@ -123,7 +226,7 @@ fn image_resource_changes_and_fill_colors_share_one_sorted_damage_set() {
     new.fragments[0] = fill(245., BLUE);
     new.fragments[2] = fill(8., RED);
     let layout = raster_buffer_layout(64., 256., 1.).unwrap();
-    assert!(raster_damage_ranges(&old, &old, layout).is_empty());
+    assert!(repaint_ranges(&old, &old, layout).is_empty());
     assert_eq!(assert_repaint(&old, &new), [6..22, 82..112, 243..256]);
     assert_eq!(raster_damage_rows(&old, &new, layout), 6..256);
 }
@@ -158,7 +261,7 @@ fn clip_changes_and_offscreen_inputs_to_filters_invalidate_the_whole_viewport() 
     old.fragments[1] = fill(-16., RED);
     new = old.clone();
     new.fragments[1] = fill(-16., BLUE);
-    assert!(raster_damage_ranges(&old, &old, layout).is_empty());
+    assert!(repaint_ranges(&old, &old, layout).is_empty());
     assert_eq!(raster_damage_rows(&old, &new, layout), 0..256);
 }
 
@@ -411,10 +514,26 @@ fn stale_bands_only_copy_rows_outside_the_aligned_repaint() {
     let layout = plan.layout();
     let mut output = vec![0; layout.byte_len];
     let source = vec![0x5a; layout.byte_len];
-    let copied = plan.restore(&mut output, Some(&source), [0..40, 200..220].into_iter());
-    assert_eq!(copied, 28);
+    let format = RasterPixelFormat::Bgra8;
+    let mut expected = vec![0; layout.byte_len];
+    raster_snapshot_into(&new, &mut expected, format).unwrap();
+    let (rendered, copied) = plan
+        .render_into(
+            &mut crate::RasterCache::default(),
+            &mut output,
+            format,
+            Some(&source),
+            [0..40, 200..220].into_iter(),
+        )
+        .unwrap();
+    assert_eq!((rendered, copied), (36, 28));
     for (y, row) in output.chunks_exact(layout.width as usize * 4).enumerate() {
-        let keep = matches!(y,0..12|32..40|212..220);
-        assert!(row.iter().all(|&v| v == if keep { 0x5a } else { 0 }));
+        if matches!(y, 12..32 | 196..212) {
+            let offset = y * row.len();
+            assert_eq!(row, &expected[offset..offset + row.len()]);
+        } else {
+            let keep = matches!(y, 0..12 | 32..40 | 212..220);
+            assert!(row.iter().all(|&v| v == if keep { 0x5a } else { 0 }));
+        }
     }
 }

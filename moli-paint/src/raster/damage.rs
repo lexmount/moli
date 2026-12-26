@@ -14,7 +14,7 @@ pub fn raster_damage_rows(
     current: &PaintSnapshot,
     layout: RasterBufferLayout,
 ) -> Range<u32> {
-    let rows = raster_damage_ranges(previous, current, layout);
+    let rows = repaint_ranges(previous, current, layout);
     match (rows.first(), rows.last()) {
         (Some(first), Some(last)) => first.start..last.end,
         _ => 0..0,
@@ -23,7 +23,7 @@ pub fn raster_damage_rows(
 
 /// Sorted, non-overlapping full-width device-pixel rows to repaint. Changes
 /// outside the supported paint commands invalidate the entire viewport.
-pub fn raster_damage_ranges(
+fn repaint_ranges(
     previous: &PaintSnapshot,
     current: &PaintSnapshot,
     layout: RasterBufferLayout,
@@ -46,7 +46,7 @@ pub(super) fn transition(
     {
         return update;
     }
-    (raster_damage_ranges(previous, current, layout), 0)
+    (repaint_ranges(previous, current, layout), 0)
 }
 
 fn compatible(previous: &PaintSnapshot, current: &PaintSnapshot) -> bool {

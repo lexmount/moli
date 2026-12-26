@@ -40,11 +40,20 @@ fn assert_scroll(old: &PaintSnapshot, new: &PaintSnapshot) -> Vec<Range<u32>> {
     raster_snapshot_into(new, &mut expected, format).unwrap();
     assert!(actual != expected);
     let mut other = vec![0x55; layout.byte_len];
-    let copied = plan.restore(&mut other, Some(&actual), std::iter::empty());
-    assert_eq!(plan.restore(&mut actual, None, std::iter::empty()), copied);
     let mut cache = RasterCache::default();
-    let rendered = plan.paint(&mut cache, &mut actual, format).unwrap();
-    plan.paint(&mut cache, &mut other, format).unwrap();
+    let (rendered, copied) = plan
+        .render_into(
+            &mut cache,
+            &mut other,
+            format,
+            Some(&actual),
+            std::iter::empty(),
+        )
+        .unwrap();
+    let in_place = plan
+        .render_into(&mut cache, &mut actual, format, None, std::iter::empty())
+        .unwrap();
+    assert_eq!(in_place, (rendered, copied));
     assert_eq!(rendered + copied, layout.height);
     assert!(rendered < layout.height);
     for pixels in [&actual, &other] {

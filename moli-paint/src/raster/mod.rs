@@ -31,7 +31,7 @@ use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 #[cfg(feature = "molio")]
-pub use damage::{raster_damage_ranges, raster_damage_rows};
+pub use damage::raster_damage_rows;
 use filters::{apply_software_color_filter, filter_input_bounds};
 use moli_layout::{
     PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,
@@ -211,25 +211,9 @@ impl RasterCache {
         format: RasterPixelFormat,
         rows: Range<u32>,
     ) -> Result<RasterBufferLayout, PaintError> {
-        self.raster_ranges_into(snapshot, pixels, format, std::slice::from_ref(&rows))
-            .map(|(layout, _)| layout)
-    }
-
-    /// Repaint disjoint device row runs, validating the snapshot once. Returns
-    /// the layout and the number of rows rendered after backend tile alignment.
-    /// Sorted inputs let adjacent aligned runs coalesce. Disjoint runs share
-    /// the recorded scene unless image decode pressure requires smaller inputs.
-    pub fn raster_ranges_into(
-        &mut self,
-        snapshot: &PaintSnapshot,
-        pixels: &mut [u8],
-        format: RasterPixelFormat,
-        rows: &[Range<u32>],
-    ) -> Result<(RasterBufferLayout, u32), PaintError> {
-        let plan = ViewportPlan::from_rows(snapshot, rows)?;
-        plan.layout().check_pixels(pixels)?;
-        let rendered = plan.paint(self, pixels, format)?;
-        Ok((plan.layout(), rendered))
+        let plan = ViewportPlan::from_rows(snapshot, std::iter::once(rows).collect())?;
+        plan.render_into(self, pixels, format, None, std::iter::empty())?;
+        Ok(plan.layout())
     }
 }
 

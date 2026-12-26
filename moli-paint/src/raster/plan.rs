@@ -22,37 +22,31 @@ impl<'a> ViewportPlan<'a> {
         previous: Option<&PaintSnapshot>,
         snapshot: &'a PaintSnapshot,
     ) -> Result<Self, PaintError> {
-        let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
-        let (repaint, shift) = match previous {
+        Self::build(snapshot, |layout| match previous {
             None => (std::iter::once(0..layout.height).collect(), 0),
-            Some(old) => {
-                let (damage, shift) = damage::transition(old, snapshot, layout);
-                // One alignment decision for copying, rasterization and publication.
-                let rows = aligned_rows(damage, layout.height, filter_depth);
-                (rows, if filter_depth == 0 { shift } else { 0 })
-            }
-        };
-        Ok(Self {
-            snapshot,
-            layout,
-            filter_depth,
-            repaint,
-            shift,
+            Some(old) => damage::transition(old, snapshot, layout),
         })
     }
 
     pub(super) fn from_rows(
         snapshot: &'a PaintSnapshot,
-        rows: &[Range<u32>],
+        rows: Vec<Range<u32>>,
+    ) -> Result<Self, PaintError> {
+        Self::build(snapshot, |_| (rows, 0))
+    }
+
+    fn build(
+        snapshot: &'a PaintSnapshot,
+        damage: impl FnOnce(RasterBufferLayout) -> (Vec<Range<u32>>, i32),
     ) -> Result<Self, PaintError> {
         let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
-        let repaint = aligned_rows(rows.to_vec(), layout.height, filter_depth);
+        let (rows, shift) = damage(layout);
         Ok(Self {
             snapshot,
             layout,
             filter_depth,
-            repaint,
-            shift: 0,
+            repaint: aligned_rows(rows, layout.height, filter_depth),
+            shift: if filter_depth == 0 { shift } else { 0 },
         })
     }
 
@@ -79,7 +73,7 @@ impl<'a> ViewportPlan<'a> {
     /// Restore only gaps in the repaint. In-place moves visit gaps from the
     /// far end of the shift, so no destination clobbers a later source.
     /// For an unshifted frame the caller supplies the stale bands of its slot.
-    pub(super) fn restore(
+    fn restore(
         &self,
         pixels: &mut [u8],
         source: Option<&[u8]>,
@@ -139,7 +133,7 @@ impl<'a> ViewportPlan<'a> {
         Ok((rendered, copied))
     }
 
-    pub(super) fn paint(
+    fn paint(
         &self,
         cache: &mut RasterCache,
         pixels: &mut [u8],

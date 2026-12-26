@@ -7,6 +7,9 @@ use std::ops::Range;
 
 /// Include the antialiasing fringe around transformed edges.
 pub(super) fn coverage_rows(bounds: Rect) -> Range<u32> {
+    if bounds.is_zero_area() {
+        return 0..0;
+    }
     (bounds.y0.floor() - 2.) as u32..(bounds.y1.ceil() + 2.) as u32
 }
 
@@ -62,7 +65,12 @@ pub(super) fn draw_bounds(snapshot: &PaintSnapshot, fragment: &PaintFragment) ->
             return bounds.is_finite().then_some(bounds);
         }
         PaintFragment::TextDecoration(line) => {
-            (crate::scene::text_decoration_bounds(line)?, line.transform)
+            // A zero-width, zero-thickness or transparent line has no ink.
+            // Reserve None for commands whose coverage we cannot determine.
+            let Some(bounds) = crate::scene::text_decoration_bounds(line) else {
+                return Some(Rect::ZERO);
+            };
+            (bounds, line.transform)
         }
         PaintFragment::SvgImage(image) => {
             let (svg, transform) = crate::scene::positioned_svg_image(snapshot, image)?;
