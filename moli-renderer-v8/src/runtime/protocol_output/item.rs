@@ -1,3 +1,5 @@
+mod pressure;
+
 use crate::protocol_types::{
     ChildFrameDocumentNetworkActivitySnapshot, ChildFrameDocumentOpenedSnapshot,
     ChildFrameNavigationSnapshot, ChildFrameTreeEventSnapshot,

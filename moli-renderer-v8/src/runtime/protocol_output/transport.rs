@@ -195,20 +195,34 @@ struct RendererOutputTransportBudgetState {
 }
 
 impl RendererOutputTransportBudgetState {
+    fn available_bytes(&self, class: RendererOutputTransportAdmissionClass) -> usize {
+        let remaining = self
+            .limits
+            .max_pending_bytes
+            .saturating_sub(self.diagnostics.pending_bytes)
+            .min(self.limits.max_message_bytes);
+        match class {
+            RendererOutputTransportAdmissionClass::Essential => remaining,
+            RendererOutputTransportAdmissionClass::Observation => remaining.min(
+                self.limits
+                    .max_observation_bytes
+                    .saturating_sub(self.diagnostics.pending_observation_bytes),
+            ),
+        }
+    }
+
     fn reserve(
         &mut self,
         class: RendererOutputTransportAdmissionClass,
         residence: RendererOutputResidenceIdentity,
         bytes: usize,
     ) -> bool {
-        if self.diagnostics.terminal || bytes > self.limits.max_message_bytes {
+        if self.diagnostics.terminal || bytes > self.available_bytes(class) {
             return false;
         }
         let next_messages = self.diagnostics.pending_messages.saturating_add(1);
         let next_bytes = self.diagnostics.pending_bytes.saturating_add(bytes);
-        if next_messages > self.limits.max_pending_messages
-            || next_bytes > self.limits.max_pending_bytes
-        {
+        if next_messages > self.limits.max_pending_messages {
             return false;
         }
         if class == RendererOutputTransportAdmissionClass::Observation {
@@ -220,9 +234,7 @@ impl RendererOutputTransportBudgetState {
                 .diagnostics
                 .pending_observation_bytes
                 .saturating_add(bytes);
-            if next_observation_messages > self.limits.max_observation_messages
-                || next_observation_bytes > self.limits.max_observation_bytes
-            {
+            if next_observation_messages > self.limits.max_observation_messages {
                 return false;
             }
             self.diagnostics.pending_observation_messages = next_observation_messages;
@@ -406,9 +418,70 @@ impl RendererOutputTransportSender {
         let bytes = message.transport_charge_bytes();
         let admitted = self.shared.budget.lock().reserve(class, residence, bytes);
         if !admitted {
-            self.terminate();
-            return Err(RendererOutputTransportSendError { message });
+            return self.recover_or_terminate(message, class, residence, bytes);
         }
+        self.enqueue_reserved(message, class, bytes)
+    }
+
+    /// The caller still owns send_order. Release the budget lock while
+    /// reducing optional payloads so the consumer can drain earlier messages.
+    fn recover_or_terminate(
+        &self,
+        mut message: RendererOutputTransportMessage,
+        class: RendererOutputTransportAdmissionClass,
+        residence: RendererOutputResidenceIdentity,
+        bytes: usize,
+    ) -> Result<(), RendererOutputTransportSendError> {
+        let (diagnostics, limits, available) = {
+            let state = self.shared.budget.lock();
+            (
+                state.diagnostics,
+                state.limits,
+                state.available_bytes(class),
+            )
+        };
+        let observation = class == RendererOutputTransportAdmissionClass::Observation;
+        if !diagnostics.terminal
+            && diagnostics.pending_messages < limits.max_pending_messages
+            && (!observation
+                || diagnostics.pending_observation_messages < limits.max_observation_messages)
+            && let RendererOutputTransportMessage::Publication(publication) = &mut message
+        {
+            publication.reduce_for_budget(bytes.saturating_sub(available));
+            let reduced = publication.transport_charge_bytes();
+            if self.shared.budget.lock().reserve(class, residence, reduced) {
+                tracing::warn!(
+                    ?residence,
+                    ?class,
+                    bytes,
+                    reduced,
+                    available,
+                    "recovered renderer output under queue pressure"
+                );
+                return self.enqueue_reserved(message, class, reduced);
+            }
+        }
+        if !diagnostics.terminal {
+            tracing::warn!(
+                ?residence,
+                ?class,
+                bytes,
+                available,
+                ?diagnostics,
+                ?limits,
+                "renderer output could not preserve ordered delivery"
+            );
+        }
+        self.terminate();
+        Err(RendererOutputTransportSendError { message })
+    }
+
+    fn enqueue_reserved(
+        &self,
+        message: RendererOutputTransportMessage,
+        class: RendererOutputTransportAdmissionClass,
+        bytes: usize,
+    ) -> Result<(), RendererOutputTransportSendError> {
         let envelope = RendererOutputTransportEnvelope::Message {
             message,
             _reservation: RendererOutputTransportReservation {
@@ -717,14 +790,165 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_oversized_message_terminates_without_entering_the_queue() {
+    async fn oversized_lifecycle_error_keeps_its_cursor_and_the_next_message() {
+        let (sender, mut receiver) = renderer_output_transport_channel_with_limits(test_limits());
+        let stream = stream();
+        let cursor = RendererOutputCursor::new_for_test(stream, 1);
+        sender
+            .send(
+                RendererOutputPublication::new_for_test(
+                    cursor,
+                    vec![observation_record(32 * 1024)],
+                )
+                .into(),
+            )
+            .unwrap();
+        let Some(RendererOutputTransportMessage::Publication(delivered)) = receiver.recv().await
+        else {
+            panic!("diagnostic lost")
+        };
+        assert_eq!(delivered.cursor(), cursor);
+        let RendererOutputItem::Observation(RendererProtocolObservation::RuntimeLifecycleError {
+            text,
+            ..
+        }) = delivered.records()[0].item()
+        else {
+            panic!("wrong observation")
+        };
+        assert!(text.contains("truncated"));
+        assert_eq!(sender.diagnostics().pending_bytes, 0);
+        let next: RendererOutputTransportMessage = RendererOutputPublication::new_for_test(
+            RendererOutputCursor::new_for_test(stream, 2),
+            vec![observation_record(1)],
+        )
+        .into();
+        sender.send(next.clone()).unwrap();
+        assert_eq!(receiver.recv().await, Some(next));
+    }
+
+    #[tokio::test]
+    async fn oversized_inspector_reply_returns_one_error_after_its_notifications() {
+        use crate::runtime::{
+            RendererRuntimeInspectorMessage as Message, RendererRuntimeInspectorMessageBatch,
+        };
+        use moli_page_types::{DevToolsSessionKey, RendererDevToolsAgentToken};
+        use serde_json::json;
+        let (sender, mut receiver) = renderer_output_transport_channel_with_limits(test_limits());
+        let messages = vec![
+            Message::protocol(moli_inspector_json::InspectorJson::from_slice(
+                &serde_json::to_vec(&json!({"method":"Runtime.consoleAPICalled","params":{"args":["a".repeat(8192)],"executionContextId":3,"type":"log","timestamp":123.25}})).unwrap()
+            ).unwrap()),
+            Message::protocol(json!({"id":45,"result":{"value":"b".repeat(64*1024)}})),
+            Message::protocol(json!({"id":46,"result":{"value":"c".repeat(1024)}})),
+        ];
+        let batch = RendererRuntimeInspectorMessageBatch::new(
+            RendererDevToolsAgentToken::allocate(),
+            DevToolsSessionKey::Primary,
+            messages,
+        );
+        let record = RendererOutputRecord::new_for_test(RendererOutputItem::Observation(
+            RendererProtocolObservation::RuntimeInspector(batch),
+        ));
+        sender.send(publication(1, vec![record])).unwrap();
+        let Some(RendererOutputTransportMessage::Publication(delivered)) = receiver.recv().await
+        else {
+            panic!("transport closed")
+        };
+        let (
+            _,
+            RendererOutputItem::Observation(RendererProtocolObservation::RuntimeInspector(batch)),
+        ) = delivered.into_records().pop().unwrap().into_parts()
+        else {
+            panic!("wrong observation")
+        };
+        let messages: Vec<_> = batch
+            .messages
+            .into_iter()
+            .map(Message::into_v8_inspector_message)
+            .collect();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["params"]["executionContextId"], 3);
+        assert_eq!(messages[0]["method"], "Runtime.consoleAPICalled");
+        assert_eq!(messages[0]["params"]["timestamp"], 123.25);
+        assert_eq!(messages[0]["params"]["type"], "log");
+        assert!(
+            messages[0]["params"]["args"][0]["value"]
+                .as_str()
+                .unwrap()
+                .contains("truncated")
+        );
+        assert_eq!(messages[1]["id"], 45);
+        assert_eq!(messages[1]["error"]["code"], -32000);
+        assert_eq!(
+            messages[2],
+            json!({"id":46,"result":{"value":"c".repeat(1024)}})
+        );
+        assert_eq!(sender.diagnostics().pending_bytes, 0);
+        assert!(!sender.diagnostics().terminal);
+    }
+
+    #[cfg(feature = "devtools")]
+    #[tokio::test]
+    async fn oversized_native_reply_keeps_session_and_notifications() {
+        use crate::runtime::{
+            RendererNativeCommandTerminal, RendererNativeProtocolNotification,
+            RendererNativeProtocolResponse,
+        };
+        use moli_page_types::{DevToolsSessionKey, FrontendCommandId, RendererAgentAttachmentId};
+        use serde_json::json;
+        let (sender, mut receiver) = renderer_output_transport_channel_with_limits(test_limits());
+        let attachment_id = RendererAgentAttachmentId::allocate();
+        let notification = RendererNativeProtocolNotification::Json(
+            json!({"method":"DOM.documentUpdated","params":{}}),
+        );
+        let reply = RendererNativeCommandTerminal {
+            command_id: FrontendCommandId::new(73),
+            session: DevToolsSessionKey::Primary,
+            attachment_id,
+            reply: RendererNativeProtocolResponse {
+                result: Ok(json!({"data":"a".repeat(96*1024)})),
+                notifications: vec![notification.clone()],
+                state_updates: vec![],
+            },
+        };
+        let record = RendererOutputRecord::new_for_test(RendererOutputItem::NativeTerminal(reply));
+        sender.send(publication(1, vec![record])).unwrap();
+        let Some(RendererOutputTransportMessage::Publication(delivered)) = receiver.recv().await
+        else {
+            panic!("transport closed")
+        };
+        let RendererOutputItem::NativeTerminal(terminal) = delivered.records()[0].item() else {
+            panic!("missing terminal")
+        };
+        assert_eq!(terminal.command_id, FrontendCommandId::new(73));
+        assert_eq!(terminal.session, DevToolsSessionKey::Primary);
+        assert_eq!(terminal.attachment_id, attachment_id);
+        assert_eq!(terminal.reply.notifications, [notification]);
+        assert_eq!(terminal.reply.result.as_ref().unwrap_err().code, -32000);
+        assert!(!sender.diagnostics().terminal);
+    }
+
+    #[tokio::test]
+    async fn oversized_required_message_terminates_without_entering_the_queue() {
         let mut limits = test_limits();
         limits.max_message_bytes = 4 * 1024;
         let (sender, mut receiver) = renderer_output_transport_channel_with_limits(limits);
 
         assert!(
             sender
-                .send(publication(1, vec![observation_record(4 * 1024)]))
+                .send(publication(
+                    1,
+                    vec![RendererOutputRecord::new_for_test(
+                        RendererOutputItem::Observation(RendererProtocolObservation::WindowOpen(
+                            crate::runtime::RendererPendingWindowOpenEvent {
+                                url: "x".repeat(4096),
+                                window_name: String::new(),
+                                window_features: vec![],
+                                user_gesture: false
+                            }
+                        ))
+                    )]
+                ))
                 .is_err()
         );
         assert_eq!(receiver.recv().await, None);
