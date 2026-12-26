@@ -1976,6 +1976,40 @@ fn computed_line_height_resolves_numbers_and_percentages() {
 }
 
 #[test]
+fn computed_margins_saturate_overflowing_percentages() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-margin.test/",
+        r#"<!doctype html><div style="width:400px"><div id="target"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"
+        const el = document.getElementById('target');
+        const style = getComputedStyle(el);
+        [
+            'calc(-infinity * 1%)',
+            'min(1px, -infinity * 1%)',
+            'calc(infinity * 1%)',
+            'calc(NaN * 1%)',
+            'calc(25% + 3px)'
+        ].map(value => {
+            el.style.marginInline = value;
+            return [style.marginLeft, style.marginRight].join(',');
+        }).join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "-3.40282e+38px,-3.40282e+38px|-3.40282e+38px,-3.40282e+38px|",
+            "3.40282e+38px,3.40282e+38px|0px,0px|103px,103px"
+        )
+    );
+}
+
+#[test]
 fn computed_horizontal_auto_margins_resolve_to_pixels() {
     let mut vm = new_storage_test_vm("https://computed-auto-margin.test/");
 

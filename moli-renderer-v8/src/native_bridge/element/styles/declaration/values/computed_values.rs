@@ -178,7 +178,9 @@ pub(super) fn resolved_box_property(
                 } else {
                     right
                 };
-                if !margin.is_auto() || px != 0.0 {
+                // An overflowing box can lose its trailing edge (∞ − ∞).
+                // Resolve the original margin against the containing block in that case.
+                if px.is_finite() && (!margin.is_auto() || px != 0.0) {
                     return Some(format_css_px(f64::from(px)));
                 }
             }
@@ -623,6 +625,13 @@ fn containing_block_dimension(
 }
 
 pub(super) fn format_css_px(value: f64) -> String {
+    // A percentage can overflow when resolved against its basis. Apply the
+    // same bounds as absolute lengths after all used-value arithmetic.
+    let value = if value.is_finite() {
+        value
+    } else {
+        f64::from(CSSPixelLength::new(value as f32).finite().px())
+    };
     format!("{}px", moli_css_parse::format_css_numeric_literal(value))
 }
 
