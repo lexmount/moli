@@ -104,6 +104,47 @@
           );
         });
         check(prefix + '/foreign-error-realm', () => typeError(foreign, {}, other));
+        const revoked = Proxy.revocable(real, {});
+        revoked.revoke();
+        let traps = 0;
+        const author = new Proxy(real, {
+          get() {
+            traps++;
+            throw 42;
+          },
+          getPrototypeOf() {
+            traps++;
+            throw 42;
+          },
+          has() {
+            traps++;
+            throw 42;
+          },
+        });
+        for (const [label, receiver] of [
+          ['undefined', undefined],
+          ['null', null],
+          ['boolean', true],
+          ['number', 42],
+          ['symbol', Symbol('receiver')],
+          ['plain', {}],
+          ['interface-prototype', proto],
+          ['forged-prototype', Object.create(proto)],
+          ['inherit-real', Object.create(real)],
+          ['author-proxy', author],
+          ['revoked-proxy', revoked.proxy],
+          ['html-namespace', doc.createElementNS('http://www.w3.org/1999/xhtml', tag)],
+        ]) {
+          check(
+            prefix + '/receiver/' + label,
+            () => typeError(getter, receiver, realm) && traps === 0
+          );
+        }
+        check(
+          prefix + '/retained-value-after-invalid-calls',
+          () => real.href === value && value instanceof realm.SVGAnimatedString
+        );
+        check(prefix + '/default-empty', () => same(make().href, ''));
       }
     }
   }
