@@ -1473,8 +1473,6 @@ html/browsers/the-window-object/open-close/close_script_defer.html
 html/browsers/the-window-object/window-open-noopener.html?indexed
 html/browsers/the-window-object/window-open-popup-behavior.html
 html/browsers/windows/document-domain-removed-iframe.html
-html/browsers/windows/embedded-opener-remove-frame.html
-html/browsers/windows/embedded-opener.html
 html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https.html
 html/cross-origin-embedder-policy/coep-on-response-from-service-worker.https.html
 html/cross-origin-embedder-policy/service-worker-cache-storage.https.html
