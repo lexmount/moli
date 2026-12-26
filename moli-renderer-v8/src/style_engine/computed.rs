@@ -395,12 +395,11 @@ impl StyloComputedStyleSnapshot {
         }
     }
 
-    pub(crate) fn property_value(&self, property: &str) -> Option<String> {
-        if property.starts_with("--") {
-            return serialize_computed_custom_property(&self.primary, property);
+    pub(crate) fn property_value_by_id(&self, id: &PropertyId) -> Option<String> {
+        if matches!(id, PropertyId::Custom(_)) {
+            return self.resolved_property_value(id.clone());
         }
-        let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        serialize_raw_computed_property(&self.primary, property_id)
+        serialize_raw_computed_property(&self.primary, id.clone())
     }
 
     pub(crate) fn original_display(&self) -> Display {
@@ -414,9 +413,6 @@ impl StyloComputedStyleSnapshot {
     }
 
     pub(crate) fn resolved_property_value(&self, id: PropertyId) -> Option<String> {
-        if let PropertyId::Custom(name) = id {
-            return serialize_custom_property_by_name(&self.primary, name);
-        }
         serialize_resolved_computed_property(&self.primary, id)
     }
 
@@ -499,32 +495,6 @@ pub(super) fn computed_style_property_value(
         viewport,
         super::StyleTreeScopeVersions::current(host, Some(owner_document)),
     );
-    if property.starts_with("--") {
-        if let Some(pseudo_element) = pseudo_element
-            && pseudo_element.is_lazy()
-        {
-            return with_lazily_resolved_pseudo_style(
-                engine,
-                host,
-                document_url,
-                handle,
-                &style_system_key,
-                inputs,
-                pseudo_element,
-                |style| serialize_computed_custom_property(style, property),
-            );
-        }
-        return with_resolved_style(
-            engine,
-            host,
-            document_url,
-            handle,
-            &style_system_key,
-            inputs,
-            pseudo_element,
-            |style, _styles| serialize_computed_custom_property(style, property),
-        );
-    }
     let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
     if let Some(pseudo_element) = pseudo_element
         && pseudo_element.is_lazy()
@@ -1317,10 +1287,14 @@ fn serialize_raw_computed_property(
 
 /// Serializes an already sampled value with CSSOM's length/zoom normalization.
 /// This does not initiate style observation or layout work.
-pub(crate) fn serialize_resolved_computed_property(
+fn serialize_resolved_computed_property(
     style: &ComputedValues,
     property_id: PropertyId,
 ) -> Option<String> {
+    let is_custom = matches!(&property_id, PropertyId::Custom(_));
+    if let PropertyId::Custom(name) = &property_id {
+        style.custom_properties().get_for_cssom(name)?;
+    }
     let mut context = resolved::Context {
         style,
         for_property: property_id.clone(),
@@ -1330,26 +1304,8 @@ pub(crate) fn serialize_resolved_computed_property(
     style
         .computed_or_resolved_property_value(property_id, Some(&mut context), &mut serialized)
         .ok()?;
-    Some(serialized)
-}
-
-fn serialize_computed_custom_property(style: &ComputedValues, property: &str) -> Option<String> {
-    // `property_at(index)` is backed by an O(index) COW-chain walk. Parse the
-    // custom name once and use the map's keyed lookup instead.
-    let PropertyId::Custom(name) = PropertyId::parse_enabled_for_all_content(property).ok()? else {
-        return None;
-    };
-    serialize_custom_property_by_name(style, name)
-}
-
-fn serialize_custom_property_by_name(
-    style: &ComputedValues,
-    name: style::custom_properties::Name,
-) -> Option<String> {
-    style.custom_properties().get_for_cssom(&name)?;
-    let serialized = serialize_resolved_computed_property(style, PropertyId::Custom(name))?;
-    if serialized.is_empty() {
-        return Some(" ".to_owned());
+    if is_custom && serialized.is_empty() {
+        serialized.push(' ');
     }
     Some(serialized)
 }

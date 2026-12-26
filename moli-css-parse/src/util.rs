@@ -22,6 +22,23 @@ fn property_spelling(property: &str) -> String {
     if property == "cssFloat" {
         return "float".to_owned();
     }
+    css_spelling(property)
+}
+
+/// Typed OM takes CSS spelling, with no IDL conversion or whitespace trimming.
+pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> {
+    if property.starts_with("--") {
+        let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+        return Some((property.to_owned(), id));
+    }
+    if property.is_empty() || property.trim() != property {
+        return None;
+    }
+    let (name, id) = resolve_property(css_spelling(property));
+    Some((name, id?))
+}
+
+fn css_spelling(property: &str) -> String {
     let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
     // Stylo models these prefixed grammars as shorthands, while CSSOM
     // accessors have historically addressed the longhand.

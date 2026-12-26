@@ -137,7 +137,7 @@ fn with_computed_style_map<'s, R: Default>(
 pub(crate) fn computed_style_map_values_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    property: &str,
+    property: &crate::style_engine::StyleMapProperty,
     selection: super::MapValueSelection,
 ) -> Option<Vec<StyleMapValue>> {
     with_computed_style_map(scope, style, |read| {
@@ -148,7 +148,7 @@ pub(crate) fn computed_style_map_values_from_object<'s>(
 pub(crate) fn computed_style_map_has_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    property: &str,
+    property: &crate::style_engine::StyleMapProperty,
 ) -> Option<bool> {
     with_computed_style_map(scope, style, |read| read.typed_om_has(property))
 }

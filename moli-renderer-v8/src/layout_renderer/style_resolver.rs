@@ -883,7 +883,14 @@ mod tests {
                         .retained_pass_for_test()
                         .element_styles(target)
                         .unwrap();
-                    assert_eq!(style.property_value("font-size").as_deref(), Some(expected));
+                    assert_eq!(
+                        style
+                            .property_value_by_id(&style::properties::PropertyId::NonCustom(
+                                style::properties::LonghandId::FontSize.into()
+                            ))
+                            .as_deref(),
+                        Some(expected)
+                    );
                 }
                 assert!(resolver.placeholder_style(input).unwrap().is_some());
             });
