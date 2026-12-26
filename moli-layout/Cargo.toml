@@ -17,6 +17,8 @@ moli-svg = { path = "../moli-svg" }
 moli-system-fonts = { path = "../moli-system-fonts" }
 moli-trace = { path = "../moli-trace" }
 read-fonts = "0.41.0"
+# The version that the rasterizer (glifo) draws with.
+skrifa = "0.50.0"
 slotmap = "1.1.1"
 stylo = "0.22"
 style_traits = { package = "stylo_traits", version = "0.22" }

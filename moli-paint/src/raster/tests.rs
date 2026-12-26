@@ -1612,6 +1612,32 @@ fn text_stroke_is_centered_on_the_outline_and_painted_over_the_fill() {
 }
 
 #[test]
+fn glyph_ids_beyond_the_glyph_count_of_the_font_paint_nothing() {
+    let ahem = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-layout/tests/fixtures/moli-ahem.ttf"
+    ));
+    let mut short_font = ahem.to_vec();
+    let record = (12..)
+        .step_by(16)
+        .find(|&record| &short_font[record..record + 4] == b"maxp")
+        .unwrap();
+    let maxp = u32::from_be_bytes(short_font[record + 8..record + 12].try_into().unwrap()) as usize;
+    short_font[maxp + 4..maxp + 6].copy_from_slice(&34_u16.to_be_bytes());
+
+    for (bytes, is_painted) in [(ahem.to_vec(), true), (short_font, false)] {
+        let mut snapshot = snapshot(80, 80, 1.0);
+        let mut run = ahem_run(&mut snapshot, None, 0.0);
+        run.font = snapshot.intern_font(&peniko::FontData::new(Blob::from(bytes), 0));
+        run.glyphs[0].id = 34;
+        snapshot.push_fragment(PaintFragment::GlyphRun(run));
+
+        let image = raster_snapshot(&snapshot).unwrap();
+        assert_eq!(is_black(pixel(&image, 35, 30)), is_painted);
+    }
+}
+
+#[test]
 fn paint_order_stroke_fill_paints_the_stroke_beneath_the_fill() {
     let image =
         raster_stroked_ahem_box(Some(moli_layout::PaintTextStroke::css(8.0, RED, true)), 0.0);
