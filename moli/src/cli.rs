@@ -867,6 +867,7 @@ pub enum DumpFormat {
     // Stable machine-readable output for scrapling-style integrations.
     Json,
     Html,
+    /// Render a page as Markdown or extract text from a direct PDF or DOCX download.
     #[value(alias = "md")]
     Markdown,
     #[value(alias = "png")]

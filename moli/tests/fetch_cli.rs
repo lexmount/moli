@@ -47,6 +47,8 @@ mod disable_css;
 mod disable_css_boundaries;
 #[path = "fetch_cli/disable_js.rs"]
 mod disable_js;
+#[path = "fetch_cli/documents.rs"]
+mod documents;
 #[path = "fetch_cli/eval.rs"]
 mod eval;
 #[path = "fetch_cli/file_urls.rs"]
@@ -674,6 +676,7 @@ impl BinaryDocumentFixtureServer {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let app = Router::new()
+            .merge(documents::routes())
             .route("/inline.pdf", get(inline_pdf))
             .route("/inline.docx", get(inline_docx))
             .route("/page.html", get(html_document))
@@ -1466,7 +1469,7 @@ fn cli_fetch_without_dump_writes_pdf_verbatim() -> Result<()> {
 }
 
 #[test]
-fn cli_dump_markdown_rejects_docx_but_keeps_text_documents_renderable() -> Result<()> {
+fn cli_dump_markdown_rejects_invalid_docx_but_keeps_text_documents_renderable() -> Result<()> {
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(BinaryDocumentFixtureServer::spawn())?;
 
@@ -1477,7 +1480,7 @@ fn cli_dump_markdown_rejects_docx_but_keeps_text_documents_renderable() -> Resul
     assert_single_fetch_failure_reason(
         &clean_output(&docx.stderr),
         &docx_url,
-        "raw download output only supports automatic output or --dump json",
+        "could not extract DOCX text",
     );
 
     for (path, expected) in [
