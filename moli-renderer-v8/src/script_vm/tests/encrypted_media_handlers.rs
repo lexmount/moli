@@ -7,7 +7,7 @@ fn encrypted_media_handlers_dispatch_on_audio_and_video_elements() {
         .unwrap();
     vm.eval(include_str!("encrypted_media_handlers.js"))
         .unwrap();
-    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "40");
+    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "120");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
             .unwrap(),

@@ -66,6 +66,29 @@
           });
         }
       }
+      const real = realm.document.createElement('audio');
+      let traps = 0;
+      const proxy = new Proxy(real, {
+        get() {traps++; throw Error('get trap');},
+        getPrototypeOf() {traps++; throw Error('prototype trap');}
+      });
+      const revoked = Proxy.revocable(real, {}); revoked.revoke();
+      for (const [label, receiver] of [
+        ['plain', {}], ['forged', Object.create(realm.HTMLMediaElement.prototype)],
+        ['inherited', Object.create(real)], ['author proxy', proxy], ['revoked proxy', revoked.proxy],
+        ['element', realm.document.createElement('div')], ['document', realm.document],
+        ['window', realm], ['null', null], ['undefined', undefined]
+      ]) {
+        for (const operation of ['get', 'set']) {
+          check(prefix + '/receiver/' + label + '/' + operation, () => {
+            assert(descriptor && typeof descriptor[operation] === 'function', 'accessor must exist before receiver validation');
+            let error;
+            try { descriptor[operation].call(receiver, function() {}); } catch (caught) { error = caught; }
+            assert(error && Object.getPrototypeOf(error) === realm.TypeError.prototype, 'callee realm TypeError');
+            assert(traps === 0, 'brand check must not run author traps');
+          });
+        }
+      }
       for (const tag of ['audio', 'video']) {
         check(prefix + '/' + tag + '/windowless content is disabled, authored callback works', () => {
           const media = detached.createElement(tag);
