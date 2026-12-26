@@ -374,6 +374,7 @@ impl AnimationStyleSamples {
             parent,
             device: self.root_device.get().map(Rc::as_ref),
             container_sizes: None,
+            is_starting_style: false,
         }
     }
 }

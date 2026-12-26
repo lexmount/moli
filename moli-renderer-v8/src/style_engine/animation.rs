@@ -31,7 +31,7 @@ use style::{
     },
     properties_and_values::value::{AllowComputationallyDependent, SpecifiedValue},
     rule_cache::RuleCacheConditions,
-    rule_tree::{CascadeLevel, CascadeOrigin},
+    rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, RuleTree},
     servo_arc::Arc,
     shared_lock::StylesheetGuards,
     stylesheets::{container_rule::ContainerSizeQuery, layer_rule::LayerOrder},
@@ -47,6 +47,12 @@ pub(crate) struct AnimationStyleContext<'a> {
     pub(crate) parent: Option<&'a Arc<ComputedValues>>,
     pub(crate) device: Option<&'a Device>,
     pub(crate) container_sizes: Option<Rc<moli_selector::QueryContainerSizes>>,
+    /// Include the `@starting-style` rules, which no other cascade applies.
+    pub(crate) is_starting_style: bool,
+}
+
+pub(crate) fn has_starting_style(style: &ComputedValues) -> bool {
+    RuleTree::has_starting_style(style.rules())
 }
 
 pub(crate) fn sampled_root_font_basis_changed(
@@ -383,9 +389,16 @@ impl MoliStyleEngine {
         inputs: AnimationStyleContext<'_>,
     ) -> Arc<ComputedValues> {
         let parent_override = inputs.parent;
-        if values.is_empty() && parent_override.is_none() {
+        if values.is_empty() && parent_override.is_none() && !inputs.is_starting_style {
             return base.clone();
         }
+        let cascade_inputs = |style: &ComputedValues| {
+            let mut cascade = CascadeInputs::new_from_style(style);
+            if inputs.is_starting_style {
+                cascade.included_cascade_flags = RuleCascadeFlags::STARTING_STYLE;
+            }
+            cascade
+        };
         let world = self.world_for_document(document);
         self.dom_adapter.with_bound_host(host, |adapter| {
             if let Some(sizes) = inputs.container_sizes {
@@ -408,7 +421,8 @@ impl MoliStyleEngine {
                         .as_ref()
                         .is_none_or(|base| !Arc::ptr_eq(base, sampled))
                 });
-                if values.is_empty() && !parent_changed {
+                let needs_new_base = parent_changed || inputs.is_starting_style;
+                if values.is_empty() && !needs_new_base {
                     return base.clone();
                 }
                 let parent = parent_override.or(parent.as_ref());
@@ -417,13 +431,13 @@ impl MoliStyleEngine {
                 // Re-cascade from the retained rule node, without changing the
                 // canonical baseline. This handles inherited values, explicit
                 // overrides and dependencies such as em/currentColor together.
-                let inherited_base = if parent_changed {
+                let inherited_base = if needs_new_base {
                     let guard = adapter.shared_lock().read();
                     stylist.cascade_style_and_visited_with_device(
                         device,
                         adapter.element(host, handle),
                         base.pseudo().as_ref(),
-                        &CascadeInputs::new_from_style(base),
+                        &cascade_inputs(base),
                         &StylesheetGuards::same(&guard),
                         parent.map(|v| &**v),
                         parent.map(|v| &**v),
@@ -557,7 +571,7 @@ impl MoliStyleEngine {
                 drop(context);
                 let guard = adapter.shared_lock().read();
                 let guards = StylesheetGuards::same(&guard);
-                let mut inputs = CascadeInputs::new_from_style(base);
+                let mut inputs = cascade_inputs(base);
                 for (origin, block) in [
                     (CascadeOrigin::Animations, projection.animations),
                     (CascadeOrigin::Transitions, projection.transitions),
