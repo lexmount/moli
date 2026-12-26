@@ -38,6 +38,46 @@ fn form_controls_named_item_checks_its_own_receiver_before_converting_the_name()
 }
 
 #[test]
+fn form_controls_named_item_stops_at_the_second_match_and_keeps_the_full_list_live() {
+    use crate::native_bridge::element::take_form_lookup_work_for_test;
+
+    let mut vm = new_parsed_test_vm(
+        "https://form-collection-matches.test/",
+        "<!doctype html><form><input id=group name=group><input name=other>\
+         <input name=group><input name=group></form>",
+    );
+    // Resolve the control collection before counting the name checks.
+    assert_eq!(
+        vm.eval("const controls = document.forms[0].elements; controls.length")
+            .unwrap(),
+        "4"
+    );
+    take_form_lookup_work_for_test();
+    assert_eq!(
+        vm.eval("HTMLCollection.prototype.namedItem.call(controls, 'group') === controls[0]")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(take_form_lookup_work_for_test().inspected_nodes, 1);
+    assert_eq!(
+        vm.eval("const group = controls.namedItem('group'); group instanceof RadioNodeList")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(take_form_lookup_work_for_test().inspected_nodes, 3);
+    assert_eq!(vm.eval(r#"(() => {
+        if (group.length !== 3 || group[2] !== controls[3]) return 'truncated';
+        if (controls.group !== group || Object.getOwnPropertyDescriptor(controls, 'group').value !== group)
+            return 'property';
+        controls[2].name = controls[3].name = 'other';
+        if (group.length !== 1 || controls.namedItem('group') !== controls[0]) return 'single';
+        controls[0].remove();
+        if (group.length || controls.namedItem('group') !== null || 'group' in controls) return 'missing';
+        return 'ok';
+    })()"#).unwrap(), "ok");
+}
+
+#[test]
 fn form_named_lookup_checks_only_index_candidates_and_existence_stops_early() {
     use crate::native_bridge::element::take_form_lookup_work_for_test;
     let mut vm = new_parsed_test_vm(
