@@ -498,7 +498,8 @@ impl Element {
     }
 
     pub fn name_attribute(&self) -> Option<&str> {
-        self.attribute("name").filter(|value| !value.is_empty())
+        self.attribute_ns("", "name")
+            .filter(|value| !value.is_empty())
     }
 
     pub fn matches_named_item_key(&self, key: &str) -> bool {

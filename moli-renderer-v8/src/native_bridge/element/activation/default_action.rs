@@ -487,10 +487,9 @@ fn radio_group_members(runtime: &PageScriptHost, handle: DomHandle) -> Vec<DomHa
     let Some(root) = runtime.dom_host().root_node_handle(handle) else {
         return Vec::new();
     };
-    let name = element.attribute("name").unwrap_or_default();
-    if name.is_empty() {
+    let Some(name) = element.name_attribute() else {
         return vec![handle];
-    }
+    };
     let form_owner = form_associated_form_owner(runtime, handle);
     runtime
         .dom_host()
@@ -504,7 +503,7 @@ fn radio_group_members(runtime: &PageScriptHost, handle: DomHandle) -> Vec<DomHa
                 .is_some_and(|candidate_element| {
                     candidate_element.is_html_input()
                         && candidate_element.input_type() == InputType::Radio
-                        && candidate_element.attribute("name") == Some(name)
+                        && candidate_element.matches_name(name)
                         && form_associated_form_owner(runtime, *candidate) == form_owner
                 })
         })

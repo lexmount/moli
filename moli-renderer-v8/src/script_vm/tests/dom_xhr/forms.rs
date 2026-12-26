@@ -7026,6 +7026,48 @@ fn form_top_and_parent_targets_queue_plain_top_level_navigation() {
     }
 }
 #[test]
+fn native_name_lookup_and_canceled_radio_clicks_follow_html_names() {
+    let mut vm = new_storage_html_test_vm(
+        "https://native-name-lookup-and-canceled-radio-clicks-follow-html-names.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const form = document.createElement("form");
+          document.body.append(form);
+          const a = document.createElement("input");
+          const b = document.createElement("input");
+          a.type = b.type = "radio";
+          a.setAttributeNS("urn:other", "name", "foreign");
+          b.setAttributeNS("urn:other", "name", "foreign");
+          form.append(a, b);
+          a.checked = true;
+          b.click();
+          if (!a.checked || !b.checked || form.elements.namedItem("foreign") ||
+              document.getElementsByName("foreign").length) return false;
+          b.checked = false;
+          a.setAttributeNS(null, "name", "group");
+          if (form.elements.namedItem("group") !== a) return false;
+          const group = document.getElementsByName("group");
+          b.setAttributeNS("urn:other", "name", "another");
+          b.setAttributeNS(null, "name", "group");
+          if (group.length !== 2) return false;
+          b.addEventListener("click", event => event.preventDefault(), { once: true });
+          b.click();
+          if (!a.checked || b.checked) return false;
+          b.click();
+          if (a.checked || !b.checked) return false;
+          b.removeAttributeNS(null, "name");
+          return group.length === 1 && group[0] === a && form.elements.namedItem("group") === a;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn form_elements_collection_exposes_named_item() {
     let mut vm = new_storage_test_vm("https://form-elements-named-item.test/");
 
