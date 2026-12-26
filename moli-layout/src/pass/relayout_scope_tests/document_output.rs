@@ -90,12 +90,12 @@ fn document_resize_patches_geometry_without_a_numeric_boundary() {
             )
             .unwrap();
             previous = match pass.into_update() {
-                // Changing the first sibling's height relocates the entire
-                // 100-item branch even though very few sizes were computed.
-                Ok(pass) if (!paint && index == 0) || index == 2 => pass,
+                // Translating the large block preserves all direct leaves.
+                // A nested paragraph still requires rebuilding the branch.
+                Ok(pass) if (!paint && index == 0) || (index == 2 && paragraph == Some(3)) => pass,
                 Ok(_) => panic!("expected a sparse geometry publication"),
                 Err(patch) => {
-                    assert_ne!(index, 2);
+                    assert!(index != 2 || paragraph != Some(3));
                     assert!(patch.projected_boxes() <= 5);
                     patch.check_coverage(&tree, &full.tree);
                     patch.commit(&mut tree).unwrap()

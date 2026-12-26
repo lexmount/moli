@@ -3,12 +3,15 @@
 //! distinct. Expand changed placements down the numeric tree, then close the
 //! scratch coordinate system over its parent and sticky dependencies.
 use super::*;
+use crate::layout_tree::BranchTranslation;
 use std::sync::Arc;
 
 pub(super) struct PlacementEdit {
     pub(super) publication: Arc<()>,
     pub(super) placements: Vec<BoxPlacement>,
     pub(super) origins: Vec<LayoutPoint>,
+    pub(super) ordinary_parent: Option<LayoutOutputBoxId>,
+    pub(super) translation: Option<BranchTranslation>,
     pub(super) viewport_translation: Option<ScrollTranslation>,
     pub(super) retained_bytes: usize,
     pub(super) frame_placements_changed: bool,
@@ -32,6 +35,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         let root = world.output_id(world.root);
         // Changes to scroll ownership, embedded documents and split inline
         // membership require rebuilding their document-wide indexes.
+        if previous.boxes.materialized() {
+            stats.reason = "translation_materialized";
+            return None;
+        }
         if root != previous.root_box
             || root.index() >= prefix
             || scroll.has_local_translation()
@@ -106,6 +113,58 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         if scroll_changed {
             descendants.extend(scroll.fixed.iter().copied());
             descendants.extend(scroll.sticky.keys().copied());
+        }
+        // A single ordinary block can carry its unchanged leaves with it.
+        // A later edit of any leaf, a structural change, or another moving
+        // root must rebuild from numeric placements instead of reading the
+        // leaves' original coordinate records as current ones.
+        let mut translation = previous.boxes.translation();
+        let ordinary_parent = scroll.ordinary_parent.filter(|&parent| {
+            let i = parent.index();
+            prefix == world.len()
+                && prefix == previous.boxes.len()
+                && !previous.has_svg_viewports()
+                && previous.embedded_frames().next().is_none()
+                && descendants.iter().all(|&moved| moved == i)
+                && !ids
+                    .iter()
+                    .any(|&index| scroll.placements[index].parent == Some(parent))
+                && world.boxes[i].kind == crate::LayoutBoxKind::PrincipalBlock
+                && !world.boxes[i].style.is_floated()
+                && !world.boxes[i].is_replaced()
+                && previous.boxes.local()[i].position == crate::LayoutPosition::Static
+                && !previous.boxes.local()[i].is_in_top_layer
+                && !previous.boxes.local()[i].scroll_extent.is_scroll_container
+                && placement(i).0.parent == scroll.placements[i].parent
+                && placement(i).0.transform == ResolvedLayoutTransform::IDENTITY
+                && scroll.placements[i].transform == ResolvedLayoutTransform::IDENTITY
+        });
+        if let Some(parent) = ordinary_parent {
+            if !descendants.is_empty() {
+                if translation.is_none()
+                    && previous
+                        .retention_metrics()
+                        .estimated_geometry_bytes
+                        .saturating_add(crate::FrozenLayoutBoxes::<N>::borrow_budget(
+                            previous.boxes.len(),
+                            previous.box_allocations(),
+                        ))
+                        > crate::MAX_RETAINED_LAYOUT_TREE_BYTES
+                {
+                    stats.reason = "translation_budget";
+                    stats.collect_us = PublicationProfile::micros(collecting);
+                    return None;
+                }
+                translation = translation
+                    .or_else(|| BranchTranslation::new(&previous.boxes.local()[parent.index()]));
+                if translation.is_some() {
+                    descendants.clear();
+                }
+            }
+        } else if translation.is_some() {
+            stats.reason = "translation_dependency";
+            stats.collect_us = PublicationProfile::micros(collecting);
+            return None;
         }
         let mut visited = HashSet::new();
         while let Some(i) = descendants.pop() {
@@ -192,6 +251,8 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         let remap = |id: LayoutOutputBoxId| LayoutOutputBoxId::from_index(slot(id.index()));
         let mut edit = PlacementEdit {
             publication: Arc::new(()),
+            ordinary_parent,
+            translation,
             placements: Vec::with_capacity(ids.len()),
             origins: Vec::with_capacity(ids.len()),
             retained_bytes: previous.box_allocations(),
@@ -496,6 +557,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             tree.content_size = projection.document_content_size();
             tree.viewport_scroll = projection.viewport_scroll;
             scroll.viewport_translation = edit.viewport_translation;
+            scroll.ordinary_parent = edit.ordinary_parent;
+            tree.boxes.commit_translation(edit.translation);
             scroll.publication = Some(edit.publication.clone());
             index.publication = edit.publication;
             for ((b, placement), origin) in projection

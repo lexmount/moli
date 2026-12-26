@@ -2,6 +2,7 @@ use super::*;
 
 mod block_refresh;
 mod document_output;
+mod translation;
 
 use std::collections::BTreeMap;
 
