@@ -45,12 +45,14 @@ fn intern_cached<'cache, T, F>(
 where
     F: FnOnce(&str) -> T,
 {
-    let mut guard = cache.borrow_mut();
-    let entry = guard
-        .entry(value.to_owned())
-        .or_insert_with(|| Box::new(make(value)));
-    let ptr = &**entry as *const T;
-    drop(guard);
+    let known = cache.borrow().get(value).map(|entry| &**entry as *const T);
+    let ptr = known.unwrap_or_else(|| {
+        let mut cache = cache.borrow_mut();
+        let entry = cache
+            .entry(value.to_owned())
+            .or_insert_with(|| Box::new(make(value)));
+        &**entry as *const T
+    });
 
     // SAFETY: QueryAtomCache never removes entries. A returned reference is
     // tied to &self, so the cache cannot be dropped while callers can still use

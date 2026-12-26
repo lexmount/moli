@@ -25,17 +25,8 @@ impl DocumentRuntime {
         trace_hot_selector_api("querySelector", root, selector);
         match root {
             Some(root) => {
-                if self.dom_host.node(root).is_some_and(Node::is_document) {
-                    let handles = self.selector_engine.query_selector_all_in_host(
-                        &self.dom_host,
-                        root,
-                        selector,
-                    )?;
-                    Ok(handles.into_iter().next())
-                } else {
-                    self.selector_engine
-                        .query_selector_in_host(&self.dom_host, root, selector)
-                }
+                self.selector_engine
+                    .query_selector_in_host(&self.dom_host, root, selector)
             }
             None => self
                 .selector_engine
@@ -107,4 +98,172 @@ fn should_trace_hot_selector(selector: &str) -> bool {
         || selector.contains("link[")
         || selector.contains("[src")
         || selector.contains("[href")
+}
+
+#[cfg(test)]
+mod tests {
+    use url::Url;
+
+    use super::*;
+    use crate::{parser::HtmlParser, selector::query_probe::count_visited_nodes};
+
+    const PAGE: &str = "<html><head><title>Queries</title></head><body>\
+        <section id=a class='card Wide' data-kind=x><p class=note></p></section>\
+        <section id=b class=card data-kind=y><p class=note></p><p id=a></p></section>\
+        <template><section class=card><p class=note></p></section></template>\
+        <svg><linearGradient id=paint></linearGradient></svg>\
+        </body></html>";
+
+    const SELECTORS: &[&str] = &[
+        "#a",
+        "p#a",
+        "[id=a]",
+        ".card",
+        ".CARD",
+        "section",
+        "SECTION",
+        "linearGradient",
+        "[data-kind]",
+        "[data-kind=y]",
+        "section > p",
+        "#b .note",
+        "p + p",
+        "p.note, section",
+        "section:has(#a)",
+        ":scope",
+        ":scope > p",
+        ":scope > section",
+        ":scope .note",
+        "*",
+        "table",
+    ];
+
+    fn runtime_for_page(html: &str) -> DocumentRuntime {
+        let url = Url::parse("https://example.test/").unwrap();
+        DocumentRuntime::new(&HtmlParser::SCRIPTING_ENABLED.parse(url, html.to_owned()))
+    }
+
+    fn append(
+        runtime: &mut DocumentRuntime,
+        parent: DomHandle,
+        name: &str,
+        class: &str,
+    ) -> DomHandle {
+        let host = runtime.dom_host_mut();
+        let element = host.create_element(name);
+        assert!(host.set_attribute(element, "class", class));
+        assert!(host.append_child(parent, element));
+        element
+    }
+
+    fn assert_first_match_leads_all_matches(runtime: &DocumentRuntime, roots: &[DomHandle]) {
+        for &root in roots {
+            for &selector in SELECTORS {
+                let first = runtime.query_selector(Some(root), selector).unwrap();
+                let all = runtime.query_selector_all(Some(root), selector).unwrap();
+
+                assert_eq!(first, all.first().copied(), "{selector} in {root:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn query_selector_returns_the_first_of_all_matches_for_every_kind_of_root() {
+        for (doctype, ignores_class_case) in [("<!doctype html>", false), ("", true)] {
+            let mut runtime = runtime_for_page(&format!("{doctype}{PAGE}"));
+            let document = runtime.document_handle();
+            let find = |runtime: &DocumentRuntime, selector| {
+                runtime.query_selector(Some(document), selector).unwrap()
+            };
+            let body = find(&runtime, "body").unwrap();
+            let section = find(&runtime, "section").unwrap();
+            let template = find(&runtime, "template").unwrap();
+            assert_eq!(find(&runtime, ".CARD").is_some(), ignores_class_case);
+
+            let contents = runtime
+                .dom_host()
+                .parser_template_contents_handle(template)
+                .unwrap();
+            let shadow_root = runtime
+                .dom_host_mut()
+                .attach_shadow_root(section, "open")
+                .unwrap();
+            append(&mut runtime, shadow_root, "p", "note");
+            append(&mut runtime, shadow_root, "section", "card");
+            let detached = runtime.dom_host_mut().create_element("div");
+            append(&mut runtime, detached, "p", "note");
+            let fragment = runtime.dom_host_mut().create_document_fragment();
+            append(&mut runtime, fragment, "section", "card");
+            let other_document = runtime.dom_host_mut().create_detached_html_document();
+            let other_section = append(&mut runtime, other_document, "section", "card");
+            append(&mut runtime, other_section, "p", "note");
+
+            assert_first_match_leads_all_matches(
+                &runtime,
+                &[
+                    document,
+                    body,
+                    section,
+                    contents,
+                    shadow_root,
+                    detached,
+                    fragment,
+                    other_document,
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn query_selector_follows_the_tree_order_through_mutations() {
+        let mut runtime = runtime_for_page(&format!("<!doctype html>{PAGE}"));
+        let document = runtime.document_handle();
+        let first_card = |runtime: &DocumentRuntime| {
+            assert_first_match_leads_all_matches(runtime, &[document]);
+            runtime.query_selector(Some(document), ".card").unwrap()
+        };
+        let body = runtime
+            .query_selector(Some(document), "body")
+            .unwrap()
+            .unwrap();
+        let original = first_card(&runtime).unwrap();
+
+        let last = append(&mut runtime, body, "section", "card");
+        assert_eq!(first_card(&runtime), Some(original));
+
+        assert!(
+            runtime
+                .dom_host_mut()
+                .insert_before(body, last, Some(original))
+        );
+        assert_eq!(first_card(&runtime), Some(last));
+
+        assert!(runtime.dom_host_mut().remove_child(body, last));
+        assert_eq!(first_card(&runtime), Some(original));
+    }
+
+    #[test]
+    fn query_selector_on_a_document_ends_its_walk_at_the_first_match() {
+        const ROWS: usize = 200;
+        let rows = "<p class=row></p>".repeat(ROWS);
+        let runtime = runtime_for_page(&format!(
+            "<!doctype html><html><head></head><body><p id=first class=row></p>{rows}</body></html>"
+        ));
+        let document = runtime.document_handle();
+
+        for selector in ["#first", ".row", "p", "[class]", "body > .row", "p, .row"] {
+            let (first, visited_for_first) =
+                count_visited_nodes(|| runtime.query_selector(Some(document), selector).unwrap());
+            let (all, visited_for_all) = count_visited_nodes(|| {
+                runtime
+                    .query_selector_all(Some(document), selector)
+                    .unwrap()
+            });
+
+            assert_eq!(first, all.first().copied(), "{selector}");
+            assert!(first.is_some(), "{selector}");
+            assert!(visited_for_first < 10, "{selector}: {visited_for_first}");
+            assert!(visited_for_all > ROWS, "{selector}: {visited_for_all}");
+        }
+    }
 }

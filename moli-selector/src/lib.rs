@@ -6,6 +6,8 @@
 mod cssom_selector;
 mod detached_stylo;
 mod error;
+#[cfg(any(test, feature = "test-support"))]
+pub mod query_probe;
 mod stylo;
 
 pub use cssom_selector::{

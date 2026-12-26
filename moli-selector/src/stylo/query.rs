@@ -375,6 +375,8 @@ impl<'a> TNode for QueryNode<'a> {
     }
 
     fn as_element(&self) -> Option<Self::ConcreteElement> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::query_probe::record_visited_node();
         QueryNode::as_element(*self)
     }
 

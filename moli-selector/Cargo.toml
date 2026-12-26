@@ -4,6 +4,9 @@ name = "moli-selector"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-support = []
+
 [dependencies]
 app_units = "0.7.8"
 cssparser = "0.38"
