@@ -40,6 +40,27 @@ pub(crate) enum RenderRuntimeEnvelope {
     InspectorMainReceiverWake(RendererInspectorMainOwnerWake),
 }
 
+impl RenderRuntimeEnvelope {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn is_mouse_button_input(&self) -> bool {
+        match self {
+            Self::Command { command, .. } => matches!(
+                command.as_ref(),
+                RendererOwnerCommand::RunProtocolPageCommand { command, .. }
+                    if command.is_mouse_button_input()
+            ),
+            #[cfg(feature = "molio")]
+            Self::ViewportWheel { .. } => false,
+            Self::InspectorMainReceiverWake(wake) => wake.has_mouse_button_input(),
+        }
+    }
+
+    #[cfg(not(feature = "devtools"))]
+    pub(crate) fn is_mouse_button_input(&self) -> bool {
+        false
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RenderRuntimeHandle {
     state: Weak<RenderRuntimeState>,

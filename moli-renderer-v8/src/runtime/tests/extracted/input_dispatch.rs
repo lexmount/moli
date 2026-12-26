@@ -254,6 +254,337 @@ async fn realtime_timer_network_and_frame_advance_during_sustained_wheel_input()
     }
 }
 
+/// How a client reaches the page: through a DevTools session, or directly as
+/// the command line does.
+#[derive(Clone, Copy, Debug)]
+enum MouseCommandRoute {
+    DevToolsSession,
+    /// The first command to arrive is an ordinary one of another session.
+    DevToolsSessionAfterAnother,
+    Direct,
+    /// A service worker has work for the owner all the time.
+    DirectDuringServiceWorkerWakes,
+}
+
+/// Sends all presses and releases before the page handles the first one, while
+/// `first_expression` waits to run. The events of `target` and the word `task`
+/// for each call of `finish()` come back in their order.
+async fn events_of_arrived_mouse_buttons(
+    route: MouseCommandRoute,
+    body: &str,
+    first_expression: &str,
+    gestures: &[(&str, i32, i32)],
+) -> serde_json::Value {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .renderer_owner_handle()
+        .configure_layout_policy(moli_page_types::LayoutPolicy::Realtime)
+        .unwrap();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let html = format!(
+        r#"<!doctype html>
+        <style>
+          #target, #cover {{ position: absolute; left: 0; top: 0; width: 200px; height: 30px }}
+          #cover {{ display: none }}
+          #field {{ position: absolute; left: 0; top: 100px }}
+        </style>
+        <script>
+        window.events = [];
+        window.finished = new Promise(resolve => {{
+          window.finish = () => {{ events.push('task'); resolve(); }};
+        }});
+        // Long enough for a timer without a delay and for a frame to be due.
+        window.keepBusy = (milliseconds = 40) => {{
+          const end = performance.now() + milliseconds;
+          while (performance.now() < end);
+        }};
+        </script>
+        <input id=field><button id=target>Press</button><div id=cover></div>
+        <script>
+        for (const type of ['mousedown', 'mouseup', 'click', 'dblclick'])
+          target.addEventListener(type, () => events.push(type));
+        {body}
+        </script>"#
+    );
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/arrived-mouse-buttons").unwrap(),
+        &html,
+    )
+    .await;
+
+    let (entered, release) = runtime.install_owner_command_dispatch_gate_for_testing();
+    let gate = page
+        .enqueue_protocol_command(RendererPageCommand::EvaluateExpression {
+            expression: first_expression.to_owned(),
+            await_promise: false,
+        })
+        .unwrap();
+    let mut pending = vec![gate];
+    if matches!(route, MouseCommandRoute::DevToolsSessionAfterAnother) {
+        let ordinary_command = RendererPageCommand::EvaluateExpression {
+            expression: "0".to_owned(),
+            await_promise: false,
+        };
+        pending.push(
+            page.enqueue_protocol_command_in_inspector_session(
+                ordinary_command,
+                Some("session-b".to_owned()),
+            )
+            .unwrap(),
+        );
+    }
+    for &(event_name, buttons, click_count) in gestures {
+        let command =
+            RendererPageCommand::DevTools(RendererDevToolsPageCommand::DispatchMouseEventAtPoint {
+                x: 15.0,
+                y: 15.0,
+                event_name: event_name.to_owned(),
+                button: 0,
+                buttons: Some(buttons),
+                click_count,
+                delta_x: 0.0,
+                delta_y: 0.0,
+                pointer: RendererPointerEventProperties::default(),
+                modifiers: 0,
+                intercept_drags: false,
+            });
+        pending.push(match route {
+            MouseCommandRoute::DevToolsSession | MouseCommandRoute::DevToolsSessionAfterAnother => {
+                page.enqueue_protocol_command_in_inspector_session(
+                    command,
+                    Some("session-a".to_owned()),
+                )
+                .unwrap()
+            }
+            MouseCommandRoute::Direct | MouseCommandRoute::DirectDuringServiceWorkerWakes => {
+                page.enqueue_protocol_command(command).unwrap()
+            }
+        });
+    }
+    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("the first command must reach the owner");
+    let service_worker_wakes = matches!(route, MouseCommandRoute::DirectDuringServiceWorkerWakes)
+        .then(|| {
+            runtime
+                .browser_context_runtime()
+                .service_worker_runtime()
+                .keep_service_lane_ready_for_test()
+        });
+    release.send(()).unwrap();
+    for command in pending {
+        tokio::time::timeout(Duration::from_secs(5), command.wait())
+            .await
+            .expect("each press and release must complete")
+            .unwrap();
+    }
+    drop(service_worker_wakes);
+
+    // The last timer comes after those of all presses.
+    let read_events = page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression: r#"finished
+  .then(() => new Promise(resolve => setTimeout(resolve)))
+  .then(() => events.join(' '))"#
+            .to_owned(),
+        await_promise: true,
+    });
+    let (reply, _) = tokio::time::timeout(Duration::from_secs(5), read_events)
+        .await
+        .expect("the tasks of the press must run after the release")
+        .unwrap();
+    let events = renderer_json_value(reply).unwrap();
+    page.close_async().await.unwrap();
+    events
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_of_a_press_do_not_take_the_target_from_an_arrived_release() {
+    const CLICK_BEFORE_TASK: &str = "mousedown mouseup click task";
+
+    let changes_after_a_press = [
+        (
+            "a timer hides the target",
+            "target.addEventListener('mousedown', () => {
+               setTimeout(() => { target.style.display = 'none'; finish(); });
+               keepBusy();
+             });",
+            CLICK_BEFORE_TASK,
+        ),
+        (
+            "a timer moves the target",
+            "target.addEventListener('mousedown', () => {
+               setTimeout(() => { target.style.left = '300px'; finish(); });
+               keepBusy();
+             });",
+            CLICK_BEFORE_TASK,
+        ),
+        (
+            "a timer covers the target",
+            "target.addEventListener('mousedown', () => {
+               setTimeout(() => { cover.style.display = 'block'; finish(); });
+               keepBusy();
+             });",
+            CLICK_BEFORE_TASK,
+        ),
+        (
+            "a list of suggestions closes when its field loses the focus",
+            "field.focus();
+             field.addEventListener('blur', () => {
+               setTimeout(() => { target.style.display = 'none'; finish(); });
+               keepBusy();
+             });",
+            CLICK_BEFORE_TASK,
+        ),
+        (
+            "a frame hides the target",
+            "target.addEventListener('mousedown', () => {
+               requestAnimationFrame(() => { target.style.display = 'none'; finish(); });
+               keepBusy();
+             });",
+            CLICK_BEFORE_TASK,
+        ),
+        (
+            "a later timer hides the target",
+            "target.addEventListener('mousedown', () => {
+               setTimeout(() => { target.style.display = 'none'; finish(); }, 150);
+             });",
+            CLICK_BEFORE_TASK,
+        ),
+        (
+            "a list of suggestions closes during the press",
+            "field.focus();
+             field.addEventListener('blur', () => {
+               target.style.display = 'none';
+               finish();
+             });",
+            // The press itself removed the target, so browsers send no click.
+            "mousedown task",
+        ),
+    ];
+
+    for (change, body, expected) in changes_after_a_press {
+        let events = events_of_arrived_mouse_buttons(
+            MouseCommandRoute::DevToolsSession,
+            body,
+            "0",
+            &[("mousedown", 1, 1), ("mouseup", 0, 1)],
+        )
+        .await;
+
+        assert_eq!(events, expected, "{change}");
+    }
+}
+
+/// Playwright sends a double click without waiting between its events. Chromium
+/// then runs all four before the tasks that the first press queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn arrived_events_of_a_double_click_run_before_page_tasks() {
+    for route in [
+        MouseCommandRoute::DevToolsSession,
+        MouseCommandRoute::Direct,
+    ] {
+        let events = events_of_arrived_mouse_buttons(
+            route,
+            "target.addEventListener('mousedown', () => { setTimeout(finish); keepBusy(); });",
+            "0",
+            &[
+                ("mousedown", 1, 1),
+                ("mouseup", 0, 1),
+                ("mousedown", 1, 2),
+                ("mouseup", 0, 2),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            events, "mousedown mouseup click mousedown mouseup click dblclick task task",
+            "{route:?}"
+        );
+    }
+}
+
+/// One wake stands for the commands of all sessions. It is announced for the
+/// ordinary command, before the press arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_behind_a_command_of_another_session_runs_before_page_tasks() {
+    let events = events_of_arrived_mouse_buttons(
+        MouseCommandRoute::DevToolsSessionAfterAnother,
+        "",
+        "setTimeout(() => { target.style.display = 'none'; finish(); }); keepBusy();",
+        &[("mousedown", 1, 1), ("mouseup", 0, 1)],
+    )
+    .await;
+
+    assert_eq!(events, "mousedown mouseup click task");
+}
+
+/// The page is busy until its first memory maintenance is due, so that a page
+/// task and the maintenance both wait when the press arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_page_task_runs_between_a_press_and_a_release_when_maintenance_is_due() {
+    let busy_milliseconds =
+        crate::script_vm::ISOLATE_MEMORY_PRESSURE_SAMPLE_INTERVAL.as_millis() + 100;
+    let first_expression = format!(
+        "setTimeout(() => {{ target.style.display = 'none'; finish(); }});
+         keepBusy({busy_milliseconds});"
+    );
+    let events = events_of_arrived_mouse_buttons(
+        MouseCommandRoute::Direct,
+        "",
+        &first_expression,
+        &[("mousedown", 1, 1), ("mouseup", 0, 1)],
+    )
+    .await;
+
+    assert_eq!(events, "mousedown mouseup click task");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_page_task_runs_between_a_press_and_a_release_when_a_worker_wakes_the_owner() {
+    let events = events_of_arrived_mouse_buttons(
+        MouseCommandRoute::DirectDuringServiceWorkerWakes,
+        "",
+        "setTimeout(() => { target.style.display = 'none'; finish(); }); keepBusy();",
+        &[("mousedown", 1, 1), ("mouseup", 0, 1)],
+    )
+    .await;
+
+    assert_eq!(events, "mousedown mouseup click task");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arrived_clicks_do_not_hold_back_page_tasks_forever() {
+    let clicks = [("mousedown", 1, 1), ("mouseup", 0, 1)].repeat(50);
+
+    for route in [
+        MouseCommandRoute::DevToolsSession,
+        MouseCommandRoute::Direct,
+    ] {
+        let events = events_of_arrived_mouse_buttons(
+            route,
+            "target.addEventListener('mousedown', () => {
+               setTimeout(finish);
+               keepBusy();
+             }, { once: true });",
+            "0",
+            &clicks,
+        )
+        .await;
+        let (before_task, _) = events.as_str().unwrap().split_once("task").unwrap();
+        let input_count = before_task
+            .split_whitespace()
+            .filter(|event| matches!(*event, "mousedown" | "mouseup"))
+            .count();
+
+        // Another turn of the page, such as a frame, can come before the timer,
+        // and eight inputs may go before each turn.
+        assert!((2..25).contains(&input_count), "{route:?}: {events}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn realtime_input_scroll_io_and_dynamic_checkbox_complete_without_capture() {
     let runtime = JsRuntime::initialize();
