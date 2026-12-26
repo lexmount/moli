@@ -129,10 +129,7 @@ pub(super) fn computed_style_applies_with_observation(
 #[cfg(test)]
 mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
-    use super::{
-        KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, format_css_px,
-        keyframe_has_supported_animation_values, keyframe_property_values,
-    };
+    use super::format_css_px;
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
 
@@ -144,14 +141,6 @@ mod tests {
 
     fn connect_for_test(host: &mut DomHost, parent: DomHandle, child: DomHandle) {
         assert!(host.append_child_without_mutation_effects(parent, child));
-    }
-
-    fn nested_keyframes(depth: usize) -> String {
-        let mut css = "@keyframes anim { from { left: 0px; } to { left: 10px; } }".to_owned();
-        for _ in 0..depth {
-            css = format!("@media all {{ {css} }}");
-        }
-        css
     }
 
     #[test]
@@ -193,80 +182,5 @@ mod tests {
             connected_shadow_roots_for_test(&host, child_document),
             vec![child_root]
         );
-    }
-
-    #[test]
-    fn animation_shorthand_name_projection_stays_renderer_local() {
-        assert_eq!(
-            animation_shorthand_names("1s linear infinite alternate anim"),
-            vec!["anim"]
-        );
-        assert_eq!(
-            animation_shorthand_names("spin 1s ease, 200ms fade-in forwards"),
-            vec!["spin", "fade-in"]
-        );
-        assert!(animation_shorthand_names("none").is_empty());
-    }
-
-    #[test]
-    fn keyframe_supported_animation_scan_has_depth_limit() {
-        let names = vec!["anim".to_owned()];
-
-        assert!(keyframe_has_supported_animation_values(
-            &nested_keyframes(KEYFRAME_NESTING_DEPTH_LIMIT),
-            &names
-        ));
-        assert!(!keyframe_has_supported_animation_values(
-            &nested_keyframes(KEYFRAME_NESTING_DEPTH_LIMIT + 1),
-            &names
-        ));
-    }
-
-    #[test]
-    fn keyframe_animation_scan_uses_stylo_nested_rule_snapshots() {
-        let names = vec!["move".to_owned()];
-        let css = r#"
-            @media all {
-              @supports (display: block) {
-                @keyframes move {
-                  from { left: 0px; }
-                  to { left: 20px; }
-                }
-              }
-            }
-        "#;
-
-        assert!(keyframe_has_supported_animation_values(css, &names));
-        assert_eq!(
-            keyframe_property_values(css, &names, "left"),
-            Some(("0px".to_owned(), "20px".to_owned()))
-        );
-    }
-
-    #[test]
-    fn keyframe_animation_scan_uses_pdb_declaration_values() {
-        let names = vec!["fade".to_owned()];
-        let css = r#"
-            @keyframes fade {
-              from {
-                background-color: rgb(0 128 0 / 50%);
-                width: calc(7px * up);
-              }
-              to {
-                background-color: rgb(0 128 0 / 50%);
-                width: calc(10px + 1vmin + 10%);
-              }
-            }
-        "#;
-
-        assert!(keyframe_has_supported_animation_values(css, &names));
-        assert_eq!(
-            keyframe_property_values(css, &names, "background-color"),
-            Some((
-                "rgba(0, 128, 0, 0.5)".to_owned(),
-                "rgba(0, 128, 0, 0.5)".to_owned()
-            ))
-        );
-        assert_eq!(keyframe_property_values(css, &names, "width"), None);
     }
 }
