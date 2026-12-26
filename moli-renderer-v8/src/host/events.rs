@@ -427,6 +427,11 @@ fn invoke_listener_phase<'s>(
             else {
                 continue;
             };
+            // EventHandler values use LegacyTreatNonObjectAsNull. An object
+            // keeps the handler slot even when it cannot be called.
+            if is_handler && !prepared.is_callable() {
+                continue;
+            }
             if entry.once {
                 let host = unsafe { &mut *host_ptr };
                 host.events

@@ -385,6 +385,36 @@ mod node_compilation;
 mod document_replacement;
 
 #[test]
+fn non_callable_event_handlers_keep_identity_and_listener_position() {
+    let mut vm = new_storage_html_test_vm(
+        "https://non-callable-event-handlers-keep-identity-and-listener-position.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const [target, type] of [[window, 'resize'], [document, 'click'], [document.createElement('button'), 'click']]) {
+            const prop = 'on' + type;
+            const calls = [];
+            const obj = { handleEvent() { calls.push('listener'); } };
+            target.addEventListener(type, () => calls.push('before'));
+            target[prop] = obj;
+            if (target[prop] !== obj) return false;
+            target.addEventListener(type, obj);
+            target.dispatchEvent(new Event(type));
+            if (calls.join() !== 'before,listener') return false;
+            calls.length = 0;
+            target[prop] = () => calls.push('handler');
+            target.dispatchEvent(new Event(type));
+            if (calls.join() !== 'before,handler,listener') return false;
+            target[prop] = 1;
+            if (target[prop] !== null) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn native_wheel_event_delta_accessors() {
     let mut vm = new_storage_test_vm("https://event-accessors.test/");
     let result = vm
