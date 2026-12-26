@@ -1661,3 +1661,84 @@ async fn document_csp_decides_whether_a_dedicated_worker_starts() {
         );
     }
 }
+
+#[tokio::test]
+async fn dedicated_worker_checks_the_creator_origin_before_csp() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for report_only in [false, true] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://worker-csp.test/page",
+            &loader,
+        );
+        let policies = ["worker-src 'none'".to_owned()];
+        if report_only {
+            vm.set_response_content_security_report_only_policies(&policies);
+        } else {
+            vm.set_response_content_security_policies(&policies);
+        }
+        let result = vm.eval(r#"
+            globalThis.violations = [];
+            document.addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+            const base = document.createElement('base');
+            base.href = 'https://other.test/';
+            document.head.appendChild(base);
+            const attempt = (url, type) => {
+                try {
+                    new Worker(url, {type});
+                    return 'started';
+                } catch (e) {
+                    return [e instanceof DOMException, e.name, e.code].join('/');
+                }
+            };
+            [attempt('child.js', 'classic'), attempt('https://worker-csp.test:444/w.js', 'module'),
+             attempt('blob:https://other.test/id', 'classic'), attempt('https://[', 'classic')].join()
+        "#).unwrap();
+        assert_eq!(
+            result,
+            "true/SecurityError/18,true/SecurityError/18,true/SecurityError/18,true/SyntaxError/12"
+        );
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(vm.eval("violations.join()").unwrap(), "");
+        assert!(vm.dedicated_worker_execution_contexts_for_test().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let page = format!("http://{}/page", listener.local_addr().unwrap());
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&page, &loader);
+    vm.set_response_content_security_policies(&["worker-src 'none'".to_owned()]);
+    vm.eval(
+        r#"
+        globalThis.result = '';
+        let constructing = true;
+        const base = document.createElement('base');
+        base.href = 'https://other.test/';
+        document.head.appendChild(base);
+        const worker = new Worker(location.origin + '/blocked.js', {type:'module'});
+        worker.onerror = e => {
+            const before = e.defaultPrevented;
+            e.preventDefault();
+            result = [constructing, e.target === worker, e.constructor.name, e.isTrusted,
+                      e.bubbles, e.cancelable, before, e.defaultPrevented].join();
+        };
+        constructing = false;
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "result",
+        "false,true,Event,true,false,true,false,true",
+        "CSP worker error",
+    )
+    .await;
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
