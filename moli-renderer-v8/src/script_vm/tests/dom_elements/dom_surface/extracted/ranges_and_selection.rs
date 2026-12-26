@@ -1627,6 +1627,39 @@ fn range_insert_node_preserves_split_text_utf16() {
 }
 
 #[test]
+fn typing_after_a_lone_padding_break_replaces_it_and_keeps_real_breaks() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '';
+            el.focus();
+            const s = getSelection();
+
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            for (const [html, expected, removed] of [
+                ['<br>', 'X', true],
+                ['<div><br></div>', '<div>X</div>', true],
+                ['<br id="marker">', '<br id="marker">X', false],
+                ['<br><br>', '<br>X<br>', false],
+                ['a<br>', 'a<br>X', false]
+            ]) {
+                el.innerHTML = html;
+                const br = el.querySelector('br'), parent = br.parentNode;
+                s.collapse(parent, Array.from(parent.childNodes).indexOf(br) + 1);
+                if (!document.execCommand('insertText', false, 'X')) return false;
+                if (el.innerHTML !== expected || br.isConnected === removed) return el.innerHTML;
+                if (!s.isCollapsed || s.focusNode.parentNode !== parent || s.focusNode.data !== 'X' || s.focusOffset !== 1) return 'caret';
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_svg_element_deselect_all_clears_the_owner_document_selection() {
     let mut vm = new_parsed_test_vm(
         "https://svg-deselect-all.test/",

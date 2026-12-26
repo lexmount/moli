@@ -273,7 +273,7 @@ fn replace_selected_dom_range<'s>(
         return false;
     }
     if mode == TextRangeInsertionMode::Typing && !replacement_text.is_empty() {
-        remove_trailing_padding_break(scope, text_node);
+        remove_lone_padding_break(scope, text_node);
     }
     collapse_selection_to(
         scope,
@@ -284,7 +284,7 @@ fn replace_selected_dom_range<'s>(
     true
 }
 
-fn remove_trailing_padding_break<'s>(
+fn remove_lone_padding_break<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     text: v8::Local<'s, v8::Object>,
 ) {
@@ -298,10 +298,22 @@ fn remove_trailing_padding_break<'s>(
     let Some(parent) = dom.parent_node(handle) else {
         return;
     };
-    // Only the newly inserted text and the candidate padding break may be present.
-    if dom.first_child(parent) == Some(handle)
-        && let Some(br) = dom.next_sibling(handle)
-        && dom.next_sibling(br).is_none()
+    // A caret can be before or after a lone placeholder. Check the
+    // two-child shape before deciding which sibling is the break.
+    let Some(first) = dom.first_child(parent) else {
+        return;
+    };
+    let Some(second) = dom.next_sibling(first) else {
+        return;
+    };
+    let br = if first == handle {
+        second
+    } else if second == handle {
+        first
+    } else {
+        return;
+    };
+    if dom.next_sibling(second).is_none()
         && dom
             .node(br)
             .and_then(Node::as_element)
