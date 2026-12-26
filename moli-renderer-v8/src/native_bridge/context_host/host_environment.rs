@@ -133,7 +133,6 @@ impl PageScriptHost {
                         media,
                         &device,
                         document_node.base_url(),
-                        device.quirks_mode(),
                     )
                 })
     }

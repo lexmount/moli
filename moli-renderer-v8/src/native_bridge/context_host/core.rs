@@ -711,7 +711,9 @@ impl PageScriptHost {
             #[cfg(test)]
             style_observation_environment_resolutions: Cell::new(0),
         };
-        host.initialize_style_element_sources_for_document(host.document_handle());
+        let document = host.document_handle();
+        runtime.bind_main_document_media(host.style_engine.document_media(document));
+        host.initialize_style_element_sources_for_document(document);
         host
     }
 

@@ -31,12 +31,8 @@ pub fn parse_media_query_list_with_context(
     })
 }
 
-pub fn evaluate_media_query_list(
-    media_text: &str,
-    device: &Device,
-    base_url: &url::Url,
-    quirks_mode: QuirksMode,
-) -> bool {
+pub fn evaluate_media_query_list(media_text: &str, device: &Device, base_url: &url::Url) -> bool {
+    let quirks_mode = device.quirks_mode();
     let media_list = parse_media_query_list_with_context(media_text, base_url, quirks_mode);
     let mut custom_media = style::stylesheets::CustomMediaEvaluator::none();
     media_list.evaluate(device, quirks_mode, &mut custom_media)
@@ -103,7 +99,6 @@ pub fn screen_media_query_matches(
         media_text,
         &device,
         &url::Url::parse("about:blank").expect("static URL"),
-        quirks_mode,
     )
 }
 
