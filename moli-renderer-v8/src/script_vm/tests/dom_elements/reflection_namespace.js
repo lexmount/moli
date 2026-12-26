@@ -14,6 +14,23 @@
     ['source', 'srcset'],
   ])
     add('usv', tag, property, attribute, ['\ud800x', 'ok', null]);
+  for (const [tag, property] of [
+    ['frame', 'longDesc'],
+    ['iframe', 'longDesc'],
+    ['del', 'cite'],
+    ['ins', 'cite'],
+    ['object', 'codeBase'],
+    ['object', 'data'],
+    ['blockquote', 'cite'],
+    ['q', 'cite'],
+    ['a', 'href'],
+    ['area', 'href'],
+    ['link', 'href'],
+    ['form', 'action'],
+    ['input', 'src'],
+    ['source', 'src'],
+  ])
+    add('url', tag, property, undefined, ['#\ud800x', 'relative', null]);
   const descriptor = (object, key) => {
     while (object) {
       const d = Object.getOwnPropertyDescriptor(object, key);
