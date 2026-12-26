@@ -17,52 +17,22 @@ pub fn canonical_style_property_name(property: &str) -> String {
         return "float".to_owned();
     }
     let lowered = cssom_property_name_for_stylo(property).to_ascii_lowercase();
+    // Stylo models the prefixed transform and perspective grammars as
+    // shorthands. CSSOM accessors have historically addressed the longhand.
     match lowered.as_str() {
-        "color-adjust" => "print-color-adjust".to_owned(),
-        "-webkit-align-content" => "align-content".to_owned(),
-        "-webkit-align-items" => "align-items".to_owned(),
-        "-webkit-align-self" => "align-self".to_owned(),
-        "-webkit-animation" => "animation".to_owned(),
-        "-webkit-animation-delay" => "animation-delay".to_owned(),
-        "-webkit-animation-direction" => "animation-direction".to_owned(),
-        "-webkit-animation-duration" => "animation-duration".to_owned(),
-        "-webkit-animation-fill-mode" => "animation-fill-mode".to_owned(),
-        "-webkit-animation-iteration-count" => "animation-iteration-count".to_owned(),
-        "-webkit-animation-name" => "animation-name".to_owned(),
-        "-webkit-animation-play-state" => "animation-play-state".to_owned(),
-        "-webkit-animation-timing-function" => "animation-timing-function".to_owned(),
-        "-webkit-appearance" => "appearance".to_owned(),
-        "-webkit-backface-visibility" => "backface-visibility".to_owned(),
-        "-webkit-background-clip" => "background-clip".to_owned(),
-        "-webkit-background-origin" => "background-origin".to_owned(),
-        "-webkit-background-size" => "background-size".to_owned(),
-        "-webkit-box-shadow" => "box-shadow".to_owned(),
-        "-webkit-border-radius" => "border-radius".to_owned(),
-        "-webkit-border-top-left-radius" => "border-top-left-radius".to_owned(),
-        "-webkit-border-top-right-radius" => "border-top-right-radius".to_owned(),
-        "-webkit-border-bottom-right-radius" => "border-bottom-right-radius".to_owned(),
-        "-webkit-border-bottom-left-radius" => "border-bottom-left-radius".to_owned(),
-        "-webkit-box-sizing" => "box-sizing".to_owned(),
-        "-webkit-flex" => "flex".to_owned(),
-        "-webkit-flex-basis" => "flex-basis".to_owned(),
-        "-webkit-flex-direction" => "flex-direction".to_owned(),
-        "-webkit-flex-flow" => "flex-flow".to_owned(),
-        "-webkit-flex-grow" => "flex-grow".to_owned(),
-        "-webkit-flex-shrink" => "flex-shrink".to_owned(),
-        "-webkit-flex-wrap" => "flex-wrap".to_owned(),
-        "-webkit-filter" => "filter".to_owned(),
-        "-webkit-justify-content" => "justify-content".to_owned(),
-        "-webkit-order" => "order".to_owned(),
-        "-webkit-perspective" => "perspective".to_owned(),
-        "-webkit-perspective-origin" => "perspective-origin".to_owned(),
-        "-webkit-transform" => "transform".to_owned(),
-        "-webkit-transform-style" => "transform-style".to_owned(),
-        "-webkit-transition" => "transition".to_owned(),
-        "-webkit-transition-delay" => "transition-delay".to_owned(),
-        "-webkit-transition-duration" => "transition-duration".to_owned(),
-        "-webkit-transition-property" => "transition-property".to_owned(),
-        "-webkit-transition-timing-function" => "transition-timing-function".to_owned(),
-        "-webkit-user-select" => "user-select".to_owned(),
+        "-webkit-transform" => "transform".into(),
+        "-webkit-perspective" => "perspective".into(),
+        // The mask family includes distinct legacy grammar and public names.
+        name if name.starts_with("-webkit-mask") => lowered,
+        name if name.starts_with("-webkit-") || name == "color-adjust" => {
+            use style::properties::PropertyId;
+            match PropertyId::parse_enabled_for_all_content(name) {
+                Ok(PropertyId::NonCustom(id)) if id.as_alias().is_some() => {
+                    id.unaliased().name().to_owned()
+                }
+                _ => lowered,
+            }
+        }
         _ => lowered,
     }
 }
@@ -90,12 +60,11 @@ pub fn canonical_style_property_identifier(property: &str) -> String {
             return canonical_style_property_name(&property);
         }
     }
-    let lowered = if property.contains('-') {
-        property.to_ascii_lowercase()
+    if property.contains('-') {
+        canonical_style_property_name(property)
     } else {
-        camel_to_kebab(property).to_ascii_lowercase()
-    };
-    canonical_style_property_name(&lowered)
+        canonical_style_property_name(&camel_to_kebab(property))
+    }
 }
 
 pub fn camel_case_style_property_name(name: &str) -> Option<String> {
