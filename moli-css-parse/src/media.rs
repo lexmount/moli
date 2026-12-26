@@ -28,12 +28,6 @@ pub fn parse_media_query_list_with_context(
     MediaList::parse(&mut context, &mut Parser::new(media_text))
 }
 
-pub fn evaluate_media_query_list(media_text: &str, device: &Device, base_url: &url::Url) -> bool {
-    let media_list =
-        parse_media_query_list_with_context(media_text, base_url, device.quirks_mode());
-    media_list_matches(&media_list, device)
-}
-
 pub fn media_list_matches(media: &MediaList, device: &Device) -> bool {
     media.evaluate(
         device,

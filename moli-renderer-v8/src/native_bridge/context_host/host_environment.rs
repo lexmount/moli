@@ -108,12 +108,11 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<Rc<style::device::Device>> {
-        let quirks_mode = self.dom_host().node(document)?.as_document()?.quirks_mode();
-        let viewport = crate::native_bridge::element::style_viewport_for_document(self, document);
+        let mode = self.dom_host().node(document)?.as_document()?.quirks_mode();
         Some(self.document_media(document).device(
-            viewport,
+            crate::native_bridge::element::style_viewport_for_document(self, document),
             self.style_environment_for_document(document),
-            quirks_mode,
+            mode,
         ))
     }
 
@@ -122,19 +121,20 @@ impl PageScriptHost {
         document: DomHandle,
         media: &str,
     ) -> bool {
-        let Some(document_node) = self.dom_host().node(document).and_then(Node::as_document) else {
+        let Some(node) = self.dom_host().node(document).and_then(Node::as_document) else {
             return false;
         };
-        media.is_empty()
-            || self
-                .media_device_for_document(document)
-                .is_some_and(|device| {
-                    moli_css_parse::evaluate_media_query_list(
-                        media,
-                        &device,
-                        document_node.base_url(),
-                    )
-                })
+        if media.is_empty() {
+            return true;
+        }
+        let state = self.document_media(document);
+        let device = state.device(
+            crate::native_bridge::element::style_viewport_for_document(self, document),
+            self.style_environment_for_document(document),
+            node.quirks_mode(),
+        );
+        let queries = state.media_attribute(media, node.base_url(), device.quirks_mode());
+        media_list_matches(&queries, &device)
     }
 
     pub(crate) fn parsed_media_matches_for_document(
