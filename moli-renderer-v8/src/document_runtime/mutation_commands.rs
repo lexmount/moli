@@ -35,6 +35,11 @@ enum AttributeChangedReactionPolicy {
     EnqueueInCurrentQueue,
 }
 
+enum NamespacedAttributeWrite<'a> {
+    Text(&'a str, bool),
+    Svg(moli_dom::native::SvgBaseValueWrite<'a>),
+}
+
 #[derive(Clone, Copy)]
 enum TextContentReactionPolicy {
     DispatchNow,
@@ -543,18 +548,18 @@ impl DocumentRuntime {
         property: moli_svg::SvgPropertyId,
         value: &moli_svg::SvgValue,
     ) -> Result<bool, moli_svg::SvgValueError> {
-        let serialized = self
+        let write = self
             .dom_host
             .svg_element(handle)
             .ok_or(moli_svg::SvgValueError::UnsupportedProperty)?
-            .serialize_base_value(property, value)?;
+            .prepare_base_value(property, value)?;
         let name = property.name();
         let (namespace, prefix, qualified_name) = if name.namespace == moli_svg::XLINK_NAMESPACE {
             (Some(name.namespace), Some("xlink"), "xlink:href")
         } else {
             (None, None, name.local_name)
         };
-        Ok(self.set_attribute_ns(
+        Ok(self.set_attribute_ns_with_reaction_policy(
             scope,
             host_ptr,
             handle,
@@ -562,7 +567,8 @@ impl DocumentRuntime {
             prefix,
             name.local_name,
             qualified_name,
-            &serialized,
+            NamespacedAttributeWrite::Svg(write),
+            AttributeChangedReactionPolicy::DispatchNow,
         ))
     }
 
@@ -1117,8 +1123,7 @@ impl DocumentRuntime {
             prefix,
             local_name,
             qualified_name,
-            value,
-            false,
+            NamespacedAttributeWrite::Text(value, false),
             AttributeChangedReactionPolicy::DispatchNow,
         )
     }
@@ -1143,8 +1148,7 @@ impl DocumentRuntime {
             prefix,
             local_name,
             qualified_name,
-            value,
-            replace_existing_prefix,
+            NamespacedAttributeWrite::Text(value, replace_existing_prefix),
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
         )
     }
@@ -1158,10 +1162,13 @@ impl DocumentRuntime {
         prefix: Option<&str>,
         local_name: &str,
         qualified_name: &str,
-        value: &str,
-        replace_existing_prefix: bool,
+        write: NamespacedAttributeWrite<'_>,
         reaction_policy: AttributeChangedReactionPolicy,
     ) -> bool {
+        let value = match &write {
+            NamespacedAttributeWrite::Text(value, _) => *value,
+            NamespacedAttributeWrite::Svg(write) => write.serialized(),
+        };
         let started = dom_binding_timing_started();
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         trace_resource_dom_mutation(
@@ -1181,12 +1188,14 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, namespace, local_name, state,
         );
-        let outcome = if replace_existing_prefix {
-            self.dom_host
-                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value)
-        } else {
-            self.dom_host
-                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
+        let outcome = match &write {
+            NamespacedAttributeWrite::Text(_, true) => self
+                .dom_host
+                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value),
+            NamespacedAttributeWrite::Text(_, false) => self
+                .dom_host
+                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value),
+            NamespacedAttributeWrite::Svg(write) => write.apply(&mut self.dom_host),
         };
         let (effects, old_value) = outcome.into_parts();
         if old_value.as_deref() != Some(value) {
@@ -1275,8 +1284,7 @@ impl DocumentRuntime {
                 attribute.prefix(),
                 attribute.local_name(),
                 &qualified_name,
-                attribute.value(),
-                false,
+                NamespacedAttributeWrite::Text(attribute.value(), false),
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
             )
         }
