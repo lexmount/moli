@@ -484,6 +484,7 @@ pub(super) fn retained_current_element_state(
     })?
 }
 
+#[cfg(test)]
 pub(super) fn computed_style_property_value(
     engine: &MoliStyleEngine,
     host: &DomHost,
@@ -1048,6 +1049,7 @@ pub(crate) fn published_style_difference(
     difference
 }
 
+#[cfg(test)]
 fn with_lazily_resolved_pseudo_style<R>(
     engine: &MoliStyleEngine,
     host: &DomHost,

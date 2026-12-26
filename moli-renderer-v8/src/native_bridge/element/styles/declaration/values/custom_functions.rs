@@ -9,6 +9,7 @@ impl ComputedStyleRead<'_> {
         &self,
         handle: DomHandle,
         property: &str,
+        style: Option<&ComputedValues>,
         value: &str,
         serialize: impl FnOnce(&[&str]) -> String,
     ) -> Option<String> {
@@ -20,16 +21,12 @@ impl ComputedStyleRead<'_> {
         if calls.is_empty() {
             return None;
         }
+        let scope = self
+            .runtime
+            .custom_property_scope(handle, style?, property)
+            .or_else(|| self.runtime.dom_host().containing_shadow_root(handle))
+            .or_else(|| self.runtime.dom_host().owner_document_handle(handle))?;
         let inputs = self.observation_inputs.stylesheet_query_snapshot();
-        let scope = computed_custom_property_source_scope(
-            self.runtime,
-            handle,
-            property,
-            value,
-            &inputs,
-            self.context.viewport_width(),
-        )
-        .or_else(|| self.runtime.dom_host().containing_shadow_root(handle))?;
         let functions = visible_custom_functions_for_scope(
             self.runtime,
             &inputs,
@@ -103,82 +100,6 @@ fn collect_custom_calls<'i>(
             calls.push((start..input.position().byte_index(), name));
         }
     }
-}
-
-fn computed_custom_property_source_scope(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    inputs: &FullStyleWorldSnapshot,
-    viewport_width: Option<f64>,
-) -> Option<DomHandle> {
-    for (root, sources) in inputs.shadow_stylesheet_sources.iter().rev() {
-        if stylesheet_sources_compute_custom_property_value(
-            runtime,
-            handle,
-            property,
-            value,
-            inputs,
-            Some((*root, sources)),
-            viewport_width,
-        ) {
-            return Some(*root);
-        }
-    }
-    if stylesheet_sources_compute_custom_property_value(
-        runtime,
-        handle,
-        property,
-        value,
-        inputs,
-        None,
-        viewport_width,
-    ) {
-        return runtime.dom_host().owner_document_handle(handle);
-    }
-    None
-}
-
-fn stylesheet_sources_compute_custom_property_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    inputs: &FullStyleWorldSnapshot,
-    scoped_sources: Option<(DomHandle, &[StyloStylesheetSource])>,
-    viewport_width: Option<f64>,
-) -> bool {
-    let mut scoped_inputs = FullStyleWorldSnapshot {
-        document_stylesheet_sources: Vec::new(),
-        shadow_stylesheet_sources: Vec::new(),
-        script_custom_property_registrations: inputs.script_custom_property_registrations.clone(),
-        environment: inputs.environment,
-        quirks_mode: inputs.quirks_mode,
-    };
-    if let Some((root, sources)) = scoped_sources {
-        scoped_inputs
-            .shadow_stylesheet_sources
-            .push((root, sources.to_vec()));
-    } else {
-        scoped_inputs.document_stylesheet_sources = inputs.document_stylesheet_sources.clone();
-    }
-    let viewport = StyleViewport {
-        width: viewport_width.or_else(|| runtime.style_viewport().width),
-        ..runtime.style_viewport()
-    };
-    let Some(read_document) = runtime.dom_host().owner_document_handle(handle) else {
-        return false;
-    };
-    runtime
-        .computed_style_property_value_from_ephemeral_stylo(
-            handle,
-            property,
-            &scoped_inputs,
-            read_document,
-            viewport,
-        )
-        .is_some_and(|candidate| candidate.trim() == value.trim())
 }
 
 #[derive(Clone, Debug)]

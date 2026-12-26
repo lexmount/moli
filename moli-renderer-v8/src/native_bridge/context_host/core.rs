@@ -709,8 +709,6 @@ impl PageScriptHost {
             #[cfg(test)]
             style_world_shadow_scope_materializations: Cell::new(0),
             #[cfg(test)]
-            stylo_computed_style_property_reads: Cell::new(0),
-            #[cfg(test)]
             style_observation_environment_resolutions: Cell::new(0),
         };
         host.initialize_style_element_sources_for_document(host.document_handle());

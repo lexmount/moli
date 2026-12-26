@@ -108,6 +108,7 @@ impl ComputedStyleRead<'_> {
                         && let Some(text) = self.resolve_custom_functions(
                             self.handle,
                             property,
+                            Some(values),
                             &value.css,
                             |parts| parts.concat(),
                         )
