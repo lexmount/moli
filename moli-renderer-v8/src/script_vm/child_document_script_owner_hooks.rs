@@ -367,7 +367,7 @@ impl<'vm> ChildDocumentScriptOwnerHooks<'vm> {
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
-        load_delay: crate::frame_owner_model::ChildDocumentAsyncClassicScriptLoadDelay,
+        load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
     ) -> bool {
         self.vm
             ._context_host

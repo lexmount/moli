@@ -45,7 +45,7 @@ fn compiled_parser_root_with_dependencies_retains_shared_tree_job() {
             ModuleImportPhase::Evaluation,
         )],
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let dep_url = Url::parse("https://child-module-graph.test/dep.js").expect("dep url");
     let dep_key = ModuleMapKey::java_script(dep_url.clone());
@@ -157,7 +157,7 @@ fn parser_module_graph_evaluated_mark_stays_in_owner_store() {
         root_key,
         Vec::new(),
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
 
     assert!(store.mark_module_graph_evaluated(document_owner, realm_id, entry_id));
@@ -215,7 +215,7 @@ fn dependency_fetch_without_document_modulator_entry_fails_without_materializing
             ModuleImportPhase::Evaluation,
         )],
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let mut resume = store
         .take_parser_module_tree_job(document_owner, realm_id, tree_id)
@@ -273,7 +273,7 @@ fn ready_parser_root_releases_shared_tree_job() {
         root_key,
         Vec::new(),
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let resume = store
         .take_parser_module_tree_job(document_owner, realm_id, tree_id)
@@ -332,7 +332,7 @@ fn parser_tree_advance_complete_builds_graph_ready_action() {
         root_key.clone(),
         Vec::new(),
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let resume = store
         .take_parser_module_tree_job(document_owner, realm_id, tree_id)
@@ -389,7 +389,7 @@ fn parser_tree_advance_failure_builds_graph_failed_action() {
         root_key.clone(),
         Vec::new(),
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let resume = store
         .take_parser_module_tree_job(document_owner, realm_id, tree_id)
@@ -531,7 +531,7 @@ fn parser_tree_resume_for_advance_runner() -> (
         root_key.clone(),
         Vec::new(),
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let resume = store
         .take_parser_module_tree_job(document_owner, realm_id, tree_id)
@@ -730,7 +730,7 @@ fn stale_parser_module_tree_job_restore_does_not_materialize_document_modulator_
         root_key,
         Vec::new(),
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     let resume = store
         .take_parser_module_tree_job(document_owner, realm_id, tree_id)
@@ -780,7 +780,7 @@ fn parser_module_tree_job_resume_is_document_local() {
             ModuleImportPhase::Evaluation,
         )],
         ModuleFetchMetadata::default(),
-        parser_root_load_delay_token(8),
+        parser_root_load_delay(8),
     );
     assert!(
         store

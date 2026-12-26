@@ -320,7 +320,7 @@ pub(crate) fn module_script_graph_ready_work_from_tree_job(
         root.script_handle(),
         root.request_key().clone(),
         root.tree_id(),
-        root.load_delay_token(),
+        root.load_delay(),
         graph,
     )
 }
@@ -338,7 +338,7 @@ pub(crate) fn module_script_graph_failed_work_from_tree_job(
         root.script_handle(),
         root.request_key().clone(),
         Some(root.tree_id()),
-        root.load_delay_token(),
+        root.load_delay(),
         error,
     )
 }
@@ -352,7 +352,7 @@ pub(crate) fn module_script_graph_failed_work_from_root_client(
     script: crate::planning::PreparedScript,
     script_handle: DomHandle,
     request_key: ModuleMapKey,
-    load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
+    load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay,
     error: ModuleLoadError,
 ) -> DocumentModuleGraphFailedWork {
     DocumentModuleGraphFailedWork::new(
@@ -363,7 +363,7 @@ pub(crate) fn module_script_graph_failed_work_from_root_client(
         script_handle,
         request_key,
         None,
-        load_delay_token,
+        load_delay,
         error,
     )
 }

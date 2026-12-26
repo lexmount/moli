@@ -4,13 +4,13 @@ use crate::{
     document_runtime::DomHandle,
     document_script_scheduler::ParserPendingScriptId,
     frame_owner_model::{
-        ChildDocumentModuleFetchTarget, FrameDocumentModuleClientReservation,
-        FrameDocumentModuleDependencyFetchTask, FrameDocumentModuleFetchClientStart,
-        FrameDocumentModuleFetchDisposition, FrameDocumentModulepreloadFetchTask,
-        FrameDocumentModulepreloadMaterializedWork, FrameDocumentModulepreloadTerminalWork,
-        FrameDocumentModulepreloadWorkAwaitingRealm, FrameDocumentParserModuleRootFetchStart,
-        FrameDocumentParserModuleRootStartTask, FrameDocumentTaskOwner, FrameRealmId,
-        FrameRequestKind,
+        ChildDocumentModuleFetchTarget, ChildDocumentScriptLoadDelay,
+        FrameDocumentModuleClientReservation, FrameDocumentModuleDependencyFetchTask,
+        FrameDocumentModuleFetchClientStart, FrameDocumentModuleFetchDisposition,
+        FrameDocumentModulepreloadFetchTask, FrameDocumentModulepreloadMaterializedWork,
+        FrameDocumentModulepreloadTerminalWork, FrameDocumentModulepreloadWorkAwaitingRealm,
+        FrameDocumentParserModuleRootFetchStart, FrameDocumentParserModuleRootStartTask,
+        FrameDocumentTaskOwner, FrameRealmId, FrameRequestKind,
     },
     module_runtime::{
         ModuleFetchMetadata, ModuleGraphFetchedSource, ModuleKind, NativeModuleGraphFetchRequest,
@@ -129,7 +129,7 @@ impl PageScriptHost {
         self.cancel_child_classic_document_script_work(handle);
     }
 
-    pub(in crate::native_bridge::context_host) fn queue_child_parser_module_root_for_current_document(
+    pub(in crate::native_bridge::context_host) fn queue_child_module_root_for_current_document(
         &mut self,
         handle: DomHandle,
         script_handle: DomHandle,
@@ -167,18 +167,19 @@ impl PageScriptHost {
                 parser_position = pending_script_id.parser_position(),
                 script_node_id = ?pending_script_id.script_node_id(),
                 script_url = %script.url,
-                "joined duplicate child parser module handoff without another lifecycle delay"
+                "joined duplicate child module handoff without another lifecycle delay"
             );
             return true;
         }
-        let load_delay_token = if parser_ordered {
+        let load_delay = if parser_ordered {
             self.frame_owner_store
                 .acquire_current_child_parser_deferred_script_load_delay(handle, owner)
+                .map(ChildDocumentScriptLoadDelay::Pending)
         } else {
             self.frame_owner_store
                 .acquire_current_child_async_module_script_load_delay(handle, owner)
         };
-        let Some(load_delay_token) = load_delay_token else {
+        let Some(load_delay) = load_delay else {
             return false;
         };
         let (registered_pending_script_id, accepted, queued_ready_work) = if parser_ordered {
@@ -204,17 +205,13 @@ impl PageScriptHost {
             let _ = self
                 .child_document_script_schedulers
                 .discard_module_script(pending_script_id);
-            let _ = self.release_child_module_script_load_delay(
-                owner,
-                load_delay_token,
-                parser_ordered,
-            );
+            let _ = self.release_child_module_script_load_delay(owner, load_delay, parser_ordered);
             tracing::warn!(
                 owner = ?owner,
                 parser_position = pending_script_id.parser_position(),
                 script_node_id = ?pending_script_id.script_node_id(),
                 script_url = %script.url,
-                "child parser module PendingScript could not enter its selected owner state"
+                "child module PendingScript could not enter its selected owner state"
             );
             return false;
         }
@@ -229,11 +226,7 @@ impl PageScriptHost {
             let _ = self
                 .child_document_script_schedulers
                 .discard_module_script(pending_script_id);
-            let _ = self.release_child_module_script_load_delay(
-                owner,
-                load_delay_token,
-                parser_ordered,
-            );
+            let _ = self.release_child_module_script_load_delay(owner, load_delay, parser_ordered);
             tracing::warn!(
                 owner = ?owner,
                 parser_position = pending_script_id.parser_position(),
@@ -253,9 +246,9 @@ impl PageScriptHost {
             parser_position = pending_script_id.parser_position(),
             accepted,
             parser_ordered,
-            ?load_delay_token,
+            ?load_delay,
             order_registered,
-            "child parser module PendingScript registered at parser handoff"
+            "child module PendingScript registered"
         );
         let root_start = FrameDocumentParserModuleRootStartTask::from_parser_script_parts(
             handle,
@@ -263,7 +256,7 @@ impl PageScriptHost {
             pending_script_id,
             script_handle,
             script,
-            load_delay_token,
+            load_delay,
         );
         let Some(realm_request) =
             self.request_child_frame_realm_materialization_for_owner(handle, owner)
@@ -273,7 +266,7 @@ impl PageScriptHost {
                 owner = ?owner,
                 parser_position = pending_script_id.parser_position(),
                 script_node_id = ?pending_script_id.script_node_id(),
-                "rolled back child parser module acceptance after realm admission failed"
+                "rolled back child module acceptance after realm admission failed"
             );
             return false;
         };
@@ -292,7 +285,7 @@ impl PageScriptHost {
                 owner = ?owner,
                 parser_position = pending_script_id.parser_position(),
                 script_node_id = ?pending_script_id.script_node_id(),
-                "rolled back child parser module acceptance after Page route closure"
+                "rolled back child module acceptance after Page route closure"
             );
             return false;
         }
@@ -319,7 +312,7 @@ impl PageScriptHost {
             .discard_module_script(pending_script_id);
         let _ = self.release_child_module_script_load_delay(
             owner,
-            task.client().load_delay_token(),
+            task.client().load_delay(),
             parser_ordered,
         );
     }
@@ -327,15 +320,18 @@ impl PageScriptHost {
     pub(crate) fn release_child_module_script_load_delay(
         &mut self,
         owner: FrameDocumentTaskOwner,
-        load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
         parser_ordered: bool,
     ) -> bool {
+        let Some(token) = load_delay.token() else {
+            return false;
+        };
         if parser_ordered {
             self.frame_owner_store
-                .release_parser_deferred_script_load_delay(owner, load_delay_token)
+                .release_parser_deferred_script_load_delay(owner, token)
         } else {
             self.frame_owner_store
-                .release_async_module_script_load_delay(owner, load_delay_token)
+                .release_async_module_script_load_delay(owner, token)
         }
     }
 

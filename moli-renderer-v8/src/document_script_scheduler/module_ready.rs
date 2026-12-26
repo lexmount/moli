@@ -10,7 +10,7 @@ use crate::{
     document_task_lane::DocumentRealmTask,
     dom::NodeId,
     frame_owner_model::{
-        DocumentLoadDelayTokenId, FrameDocumentOwner, FrameDocumentTaskOwner, FrameRealmId,
+        ChildDocumentScriptLoadDelay, FrameDocumentOwner, FrameDocumentTaskOwner, FrameRealmId,
     },
     module_runtime::{ModuleEntryId, ModuleGraphHandle, ModuleLoadError, ModuleMapKey},
     parser_module_pending::ParserPendingModuleScriptState,
@@ -118,7 +118,7 @@ pub(crate) struct FrameDocumentModuleGraphReadyPayload {
     script_handle: DomHandle,
     request_key: ModuleMapKey,
     tree_id: module_tree::ModuleTreeId,
-    load_delay_token: DocumentLoadDelayTokenId,
+    load_delay: ChildDocumentScriptLoadDelay,
 }
 
 pub(crate) type FrameDocumentModuleGraphReadyTarget =
@@ -200,7 +200,7 @@ impl FrameDocumentModuleGraphReadyTarget {
         script_handle: DomHandle,
         request_key: ModuleMapKey,
         tree_id: module_tree::ModuleTreeId,
-        load_delay_token: DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
     ) -> Self {
         assert_eq!(pending_script_id.owner(), owner.document_owner());
         Self::new(
@@ -211,7 +211,7 @@ impl FrameDocumentModuleGraphReadyTarget {
                 script_handle,
                 request_key,
                 tree_id,
-                load_delay_token,
+                load_delay,
             },
         )
     }
@@ -235,8 +235,8 @@ impl FrameDocumentModuleGraphReadyTarget {
         self.payload().tree_id
     }
 
-    pub(crate) fn load_delay_token(&self) -> DocumentLoadDelayTokenId {
-        self.payload().load_delay_token
+    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+        self.payload().load_delay
     }
 }
 
@@ -269,7 +269,7 @@ pub(crate) struct FrameDocumentModuleGraphFailedPayload {
     script_handle: DomHandle,
     request_key: ModuleMapKey,
     tree_id: Option<module_tree::ModuleTreeId>,
-    load_delay_token: DocumentLoadDelayTokenId,
+    load_delay: ChildDocumentScriptLoadDelay,
 }
 
 pub(crate) type FrameDocumentModuleGraphFailedTarget =
@@ -283,7 +283,7 @@ impl FrameDocumentModuleGraphFailedTarget {
         script_handle: DomHandle,
         request_key: ModuleMapKey,
         tree_id: Option<module_tree::ModuleTreeId>,
-        load_delay_token: DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
     ) -> Self {
         assert_eq!(pending_script_id.owner(), owner.document_owner());
         Self::new(
@@ -294,7 +294,7 @@ impl FrameDocumentModuleGraphFailedTarget {
                 script_handle,
                 request_key,
                 tree_id,
-                load_delay_token,
+                load_delay,
             },
         )
     }
@@ -318,8 +318,8 @@ impl FrameDocumentModuleGraphFailedTarget {
         self.payload().tree_id
     }
 
-    pub(crate) fn load_delay_token(&self) -> DocumentLoadDelayTokenId {
-        self.payload().load_delay_token
+    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+        self.payload().load_delay
     }
 }
 
@@ -362,7 +362,7 @@ impl ModuleScriptGraphFailedWork<FrameDocumentModuleGraphFailedTarget> {
         script_handle: DomHandle,
         request_key: ModuleMapKey,
         tree_id: Option<module_tree::ModuleTreeId>,
-        load_delay_token: DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
         error: ModuleLoadError,
     ) -> Self {
         Self::with_target(
@@ -373,7 +373,7 @@ impl ModuleScriptGraphFailedWork<FrameDocumentModuleGraphFailedTarget> {
                 script_handle,
                 request_key,
                 tree_id,
-                load_delay_token,
+                load_delay,
             ),
             script,
             error,
@@ -404,8 +404,8 @@ impl ModuleScriptGraphFailedWork<FrameDocumentModuleGraphFailedTarget> {
         self.target.tree_id()
     }
 
-    pub(crate) fn load_delay_token(&self) -> DocumentLoadDelayTokenId {
-        self.target.load_delay_token()
+    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+        self.target.load_delay()
     }
 }
 
@@ -447,7 +447,7 @@ impl ModuleScriptGraphReadyWork<FrameDocumentModuleGraphReadyTarget> {
         script_handle: DomHandle,
         request_key: ModuleMapKey,
         tree_id: module_tree::ModuleTreeId,
-        load_delay_token: DocumentLoadDelayTokenId,
+        load_delay: ChildDocumentScriptLoadDelay,
         graph: ModuleGraphHandle,
     ) -> Self {
         Self::with_target(
@@ -458,7 +458,7 @@ impl ModuleScriptGraphReadyWork<FrameDocumentModuleGraphReadyTarget> {
                 script_handle,
                 request_key,
                 tree_id,
-                load_delay_token,
+                load_delay,
             ),
             script,
             graph,
@@ -489,8 +489,8 @@ impl ModuleScriptGraphReadyWork<FrameDocumentModuleGraphReadyTarget> {
         self.target.tree_id()
     }
 
-    pub(crate) fn load_delay_token(&self) -> DocumentLoadDelayTokenId {
-        self.target.load_delay_token()
+    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
+        self.target.load_delay()
     }
 }
 
