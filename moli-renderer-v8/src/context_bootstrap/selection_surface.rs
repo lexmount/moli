@@ -328,3 +328,81 @@ pub(crate) fn sync_selection_owner_document_for_window<'s>(
     };
     selection_bind_owner_document(scope, selection, document);
 }
+
+#[cfg(feature = "devtools")]
+pub(crate) fn set_editor_line_edge(
+    scope: &mut v8::PinScope<'_, '_>,
+    ptr: *mut crate::native_bridge::PageScriptHost,
+    editor: crate::document_runtime::DomHandle,
+    forward: bool,
+    extend: bool,
+    line_boundary: fn(&str, u32, bool) -> u32,
+) -> Option<()> {
+    use super::selection::{selection_anchor_offset, selection_focus_offset};
+    use crate::native_bridge::element::{
+        StyleMode, construct_simple_event_for_target, dispatch_public_event, style_property_value,
+    };
+    let context = crate::native_bridge::node_owner_document_relevant_context(scope, ptr, editor)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let window = context.global(scope);
+    let selection = selection_value_for_window(scope, window)?;
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    let doc = dom.owner_document_handle(editor)?;
+    let snapshot = runtime.document_selection_snapshot(doc)?;
+    let text = dom.first_child(editor)?;
+    if dom.next_sibling(text).is_some()
+        || snapshot.start.container != text
+        || snapshot.end.container != text
+    {
+        return None;
+    }
+    dom.node(text)?.as_text()?;
+    let units = runtime.character_data_utf16_units(text)?;
+    let focus = selection_focus_offset(scope, selection);
+    let anchor = selection_anchor_offset(scope, selection);
+    let preserve =
+        style_property_value(runtime, editor, StyleMode::Computed, "white-space-collapse");
+    let offset = if matches!(
+        preserve.as_str(),
+        "preserve" | "preserve-breaks" | "break-spaces"
+    ) {
+        line_boundary(&String::from_utf16_lossy(&units), focus, forward)
+    } else if forward {
+        units.len() as u32
+    } else {
+        0
+    };
+    if focus == offset && (extend || anchor == focus) {
+        return Some(());
+    }
+    if extend && anchor == focus {
+        let event =
+            construct_simple_event_for_target(scope, ptr, text, "selectstart", true, true, false)?;
+        if !dispatch_public_event(scope, ptr, text, event).allows_default() {
+            return Some(());
+        }
+        let current = unsafe { &*ptr };
+        if current.document_selection_snapshot(doc) != Some(snapshot)
+            || current.active_element_handle() != Some(editor)
+            || !current.dom_host().child_handles(editor).eq([text])
+            || current.character_data_utf16_units(text).as_deref() != Some(&units)
+        {
+            return Some(());
+        }
+    }
+    let end = SelectionBoundarySnapshot {
+        container: text,
+        offset,
+    };
+    let start = if extend {
+        SelectionBoundarySnapshot {
+            container: text,
+            offset: anchor,
+        }
+    } else {
+        end
+    };
+    set_document_selection(scope, selection, start, end);
+    Some(())
+}

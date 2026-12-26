@@ -3414,6 +3414,25 @@ impl ScriptVm {
                 ));
             }
 
+            if !target.is_text_control
+                && !ctrl
+                && !meta
+                && !alt
+                && matches!(key_lower.as_str(), "home" | "end")
+                && let Some(editor) = contenteditable_editing_host(runtime, handle)
+                && crate::context_bootstrap::set_editor_line_edge(
+                    scope,
+                    runtime_ptr,
+                    editor,
+                    key_lower == "end",
+                    shift,
+                    text_boundaries::line_boundary,
+                )
+                .is_some()
+            {
+                return Ok(input_dispatch_outcome(true));
+            }
+
             if target.is_text_control && matches!(key_lower.as_str(), "backspace" | "delete") {
                 return Ok(input_dispatch_outcome(replace_text_control_selection(
                     scope,

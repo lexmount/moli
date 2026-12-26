@@ -1626,6 +1626,43 @@ fn range_insert_node_preserves_split_text_utf16() {
     assert_eq!(result, "[true,true]");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn editable_home_end_follow_preserved_lines_and_cancelable_selection_start() {
+    let mut vm = new_parsed_test_vm(
+        "https://keys.test/",
+        "<!doctype html><div contenteditable style='white-space:pre'></div>",
+    );
+    vm.eval(
+        r#"
+ const host=document.querySelector('div');
+ host.textContent='x\n😀ab\nz';
+ host.focus();
+ const s=getSelection();
+ s.collapse(host.firstChild,4);
+ "#,
+    )
+    .unwrap();
+    for (key, modifiers, expected) in [("End", 0, "6:6"), ("Home", 8, "6:2"), ("Home", 0, "2:2")] {
+        vm.dispatch_key_event("keydown", key, key, "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("s.anchorOffset+':'+s.focusOffset").unwrap(),
+            expected
+        );
+    }
+    vm.eval("host.onselectstart = e => e.preventDefault()")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "End", "End", "", 8, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("s.anchorOffset+':'+s.focusOffset").unwrap(), "2:2");
+    vm.eval("host.onselectstart = null; host.style.whiteSpace='normal'")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "End", "End", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("s.anchorOffset+':'+s.focusOffset").unwrap(), "8:8");
+}
+
 #[test]
 fn svg_svg_element_deselect_all_clears_the_owner_document_selection() {
     let mut vm = new_parsed_test_vm(
