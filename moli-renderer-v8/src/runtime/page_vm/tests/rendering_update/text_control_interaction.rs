@@ -487,6 +487,59 @@ fn key(page: &mut PageVm, key: &str, modifiers: moli_input::InputModifiers) {
 }
 
 #[test]
+fn textarea_vertical_arrows_keep_the_column_and_extend_without_editing() {
+    use moli_input::InputModifiers as Modifiers;
+    run_page_vm_large_stack_async_test("textarea-vertical-arrows", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        page.vm_mut()
+            .eval(
+                r#"
+            area.readOnly = true;
+            area.value = "abcde\nx\nabcde";
+            area.focus();
+            area.setSelectionRange(4, 4);
+            let edits = 0;
+            area.onbeforeinput = area.oninput = () => edits++;
+        "#,
+            )
+            .unwrap();
+        for (arrow, expected) in [
+            ("ArrowDown", "7:7:none"),
+            ("ArrowDown", "12:12:none"),
+            ("ArrowUp", "7:7:none"),
+            ("ArrowUp", "4:4:none"),
+        ] {
+            key(&mut page, arrow, Modifiers::NONE);
+            assert_eq!(selection(&mut page, "area"), expected);
+        }
+        key(&mut page, "ArrowDown", Modifiers::SHIFT);
+        assert_eq!(selection(&mut page, "area"), "4:7:forward");
+        key(&mut page, "ArrowUp", Modifiers::SHIFT);
+        assert_eq!(selection(&mut page, "area"), "4:4:none");
+        assert_eq!(page.vm_mut().eval("edits").unwrap(), "0");
+
+        page.vm_mut()
+            .eval(
+                r#"
+            area.readOnly = false;
+            area.value = "ab\n\ne\u0301😀z";
+            area.setSelectionRange(2, 2);
+        "#,
+            )
+            .unwrap();
+        key(&mut page, "ArrowDown", Modifiers::NONE);
+        assert_eq!(selection(&mut page, "area"), "3:3:none");
+        key(&mut page, "ArrowDown", Modifiers::NONE);
+        assert_eq!(selection(&mut page, "area"), "8:8:none");
+        key(&mut page, "ArrowLeft", Modifiers::NONE);
+        key(&mut page, "ArrowUp", Modifiers::SHIFT);
+        key(&mut page, "ArrowUp", Modifiers::SHIFT);
+        assert_eq!(selection(&mut page, "area"), "1:6:backward");
+    });
+}
+
+#[test]
 fn text_control_keyboard_moves_by_grapheme_word_and_line() {
     use moli_input::InputModifiers as Modifiers;
     run_page_vm_large_stack_async_test("text-control-keyboard-selection", || async move {

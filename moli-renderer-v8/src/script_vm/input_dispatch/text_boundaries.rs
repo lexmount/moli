@@ -1,4 +1,5 @@
 use crate::word_movement::WordRun;
+use icu_segmenter::GraphemeClusterSegmenter;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,54 @@ pub(super) fn word_boundary(
         }
     }
     if forward { end } else { previous_word }
+}
+
+/// Textarea values have LF-normalized hard breaks. A column counts grapheme
+/// clusters, while the DOM selection uses UTF-16 code unit offsets.
+pub(super) fn adjacent_line_position(
+    value: &[u16],
+    offset: u32,
+    forward: bool,
+    preferred_column: Option<usize>,
+) -> (u32, usize) {
+    let offset = (offset as usize).min(value.len());
+    let start_of_line = |end: usize| {
+        value[..end]
+            .iter()
+            .rposition(|&unit| unit == 0x0a)
+            .map_or(0, |i| i + 1)
+    };
+    let end_of_line = |start: usize| {
+        value[start..]
+            .iter()
+            .position(|&unit| unit == 0x0a)
+            .map_or(value.len(), |i| start + i)
+    };
+    let start = start_of_line(offset);
+    let graphemes = GraphemeClusterSegmenter::new();
+    let column = preferred_column.unwrap_or_else(|| {
+        graphemes
+            .segment_utf16(&value[start..offset])
+            .count()
+            .saturating_sub(1)
+    });
+    let (left, right) = if forward {
+        let end = end_of_line(offset);
+        if end == value.len() {
+            return (end as u32, column);
+        }
+        (end + 1, end_of_line(end + 1))
+    } else {
+        if start == 0 {
+            return (0, column);
+        }
+        (start_of_line(start - 1), start - 1)
+    };
+    let advance = graphemes
+        .segment_utf16(&value[left..right])
+        .nth(column)
+        .unwrap_or(right - left);
+    ((left + advance) as u32, column)
 }
 
 pub(super) fn line_boundary(value: &str, offset: u32, forward: bool) -> u32 {

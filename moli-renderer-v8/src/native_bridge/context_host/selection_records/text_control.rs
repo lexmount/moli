@@ -46,6 +46,9 @@ impl TextControlSelection {
 pub(super) struct SelectedTextControl {
     pub(super) control: DomHandle,
     selection: TextControlSelection,
+    // Consecutive vertical moves can cross shorter lines without losing
+    // the column that the user started from.
+    preferred_column: Option<usize>,
     // This is the text underlying the Document's selection. Cached control
     // offsets may change independently while the control is not focused.
     value: DomStringValue,
@@ -136,6 +139,7 @@ impl PageScriptHost {
             && selected.control == control
         {
             selected.selection = selection.clamp(selected.value.utf16_units().len() as u32);
+            selected.preferred_column = None;
             return;
         }
         let value = self.dom_host().text_control_editing_value(control);
@@ -145,9 +149,31 @@ impl PageScriptHost {
             SelectedTextControl {
                 control,
                 selection,
+                preferred_column: None,
                 value,
             },
         );
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn text_control_preferred_column(&self, control: DomHandle) -> Option<usize> {
+        let document = self.dom_host().owner_document_handle(control)?;
+        self.selected_text_control(document)
+            .filter(|selected| selected.control == control)?
+            .preferred_column
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn remember_text_control_column(&mut self, control: DomHandle, column: usize) {
+        if let Some(document) = self.dom_host().owner_document_handle(control)
+            && let Some(selected) = self
+                .selection_record_registry
+                .text_controls
+                .get_mut(&document)
+            && selected.control == control
+        {
+            selected.preferred_column = Some(column);
+        }
     }
 
     pub(crate) fn document_selected_text_control(&self, document: DomHandle) -> Option<DomHandle> {
@@ -245,6 +271,7 @@ impl PageScriptHost {
             .expect("selected control checked");
         if selected.value != value {
             selected.selection = TextControlSelection::caret(0);
+            selected.preferred_column = None;
             selected.value = value;
         }
     }

@@ -2,7 +2,8 @@ use moli_input::InputModifiers;
 use moli_layout::{LayoutError, LayoutPoint, LayoutTextControlCaret};
 
 use super::text_boundaries::{
-    WordMovement, grapheme_boundary, line_boundary, text_segment_at, word_at, word_boundary,
+    WordMovement, adjacent_line_position, grapheme_boundary, line_boundary, text_segment_at,
+    word_at, word_boundary,
 };
 use super::{InputDocument, InputPosition, current_selection_state};
 use crate::{
@@ -290,6 +291,7 @@ enum KeyboardMovementUnit {
     Grapheme,
     Word,
     Line,
+    AdjacentLine,
     Value,
 }
 
@@ -320,6 +322,7 @@ pub(super) fn move_text_control_selection(
     } else {
         KeyboardMovementUnit::Line
     };
+    let runtime = unsafe { &*host };
     let (forward, unit) = match key {
         "arrowleft" | "left" => (false, horizontal_unit),
         "arrowright" | "right" => (true, horizontal_unit),
@@ -327,9 +330,21 @@ pub(super) fn move_text_control_selection(
         "end" => (true, edge_unit),
         "arrowup" | "up" if command => (false, KeyboardMovementUnit::Value),
         "arrowdown" | "down" if command => (true, KeyboardMovementUnit::Value),
+        "arrowup" | "up" | "arrowdown" | "down"
+            if matches!(modifiers, InputModifiers::NONE | InputModifiers::SHIFT)
+                && runtime.active_element_handle() == Some(control)
+                && runtime
+                    .dom_host()
+                    .element(control)
+                    .is_some_and(|element| element.is_html_textarea()) =>
+        {
+            (
+                matches!(key, "arrowdown" | "down"),
+                KeyboardMovementUnit::AdjacentLine,
+            )
+        }
         _ => return,
     };
-    let runtime = unsafe { &*host };
     let value = runtime.dom_host().text_control_editing_text(control);
     let value_units = utf16_units(&value);
     let (start, end, direction) = current_selection_state(runtime, control);
@@ -349,6 +364,7 @@ pub(super) fn move_text_control_selection(
         (edge, edge)
     };
     let collapse_range = !shift && start != end && unit == KeyboardMovementUnit::Grapheme;
+    let mut preferred_column = None;
     let next = if collapse_range {
         focus
     } else {
@@ -363,6 +379,16 @@ pub(super) fn move_text_control_selection(
                 word_boundary(&value, focus, forward, mode)
             }
             KeyboardMovementUnit::Line => line_boundary(&value, focus, forward),
+            KeyboardMovementUnit::AdjacentLine => {
+                let (next, column) = adjacent_line_position(
+                    &value_units,
+                    focus,
+                    forward,
+                    runtime.text_control_preferred_column(control),
+                );
+                preferred_column = Some(column);
+                next
+            }
             KeyboardMovementUnit::Value if forward => value_units.len() as u32,
             KeyboardMovementUnit::Value => 0,
         }
@@ -391,4 +417,7 @@ pub(super) fn move_text_control_selection(
         anchor.max(next),
         direction,
     );
+    if let Some(column) = preferred_column {
+        unsafe { &mut *host }.remember_text_control_column(control, column);
+    }
 }
