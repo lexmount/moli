@@ -253,6 +253,30 @@
           foreignValue: attr.value === 'foreign',
         };
       });
+      run('native-select-state', () => {
+        const e = doc.createElement('select'),
+          clean = doc.createElement('select');
+        e.setAttributeNS(ns, 'multiple', '');
+        e.setAttributeNS(ns, 'size', '2');
+        for (const control of [e, clean])
+          for (const value of ['one', 'two']) {
+            const option = control.appendChild(doc.createElement('option'));
+            option.value = value;
+          }
+        const snapshot = control =>
+          JSON.stringify([control.value, control.selectedIndex, Array.from(control.options, o => o.selected)]);
+        const initial = snapshot(e) === snapshot(clean);
+        e.options[1].selected = true;
+        clean.options[1].selected = true;
+        e.options[0].selected = true;
+        clean.options[0].selected = true;
+        return {
+          defaultSelection: initial,
+          singleSelection: snapshot(e) === snapshot(clean),
+          reflectedMultiple: e.multiple === false,
+          reflectedSize: e.size === 0,
+        };
+      });
     }
   }
   const failures = rows.filter(r => Object.values(r.checks).some(v => v !== true));
