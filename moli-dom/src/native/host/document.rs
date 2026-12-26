@@ -3196,6 +3196,9 @@ impl DomHost {
             .map(DomSlotAssignmentChange::slot)
             .collect::<Vec<_>>();
         if !changed_slots.is_empty() {
+            self.inherited_html
+                .borrow_mut()
+                .note_slot_assignment_change();
             self.record_mutation(MutationScope::LocalState, changed_slots.iter().copied());
             for &slot in &changed_slots {
                 self.note_tracked_layout_subtree(slot);

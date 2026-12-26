@@ -37,7 +37,7 @@ struct Values {
 
 #[derive(Debug)]
 struct Chunk {
-    revision: (u64, u64),
+    revision: (u64, u64, u64),
     values: [Values; CHUNK],
 }
 
@@ -46,6 +46,7 @@ struct Chunk {
 /// and a sparse lookup doesn't allocate values for every node in the document.
 #[derive(Debug, Default)]
 pub(super) struct InheritedHtml {
+    slot_revision: u64,
     chunks: Vec<Option<Box<Chunk>>>,
     path: Vec<DomHandle>,
 }
@@ -57,7 +58,13 @@ impl Clone for InheritedHtml {
 }
 
 impl InheritedHtml {
-    fn entry(&mut self, handle: DomHandle, revision: (u64, u64)) -> &mut Values {
+    // Manual assignments can change a slot's auto direction and its
+    // descendants' inherited direction without writing any DOM nodes.
+    pub(super) fn note_slot_assignment_change(&mut self) {
+        self.slot_revision = self.slot_revision.wrapping_add(1);
+    }
+
+    fn entry(&mut self, handle: DomHandle, revision: (u64, u64, u64)) -> &mut Values {
         let index = handle.index() / CHUNK;
         if index >= self.chunks.len() {
             self.chunks.resize_with(index + 1, || None);
@@ -85,11 +92,12 @@ impl DomHost {
         specified: impl Fn(DomHandle, &Node) -> Option<T>,
         parent: impl Fn(DomHandle, &Node) -> Option<DomHandle>,
     ) -> T {
+        let mut html = self.inherited_html.borrow_mut();
         let revision = (
             self.dom.nodes.write_revision,
             self.shadow_root_binding_version(),
+            html.slot_revision,
         );
-        let mut html = self.inherited_html.borrow_mut();
         let path_start = html.path.len();
         let mut current = Some(start);
         let value = loop {
@@ -384,6 +392,37 @@ mod tests {
         );
         assert!(host.set_attribute(outer, "dir", "ltr"));
         assert_eq!(host.html_directionality(inner), CssDirection::Ltr);
+    }
+
+    #[test]
+    fn auto_direction_tracks_manual_slot_moves_and_fallback() {
+        let mut host = html();
+        let parent = host.document_body_handle().unwrap();
+        let mut init = crate::native::ShadowRootInit::new("open");
+        init.set_slot_assignment("manual");
+        let shadow = host.attach_shadow_root_with_init(parent, init).unwrap();
+        let first = host.create_element("slot");
+        let second = host.create_element("slot");
+        for slot in [first, second] {
+            assert!(host.set_attribute(slot, "dir", "auto"));
+            assert!(host.append_child(shadow, slot));
+        }
+        let fallback = host.create_element("span");
+        let ltr = host.create_text_node("hello");
+        let rtl = host.create_text_node("שלום");
+        assert!(host.append_child(first, fallback));
+        assert!(host.append_child(fallback, ltr));
+        assert!(host.append_child(parent, rtl));
+
+        assert_eq!(host.html_directionality(fallback), CssDirection::Ltr);
+        assert_eq!(host.html_directionality(second), CssDirection::Ltr);
+        host.assign_nodes_to_slot(first, vec![rtl]);
+        assert_eq!(host.html_directionality(fallback), CssDirection::Rtl);
+        host.assign_nodes_to_slot(second, vec![rtl]);
+        assert_eq!(host.html_directionality(fallback), CssDirection::Ltr);
+        assert_eq!(host.html_directionality(second), CssDirection::Rtl);
+        host.assign_nodes_to_slot(second, Vec::new());
+        assert_eq!(host.html_directionality(second), CssDirection::Ltr);
     }
 
     #[test]
