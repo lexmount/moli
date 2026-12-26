@@ -122,6 +122,35 @@
               (write(a, 9), base.length === 0)
             );
           },
+          'mutation/attached-copy': () => {
+            const a = setup(),
+              b = setup(),
+              item = a.base[0],
+              copy = b.base.appendItem(item);
+            write(item, 9);
+            return (
+              copy !== item &&
+              a.base.length === 2 &&
+              b.base.length === 3 &&
+              value(copy) === 10 &&
+              value(item) === 9
+            );
+          },
+          'mutation/readonly-copy': () => {
+            const a = setup(),
+              b = setup(),
+              item = a.anim[0],
+              copy = b.base.appendItem(item);
+            write(copy, 9);
+            return copy !== item && value(item) === 10 && value(b.base[2]) === 9;
+          },
+          'mutation/self-append-copy': () => {
+            const { base } = setup(),
+              a = base[0],
+              copy = base.appendItem(a);
+            write(a, 9);
+            return copy !== a && base.length === 3 && base[0] === a && value(base[2]) === 10;
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
