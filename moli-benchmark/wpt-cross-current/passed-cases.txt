@@ -7219,9 +7219,13 @@ html/browsers/browsing-the-web/overlapping-navigations-and-traversals/same-docum
 html/browsers/browsing-the-web/overlapping-navigations-and-traversals/same-document-traversal-same-document-traversal-pushstate.html
 html/browsers/browsing-the-web/overlapping-navigations-and-traversals/same-document-traversal-stop.html
 html/browsers/browsing-the-web/read-text/load-text-plain.html
+html/browsers/browsing-the-web/unloading-documents/beforeunload-canceling.html
 html/browsers/browsing-the-web/unloading-documents/beforeunload-on-history-back.html
+html/browsers/browsing-the-web/unloading-documents/beforeunload-on-navigation-of-parent.html
 html/browsers/browsing-the-web/unloading-documents/beforeunload-sticky-activation-iframe.html
 html/browsers/browsing-the-web/unloading-documents/beforeunload-sticky-activation-popup.html
+html/browsers/browsing-the-web/unloading-documents/beforeunload-synchronous.html
+html/browsers/browsing-the-web/unloading-documents/navigation-during-beforeunload.html
 html/browsers/browsing-the-web/unloading-documents/navigation-within-beforeunload.html
 html/browsers/browsing-the-web/unloading-documents/pagehide-on-history-forward.html
 html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-uncloseable.html

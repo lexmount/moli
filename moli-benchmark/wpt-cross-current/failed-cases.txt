@@ -1775,10 +1775,6 @@ html/browsers/browsing-the-web/unloading-documents/002.html
 html/browsers/browsing-the-web/unloading-documents/003.html
 html/browsers/browsing-the-web/unloading-documents/004.html
 html/browsers/browsing-the-web/unloading-documents/005.html
-html/browsers/browsing-the-web/unloading-documents/beforeunload-canceling.html
-html/browsers/browsing-the-web/unloading-documents/beforeunload-on-navigation-of-parent.html
-html/browsers/browsing-the-web/unloading-documents/beforeunload-synchronous.html
-html/browsers/browsing-the-web/unloading-documents/navigation-during-beforeunload.html
 html/browsers/browsing-the-web/unloading-documents/prompt/001.html
 html/browsers/browsing-the-web/unloading-documents/unload/004.html
 html/browsers/browsing-the-web/unloading-documents/unload/007.html
