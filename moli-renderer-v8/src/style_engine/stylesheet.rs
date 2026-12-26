@@ -180,7 +180,6 @@ fn css_rules_may_have_lifecycle(
 #[derive(Clone, Debug)]
 pub(crate) struct StylesheetFontFaceRuleProjection {
     pub(crate) rule_identity: u64,
-    pub(crate) rule_fingerprint: String,
     pub(crate) descriptors: StdArc<style::font_face::Descriptors>,
     pub(crate) resource: Option<crate::css_resource_urls::StylesheetLoadBlockingResource>,
 }

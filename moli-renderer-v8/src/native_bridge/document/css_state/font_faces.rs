@@ -4,9 +4,7 @@ use super::shared::{
 };
 use crate::context_bootstrap::font_face_matches_descriptor;
 use crate::{
-    context_bootstrap::css_stylesheet_runtime::{
-        private_string, private_u64, set_private_string, set_private_u64,
-    },
+    context_bootstrap::css_stylesheet_runtime::{private_u64, set_private_u64},
     document_runtime::DomHandle,
     native_bridge::PageScriptHost,
     style_engine::{
@@ -20,7 +18,6 @@ use std::rc::Rc;
 
 const CSS_STYLE_SHEET_FONT_FACE_WRAPPERS_SLOT: &str = "__moliCssStyleSheetFontFaceWrappers";
 const FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT: &str = "__moliFontFaceStylesheetRuleIdentity";
-const FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT: &str = "__moliFontFaceStylesheetRuleFingerprint";
 const FONT_FACE_STYLESHEET_ID_SLOT: &str = "__moliFontFaceStylesheetId";
 
 #[cfg(test)]
@@ -98,8 +95,6 @@ fn font_face_matches_rule_projection<'s>(
     private_u64(scope, face, FONT_FACE_STYLESHEET_ID_SLOT) == Some(stylesheet_id.get())
         && private_u64(scope, face, FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT)
             == Some(projection.rule_identity)
-        && private_string(scope, face, FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT)
-            == projection.rule_fingerprint
 }
 
 pub(super) fn sync_document_fonts<'s>(
@@ -283,12 +278,6 @@ fn sync_stylesheet_font_face_wrappers<'s>(
                 face,
                 FONT_FACE_STYLESHEET_RULE_IDENTITY_SLOT,
                 rule.rule_identity,
-            );
-            set_private_string(
-                scope,
-                face,
-                FONT_FACE_STYLESHEET_RULE_FINGERPRINT_SLOT,
-                &rule.rule_fingerprint,
             );
             face
         };
