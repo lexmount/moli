@@ -256,6 +256,22 @@ impl Element {
         true
     }
 
+    pub(super) fn reserve_initial_parser_attributes(&mut self, count: usize) {
+        // The tokenizer already knows the size of the first batch. Avoid
+        // allocating four attribute slots for every one-attribute element.
+        if self.attributes.is_empty() {
+            self.attributes.reserve_exact(count);
+        }
+    }
+
+    pub(super) fn compact_detached_attributes(&mut self) {
+        // Keep normal growth slack across moves. Reclaim backing storage only
+        // when removals left more vacant slots than live attributes.
+        if self.attributes.len() < self.attributes.capacity() / 2 || self.attributes.is_empty() {
+            self.attributes.shrink_to_fit();
+        }
+    }
+
     pub fn attributes(&self) -> &[Attribute] {
         &self.attributes
     }

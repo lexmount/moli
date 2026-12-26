@@ -5,6 +5,73 @@ use super::{
 use crate::native::NativeNodeId;
 
 #[test]
+fn detached_attribute_storage_keeps_identity_and_snapshot_contents() {
+    use crate::native::{DomHost, NativeDom};
+    let mut host = DomHost::from_dom(NativeDom::new_html(
+        url::Url::parse("https://retained-attributes.test/").unwrap(),
+    ));
+    let document = host.document_handle();
+    let node = host.create_element("div");
+    host.add_attrs_if_missing_for_parser(
+        node,
+        vec![Attribute::new(
+            "id".into(),
+            String::new(),
+            None,
+            "kept".into(),
+        )],
+    );
+    let capacity = |host: &DomHost| {
+        host.node(node)
+            .unwrap()
+            .as_element()
+            .unwrap()
+            .attributes
+            .capacity()
+    };
+    assert_eq!(capacity(&host), 1);
+    assert!(host.append_child(document, node));
+    for name in ["a", "b", "c", "d"] {
+        assert!(host.set_attribute(node, name, "value"));
+    }
+    let snapshot = host.dom().clone();
+    for name in ["a", "b", "c", "d"] {
+        assert!(host.remove_attribute(node, name));
+    }
+    assert!(capacity(&host) > 2);
+    assert!(host.remove_child(document, node));
+    assert_eq!(capacity(&host), 1);
+    assert_eq!(
+        host.node(node)
+            .unwrap()
+            .as_element()
+            .unwrap()
+            .attribute("id"),
+        Some("kept")
+    );
+    assert_eq!(
+        snapshot
+            .node(node)
+            .unwrap()
+            .as_element()
+            .unwrap()
+            .attributes()
+            .len(),
+        5
+    );
+    assert!(host.append_child(document, node));
+    assert!(host.set_attribute(node, "a", "new"));
+    assert_eq!(
+        host.node(node)
+            .unwrap()
+            .as_element()
+            .unwrap()
+            .attribute("a"),
+        Some("new")
+    );
+}
+
+#[test]
 fn ordinary_elements_keep_control_state_unmaterialized_until_needed() {
     let mut div = Element::new_html("div");
     assert!(!div.rare_data.is_materialized());

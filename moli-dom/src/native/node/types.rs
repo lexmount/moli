@@ -19,6 +19,12 @@ impl Text {
         self.data = data.into();
     }
 
+    pub(super) fn compact_detached_data(&mut self) {
+        if self.data.len() < self.data.capacity() / 2 {
+            self.data.shrink_to_fit();
+        }
+    }
+
     pub(crate) fn append_data(&mut self, data: &str) {
         self.data.push_str(data);
     }

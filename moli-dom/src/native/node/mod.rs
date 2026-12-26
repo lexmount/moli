@@ -673,6 +673,15 @@ impl Node {
         connected: bool,
         in_document_tree: bool,
     ) {
+        // A detached node can still be held by script, a Range or a
+        // selection. Only release unused capacity, never its identity or data.
+        if !connected && self.flags.connected() {
+            match &mut self.data {
+                NodeData::Element(element) => element.compact_detached_attributes(),
+                NodeData::Text(text) => text.compact_detached_data(),
+                _ => {}
+            }
+        }
         self.owner_document = owner_document;
         self.flags.set_tree_state(connected, in_document_tree);
     }
