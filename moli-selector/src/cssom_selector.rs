@@ -13,8 +13,10 @@ pub enum GetComputedStylePseudoElement {
     PseudoElement(PseudoElement),
 }
 
-fn pseudo_parser() -> SelectorParser<'static> {
-    // Standalone pseudo-elements have neither a stylesheet base URL nor namespaces.
+pub(crate) fn standalone_selector_parser() -> SelectorParser<'static> {
+    // DOM queries and CSSOM pseudo-elements are author selectors without a
+    // stylesheet namespace map. URL-dependent states such as :target are
+    // resolved by the matching element, not the Servo selector parser.
     static URL: LazyLock<UrlExtraData> = LazyLock::new(|| {
         UrlExtraData::from(url::Url::parse("about:blank").expect("about:blank is valid"))
     });
@@ -28,7 +30,10 @@ fn pseudo_parser() -> SelectorParser<'static> {
 }
 
 fn simple_pseudo_element(name: CowRcStr<'_>) -> Option<PseudoElement> {
-    match pseudo_parser().parse_pseudo_element(name).ok()? {
+    match standalone_selector_parser()
+        .parse_pseudo_element(name)
+        .ok()?
+    {
         // These Stylo control parts aren't exposed through Moli's CSSOM.
         PseudoElement::ColorSwatch
         | PseudoElement::SliderFill
@@ -65,7 +70,7 @@ pub fn parse_pseudo_element_selector(value: &str) -> Option<PseudoElement> {
         }
         Token::Function(name) if modern.is_some() => parser
             .parse_nested_block(|nested| {
-                pseudo_parser().parse_functional_pseudo_element(name, nested)
+                standalone_selector_parser().parse_functional_pseudo_element(name, nested)
             })
             .ok()?,
         _ => return None,
