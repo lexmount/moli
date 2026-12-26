@@ -93,6 +93,19 @@
           return state(value, [token]) && String(list) === value;
         });
       }
+      check(`${prefix} conversion exceptions are atomic`, () => {
+        reset('original');
+        const marker = new realm.Error('conversion'); let error, conversions = '';
+        try { list.add({toString(){conversions += 'a'; return '\ud83d\ude00';}}, {toString(){conversions += 'b'; throw marker;}}); }
+        catch (caught) { error = caught; }
+        return error === marker && conversions === 'ab' && state('original', ['original']);
+      });
+      check(`${prefix} all conversions precede token validation`, () => {
+        reset('original'); let error, conversions = '';
+        try { list.add({toString(){conversions += 'a'; return ''; }}, {toString(){conversions += 'b'; return '\ud83d\ude00';}}); }
+        catch (caught) { error = caught; }
+        return error instanceof realm.DOMException && error.name === 'SyntaxError' && conversions === 'ab' && state('original', ['original']);
+      });
     }
   }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
