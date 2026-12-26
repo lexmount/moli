@@ -51,8 +51,6 @@ css/css-conditional/container-queries/scroll-state/at-container-scrolled-parsing
 css/css-conditional/container-queries/scroll-state/at-container-snapped-parsing.html
 css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.html
 css/css-conditional/container-queries/style-container-for-shadow-dom.html
-css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
-css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
 css/css-easing/linear-timing-functions-syntax.html
 css/css-easing/step-timing-functions-syntax.html
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html
