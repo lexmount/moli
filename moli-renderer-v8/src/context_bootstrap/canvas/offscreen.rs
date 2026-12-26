@@ -158,20 +158,27 @@ fn offscreen_canvas_attribute_name_for_slot(slot: &str) -> Option<&'static str> 
     }
 }
 
-pub(crate) fn offscreen_canvas_get_context_callback<'s>(
+#[cfg(feature = "webgpu")]
+pub(super) fn require_attached_canvas<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    #[cfg(feature = "webgpu")]
-    if get_private_value(scope, args.this(), super::super::webgpu::canvas::DETACHED).is_some() {
+    canvas: v8::Local<'s, v8::Object>,
+) -> bool {
+    if get_private_value(scope, canvas, super::super::webgpu::canvas::DETACHED).is_some() {
         webidl::throw_dom_exception(
             scope,
             "InvalidStateError",
             "OffscreenCanvas was transferred",
         );
-        return;
+        return false;
     }
+    true
+}
+
+pub(crate) fn offscreen_canvas_get_context_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
     let Some(parsed) = webidl::parse_args::<OffscreenCanvasGetContextArgs>(scope, &args) else {
         return;
     };
@@ -191,6 +198,11 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     } else {
         None
     };
+    // Converting the context ID and settings can transfer this canvas.
+    #[cfg(feature = "webgpu")]
+    if !require_attached_canvas(scope, args.this()) {
+        return;
+    }
     if let Some(context) = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_SLOT) {
         let same_kind = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT)
             .and_then(|value| value.to_string(scope))
@@ -257,6 +269,10 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
         return;
     };
     let canvas = instance.target();
+    #[cfg(feature = "webgpu")]
+    if !require_attached_canvas(scope, canvas) {
+        return;
+    }
     if !canvas_like_origin_clean(scope, canvas) {
         webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
         return;

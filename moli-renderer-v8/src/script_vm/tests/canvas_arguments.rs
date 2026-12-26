@@ -382,6 +382,52 @@ fn offscreen_canvas_transfer_failure_keeps_the_sender_usable() {
     );
 }
 
+#[cfg(feature = "webgpu")]
+#[test]
+fn transferred_canvas_checks_follow_conversion_and_survive_dimension_writes() {
+    let mut vm = new_parsed_test_vm(
+        "https://offscreen-transfer-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const canvas = new OffscreenCanvas(3, 2);
+        const marker = {};
+        let received;
+        function failure(fn) {
+          try { fn(); return 'accepted'; }
+          catch (error) { return error === marker ? 'marker' : error.name; }
+        }
+        const acquire = failure(() => canvas.getContext('2d', {
+          get alpha() {
+            received = structuredClone(canvas, { transfer: [canvas] });
+            return true;
+          },
+        }));
+        const converted = failure(() => canvas.getContext({ toString() { throw marker; } }));
+        let exportResult = 'pending';
+        canvas.convertToBlob().then(
+          () => { exportResult = 'encoded'; },
+          error => { exportResult = error.name; },
+        );
+        const target = received.getContext('2d');
+        const draw = () => target.drawImage(canvas, 0, 0);
+        const original = failure(draw);
+        canvas.width = 3;
+        canvas.height = 2;
+        [acquire, converted, original, failure(draw),
+          failure(() => target.createPattern(canvas, 'repeat')), received.width].join('|')
+    "#,
+        )
+        .expect("check the sender and receiver after transfer");
+    assert_eq!(
+        result,
+        "InvalidStateError|marker|InvalidStateError|InvalidStateError|InvalidStateError|3"
+    );
+    assert_eq!(vm.eval("exportResult").unwrap(), "InvalidStateError");
+}
+
 #[test]
 fn canvas_transfer_checks_the_mode_after_argument_conversion() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
