@@ -493,6 +493,26 @@ fn child_removal_preserves_opaque_steps_and_equal_root_pushes() {
 }
 
 #[test]
+fn entries_with_steps_cover_every_step_of_their_frame() {
+    let mut history = JointSessionHistory::new(SessionHistoryPosition::new(1, 2).unwrap());
+    let root = SessionHistoryContextId::ROOT;
+    let child = SessionHistoryContextId::allocate();
+    let first = entry("a", "top");
+    let second = entry("b", "top");
+    history.attach(root, None, first.clone());
+    history.attach(child, Some(root), entry("c0", "c"));
+    history.push(child, entry("c1", "c"));
+    history.push(root, second.clone());
+    history.push(root, first.clone());
+
+    assert_eq!(
+        history.entries_with_steps(root).collect::<Vec<_>>(),
+        [(1..3, &first), (3..4, &second), (4..5, &first)]
+    );
+    assert_eq!(history.steps_for_entry(root, &first.key), [1, 2, 4]);
+}
+
+#[test]
 fn child_step_with_a_surviving_frame_change_is_not_redundant() {
     // Prebootstrapped children can commit before the main realm attaches.
     let mut history = JointSessionHistory::default();

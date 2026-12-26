@@ -6,6 +6,7 @@ mod captured_pointer_coordinates;
 #[cfg(feature = "devtools")]
 mod child_resource_interception;
 mod fetch_cache_modes;
+mod scroll_restoration;
 mod selection_worlds;
 
 mod child_document_web_fonts;

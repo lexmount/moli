@@ -976,6 +976,8 @@ pub struct RendererMainDocumentCommit {
     pub timestamp: f64,
     /// Browser-owned session-history cursor and length at this document's commit.
     pub session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    /// The entry at that position is loaded again and gets its state back.
+    pub reloads_or_traverses_history: bool,
     /// Browser-selected related page group, including history restoration.
     pub browsing_context_group: Option<super::RendererBrowsingContextGroup>,
 }

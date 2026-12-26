@@ -192,7 +192,7 @@ impl PageScriptHost {
         &self,
         reason: LayoutFlushReason,
     ) -> Result<(), LayoutError> {
-        self.update_screen_layout(reason, None)
+        self.update_and_scroll_screen_layout(reason, None)
     }
 
     pub(in crate::native_bridge::context_host) fn ensure_layout_current(
@@ -392,7 +392,25 @@ impl PageScriptHost {
         };
         // With no subframes, the root read also satisfies the page barrier.
         let path = (!self.child_browsing_contexts.is_empty()).then_some(path);
-        self.update_screen_layout(reason, path)
+        self.update_and_scroll_screen_layout(reason, path)
+    }
+
+    /// A restored scroll position belongs to the layout that can reach it, so
+    /// the caller reads geometry that is already scrolled.
+    fn update_and_scroll_screen_layout(
+        &self,
+        reason: LayoutFlushReason,
+        path: Option<SmallVec<[DomHandle; 4]>>,
+    ) -> Result<(), LayoutError> {
+        if !self.is_waiting_to_restore_scroll_position() {
+            return self.update_screen_layout(reason, path);
+        }
+
+        self.update_screen_layout(reason, path.clone())?;
+        if self.restore_waiting_scroll_position() {
+            self.update_screen_layout(reason, path)?;
+        }
+        Ok(())
     }
 
     fn screen_document_path(&self, mut document: DomHandle) -> Option<SmallVec<[DomHandle; 4]>> {

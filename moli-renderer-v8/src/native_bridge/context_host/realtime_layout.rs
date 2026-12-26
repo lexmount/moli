@@ -33,6 +33,7 @@ use crate::{
 mod intrinsic_size;
 mod screen_update;
 mod scroll;
+mod scroll_restoration;
 #[cfg(test)]
 mod test_support;
 
@@ -96,6 +97,7 @@ pub(super) struct RealtimeLayoutState {
     non_dom_revision: Cell<Option<u64>>,
     dirty_scroll_documents: RefCell<HashSet<DomHandle>>,
     scroll_positions: RefCell<std::collections::HashMap<DomHandle, (f64, f64)>>,
+    waiting_scroll_position: Cell<Option<scroll_restoration::WaitingScrollPosition>>,
     // Completing a page pass admits post-layout work. Reuse is checked against
     // the live inputs of each Document.
     has_complete_publication: Cell<bool>,
@@ -127,6 +129,7 @@ impl Default for RealtimeLayoutState {
             non_dom_revision: Cell::new(Some(0)),
             dirty_scroll_documents: RefCell::default(),
             scroll_positions: RefCell::default(),
+            waiting_scroll_position: Cell::new(None),
             has_complete_publication: Cell::new(false),
             css_images: RefCell::default(),
             css_images_need_preparation: Cell::new(false),
@@ -401,6 +404,10 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return Ok(None);
         };
+        // A capture that solves layout itself could not scroll back first.
+        if self.is_waiting_to_restore_scroll_position() {
+            self.ensure_current_screen_layout(reason)?;
+        }
         let document = self.document_handle();
         if viewport != self.layout_viewport_for_document(document) {
             return Ok(None);

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::frame::FrameHistory;
 use crate::{
@@ -159,6 +160,18 @@ impl JointSessionHistory {
     pub fn delta_to(&self, target: SessionHistoryStepId) -> Option<i64> {
         let next = self.index_of(target)?;
         Some(i64::try_from(next).ok()? - i64::try_from(self.current).ok()?)
+    }
+
+    /// The entries of a frame in step order, each with the steps that show it.
+    /// An entry can occur more than once.
+    pub fn entries_with_steps(
+        &self,
+        context: SessionHistoryContextId,
+    ) -> impl Iterator<Item = (Range<usize>, &SessionHistoryEntry)> {
+        self.frames
+            .get(&context)
+            .into_iter()
+            .flat_map(|frame| frame.entries(self.steps.len()))
     }
 
     pub fn steps_for_entry(

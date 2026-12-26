@@ -1136,6 +1136,24 @@ impl PageVmEnvConfig {
             crate::document_last_modified::document_last_modified_from_headers(headers);
     }
 
+    /// The session history step that a reload or traversal loads again.
+    fn restored_history_step(&self) -> Option<usize> {
+        if let Some(commit) = &self.main_document_commit {
+            let position = commit.session_history_position?;
+            let is_restored =
+                commit.reloads_or_traverses_history && commit.unreachable_url.is_none();
+            return is_restored.then(|| position.index());
+        }
+
+        let seed = self.navigation_bootstrap_entry.as_ref()?;
+        let navigation_type = seed.activation.as_ref()?.navigation_type.as_deref();
+        if !matches!(navigation_type, Some("reload" | "traverse")) {
+            return None;
+        }
+        let history = seed.session_history.traversable.as_ref()?;
+        Some(history.position().index())
+    }
+
     pub(crate) fn apply_main_document_commit_referrer(&mut self) {
         if let Some(referrer) = self
             .main_document_commit
@@ -4594,6 +4612,9 @@ impl PageVm {
                     .and_then(|commit| commit.session_history_position)
             {
                 self.vm_mut().install_session_history_position(position);
+            }
+            if let Some(step) = env.restored_history_step() {
+                self.vm_mut().restore_retained_history_entry(step);
             }
         }
         Ok(())
