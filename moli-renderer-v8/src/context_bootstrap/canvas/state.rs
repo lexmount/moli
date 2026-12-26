@@ -16,6 +16,16 @@ use crate::util::{get_private_object, get_private_value, set_private_value};
 
 const CANVAS_STATE_SLOT: &str = "__moliCanvasState";
 type StateStore = Rc<RefCell<CanvasStates>>;
+type StrokeRasterizer = Rc<RefCell<moli_paint::CanvasStrokeRasterizer>>;
+
+pub(super) fn stroke_rasterizer(scope: &mut v8::PinScope<'_, '_>) -> StrokeRasterizer {
+    if let Some(rasterizer) = scope.get_slot::<StrokeRasterizer>() {
+        return rasterizer.clone();
+    }
+    let rasterizer = StrokeRasterizer::default();
+    scope.set_slot(rasterizer.clone());
+    rasterizer
+}
 
 #[derive(Default)]
 struct CanvasStates {
