@@ -48,6 +48,31 @@
               marker.getAttribute('orient') === String(value) && !Object.hasOwn(marker, 'orient');
           });
         }
+        check(prefix + 'cached-angle-and-enumeration', () => {
+          const marker = make(), angle = marker.orientAngle, type = marker.orientType;
+          set(marker, '90deg');
+          return marker.orientAngle === angle && marker.orientType === type &&
+            angle.baseVal.value === 90 && angle.animVal.value === 90 &&
+            type.baseVal === 2 && type.animVal === 2;
+        });
+        check(prefix + 'native-setAttribute', () => {
+          const marker = make(); marker.setAttribute('orient', '200grad');
+          return get(marker) === '200grad' && marker.orientAngle.baseVal.value === 180;
+        });
+        check(prefix + 'auto-method-and-enumeration', () => {
+          const marker = make(); marker.setOrientToAuto();
+          if (get(marker) !== 'auto' || marker.orientType.baseVal !== 1) return false;
+          set(marker, 'auto-start-reverse');
+          return get(marker) === 'auto-start-reverse' && marker.orientType.baseVal === 3;
+        });
+        check(prefix + 'angle-method-and-writeback', () => {
+          const marker = make(), angle = owner.document.createElementNS(ns, 'svg').createSVGAngle();
+          angle.newValueSpecifiedUnits(owner.SVGAngle.SVG_ANGLETYPE_GRAD, 200);
+          marker.setOrientToAngle(angle);
+          if (get(marker) !== '200grad') return false;
+          marker.orientAngle.baseVal.value = 45;
+          return get(marker) === marker.getAttribute('orient') && marker.orientAngle.baseVal.value === 45;
+        });
       }
     }
   }
