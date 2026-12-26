@@ -566,20 +566,27 @@ fn native_drag_source(
 ) -> Option<(DomHandle, RendererDragData)> {
     let runtime = unsafe { &*runtime_ptr };
     let host = runtime.dom_host();
-    if !host.is_connected(gesture.handle) {
+    // A mousedown listener can move the pressed node, or replace it
+    // altogether. Reevaluate the press point within the original document.
+    runtime.ensure_observable_layout().ok()?;
+    let target =
+        input_target_in_document(runtime, gesture.document, gesture.position.layout_point());
+    if host.owner_document_handle(target) != Some(gesture.document)
+        || (target == gesture.handle && runtime.mouse_button_press_handle(0) != Some(target))
+    {
         return None;
     }
-    let candidate = draggable_element(runtime, gesture.handle);
+    let candidate = draggable_element(runtime, target);
     if candidate.is_none_or(|handle| !host.is_html_element_named(handle, "img"))
         && let Some(data) = super::native_drag_data::selection_drag_data_at_point(
             scope,
             runtime_ptr,
-            gesture.handle,
+            target,
             gesture.x,
             gesture.y,
         )
     {
-        return Some((gesture.handle, data));
+        return Some((target, data));
     }
     let source = candidate?;
     Some((
@@ -1730,14 +1737,7 @@ impl ScriptVm {
         {
             let point = press.root_to_frame.map_point(position.layout_point());
             let threshold = if cfg!(target_os = "macos") { 3.0 } else { 4.0 };
-            if self
-                ._context_host
-                .borrow()
-                .mouse_button_press_handle(0)
-                .is_none()
-            {
-                gesture = None;
-            } else if (f64::from(point.x).floor() - press.x.floor()).abs() >= threshold
+            if (f64::from(point.x).floor() - press.x.floor()).abs() >= threshold
                 || (f64::from(point.y).floor() - press.y.floor()).abs() >= threshold
             {
                 // A canceled dragstart still consumes the original press.
@@ -1748,13 +1748,17 @@ impl ScriptVm {
 
         if event_name == "mousedown" && button == 0 {
             let runtime = self._context_host.borrow();
-            let document = runtime.dom_host().owner_document_handle(initial_target);
-            let root_to_frame = document
-                .and_then(|document| runtime.input_frame_transform(document, sampled.as_deref()))
+            let document = runtime
+                .dom_host()
+                .owner_document_handle(initial_target)
+                .unwrap_or_else(|| runtime.document_handle());
+            let root_to_frame = runtime
+                .input_frame_transform(document, sampled.as_deref())
                 .unwrap_or(LayoutTransform2D::IDENTITY);
             let coordinates = position.coordinates(Some(root_to_frame));
             gesture = Some(DragCandidate(PendingDragGesture {
                 handle: initial_target,
+                document,
                 deferred_caret: None,
                 position,
                 x: coordinates.client_x,

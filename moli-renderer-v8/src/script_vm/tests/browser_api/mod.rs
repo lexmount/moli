@@ -32,6 +32,8 @@ mod crypto_subtle_x25519;
 mod css_unparsed_worker;
 mod date_locale;
 mod details;
+#[cfg(feature = "devtools")]
+mod drag_initiation;
 mod event_constructor_type;
 mod event_handlers;
 mod event_listener_options;
