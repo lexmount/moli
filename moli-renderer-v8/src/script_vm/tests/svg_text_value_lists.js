@@ -37,6 +37,10 @@
         const label = (realm === window ? 'main' : 'child') + '/' + kind + '/' + tag + '/' + attr;
         const raw = type === 'Length' ? '10px 20px' : '10 20';
         const value = item => (type === 'Length' ? item.valueInSpecifiedUnits : item.value);
+        const write = (item, v) => {
+          if (type === 'Length') item.valueInSpecifiedUnits = v;
+          else item.value = v;
+        };
         function setup() {
           const root = doc.createElementNS(ns, 'svg'),
             e = doc.createElementNS(ns, tag);
@@ -82,6 +86,40 @@
               base[2] === undefined &&
               !Object.hasOwn(base, '2') &&
               throws(() => base.getItem(2), realm.DOMException, 'IndexSizeError')
+            );
+          },
+          'sync/truncate': () => {
+            const { e, base } = setup(),
+              a = base[1];
+            e.setAttribute(attr, '30');
+            return base.length === 1 && (write(a, 9), value(base[0]) === 30);
+          },
+          'sync/invalid': () => {
+            const { e, base, anim } = setup(),
+              a = base[0];
+            e.setAttribute(attr, 'invalid');
+            return base.length === 0 && anim.length === 0 && (write(a, 9), base.length === 0);
+          },
+          'sync/remove-attribute': () => {
+            const { e, base, anim } = setup();
+            e.removeAttribute(attr);
+            return base.length === 0 && anim.length === 0;
+          },
+          'mutation/item-reflection': () => {
+            const { e, base, anim } = setup(),
+              a = base[0];
+            write(a, 9);
+            const clone = e.cloneNode(false);
+            return value(base[0]) === 9 && value(anim[0]) === 9 && value(clone[attr].baseVal[0]) === 9;
+          },
+          'mutation/clear': () => {
+            const { base, anim } = setup(),
+              a = base[0];
+            return (
+              base.clear() === undefined &&
+              base.length === 0 &&
+              anim.length === 0 &&
+              (write(a, 9), base.length === 0)
             );
           },
         };
