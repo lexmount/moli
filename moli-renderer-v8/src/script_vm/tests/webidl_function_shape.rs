@@ -34,7 +34,7 @@ fn native_constructors_preserve_new_target_semantics_across_realms() {
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "44");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "48");
 }
 
 #[test]
