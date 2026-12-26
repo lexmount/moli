@@ -117,6 +117,12 @@
         list.add({toString(){other.adoptNode(el); reset('\ufffd moved'); return '\ud83d\ude00';}});
         return el.ownerDocument === other && el[property] === list && state('\ufffd moved \ud83d\ude00', ['\ufffd', 'moved', '\ud83d\ude00']);
       });
+      check(`${prefix} live iterator observes changed tokens`, () => {
+        reset('\ud83d\ude00 first'); const iterator = list.values();
+        if (iterator.next().value !== '\ud83d\ude00') return false;
+        reset('\ufffd second third');
+        return iterator.next().value === 'second' && iterator.next().value === 'third' && iterator.next().done;
+      });
     }
   }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
