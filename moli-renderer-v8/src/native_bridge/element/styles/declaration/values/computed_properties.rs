@@ -1,8 +1,6 @@
 use super::*;
 use style::properties::ShorthandId;
 
-mod background;
-
 pub(super) fn computed_style_property_value_after_style_update(
     property: &str,
     id: &PropertyId,
@@ -24,22 +22,20 @@ pub(super) fn computed_style_property_value_after_style_update(
     {
         return matrix;
     }
-    if property == "background" {
-        return prepared_style.map_or_else(String::new, |style| {
-            background::computed_shorthand(style.computed_values_ref())
-        });
-    }
     // Stylo's computed serializer covers longhands and regular two- and
     // four-sided shorthands. For the remaining shorthand grammars use its
     // declaration serializer with longhands from this same observation.
     if let Some(shorthand) = match property {
+        "background" => Some(ShorthandId::Background),
         "mask" | "-webkit-mask" => Some(ShorthandId::Mask),
         "mask-position" | "-webkit-mask-position" => Some(ShorthandId::MaskPosition),
         "animation-range" => Some(ShorthandId::AnimationRange),
         _ => None,
     } {
         return prepared_style.map_or_else(String::new, |style| {
-            resolved_shorthand(style.computed_values_ref(), shorthand)
+            style
+                .computed_values_ref()
+                .resolved_shorthand_css(shorthand)
         });
     }
     if let Some(value) = resolved_box_property(
@@ -82,7 +78,7 @@ pub(super) fn resolved_longhand(
                     ShorthandId::All | ShorthandId::TextDecoration | ShorthandId::WhiteSpace
                 )
             {
-                return Some(resolved_shorthand(style, shorthand));
+                return Some(style.resolved_shorthand_css(shorthand));
             }
             snapshot.resolved_property_value(id.clone())
         }
@@ -189,191 +185,4 @@ fn computed_style_property_value_from_moli(
         None | Some(Err(CSSWideKeyword::Unset)) if inherited => inherit(),
         _ => initial.to_owned(),
     })
-}
-
-enum ResolvedShorthand {
-    NoImage,
-    Longhands(ShorthandId),
-    Declarations,
-}
-
-fn shorthand_form(style: &ComputedValues, shorthand: ShorthandId) -> Option<ResolvedShorthand> {
-    use style::values::computed::Image;
-    // Computed CSSOM includes initial values such as "none" and "nowrap".
-    // The specified shorthand serializers are allowed to omit those values.
-    Some(match shorthand {
-        ShorthandId::BorderImage
-            if matches!(style.get_border().border_image_source, Image::None) =>
-        {
-            ResolvedShorthand::NoImage
-        }
-        ShorthandId::WebkitMaskBoxImage
-            if matches!(style.get_svg()._webkit_mask_box_image_source, Image::None) =>
-        {
-            ResolvedShorthand::NoImage
-        }
-        ShorthandId::Border | ShorthandId::BorderBlock | ShorthandId::BorderInline => {
-            ResolvedShorthand::Longhands(uniform_border_side(style, shorthand)?)
-        }
-        ShorthandId::FlexFlow
-        | ShorthandId::Flex
-        | ShorthandId::ListStyle
-        | ShorthandId::Outline
-        | ShorthandId::BorderTop
-        | ShorthandId::BorderRight
-        | ShorthandId::BorderBottom
-        | ShorthandId::BorderLeft
-        | ShorthandId::BorderInlineStart
-        | ShorthandId::BorderInlineEnd
-        | ShorthandId::BorderBlockStart
-        | ShorthandId::BorderBlockEnd
-        | ShorthandId::ColumnRule => ResolvedShorthand::Longhands(shorthand),
-        _ => ResolvedShorthand::Declarations,
-    })
-}
-
-fn shorthand_context(
-    style: &ComputedValues,
-    shorthand: ShorthandId,
-) -> style::values::resolved::Context<'_> {
-    style::values::resolved::Context {
-        style,
-        for_property: style::properties::PropertyId::NonCustom(shorthand.into()),
-        current_longhand: None,
-    }
-}
-
-/// Most shorthands can reuse exactly the declarations exposed by the
-/// computed serializer. A few CSSOM forms insert defaults, collapse border
-/// sides or reset hidden components. Preserve that projection on write.
-pub(super) fn computed_map_shorthand(
-    style: &ComputedValues,
-    shorthand: ShorthandId,
-) -> Option<style::moli_declaration_block::StyleMapValue> {
-    use style::moli_declaration_block::{OpaqueValue, StyleMapValue};
-
-    let text = match shorthand {
-        ShorthandId::All => return None,
-        ShorthandId::Background => background::computed_shorthand(style),
-        _ if shorthand.has_computed_value() => {
-            return style.computed_shorthand_style_value(shorthand);
-        }
-        _ => match shorthand_form(style, shorthand)? {
-            ResolvedShorthand::Declarations => {
-                return style.resolved_shorthand_style_value(shorthand);
-            }
-            form => serialize_shorthand_form(style, shorthand, form),
-        },
-    };
-    (!text.is_empty()).then(|| StyleMapValue::Opaque(OpaqueValue::text(text)))
-}
-
-pub(super) fn has_computed_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> bool {
-    match shorthand {
-        ShorthandId::All => return false,
-        ShorthandId::Background => return !style.get_background().background_image.0.is_empty(),
-        _ if shorthand.has_computed_value() => return true,
-        _ => {}
-    }
-    match shorthand_form(style, shorthand) {
-        None => false,
-        Some(ResolvedShorthand::NoImage | ResolvedShorthand::Longhands(_)) => true,
-        Some(ResolvedShorthand::Declarations) => {
-            style.with_resolved_shorthand(shorthand, |decls| shorthand.has_longhands_value(decls))
-        }
-    }
-}
-
-fn resolved_shorthand(style: &ComputedValues, shorthand: ShorthandId) -> String {
-    match shorthand_form(style, shorthand) {
-        None => String::new(),
-        Some(form) => serialize_shorthand_form(style, shorthand, form),
-    }
-}
-
-fn serialize_shorthand_form(
-    style: &ComputedValues,
-    shorthand: ShorthandId,
-    form: ResolvedShorthand,
-) -> String {
-    let mut result = String::new();
-    match form {
-        ResolvedShorthand::NoImage => result.push_str("none"),
-        ResolvedShorthand::Longhands(group) => {
-            let mut context = shorthand_context(style, shorthand);
-            for id in group.longhands() {
-                if id == style::properties::LonghandId::ColumnRuleStyle
-                    && style.clone_column_rule_style() == style::values::computed::BorderStyle::None
-                {
-                    continue;
-                }
-                if !result.is_empty() {
-                    result.push(' ');
-                }
-                style
-                    .computed_or_resolved_value(id, Some(&mut context), &mut result)
-                    .unwrap();
-            }
-        }
-        ResolvedShorthand::Declarations => style.with_resolved_shorthand(shorthand, |decls| {
-            if shorthand.longhands_to_css(decls, &mut result).is_err() {
-                result.clear();
-            }
-        }),
-    }
-    result
-}
-
-/// Equal resolved sides can be represented by a single border shorthand.
-/// In particular, currentcolor can match an explicit side color, and
-/// none/hidden widths resolve to zero irrespective of their specified length.
-fn uniform_border_side(style: &ComputedValues, shorthand: ShorthandId) -> Option<ShorthandId> {
-    use style::properties::LonghandId::*;
-    use style::values::resolved::ToResolvedValue;
-    let b = style.get_border();
-    let [top, right, bottom, left] = [
-        (
-            BorderTopWidth,
-            &b.border_top_width,
-            b.border_top_style,
-            &b.border_top_color,
-        ),
-        (
-            BorderRightWidth,
-            &b.border_right_width,
-            b.border_right_style,
-            &b.border_right_color,
-        ),
-        (
-            BorderBottomWidth,
-            &b.border_bottom_width,
-            b.border_bottom_style,
-            &b.border_bottom_color,
-        ),
-        (
-            BorderLeftWidth,
-            &b.border_left_width,
-            b.border_left_style,
-            &b.border_left_color,
-        ),
-    ]
-    .map(|(id, width, line, color)| {
-        let mut context = shorthand_context(style, shorthand);
-        context.current_longhand = Some(id);
-        (
-            width.clone().to_resolved_value(&context),
-            line,
-            style.resolve_color(color),
-        )
-    });
-    if shorthand == ShorthandId::Border {
-        return (top == right && top == bottom && top == left).then_some(ShorthandId::BorderTop);
-    }
-    // Either side represents the axis once the two resolved triples match.
-    let horizontal = (shorthand == ShorthandId::BorderInline) != style.writing_mode.is_vertical();
-    if horizontal {
-        (left == right).then_some(ShorthandId::BorderLeft)
-    } else {
-        (top == bottom).then_some(ShorthandId::BorderTop)
-    }
 }
