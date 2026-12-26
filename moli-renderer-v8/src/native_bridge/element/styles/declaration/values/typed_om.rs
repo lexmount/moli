@@ -25,16 +25,18 @@ impl ComputedStyleRead<'_> {
         if is_enumerated_longhand(&property.name) {
             return true;
         }
-        self.with_style_sample(None, |read, style| {
-            let id = &property.id;
-            match (style, id) {
-                (Some(style), PropertyId::Custom(name)) => style
-                    .computed_values_ref()
-                    .custom_properties()
-                    .get_for_cssom(name)
-                    .is_some(),
-                (Some(_), id) if id.longhand_id().is_some() => true,
-                _ => !read.map_serialization(&property.name, id, style).is_empty(),
+        self.with_style_sample(None, |_, style| {
+            let Some(style) = style.map(StyloComputedStyleSnapshot::computed_values_ref) else {
+                return false;
+            };
+            match &property.id {
+                PropertyId::Custom(name) => style.custom_properties().get_for_cssom(name).is_some(),
+                PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
+                    Ok(_) => true,
+                    Err(shorthand) => {
+                        super::computed_properties::has_computed_shorthand(style, shorthand)
+                    }
+                },
             }
         })
     }
