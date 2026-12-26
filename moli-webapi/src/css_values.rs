@@ -14,7 +14,7 @@ pub use numeric_array::new as new_numeric_array;
 
 mod factories;
 use factories::VALID_UNIT_NAMES;
-pub use factories::install as install_numeric_factories;
+pub use factories::{install as install_numeric_factories, worker_css_namespace_getter};
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue)]
