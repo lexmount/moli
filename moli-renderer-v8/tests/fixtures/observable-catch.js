@@ -176,16 +176,20 @@
     same(log, ['inner abort', 'inner teardown', 'finally', 'consumer abort'], 'nested cancellation algorithms precede outer abort event');
     check(inner.signal.reason === reason, 'replacement receives cancellation identity');
     for (const marker of [{}, undefined]) {
-      const controller = new AbortController(), log = []; let pulls = 0, returns = 0, caught, didThrow = false;
+      const controller = new AbortController(), log = []; let pulls = 0, returns = 0;
       fail(1).catch(() => ({[Symbol.iterator]() { return {
         next() { return ++pulls < 3 ? {value: 1} : {done: true}; }, return() { returns++; log.push('return'); throw marker; }
       }; }})).finally(() => log.push('finally')).subscribe(() => {
-        try { controller.abort(); } catch (e) { caught = e; didThrow = true; }
+        addEventListener('error', event => {
+          event.preventDefault();
+          check(event.error === marker, 'recovery IteratorClose reports the thrown value including undefined');
+          log.push('error');
+        }, {once: true});
+        controller.abort();
         log.push('after abort');
       }, {signal: controller.signal});
-      check(didThrow && caught === marker, 'recovery IteratorClose exception propagates including undefined');
       check(pulls === 1 && returns === 1, 'cancelled recovery closes once without extra pulls');
-      same(log, ['return', 'finally', 'after abort'], 'finalizer still runs before abort rethrows');
+      same(log, ['return', 'error', 'finally', 'after abort'], 'finalizer still runs after reporting the close error');
     }
   });
 

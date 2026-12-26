@@ -146,11 +146,15 @@
         next() { return {value: 1, done: false}; },
         return() { log.push('return'); throw marker; }
       }; }};
-      Observable.from(iterable).finally(() => { log.push('finally'); throw callbackError; }).subscribe(() => {
-        log.push('next'); check(thrown(() => ac.abort()) === marker, 'IteratorClose failure propagates from explicit cancellation');
+      Observable.from(iterable).finally(() => {
+        check(reports.length === 1 && reports[0] === marker, 'close failure reported before finalizer');
+        log.push('finally');
+        throw callbackError;
+      }).subscribe(() => {
+        log.push('next'); ac.abort(); log.push('returned');
       }, {signal: ac.signal});
-      same(log, ['next', 'return', 'finally'], 'finally still runs after failing IteratorClose');
-      check(reports.length === 1 && reports[0] === callbackError, 'finally exception reported separately');
+      same(log, ['next', 'return', 'finally', 'returned'], 'finally still runs after failing IteratorClose');
+      check(reports.length === 2 && reports[0] === marker && reports[1] === callbackError, 'close and finally exceptions reported separately in order');
     } finally { removeEventListener('error', onerror); }
   });
 

@@ -14,7 +14,6 @@ use crate::worker::abort as worker_abort;
 use moli_webapi::abort_signal::AbortSignalOwner;
 pub(crate) use moli_webapi::abort_signal::ResolvedAbortSignal;
 
-const RETHROW_ABORT_ALGORITHM: &str = "__moliRethrowAbortAlgorithm";
 const WEAK_ABORT_ALGORITHM: &str = "__moliWeakAbortAlgorithm";
 
 pub(crate) enum AbortAlgorithm {
@@ -62,35 +61,6 @@ pub(crate) fn register_weak_algorithm<'s>(
     signal.register_algorithm(scope, algorithm)
 }
 
-/// Most internal abort algorithms cannot throw. Observable iterator closing
-/// is an exception: its synchronous return() failure escapes AbortController.abort.
-/// Keep this policy on the native callback, in the existing signal-owned list.
-fn invoke_abort_algorithm<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    label: &str,
-    algorithm: v8::Local<'s, v8::Function>,
-    signal: v8::Local<'s, v8::Object>,
-    reason: v8::Local<'s, v8::Value>,
-) -> bool {
-    if crate::util::get_private_value(scope, algorithm.into(), RETHROW_ABORT_ALGORITHM)
-        .is_some_and(|value| value.is_true())
-    {
-        algorithm.call(scope, signal.into(), &[reason]).is_some()
-    } else {
-        let _ = crate::exception_reporting::invoke_callback(
-            scope,
-            label,
-            algorithm,
-            signal.into(),
-            &[reason],
-        );
-        true
-    }
-}
-
-/// A multi-source Observable shares a signal between its producers. A failing
-/// IteratorClose must not leave later producers active. Finish the cancellation
-/// snapshot before propagating its first exception to the abort caller.
 pub(crate) fn invoke_abort_algorithms<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     label: &str,
@@ -98,34 +68,22 @@ pub(crate) fn invoke_abort_algorithms<'s>(
     reason: v8::Local<'s, v8::Value>,
     algorithms: Vec<AbortAlgorithm>,
 ) -> bool {
-    let mut first_error = None;
     for algorithm in algorithms {
         let Some(algorithm) = algorithm.prepare(scope) else {
             continue;
         };
-        let exception = {
-            v8::tc_scope!(let scope, scope);
-            if invoke_abort_algorithm(scope, label, algorithm, signal, reason) {
-                None
-            } else {
-                let Some(error) = scope.exception() else {
-                    // Do not resume script execution after V8 termination.
-                    return false;
-                };
-                scope.reset();
-                Some(error)
-            }
-        };
-        if first_error.is_none() {
-            first_error = exception;
+        let _ = crate::exception_reporting::invoke_callback(
+            scope,
+            label,
+            algorithm,
+            signal.into(),
+            &[reason],
+        );
+        if moli_v8_util::js::is_stopping(scope) {
+            return false;
         }
     }
-    if let Some(error) = first_error {
-        scope.throw_exception(error);
-        false
-    } else {
-        true
-    }
+    true
 }
 
 static WINDOW_SIGNALS: AbortSignalOwner = AbortSignalOwner {
@@ -198,34 +156,6 @@ pub(crate) fn new_dependent_abort_signal<'s>(
         worker_abort::new_worker_dependent_abort_signal(scope, &sources)?
     };
     ResolvedAbortSignal::resolve(scope, signal)
-}
-
-pub(crate) fn register_rethrowing_algorithm<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    signal: ResolvedAbortSignal<'s>,
-    algorithm: v8::Local<'s, v8::Function>,
-) -> bool {
-    crate::util::set_private_value(
-        scope,
-        algorithm.into(),
-        RETHROW_ABORT_ALGORITHM,
-        v8::Boolean::new(scope, true).into(),
-    );
-    signal.register_algorithm(scope, algorithm)
-}
-
-pub(crate) fn register_weak_rethrowing_algorithm<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    signal: ResolvedAbortSignal<'s>,
-    algorithm: v8::Local<'s, v8::Function>,
-) -> bool {
-    crate::util::set_private_value(
-        scope,
-        algorithm.into(),
-        RETHROW_ABORT_ALGORITHM,
-        v8::Boolean::new(scope, true).into(),
-    );
-    register_weak_algorithm(scope, signal, algorithm)
 }
 
 /// Converts the final AddEventListenerOptions member after capture/once/passive.

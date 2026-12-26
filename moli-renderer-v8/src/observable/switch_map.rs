@@ -136,19 +136,8 @@ fn process_next<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     if let Some(signal) = signal_slot(scope, observer, CURRENT_SIGNAL) {
-        let error = {
-            v8::tc_scope!(let scope, scope);
-            let reason = crate::native_bridge::abort::abort_error_value(scope);
-            signal.abort(scope, reason);
-            let error = scope.exception();
-            scope.reset();
-            error
-        };
-        // Internal switching must finish even if IteratorClose fails. Explicit
-        // author cancellation still uses the AbortController rethrow boundary.
-        if let Some(error) = error {
-            callbacks::report(scope, observer, error);
-        }
+        let reason = crate::native_bridge::abort::abort_error_value(scope);
+        signal.abort(scope, reason);
     }
     let Some(initial_signal) = crate::abort_signal_route::new_abort_signal(scope) else {
         return;

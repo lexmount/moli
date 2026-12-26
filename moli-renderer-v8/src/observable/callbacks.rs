@@ -78,7 +78,7 @@ pub(super) fn report_callback_exception<'s>(
 ) {
     let callback = V8TracedWebIdlCallbackFunction::from_object(carrier).prepare(scope);
     let context = callback.relevant_context(scope);
-    report_in_context(scope, context, exception);
+    report_in_context(scope, context, exception, None);
 }
 
 pub(super) fn report<'s>(
@@ -86,8 +86,17 @@ pub(super) fn report<'s>(
     subscriber: v8::Local<'s, v8::Object>,
     exception: v8::Local<'s, v8::Value>,
 ) {
+    report_with_message(scope, subscriber, exception, None);
+}
+
+pub(super) fn report_with_message<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    subscriber: v8::Local<'s, v8::Object>,
+    exception: v8::Local<'s, v8::Value>,
+    message: Option<v8::Local<'s, v8::Message>>,
+) {
     if let Some(context) = subscriber.get_creation_context(scope) {
-        report_in_context(scope, context, exception);
+        report_in_context(scope, context, exception, message);
     }
 }
 
@@ -98,19 +107,20 @@ pub(super) fn report_default_error<'s>(
     // An internal observer's default error algorithm reports in the current
     // realm. An error pushed after closure instead uses Subscriber's realm.
     let context = scope.get_current_context();
-    report_in_context(scope, context, exception);
+    report_in_context(scope, context, exception, None);
 }
 
 fn report_in_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Context>,
     exception: v8::Local<'s, v8::Value>,
+    message: Option<v8::Local<'s, v8::Message>>,
 ) {
     if !context_is_current(scope, context) {
         return;
     }
     let scope = &mut v8::ContextScope::new(scope, context);
-    let message = v8::Exception::create_message(scope, exception);
+    let message = message.unwrap_or_else(|| v8::Exception::create_message(scope, exception));
     let report = build_exception_report_without_stack(scope, Some(exception), Some(message));
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         let identity =

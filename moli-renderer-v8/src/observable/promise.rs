@@ -100,7 +100,7 @@ pub(super) fn new_observer<'s>(
             // an owner while this operation is pending.
             signal.register_algorithm(scope, algorithm);
         } else {
-            crate::abort_signal_route::register_weak_rethrowing_algorithm(scope, signal, algorithm);
+            crate::abort_signal_route::register_weak_algorithm(scope, signal, algorithm);
         }
     }
     Some(observer)

@@ -191,7 +191,8 @@
   await test('throwing IteratorClose still cancels both producers', () => {
     for (const firstError of [{}, undefined]) {
       const secondError = {}, ac = new AbortController(), log = [], reason = {};
-      let outerClosed = 0, innerClosed = 0, innerPulls = 0, caught, didThrow = false;
+      let outerClosed = 0, innerClosed = 0, innerPulls = 0;
+      const reports = [], onerror = e => { reports.push(e.error); e.preventDefault(); };
       const outer = {[Symbol.iterator]() { return {
         next() { return {value: 1}; },
         return() { outerClosed++; log.push('outer return'); throw firstError; }
@@ -201,12 +202,14 @@
         return() { innerClosed++; log.push('inner return'); throw secondError; }
       }; }};
       Observable.from(outer).flatMap(() => inner).finally(() => log.push('finally')).subscribe(() => {
-        try { ac.abort(reason); } catch (e) { didThrow = true; caught = e; }
+        addEventListener('error', onerror);
+        try { ac.abort(reason); } finally { removeEventListener('error', onerror); }
         log.push('after abort');
       }, {signal: ac.signal});
-      check(didThrow && caught === firstError, 'first IteratorClose failure preserved, including undefined');
+      check(reports.length === 2 && reports[0] === firstError && reports[1] === secondError,
+        'both IteratorClose failures reported in order, including undefined');
       check(outerClosed === 1 && innerClosed === 1 && innerPulls === 1, 'both iterators close once before any extra pulls');
-      same(log, ['outer return', 'inner return', 'finally', 'after abort'], 'cleanup and finalizer finish before abort rethrows');
+      same(log, ['outer return', 'inner return', 'finally', 'after abort'], 'cleanup and finalizer finish before abort returns');
     }
     const ac = new AbortController(), marker = {}, first = subject(), second = subject(), log = [];
     first.source.subscribe({}, {signal: ac.signal}); second.source.subscribe({}, {signal: ac.signal});
@@ -215,10 +218,16 @@
     }; }}).subscribe(() => {
       const third = new Observable(s => s.addTeardown(() => log.push('third')));
       third.subscribe({}, {signal: ac.signal});
-      check(thrown(() => ac.abort()) === marker, 'shared direct signal preserves failing cancellation');
+      addEventListener('error', event => {
+        event.preventDefault();
+        check(event.error === marker, 'shared direct signal reports failing cancellation');
+        log.push('error');
+      }, {once: true});
+      ac.abort();
+      log.push('returned');
     }, {signal: ac.signal});
     check(!first.subscriber.active && !second.subscriber.active, 'earlier consumers also closed');
-    same(log, ['third'], 'later signal algorithm runs after failure without flatMap');
+    same(log, ['error', 'third', 'returned'], 'later signal algorithm runs after failure without flatMap');
   });
 
   await test('pre-abort and cancellation inside mapper', () => {

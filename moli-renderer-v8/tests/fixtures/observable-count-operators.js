@@ -184,12 +184,12 @@
       check(reports.length === 1 && reports[0] === closeError, 'take reports close error once');
       reports.length = 0;
       for (const name of names) {
-        const ac = new AbortController(); let caught;
+        const ac = new AbortController(); let returned = false;
         Observable.from({[Symbol.iterator]: () => iterator})[name](name === 'take' ? 2 : 0)
-          .subscribe(() => { caught = thrown(() => ac.abort()); }, {signal: ac.signal});
-        check(caught === closeError, name + ' explicit abort preserves close exception');
+          .subscribe(() => { ac.abort(); returned = true; }, {signal: ac.signal});
+        check(returned && reports.shift() === closeError, name + ' explicit abort reports close exception');
       }
-      check(reports.length === 0, 'caught author abort errors are not reported');
+      check(reports.length === 0, 'each explicit abort reports exactly once');
     } finally { removeEventListener('error', onerror); }
     let pulls = 0, closes = 0;
     const iterator = {next: () => Promise.resolve({value: ++pulls}), return() { closes++; return Promise.resolve({}); }};

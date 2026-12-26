@@ -1630,6 +1630,48 @@ weakLiveFromObserver.deref() === undefined, weakLiveFromIterator.deref() === und
 }
 
 #[test]
+fn observable_from_reports_close_at_the_throw_site_in_the_subscriber_realm() {
+    let mut vm = new_storage_test_vm("https://observable-from.test/");
+    vm.eval("document.appendChild(document.createElement('iframe'))")
+        .unwrap();
+    materialize_single_child_default_realm_for_test(&mut vm, "Observable.from cancellation");
+    let script = url::Url::parse("https://observable-from.test/producer.js").unwrap();
+    vm.exec(
+        r#"
+        const marker = {};
+        const iterator = {
+          next() { return {value: 1}; },
+          return() { throw marker; }
+        };
+        "#,
+        Some(&script),
+    )
+    .unwrap();
+    vm.eval(
+        r#"
+        const child = document.querySelector('iframe').contentWindow;
+        const controller = new child.AbortController();
+        const log = [];
+        child.addEventListener('error', () => log.push('child error'));
+        addEventListener('error', event => {
+          event.preventDefault();
+          log.push([event.error === marker, event.filename, event.lineno > 0]);
+        });
+        const abort = child.Function("controller", "controller.abort()");
+        Observable.from({[Symbol.iterator]: () => iterator}).subscribe(() => {
+          abort(controller);
+          log.push('returned');
+        }, {signal: controller.signal});
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[[true,"https://observable-from.test/producer.js",true],"returned"]"#
+    );
+}
+
+#[test]
 fn observable_from_uses_callee_realm_and_preserves_foreign_observables() {
     let mut vm = new_storage_test_vm("https://observable-from-realms.test/");
     vm.eval("document.appendChild(document.createElement('iframe'))")

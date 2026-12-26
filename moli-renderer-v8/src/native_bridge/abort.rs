@@ -526,9 +526,6 @@ pub(crate) fn abort_signal<'s>(
     let Some(signals) = signals else {
         return;
     };
-    // Complete the snapshot even if IteratorClose throws: every dependent
-    // is already marked aborted and cannot be retried.
-    let mut first_error = None;
     for (signal_id, signal) in signals {
         let dispatch = unsafe { &mut *host_ptr }
             .native_bridge_mut()
@@ -537,54 +534,39 @@ pub(crate) fn abort_signal<'s>(
         let Some(dispatch) = dispatch else {
             continue;
         };
-        let error = {
-            v8::tc_scope!(let scope, scope);
-            if event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms) {
-                for link in dispatch
-                    .linked_target_listeners
-                    .into_iter()
-                    .filter_map(|link| link.upgrade())
-                {
-                    let linked = link.borrow();
-                    let owner = if let Some(wrapper) = &linked.adopted_node {
-                        let Some((owner, node)) = wrapper.to_local(scope).and_then(|object| {
-                            super::node::node_runtime_and_handle_from_object(scope, object).ok()
-                        }) else {
-                            continue;
-                        };
-                        if linked.target != EventTargetHandle::Node(node) {
-                            continue;
-                        }
-                        owner
-                    } else {
-                        host_ptr
-                    };
-                    unsafe { &mut *owner }.remove_registered_event_listener_by_id(
-                        linked.target,
-                        &linked.event_type,
-                        linked.callback_id,
-                        linked.capture,
-                    );
-                }
-                // Snapshot listeners after earlier signals and abort algorithms.
-                if dispatch.dispatch_event {
-                    abort_signal_events::dispatch_abort(scope, signal);
-                }
-                None
-            } else {
-                let Some(error) = scope.exception() else {
-                    return;
-                };
-                scope.reset();
-                Some(error)
-            }
-        };
-        if first_error.is_none() {
-            first_error = error;
+        if !event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms) {
+            return;
         }
-    }
-    if let Some(error) = first_error {
-        scope.throw_exception(error);
+        for link in dispatch
+            .linked_target_listeners
+            .into_iter()
+            .filter_map(|link| link.upgrade())
+        {
+            let linked = link.borrow();
+            let owner = if let Some(wrapper) = &linked.adopted_node {
+                let Some((owner, node)) = wrapper.to_local(scope).and_then(|object| {
+                    super::node::node_runtime_and_handle_from_object(scope, object).ok()
+                }) else {
+                    continue;
+                };
+                if linked.target != EventTargetHandle::Node(node) {
+                    continue;
+                }
+                owner
+            } else {
+                host_ptr
+            };
+            unsafe { &mut *owner }.remove_registered_event_listener_by_id(
+                linked.target,
+                &linked.event_type,
+                linked.callback_id,
+                linked.capture,
+            );
+        }
+        // Snapshot listeners after earlier signals and abort algorithms.
+        if dispatch.dispatch_event {
+            abort_signal_events::dispatch_abort(scope, signal);
+        }
     }
 }
 

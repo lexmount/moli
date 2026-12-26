@@ -291,10 +291,7 @@ fn subscribe_internal<'s>(
                 let reason = signal
                     .reason(scope)
                     .unwrap_or_else(|| v8::undefined(scope).into());
-                if let Some(error) = close(scope, subscriber, Some(reason)) {
-                    scope.throw_exception(error);
-                    return;
-                }
+                close(scope, subscriber, Some(reason));
                 // No notification can reach an already-aborted observer,
                 // including when the initializer retains this closed Subscriber.
                 set_list(scope, subscriber, OBSERVERS, &[]);
@@ -313,11 +310,9 @@ fn subscribe_internal<'s>(
             if native {
                 // Native observers trace their private cancellation callback.
                 // The internal signal must not root an abandoned subscription.
-                crate::abort_signal_route::register_weak_rethrowing_algorithm(
-                    scope, signal, algorithm,
-                );
+                crate::abort_signal_route::register_weak_algorithm(scope, signal, algorithm);
             } else {
-                crate::abort_signal_route::register_rethrowing_algorithm(scope, signal, algorithm);
+                signal.register_algorithm(scope, algorithm);
             }
         }
     }
@@ -355,23 +350,18 @@ fn cancel_observer<'s>(
     observers.retain(|entry| *entry != observer);
     set_list(scope, subscriber, OBSERVERS, &observers);
     release_abort_algorithm(scope, observer);
-    if observers.is_empty()
-        && let Some(error) = close(scope, subscriber, Some(args.get(0)))
-    {
-        scope.throw_exception(error);
+    if observers.is_empty() {
+        close(scope, subscriber, Some(args.get(0)));
     }
 }
 
-// Return an iterator-close failure only after running all teardowns. Explicit
-// cancellation propagates it; terminal notifications report it and still deliver
-// the original error/completion to their observers.
 fn close<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     subscriber: v8::Local<'s, v8::Object>,
     reason: Option<v8::Local<'s, v8::Value>>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) {
     if !active(scope, subscriber) {
-        return None;
+        return;
     }
     set_private_value(
         scope,
@@ -384,7 +374,7 @@ fn close<'s>(
     }
     // Reading the upstream observer roots it in the current V8 handle scope
     // through abort steps, which may run author code. Remove the closed
-    // downstream's persistent edge even if those abort steps subsequently throw.
+    // downstream's persistent edge before calling out.
     if object_slot(scope, subscriber, UPSTREAM_OBSERVER).is_some() {
         set_private_value(
             scope,
@@ -398,15 +388,9 @@ fn close<'s>(
     let reason = reason
         .filter(|reason| !reason.is_undefined())
         .unwrap_or_else(|| crate::native_bridge::abort::abort_error_value(scope));
-    let exception = if let Some(signal) = signal {
-        v8::tc_scope!(let scope, scope);
+    if let Some(signal) = signal {
         signal.abort(scope, reason);
-        let exception = scope.exception();
-        scope.reset();
-        exception
-    } else {
-        None
-    };
+    }
     let teardowns = list(scope, subscriber, TEARDOWNS);
     set_list(scope, subscriber, TEARDOWNS, &[]);
     for callback in teardowns.into_iter().rev() {
@@ -415,7 +399,6 @@ fn close<'s>(
         }
         invoke_and_report(scope, callback, &[]);
     }
-    exception
 }
 
 fn release_abort_algorithm<'s>(
@@ -485,9 +468,7 @@ fn subscriber_error<'s>(
     if !is_current(scope, subscriber) {
         return;
     }
-    if let Some(exception) = close(scope, subscriber, Some(error)) {
-        report(scope, subscriber, exception);
-    }
+    close(scope, subscriber, Some(error));
     let observers = list(scope, subscriber, OBSERVERS);
     set_list(scope, subscriber, OBSERVERS, &[]);
     for observer in observers {
@@ -521,9 +502,7 @@ fn subscriber_complete<'s>(
     if !active(scope, subscriber) || !is_current(scope, subscriber) {
         return;
     }
-    if let Some(exception) = close(scope, subscriber, None) {
-        report(scope, subscriber, exception);
-    }
+    close(scope, subscriber, None);
     let observers = list(scope, subscriber, OBSERVERS);
     set_list(scope, subscriber, OBSERVERS, &[]);
     for observer in observers {

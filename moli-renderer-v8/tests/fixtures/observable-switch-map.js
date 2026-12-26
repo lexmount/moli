@@ -263,7 +263,8 @@
   await test('throwing IteratorClose still cancels both producers', () => {
     for (const firstError of [{}, undefined]) {
       const secondError = {}, ac = new AbortController(), log = [], reason = {};
-      let outerClosed = 0, innerClosed = 0, innerPulls = 0, caught, didThrow = false;
+      let outerClosed = 0, innerClosed = 0, innerPulls = 0;
+      const reports = [], onerror = e => { reports.push(e.error); e.preventDefault(); };
       const outer = {[Symbol.iterator]() { return {
         next() { return {value: 1}; },
         return() { outerClosed++; log.push('outer return'); throw firstError; }
@@ -273,12 +274,14 @@
         return() { innerClosed++; log.push('inner return'); throw secondError; }
       }; }};
       Observable.from(outer).switchMap(() => inner).finally(() => log.push('finally')).subscribe(() => {
-        try { ac.abort(reason); } catch (e) { didThrow = true; caught = e; }
+        addEventListener('error', onerror);
+        try { ac.abort(reason); } finally { removeEventListener('error', onerror); }
         log.push('after abort');
       }, {signal: ac.signal});
-      check(didThrow && caught === firstError, 'first IteratorClose failure preserved, including undefined');
+      check(reports.length === 2 && reports[0] === firstError && reports[1] === secondError,
+        'both IteratorClose failures reported in order, including undefined');
       check(outerClosed === 1 && innerClosed === 1 && innerPulls === 1, 'both iterators close once before any extra pulls');
-      same(log, ['outer return', 'inner return', 'finally', 'after abort'], 'cleanup and finalizer finish before abort rethrows');
+      same(log, ['outer return', 'inner return', 'finally', 'after abort'], 'cleanup and finalizer finish before abort returns');
     }
     const ac = new AbortController(), marker = {}, first = subject(), second = subject(), log = [];
     first.source.subscribe({}, {signal: ac.signal}); second.source.subscribe({}, {signal: ac.signal});
@@ -287,27 +290,38 @@
     }; }}).subscribe(() => {
       const third = new Observable(s => s.addTeardown(() => log.push('third')));
       third.subscribe({}, {signal: ac.signal});
-      check(thrown(() => ac.abort()) === marker, 'shared direct signal preserves failing cancellation');
+      addEventListener('error', event => {
+        event.preventDefault();
+        check(event.error === marker, 'shared direct signal reports failing cancellation');
+        log.push('error');
+      }, {once: true});
+      ac.abort();
+      log.push('returned');
     }, {signal: ac.signal});
     check(!first.subscriber.active && !second.subscriber.active, 'earlier consumers also closed');
-    same(log, ['third'], 'later signal algorithm runs after failure without switchMap');
+    same(log, ['error', 'third', 'returned'], 'later signal algorithm runs after failure without switchMap');
   });
 
   await test('dependent cancellation finishes after source IteratorClose failure', () => {
     for (const marker of [{}, undefined]) {
       const ac = new AbortController(), log = [];
-      let inner, caught, didThrow = false, pulls = 0;
+      let inner, pulls = 0;
       Observable.from({[Symbol.iterator]() { return {
         next() { return ++pulls === 1 ? {value: 1} : {done: true}; },
         return() { log.push('outer'); throw marker; }
       }; }}).subscribe(() => {
         new Observable(s => { inner = s; s.addTeardown(() => log.push('inner')); })
           .subscribe({}, {signal: AbortSignal.any([ac.signal])});
-        try { ac.abort('stop'); } catch (e) { didThrow = true; caught = e; }
+        addEventListener('error', event => {
+          event.preventDefault();
+          check(event.error === marker, 'dependent dispatch reports exception including undefined');
+          log.push('error');
+        }, {once: true});
+        ac.abort('stop');
+        log.push('returned');
       }, {signal: ac.signal});
-      check(didThrow && caught === marker, 'dependent dispatch preserves first exception including undefined');
       check(!inner.active && inner.signal.reason === 'stop', 'dependent observer is cancelled despite earlier failure');
-      same(log, ['outer', 'inner'], 'dependent cleanup finishes before rethrow');
+      same(log, ['outer', 'error', 'inner', 'returned'], 'dependent cleanup finishes before abort returns');
     }
   });
 

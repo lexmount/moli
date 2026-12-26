@@ -228,19 +228,22 @@
     }
   });
 
-  await test('explicit cancellation still propagates iterator close errors', () => {
+  await test('explicit cancellation reports iterator close errors', () => {
     for (const name of names) {
       const closeError = {}, ac = new AbortController(), log = [];
-      let caught;
       const iterator = {next: () => ({value: 1}), return() { log.push('return'); throw closeError; }};
       new Observable(s => {
         s.addTeardown(() => log.push('teardown'));
         Observable.from({[Symbol.iterator]: () => iterator}).subscribe(value => s.next(value), {signal: s.signal});
       })[name](value => value).subscribe(() => {
-        caught = thrown(() => ac.abort()); log.push('after');
+        addEventListener('error', event => {
+          event.preventDefault();
+          check(event.error === closeError, name + ' author abort reports the original close exception');
+          log.push('error');
+        }, {once: true});
+        ac.abort(); log.push('after');
       }, {signal: ac.signal});
-      check(caught === closeError, name + ' author abort keeps close exception identity');
-      same(log, ['return', 'teardown', 'after'], name + ' explicit cancellation finishes teardown before throwing');
+      same(log, ['return', 'error', 'teardown', 'after'], name + ' explicit cancellation finishes teardown after reporting');
     }
   });
 

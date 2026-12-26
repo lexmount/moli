@@ -95,7 +95,7 @@
 
   await test('sync cancellation', () => {
     const ac = new AbortController(), reason = {}, closeError = {};
-    let nextCalls = 0, returnCalls = 0, caught;
+    let nextCalls = 0, returnCalls = 0;
     const iterator = {
       next() { nextCalls++; return {value: 1, done: false}; },
       return() {
@@ -104,16 +104,39 @@
         throw closeError;
       },
     };
-    from({[Symbol.iterator]: () => iterator}).subscribe(() => { caught = thrown(() => ac.abort(reason)); }, {signal: ac.signal});
-    check(caught === closeError, 'sync return exception escapes abort with identity');
-    check(ac.signal.aborted && ac.signal.reason === reason, 'abort state visible despite close error');
-    ac.abort();
-    check(nextCalls === 1 && returnCalls === 1, 'cancel stops pulling and closes once');
-    const invalid = new AbortController();
-    let error;
-    from({[Symbol.iterator]: () => ({next: () => ({value: 1}), return: () => 0})})
-      .subscribe(() => { error = thrown(() => invalid.abort()); }, {signal: invalid.signal});
-    check(error instanceof TypeError && error.message.includes('return()') && error.message.includes('Object'), 'sync close result must be Object');
+    const order = [], reports = [];
+    const onerror = event => {
+      reports.push(event.error);
+      order.push('error');
+      event.preventDefault();
+    };
+    addEventListener('error', onerror);
+    try {
+      ac.signal.addEventListener('abort', () => order.push('abort'));
+      from({[Symbol.iterator]: () => iterator}).subscribe(() => {
+        ac.abort(reason);
+        order.push('returned');
+      }, {signal: ac.signal});
+      same(order, ['error', 'abort', 'returned'], 'close error precedes abort event and normal return');
+      check(reports.length === 1 && reports[0] === closeError, 'sync return exception reported once with identity');
+      check(ac.signal.aborted && ac.signal.reason === reason, 'abort state visible despite close error');
+      ac.abort();
+      check(nextCalls === 1 && returnCalls === 1, 'cancel stops pulling and closes once');
+
+      const invalid = new AbortController();
+      from({[Symbol.iterator]: () => ({next: () => ({value: 1}), return: () => 0})})
+        .subscribe(() => { invalid.abort(); order.push('invalid returned'); }, {signal: invalid.signal});
+      const error = reports[1];
+      check(reports.length === 2 && error instanceof TypeError && error.message.includes('return()') &&
+        error.message.includes('Object'), 'sync close result must be Object');
+      same(order.slice(3), ['error', 'invalid returned'], 'invalid close result is reported during abort');
+
+      const getter = new AbortController(), marker = {};
+      from({[Symbol.iterator]: () => ({next: () => ({value: 1}), get return() { throw marker; }})})
+        .subscribe(() => { getter.abort(); order.push('getter returned'); }, {signal: getter.signal});
+      check(reports.length === 3 && reports[2] === marker, 'return getter exception reported once with identity');
+      same(order.slice(5), ['error', 'getter returned'], 'throwing return getter allows abort to finish');
+    } finally { removeEventListener('error', onerror); }
     let reads = 0;
     const source = from({get [Symbol.iterator]() { reads++; return () => iterator; }});
     source.subscribe({next() { throw closeError; }}, {signal: AbortSignal.abort()});

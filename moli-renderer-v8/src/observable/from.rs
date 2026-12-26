@@ -109,9 +109,7 @@ pub(super) fn subscribe<'s>(
                     .expect("Observable iterator abort algorithm");
                 set_private_value(scope, runner, ITERATOR_ABORT, algorithm.into());
                 let signal = signal(scope, subscriber);
-                crate::abort_signal_route::register_weak_rethrowing_algorithm(
-                    scope, signal, algorithm,
-                );
+                crate::abort_signal_route::register_weak_algorithm(scope, signal, algorithm);
                 if kind == ASYNC {
                     asynchronous::next(scope, runner);
                 } else {
@@ -286,8 +284,21 @@ fn abort_iterator<'s>(
     }
     if flag(scope, runner, ASYNCHRONOUS) {
         asynchronous::close(scope, runner, args.get(0));
-    } else {
-        close_sync(scope, runner);
+        return;
+    }
+    // The subscriber is already inactive. Report there even if another
+    // realm requested cancellation. A plain thrown object has no stack, so
+    // keep the original message for the location of the throw in return().
+    v8::tc_scope!(let scope, scope);
+    close_sync(scope, runner);
+    if moli_v8_util::js::is_stopping(scope) {
+        let _ = scope.rethrow();
+        return;
+    }
+    if let Some(error) = scope.exception() {
+        let message = scope.message();
+        scope.reset();
+        super::callbacks::report_with_message(scope, subscriber, error, message);
     }
 }
 

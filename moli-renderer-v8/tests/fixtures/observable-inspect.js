@@ -205,11 +205,11 @@
       same(log, ['return'], 'inspector error suppresses abort hook during cleanup');
       check(reports.length === 1 && reports[0] === closeError, 'IteratorClose failure reports once');
       reports.length = 0; log.length = 0;
-      const ac = new AbortController(); let cancelError;
+      const ac = new AbortController();
       Observable.from({[Symbol.iterator]: () => iterator}).inspect({abort() { log.push('abort'); throw abortError; }})
-        .subscribe(() => { cancelError = thrown(() => ac.abort(marker)); }, {signal: ac.signal});
-      check(cancelError === closeError && reports.length === 1 && reports[0] === abortError, 'explicit cancellation rethrows close error and reports abort callback error');
-      same(log, ['abort', 'return'], 'abort callback failure does not skip IteratorClose');
+        .subscribe(() => { ac.abort(marker); log.push('returned'); }, {signal: ac.signal});
+      check(reports.length === 2 && reports[0] === abortError && reports[1] === closeError, 'explicit cancellation reports both abort callback and close errors');
+      same(log, ['abort', 'return', 'returned'], 'abort callback failure does not skip IteratorClose');
     } finally { removeEventListener('error', onerror); }
   });
 

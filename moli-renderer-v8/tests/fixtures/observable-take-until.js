@@ -242,10 +242,11 @@
       same(await Observable.from({[Symbol.iterator]: () => iterator}).takeUntil(new Observable(s => { n = s; })).toArray(), [1, 2], 'source close failure does not replace notifier completion');
       check(reports.length === 1 && reports[0] === closeError && !n.active, 'source close error reported once after both inputs close');
       reports.length = 0;
-      const ac = new AbortController(); let caught;
+      const ac = new AbortController(); let returned = false;
       Observable.from({[Symbol.iterator]: () => notifier}).takeUntil(new Observable(s => { n = s; }))
-        .subscribe(() => { caught = thrown(() => ac.abort()); }, {signal: ac.signal});
-      check(caught === closeError && !n.active && reports.length === 0, 'explicit cancellation preserves iterator-close exception');
+        .subscribe(() => { ac.abort(); returned = true; }, {signal: ac.signal});
+      check(returned && !n.active && reports.length === 1 && reports[0] === closeError, 'explicit cancellation reports iterator-close exception');
+      reports.length = 0;
       let completions = 0, errors = 0;
       new Observable(() => {}).takeUntil(new Observable(s => { n = s; })).subscribe({error: () => errors++, complete: () => completions++});
       n.error(firstError); n.error(lateError);
