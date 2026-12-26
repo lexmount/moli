@@ -123,6 +123,25 @@
               throws(() => base.getItem(2), realm.DOMException, 'IndexSizeError')
             );
           },
+          'sync/truncate': () => {
+            const { e, base } = setup(),
+              a = base[1];
+            e.setAttribute(attr, type === 'Point' ? '50 60' : '30');
+            return (
+              base.length === 1 && (write(a, 9), value(base[0]) === (type === 'Point' ? 50 : 30))
+            );
+          },
+          'sync/invalid': () => {
+            const { e, base, anim } = setup(),
+              a = base[0];
+            e.setAttribute(attr, 'invalid');
+            return base.length === 0 && anim.length === 0 && (write(a, 9), base.length === 0);
+          },
+          'sync/remove-attribute': () => {
+            const { e, base, anim } = setup();
+            e.removeAttribute(attr);
+            return base.length === 0 && anim.length === 0;
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
