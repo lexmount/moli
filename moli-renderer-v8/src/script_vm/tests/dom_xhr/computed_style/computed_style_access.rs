@@ -2524,3 +2524,27 @@ fn computed_style_box_lengths_use_the_winning_declaration_and_update_the_basis()
 })()
 "#).unwrap(), "200px,50px,42px,-18px,18px|250px,80px,52px,-18px,18px");
 }
+
+#[test]
+fn custom_function_definitions_follow_owner_replacement_and_media_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        r#"<!doctype html><style>@function --f() { result: first; }</style>
+        <style id=owner>@function --f() { result: second; }</style>
+        <div id=target style="--v: --f()"></div>"#,
+    );
+    assert_eq!(vm.eval(r#"
+        const map = target.computedStyleMap(), style = getComputedStyle(target);
+        const read = () => [String(map.get('--v')).trim(), style.getPropertyValue('--v').trim()].join('/');
+        const values = [read()];
+        owner.sheet.insertRule('div { color: green }');
+        values.push(read());
+        owner.sheet.media.mediaText = 'print';
+        values.push(read());
+        owner.textContent = '@function --f() { result: replacement; }';
+        values.push(read());
+        owner.remove();
+        values.push(read());
+        values.join(',');
+    "#).unwrap(), "second/second,second/second,first/first,replacement/replacement,first/first");
+}

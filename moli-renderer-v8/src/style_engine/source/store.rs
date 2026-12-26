@@ -162,6 +162,13 @@ impl StyloStylesheetSource {
         self
     }
 
+    /// Stylo discards @function rules. Only the original processing input
+    /// can contain definitions, never the serialization of a live rule tree.
+    pub(crate) fn custom_functions(&self) -> Option<&crate::css_custom_function::CustomFunctions> {
+        self.processing_contents()
+            .map(SharedStyleSourceContents::custom_functions)
+    }
+
     pub(crate) fn input_css_text(&self) -> Option<&str> {
         match &self.contents {
             StyloStylesheetSourceContents::Text { shared } => Some(shared.css_text()),
@@ -528,7 +535,7 @@ impl OwnerStyleSheetSource {
         self.source.base_url()
     }
 
-    pub(in crate::style_engine) fn source(&self) -> &StyloStylesheetSource {
+    pub(crate) fn source(&self) -> &StyloStylesheetSource {
         &self.source
     }
 

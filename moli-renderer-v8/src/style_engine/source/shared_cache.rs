@@ -11,6 +11,7 @@ use style::stylesheets::StylesheetInDocument;
 
 use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_imports_and_css_lifecycle};
 use super::store::StylesheetFontFaceDescriptor;
+use crate::css_custom_function::{CustomFunctions, parse_custom_functions};
 
 const RETAINED_BYTES_LIMIT: usize = 64 * 1024;
 
@@ -34,6 +35,7 @@ pub(super) struct SharedStyleSourceContents {
     // share one fallback parse for import discovery and CSS animation admission.
     metadata: OnceLock<SharedStyleSourceMetadata>,
     font_faces: OnceLock<Arc<[StylesheetFontFaceDescriptor]>>,
+    custom_functions: OnceLock<CustomFunctions>,
 }
 
 #[derive(Debug)]
@@ -89,6 +91,7 @@ impl SharedStyleSourceContents {
             css_fingerprint,
             metadata: OnceLock::new(),
             font_faces: OnceLock::new(),
+            custom_functions: OnceLock::new(),
         }
     }
 
@@ -115,6 +118,11 @@ impl SharedStyleSourceContents {
     pub(super) fn may_have_css_lifecycle(&self) -> bool {
         let metadata = self.metadata();
         metadata.may_have_css_lifecycle || !metadata.import_urls.is_empty()
+    }
+
+    pub(super) fn custom_functions(&self) -> &CustomFunctions {
+        self.custom_functions
+            .get_or_init(|| parse_custom_functions(self.css_text()))
     }
 
     pub(super) fn font_faces(&self) -> Arc<[StylesheetFontFaceDescriptor]> {

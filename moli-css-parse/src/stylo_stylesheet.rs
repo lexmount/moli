@@ -557,6 +557,15 @@ pub fn parse_container_rule_condition_snapshot_with_stylo(
     })
 }
 
+/// Parse an already delimited @container prelude, without building a stylesheet.
+pub fn parse_container_prelude(
+    input: &mut cssparser::Parser<'_>,
+) -> Option<style::stylesheets::container_rule::ContainerConditions> {
+    with_descriptor_declaration_context(CssRuleType::Container, |context| {
+        style::stylesheets::container_rule::ContainerConditions::parse(context, input).ok()
+    })
+}
+
 /// Visit the native conditions without serializing the CSSOM snapshot.
 pub fn parse_container_rule_with_stylo<T>(
     css_text: &str,

@@ -131,12 +131,10 @@ mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
         KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        collect_custom_functions_from_css, format_css_px, keyframe_has_supported_animation_values,
-        keyframe_property_values,
+        format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
-    use std::collections::HashMap;
 
     fn test_host() -> DomHost {
         DomHost::from_dom(NativeDom::new_html(
@@ -228,53 +226,6 @@ mod tests {
             vec!["spin", "fade-in"]
         );
         assert!(animation_shorthand_names("none").is_empty());
-    }
-
-    #[test]
-    fn custom_css_function_parser_extracts_container_results() {
-        let mut functions = HashMap::new();
-        collect_custom_functions_from_css(
-            r#"
-            @function --b() {
-              @container --cont (width = 5px) { result: 5px; }
-              @container --cont (width = 10px) { result: 10px; }
-            }
-            "#,
-            &mut functions,
-        );
-        let function = functions.get("--b").expect("custom function");
-        assert_eq!(function.container_results.len(), 2);
-        let condition = &function.container_results[0].conditions.0[0];
-        assert_eq!(
-            style_traits::ToCss::to_css_string(condition.name()),
-            "--cont"
-        );
-        assert!(condition.query_condition().is_some());
-        assert_eq!(function.container_results[0].result, "5px");
-    }
-
-    #[test]
-    fn custom_css_function_body_preserves_rule_boundaries_and_result_order() {
-        let mut functions = HashMap::new();
-        collect_custom_functions_from_css(
-            r#"@function --f() {
-                result: fallback;
-                @container --cont (width = 5px) { result: 5px; }
-                @container --next (width = 10px) { result: 10px; }
-            }
-            @function --g() {
-                @container (width: 10px) { result: 1em; }
-                result: 2em;
-            }"#,
-            &mut functions,
-        );
-        let first = &functions["--f"];
-        assert_eq!(first.result.as_deref(), Some("fallback"));
-        assert_eq!(first.container_results.len(), 2);
-        assert_eq!(first.container_results[0].result, "5px");
-        assert_eq!(first.container_results[1].result, "10px");
-        assert!(functions["--g"].container_results.is_empty());
-        assert_eq!(functions["--g"].result.as_deref(), Some("2em"));
     }
 
     #[test]

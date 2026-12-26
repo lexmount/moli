@@ -1,4 +1,3 @@
-use crate::css_custom_function::custom_css_projection_at_rules;
 use crate::{
     dom::native::Node,
     {
@@ -14,7 +13,7 @@ use crate::{
         style_engine::{
             AnimationStyleContext, ComputedRenderedStyleFacts, FullStyleWorldSnapshot,
             StyleViewport, StylesheetResourceSnapshot, StyloComputedStyleSnapshot,
-            StyloStylesheetSource, computed_property_is_queryable,
+            computed_property_is_queryable,
         },
     },
 };
