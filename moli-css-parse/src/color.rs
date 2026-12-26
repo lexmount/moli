@@ -10,7 +10,7 @@ use style::{
     stylesheets::{CssRuleType, Origin, UrlExtraData},
     values::{
         computed::Color as ComputedColor,
-        specified::color::{Color, ColorScheme, ColorSchemeFlags, SystemColor},
+        specified::color::{Color, ColorScheme, ColorSchemeFlags},
     },
 };
 use style_traits::ParsingMode;
@@ -65,24 +65,6 @@ pub fn parse_canvas_color(
         return Some(*absolute);
     }
     Some(color.resolve_to_absolute(&foreground().unwrap_or(AbsoluteColor::BLACK)))
-}
-
-/// Check whether the entire value is a CSS system-color keyword.
-pub fn is_css_system_color_keyword(value: &str) -> bool {
-    parse_system_color(value).is_some()
-}
-
-/// Resolve a CSS system-color keyword through the headless Servo light
-/// palette.
-pub fn css_system_color_srgb(value: &str) -> Option<(u8, u8, u8)> {
-    let color = Color::System(parse_system_color(value)?);
-    let computed = compute_color_with_initial_values(&color).ok()?;
-    let [red, green, blue, _alpha] = absolute_srgb_bytes(*computed.as_absolute()?);
-    Some((red, green, blue))
-}
-
-fn parse_system_color(value: &str) -> Option<SystemColor> {
-    Parser::new(value).parse_entirely(SystemColor::parse).ok()
 }
 
 /// Parse the CSS `color-scheme` grammar and return its known-scheme flags.
@@ -228,20 +210,34 @@ mod tests {
     #[test]
     fn system_color_keyword_parsing_matches_palette_lookup() {
         for (value, expected) in [
-            ("MenuText", (0, 0, 0)),
-            (r"active\42 order", (169, 169, 169)),
+            ("MenuText", [0, 0, 0, 255]),
+            (r"active\42 order", [169, 169, 169, 255]),
         ] {
-            assert!(is_css_system_color_keyword(value), "{value}");
-            assert_eq!(css_system_color_srgb(value), Some(expected), "{value}");
+            assert!(
+                matches!(parse_specified_color(value), Some(Color::System(_))),
+                "{value}"
+            );
+            assert_eq!(
+                parse_css_color_to_srgb_bytes(value),
+                Some(expected),
+                "{value}"
+            );
         }
+        assert!(matches!(
+            parse_specified_color("visitedtext"),
+            Some(Color::System(_))
+        ));
+        assert_eq!(parse_css_color_to_srgb_bytes("NotMenuText"), None);
         for value in [
             "red",
             "currentcolor",
             "light-dark(CanvasText, red)",
             "CanvasText red",
         ] {
-            assert!(!is_css_system_color_keyword(value), "{value}");
-            assert_eq!(css_system_color_srgb(value), None, "{value}");
+            assert!(
+                !matches!(parse_specified_color(value), Some(Color::System(_))),
+                "{value}"
+            );
         }
     }
 

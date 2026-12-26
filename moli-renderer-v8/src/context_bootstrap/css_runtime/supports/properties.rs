@@ -4,13 +4,6 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
     property: &str,
     value: &str,
 ) -> bool {
-    if value.is_empty()
-        || moli_css_parse::split_important_priority(value).1
-        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value)
-    {
-        return false;
-    }
-
     if property.starts_with("--") {
         return super::stylo_supports_property_value(property, value);
     }
@@ -72,6 +65,43 @@ mod tests {
         assert!(css_supports_property_value("--feature name", "green"));
         assert!(css_supports_property_value("link-parameters", "param(--a"));
         assert!(!css_supports_property_value("--", "initial"));
+    }
+
+    #[test]
+    fn css_supports_checks_substitutions_and_delimiters_in_the_property_parser() {
+        for value in ["[a;b]", "{a;b}", "a/* ; */b", r"a\;b", r"hello\!important"] {
+            assert!(css_supports_property_value("--feature", value), "{value}");
+        }
+        for value in ["", "a;b", "a ! /**/ important", "a !important"] {
+            assert!(!css_supports_property_value("--feature", value), "{value}");
+        }
+        for property in ["top", "--feature"] {
+            for value in [
+                "env(test 0 1, green)",
+                "env(test, env(other, 2px))",
+                r"\65 nv(viewport-segment-width 1 0)",
+                "var(--size, 1px)",
+            ] {
+                assert!(
+                    css_supports_property_value(property, value),
+                    "{property} {value}"
+                );
+            }
+            for value in [
+                "env()",
+                "env(test1 test2, green)",
+                "env(test 0.1, green)",
+                "env(test -1, green)",
+                "env(test, env(bad -2))",
+                r"\65 nv(1)",
+                r"v\61 r(bad)",
+            ] {
+                assert!(
+                    !css_supports_property_value(property, value),
+                    "{property} {value}"
+                );
+            }
+        }
     }
 
     #[test]

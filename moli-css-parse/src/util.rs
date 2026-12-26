@@ -1,5 +1,3 @@
-use cssparser::serialize_identifier;
-
 /// Map a CSSOM property spelling that the underlying property parser does not
 /// yet recognize. Keep custom properties and the caller's whitespace intact.
 pub fn cssom_property_name_for_stylo(property: &str) -> &str {
@@ -71,15 +69,6 @@ pub fn canonical_style_property_name(property: &str) -> String {
 
 pub fn is_cssom_custom_property_name(property: &str) -> bool {
     style::custom_properties::parse_name(property).is_ok()
-}
-
-pub fn serialize_style_property_name(property: &str) -> String {
-    if !property.starts_with("--") {
-        return property.to_owned();
-    }
-    let mut output = String::new();
-    serialize_identifier(property, &mut output).unwrap_or(());
-    output
 }
 
 pub fn canonical_style_property_identifier(property: &str) -> String {
@@ -159,23 +148,6 @@ pub fn camel_to_kebab(property: &str) -> String {
     out
 }
 
-pub fn split_important_priority(value: &str) -> (String, bool) {
-    let trimmed = value.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let Some(important_start) = lower.rfind("important") else {
-        return (trimmed.to_owned(), false);
-    };
-    if important_start + "important".len() != lower.len() {
-        return (trimmed.to_owned(), false);
-    }
-    let before_important = &trimmed[..important_start];
-    let before_important_trimmed = before_important.trim_end();
-    if let Some(without_bang) = before_important_trimmed.strip_suffix('!') {
-        return (without_bang.trim_end().to_owned(), true);
-    }
-    (trimmed.to_owned(), false)
-}
-
 pub fn unquote_css_string(value: &str) -> String {
     let mut parser = cssparser::Parser::new(value);
     if let Ok(name) = parser.expect_string_cloned()
@@ -184,91 +156,6 @@ pub fn unquote_css_string(value: &str) -> String {
         return name.to_string();
     }
     value.trim().to_owned()
-}
-
-pub fn escape_top_level_semicolons(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    for ch in value.chars() {
-        if escaped {
-            output.push(ch);
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' => {
-                output.push(ch);
-                escaped = true;
-            }
-            '"' | '\'' => {
-                if quote == Some(ch) {
-                    quote = None;
-                } else if quote.is_none() {
-                    quote = Some(ch);
-                }
-                output.push(ch);
-            }
-            '(' if quote.is_none() => {
-                depth += 1;
-                output.push(ch);
-            }
-            ')' if quote.is_none() => {
-                depth = depth.saturating_sub(1);
-                output.push(ch);
-            }
-            ';' if quote.is_none() && depth == 0 => {
-                output.push('\\');
-                output.push(ch);
-            }
-            _ => output.push(ch),
-        }
-    }
-    output
-}
-
-pub fn unescape_top_level_semicolons(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    let mut depth = 0usize;
-    let mut quote = None;
-    let mut escaped = false;
-    while let Some(ch) = chars.next() {
-        if escaped {
-            output.push(ch);
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if quote.is_none() && depth == 0 && chars.peek() == Some(&';') => {
-                let _ = chars.next();
-                output.push(';');
-            }
-            '\\' => {
-                output.push(ch);
-                escaped = true;
-            }
-            '"' | '\'' => {
-                if quote == Some(ch) {
-                    quote = None;
-                } else if quote.is_none() {
-                    quote = Some(ch);
-                }
-                output.push(ch);
-            }
-            '(' if quote.is_none() => {
-                depth += 1;
-                output.push(ch);
-            }
-            ')' if quote.is_none() => {
-                depth = depth.saturating_sub(1);
-                output.push(ch);
-            }
-            _ => output.push(ch),
-        }
-    }
-    output
 }
 
 pub fn style_sheet_text_end_position(text: &str) -> (u32, u32) {
@@ -293,17 +180,8 @@ pub fn functional_pseudo_name<'a>(pseudo_element: &'a str, function_name: &str) 
 mod tests {
     use super::{
         camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
-        decapitalize_ascii_head, escape_top_level_semicolons, is_cssom_custom_property_name,
-        serialize_style_property_name, unescape_top_level_semicolons,
+        decapitalize_ascii_head, is_cssom_custom_property_name,
     };
-
-    #[test]
-    fn semicolon_round_trip() {
-        let escaped = escape_top_level_semicolons("Hello; world!");
-        assert_eq!(escaped, "Hello\\; world!");
-        let back = unescape_top_level_semicolons(&escaped);
-        assert_eq!(back, "Hello; world!");
-    }
 
     #[test]
     fn style_property_identifier_matches_renderer_surface() {
@@ -451,14 +329,6 @@ mod tests {
         assert_eq!(camel_to_kebab("WebkitTransition"), "webkit-transition");
         assert_eq!(decapitalize_ascii_head("Transition"), "transition");
         assert_eq!(decapitalize_ascii_head(""), "");
-    }
-
-    #[test]
-    fn custom_property_names_serialize_as_css_identifiers() {
-        assert_eq!(serialize_style_property_name("color"), "color");
-        assert_eq!(serialize_style_property_name("--a;b"), r#"--a\;b"#);
-        assert_eq!(serialize_style_property_name(r#"--\"#), r#"--\\"#);
-        assert_eq!(serialize_style_property_name("--ab"), "--ab");
     }
 
     #[test]

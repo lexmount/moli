@@ -1,28 +1,8 @@
-use crate::declaration::split_declaration_priority;
 use style::{
     context::QuirksMode,
     moli_declaration_block::{ParsedCssomProperty, style_context, with_detached_style_context},
     stylesheets::UrlExtraData,
 };
-
-/// Parse a nonempty CSSOM setter value in the element's style context.
-pub fn parse_cssom_property(
-    name: &str,
-    value: &str,
-    important: bool,
-    url_data: &UrlExtraData,
-    quirks_mode: QuirksMode,
-) -> Option<ParsedCssomProperty> {
-    if !cssom_value_allowed(value) {
-        return None;
-    }
-    ParsedCssomProperty::parse(
-        name,
-        value,
-        important,
-        &style_context(url_data, quirks_mode),
-    )
-}
 
 /// Parse a nonempty CSSOM setter value without a document base URL.
 pub fn parse_cssom_property_without_document(
@@ -30,7 +10,7 @@ pub fn parse_cssom_property_without_document(
     value: &str,
     important: bool,
 ) -> Option<ParsedCssomProperty> {
-    if !cssom_value_allowed(value) {
+    if value.is_empty() {
         return None;
     }
     with_detached_style_context(|context| {
@@ -44,9 +24,6 @@ pub fn parse_typed_property(
     value: &str,
     url_data: Option<&UrlExtraData>,
 ) -> Option<ParsedCssomProperty> {
-    if !cssom_value_allowed(value) {
-        return None;
-    }
     let parse = |context: &style::parser::ParserContext<'_>| {
         ParsedCssomProperty::parse_typed(name, value, context)
     };
@@ -56,24 +33,107 @@ pub fn parse_typed_property(
     }
 }
 
-fn cssom_value_allowed(value: &str) -> bool {
-    !value.is_empty()
-        && (!value.contains(';') || crate::escape_top_level_semicolons(value) == value)
-        && !split_declaration_priority(value).is_some_and(|(_, important)| important)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Expand a complete border side for CSSOM shorthand serialization. Pending
-/// substitutions must keep their original declaration and cascade order.
-pub fn cssom_border_components(value: &str) -> Option<(String, String, String)> {
-    use style_traits::ToCss;
-    with_detached_style_context(|context| {
-        let (width, line, color) = cssparser::Parser::new(value)
-            .parse_entirely(|input| style::properties::shorthands::parse_border(context, input))
-            .ok()?;
-        Some((
-            width.to_css_string(),
-            line.to_css_string(),
-            color.to_css_string(),
-        ))
-    })
+    #[test]
+    fn cssom_and_typed_om_parse_one_value_with_native_token_boundaries() {
+        for (value, valid) in [
+            ("", false),
+            ("a;b", false),
+            ("red; color: blue", false),
+            ("red !important", false),
+            ("red ! /**/ important", false),
+            (r"red !\69 mportant", false),
+            (r"a\;b", true),
+            (r"hello\!important", true),
+            ("[a;b]", true),
+            ("{a;b}", true),
+            ("a/* ; */b", true),
+            (r#""a;b !important""#, true),
+            (r#"url("data:image/svg+xml;a=b")"#, true),
+        ] {
+            assert_eq!(
+                parse_cssom_property_without_document("--token", value, false).is_some(),
+                valid,
+                "CSSOM {value:?}"
+            );
+            assert_eq!(
+                parse_typed_property("--token", value, None).is_some(),
+                valid,
+                "Typed OM {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn substitution_validation_visits_nested_blocks_and_escaped_names() {
+        for value in [
+            "var(--x)",
+            "var(--x,)",
+            "var(--x, )",
+            "var(--x, 20px)",
+            "var(--x",
+            "calc(var(--x))",
+            "var(--x, var(--y, var(--z, auto)))",
+            "var(--x) var(--y)",
+            r"v\61 r(--gap, 2px)",
+            r"var(/**/ --\78 , red)",
+            r#" "\76 ar()" "#,
+            r#"var(ident("--myprop" calc(3 * sign(1em - 1px))), FAIL)"#,
+            "f(([{VAR(--x, var(--y))}]))",
+            "[var(--x,)] var(--y, /**/)",
+            r"\65 nv(safe-area-inset-top)",
+            "env(safe-area-inset-top,)",
+            "env(safe-area-inset-top, )",
+            "env(/**/ viewport-segment-width 1 0)",
+            r"f([env(viewport-segment-width 1/**/0, g(\61 ))])",
+            "calc(env(test, env(another, blue)))",
+        ] {
+            assert!(
+                parse_typed_property("--token", value, None).is_some(),
+                "{value}"
+            );
+        }
+        for value in [
+            "var()",
+            "var(prop)",
+            "var(-prop)",
+            "var(20px)",
+            "var(var(--prop))",
+            "var(--x ())",
+            "var(--x(),)",
+            "var(--x (),)",
+            "var(--x 20px)",
+            "var(--x 20px;",
+            "var(--x, var(-prop))",
+            "var(--x, [f({var(invalid)})])",
+            "var(--a, {ok} (var(--b extra)))",
+            "var(/**/)",
+            "var(/**/ 1)",
+            "var(/**/ bad)",
+            r"\76 ar()",
+            r"calc(2px + v\61 r(x))",
+            r"va\72 (color, red)",
+            r"f([v\61 r(bad)])",
+            r"\65 nv()",
+            r"calc(2px + \65 nv(1))",
+            r"e\6e v(, red)",
+            "env(/**/ 2)",
+            "env(/**/)",
+            "env(test ())",
+            "env(test(),)",
+            "env(test1 test2, green)",
+            "env(test1 10 20 test2, green)",
+            "f([env(width 1.5, red)])",
+            "f({env(width -2)})",
+            "f(env(width+2))",
+        ] {
+            assert!(
+                parse_typed_property("--token", value, None).is_none(),
+                "{value}"
+            );
+        }
+    }
 }
