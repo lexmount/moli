@@ -12,7 +12,7 @@ pub use style::moli_rule_tree::{
 use style::{
     context::QuirksMode,
     custom_properties::AttrTaint,
-    font_face::FontFaceRule,
+    font_face::{DescriptorId, Descriptors, FontFaceRule},
     parser::{Parse, ParserContext},
     properties::{PropertyDeclarationBlock, parse_property_declaration_list},
     servo_arc::Arc,
@@ -100,20 +100,34 @@ pub fn parse_font_face_descriptor_entry_with_stylo(
     value: &str,
 ) -> Option<CssFontFaceDescriptorEntryView> {
     let name = crate::canonical_style_property_name(name);
-    if value.is_empty()
-        || crate::escape_top_level_semicolons(value) != value
-        || crate::split_important_priority(value).1
-    {
-        return None;
-    }
-    let normalized_value = (name == "unicode-range")
+    let id = DescriptorId::from_ident(&name).ok()?;
+    let mut descriptors = Descriptors::default();
+    set_font_face_descriptor_with_stylo(&mut descriptors, id, value)?;
+    let mut css = style_traits::CssStringWriter::new();
+    descriptors.get(id, &mut css).ok()?;
+    Some(CssFontFaceDescriptorEntryView {
+        name: if id == DescriptorId::FontWidth {
+            "font-stretch"
+        } else {
+            id.name()
+        }
+        .to_owned(),
+        value: css.trim().to_owned(),
+    })
+}
+
+/// Stylo parses the entire descriptor before replacing its previous value.
+pub fn set_font_face_descriptor_with_stylo(
+    descriptors: &mut Descriptors,
+    id: DescriptorId,
+    value: &str,
+) -> Option<bool> {
+    let normalized = (id == DescriptorId::UnicodeRange)
         .then(|| remove_css_comments_without_retokenizing(value))
         .flatten();
-    let value = normalized_value.as_deref().unwrap_or(value);
-    let entry = style::moli_rule_tree::parse_font_face_cssom_descriptor_entry(&name, value)?;
-    Some(CssFontFaceDescriptorEntryView {
-        name: entry.name,
-        value: entry.value,
+    let value = normalized.as_deref().unwrap_or(value);
+    with_descriptor_declaration_context(CssRuleType::FontFace, |context| {
+        descriptors.set(id, context, &mut Parser::new(value)).ok()
     })
 }
 

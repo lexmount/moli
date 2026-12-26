@@ -1,5 +1,4 @@
 use crate::webidl;
-use moli_css_parse::{CssFontFace, parse_font_faces};
 
 pub(crate) use moli_css_parse::{
     camel_case_style_property_name, canonical_style_property_identifier,
@@ -136,70 +135,4 @@ pub(crate) struct CssStyleDeclarationPropertyArgs {
         missing_message = "Failed to execute CSS property method on 'CSSStyleDeclaration'"
     )]
     pub(crate) property: String,
-}
-
-#[derive(Clone)]
-pub(crate) struct CssFontFaceEntry {
-    pub(crate) family: String,
-    pub(crate) source: String,
-}
-
-impl From<CssFontFace> for CssFontFaceEntry {
-    fn from(face: CssFontFace) -> Self {
-        Self {
-            family: face.family,
-            source: face.source,
-        }
-    }
-}
-
-pub(crate) fn parse_css_font_faces(css_text: &str) -> Vec<CssFontFaceEntry> {
-    parse_font_faces(css_text)
-        .into_iter()
-        .map(CssFontFaceEntry::from)
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn css_font_face_parser_uses_cssparser_rule_boundaries() {
-        let entries = parse_css_font_faces(
-            r#"
-            .ignored { content: "@font-face { font-family: Bad; src: url(bad.woff2); }"; }
-            @font-face {
-                font-family: "A; B";
-                src: url("data:font/woff2;base64;a;b");
-            }
-            @FONT-FACE {
-                font-family: CaseFace;
-                src: local("Case Face");
-            }
-            "#,
-        );
-
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].family, "A; B");
-        assert_eq!(entries[0].source, r#"url("data:font/woff2;base64;a;b")"#);
-        assert_eq!(entries[1].family, "CaseFace");
-        assert_eq!(entries[1].source, r#"local("Case Face")"#);
-    }
-
-    #[test]
-    fn css_font_face_parser_filters_invalid_and_incomplete_faces() {
-        let entries = parse_css_font_faces(
-            r#"
-            @font-face { font-family: serif; src: url(generic.woff2); }
-            @font-face { font-family: MissingSource; }
-            @font-face { src: url(missing-family.woff2); }
-            @font-face { font-family: Valid; src: url(valid.woff2); }
-            "#,
-        );
-
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].family, "Valid");
-        assert_eq!(entries[0].source, r#"url("valid.woff2")"#);
-    }
 }

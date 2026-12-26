@@ -49,6 +49,7 @@ pub(crate) use stylesheet::{
     StylesheetFontFaceProjection, StylesheetFontFaceRuleProjection,
     declarations_may_have_css_lifecycle, initial_font_size_px,
     native_font_face_projection_for_stylesheet, native_font_face_rules_for_stylesheet,
+    native_font_sources,
 };
 #[cfg(test)]
 pub(crate) use stylesheet::{

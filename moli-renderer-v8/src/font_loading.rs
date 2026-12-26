@@ -18,20 +18,6 @@ pub(crate) mod usage;
 pub(crate) type FontFaceLoad = Rc<RefCell<FontFaceResource>>;
 pub(crate) type FontSourceLoad = Rc<RefCell<FontSourceResource>>;
 
-pub(crate) fn script_font_descriptor(
-    family: &str,
-    weight: &str,
-    stretch: &str,
-    style: &str,
-    unicode_range: &str,
-) -> WebFontFace {
-    WebFontFace::new(moli_css_parse::unquote_css_string(family))
-        .with_css_descriptors(weight, stretch, style)
-        .with_unicode_ranges(
-            crate::css_resource_urls::parse_font_unicode_ranges(unicode_range).unwrap_or_default(),
-        )
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FontFaceStatus {
     Unloaded,

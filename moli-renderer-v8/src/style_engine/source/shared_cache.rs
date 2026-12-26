@@ -7,6 +7,7 @@ use std::{
 use indexmap::IndexMap;
 use moli_crypto::Sha256Context;
 use parking_lot::Mutex;
+use style::stylesheets::StylesheetInDocument;
 
 use super::super::{source_key::StyleSourceKey, stylesheet::stylesheet_imports_and_css_lifecycle};
 use super::store::StylesheetFontFaceDescriptor;
@@ -117,13 +118,10 @@ impl SharedStyleSourceContents {
     }
 
     pub(super) fn font_faces(&self) -> Arc<[StylesheetFontFaceDescriptor]> {
-        Arc::clone(self.font_faces.get_or_init(|| {
-            crate::css_style::parse_css_font_faces(self.css_text())
-                .into_iter()
-                .map(|face| StylesheetFontFaceDescriptor::new(face.family, face.source))
-                .collect::<Vec<_>>()
-                .into()
-        }))
+        Arc::clone(
+            self.font_faces
+                .get_or_init(|| parse_css_font_faces(self.css_text(), self.base_url())),
+        )
     }
 
     pub(super) fn import_urls(&self) -> &[url::Url] {
@@ -340,6 +338,99 @@ mod tests {
             cache
                 .lookup(&first.0, first.1.css_text(), &first.2)
                 .is_none()
+        );
+    }
+}
+
+fn parse_css_font_faces(
+    css_text: &str,
+    base_url: &url::Url,
+) -> Arc<[StylesheetFontFaceDescriptor]> {
+    let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+        css_text,
+        base_url,
+        style::context::QuirksMode::NoQuirks,
+    );
+    let guard = sheet.shared_lock.read();
+    // This cache only supplies top-level owners. Live stylesheets select
+    // nested rules with their own media and container context.
+    sheet
+        .contents(&guard)
+        .rules(&guard)
+        .iter()
+        .filter_map(|rule| {
+            let style::stylesheets::CssRule::FontFace(rule) = rule else {
+                return None;
+            };
+            let d = &rule.read_with(&guard).descriptors;
+            d.font_family.as_ref()?;
+            d.src.as_ref()?;
+            Some(Arc::new(d.clone()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod font_source_tests {
+    use super::*;
+    use style_traits::ToCss;
+
+    #[test]
+    fn css_font_face_parser_uses_cssparser_rule_boundaries() {
+        let entries = parse_css_font_faces(
+            r#"
+            .ignored { content: "@font-face { font-family: Bad; src: url(bad.woff2); }"; }
+            @font-face {
+                font-family: "A; B";
+                src: url("data:font/woff2;base64;a;b");
+            }
+            @FONT-FACE {
+                font-family: CaseFace;
+                src: local("Case Face");
+            }
+            "#,
+            &url::Url::parse("https://fonts.test/style.css").unwrap(),
+        );
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].font_family.as_ref().unwrap().name.to_string(),
+            "A; B"
+        );
+        assert_eq!(
+            entries[0].src.as_ref().unwrap().to_css_string(),
+            r#"url("data:font/woff2;base64;a;b")"#
+        );
+        assert_eq!(
+            entries[1].font_family.as_ref().unwrap().name.to_string(),
+            "CaseFace"
+        );
+        assert_eq!(
+            entries[1].src.as_ref().unwrap().to_css_string(),
+            r#"local("Case Face")"#
+        );
+    }
+
+    #[test]
+    fn css_font_face_parser_filters_invalid_and_incomplete_faces() {
+        let entries = parse_css_font_faces(
+            r#"
+            @font-face { font-family: serif; src: url(generic.woff2); }
+            @font-face { font-family: MissingSource; }
+            @font-face { src: url(missing-family.woff2); }
+            @font-face { font-family: Valid; src: url(valid.woff2); }
+            "#,
+            &url::Url::parse("https://fonts.test/style.css").unwrap(),
+        );
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].font_family.as_ref().unwrap().name.to_string(),
+            "Valid"
+        );
+        assert_eq!(
+            entries[0].src.as_ref().unwrap().to_css_string(),
+            r#"url("valid.woff2")"#
         );
     }
 }
