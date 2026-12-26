@@ -279,6 +279,20 @@ impl ScriptVm {
         self._context_host.borrow().append_live_turn_output_prefix();
     }
 
+    /// A ready parser source witnesses its producer's completed Network facts.
+    /// Admit those facts after earlier command output and before script/DCL,
+    /// even when the producer's networking wake has not yet been selected.
+    pub(crate) fn append_pending_native_network_output(&self) {
+        let output = {
+            let mut host = self._context_host.borrow_mut();
+            host.append_live_turn_output_prefix();
+            host.native_interception_output()
+        };
+        if let Some(output) = output {
+            output.drain_network_facts();
+        }
+    }
+
     pub(crate) fn append_renderer_output_records(
         &self,
         records: impl IntoIterator<Item = crate::runtime::PendingRendererOutputRecord>,
