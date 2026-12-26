@@ -503,6 +503,22 @@ mod tests {
     }
 
     #[test]
+    fn image_document_resolves_ch_and_rch_with_local_and_root_font_metrics() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="12" style="font:20px Ahem">
+                <rect width="2ch" height="4"/>
+                <rect width="2ch" height="4" y="4" style="font-family:serif"/>
+                <rect height="4" y="8" style="font:10px serif; width:2rch"/>
+            </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(48.0, 12.0)).unwrap());
+        for (y, width) in [(2, 40), (6, 20), (10, 40)] {
+            assert_eq!(at(&rendered, width - 1, y)[3], 255, "row {y}");
+            assert_eq!(at(&rendered, width, y)[3], 0, "row {y}");
+        }
+    }
+
+    #[test]
     fn image_document_paints_use_effects_in_instance_coordinates() {
         let parsed = image(
             br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
