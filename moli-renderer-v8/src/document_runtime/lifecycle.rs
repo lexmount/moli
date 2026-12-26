@@ -330,7 +330,6 @@ impl DocumentRuntime {
         // not undo the browsing context's URL or session-history mutation.
         self.script_lifecycle.clear_for_document_replacement();
         self.post_parse_schedule_invalidated = true;
-        self.dom_content_loaded_dispatched = false;
         // document.open() replaces the input stream, not the Document object.
         // Its one-time autofocus decision survives along with its frame callbacks.
         self.clear_autofocus_candidates(self.document_handle());
@@ -434,12 +433,25 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn note_dom_content_loaded_dispatched(&mut self) {
-        self.dom_content_loaded_dispatched = true;
+        self.note_dom_content_loaded_for_document(self.document_handle());
         self.clear_classic_defer_timer_schedule_ranges();
     }
 
+    pub(crate) fn note_dom_content_loaded_for_document(&mut self, handle: DomHandle) {
+        if let Some(document) = self
+            .dom_host_mut()
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_document_mut())
+        {
+            document.note_dom_content_loaded_dispatched();
+        }
+    }
+
     pub(crate) fn dom_content_loaded_dispatched(&self) -> bool {
-        self.dom_content_loaded_dispatched
+        self.dom_host()
+            .node(self.document_handle())
+            .and_then(|node| node.as_document())
+            .is_some_and(|document| document.dom_content_loaded_dispatched())
     }
 
     /// Whether parser-owned state still prevents a pending replacement
@@ -498,8 +510,8 @@ impl DocumentRuntime {
         (changed && previous_target != next_target).then_some((previous_target, next_target))
     }
 
-    pub(crate) fn set_document_ready_state(&mut self, state: DocumentReadyState) {
-        let _ = self.dom_host.set_document_ready_state(state);
+    pub(crate) fn set_document_ready_state(&mut self, state: DocumentReadyState) -> bool {
+        self.dom_host.set_document_ready_state(state)
     }
 
     fn current_script_context(&self) -> Option<&CurrentScriptContext> {

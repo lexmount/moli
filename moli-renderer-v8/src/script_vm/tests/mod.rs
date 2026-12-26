@@ -19,6 +19,7 @@ mod cross_origin_navigation;
 mod current_pass_css_fonts;
 mod document_encodings;
 mod document_location_activity;
+mod document_readiness;
 mod dom_rect_factory_descriptors;
 #[cfg(feature = "devtools")]
 mod drag_drop_outcomes;

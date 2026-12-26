@@ -9,7 +9,10 @@ impl ScriptVm {
             "related initial Document rejected synchronous completion"
         );
         self.document_runtime.note_dom_content_loaded_dispatched();
-        self.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+        // The opener still owns the isolate. No script has seen this Document
+        // yet, so its first promise getters will observe the completed state.
+        self.set_native_document_ready_state(crate::dom::native::DocumentReadyState::Complete);
+        Ok(())
     }
 }
 

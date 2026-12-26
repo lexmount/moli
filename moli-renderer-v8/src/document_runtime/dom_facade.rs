@@ -57,7 +57,11 @@ impl DocumentRuntime {
         let _ = dom_host.set_document_url(self.document_url().clone());
         let _ = dom_host.set_document_ready_state(self.document_ready_state());
         dom_host.record_dialog_opening_changes();
+        let content_loaded = self.dom_content_loaded_dispatched();
         self.dom_host.dom_host = dom_host;
+        if content_loaded {
+            self.note_dom_content_loaded_for_document(self.document_handle());
+        }
         self.svg_use_subscriptions = Default::default();
         self.prepare_document_svg_uses(self.dom_host.document_handle());
         self.set_viewport_surface(self.configured_viewport_surface());
