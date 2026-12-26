@@ -23,5 +23,5 @@ fn dom_attribute_and_adjacent_methods() {
 
 #[test]
 fn svg_transform_list_bindings() {
-    check_cases(include_str!("svg_transform_list_bindings.js"), 672);
+    check_cases(include_str!("svg_transform_list_bindings.js"), 924);
 }
