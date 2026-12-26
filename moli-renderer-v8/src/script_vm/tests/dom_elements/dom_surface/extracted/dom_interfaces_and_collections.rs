@@ -1613,7 +1613,7 @@ fn dom_mixin_members_have_webidl_unscopables() {
   };
   const expected = new Map([
     [CharacterData, ["after", "before", "remove", "replaceWith"]],
-    [Document, ["append", "fullscreen", "prepend", "replaceChildren"]],
+    [Document, ["append", "contentLoaded", "fullscreen", "loaded", "parsed", "prepend", "replaceChildren"]],
     [DocumentFragment, ["append", "prepend", "replaceChildren"]],
     [DocumentType, ["after", "before", "remove", "replaceWith"]],
     [Element, ["after", "append", "before", "prepend", "remove", "replaceChildren", "replaceWith", "slot"]]

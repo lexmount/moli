@@ -906,6 +906,7 @@ impl PageScriptHost {
             let runtime: &mut DocumentRuntime = self;
             runtime.open_document();
         }
+        self.sync_document_readiness_promises(scope, retired_document_handle);
         crate::observer_runtime::discard_realtime_resize_observer_document_boxes(
             self,
             retired_document_handle,

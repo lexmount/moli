@@ -769,7 +769,15 @@ pub(super) fn install_constructor_template_bindings<'s>(
 }
 
 const CHARACTER_DATA_UNSCOPABLES: &[&str] = &["after", "before", "remove", "replaceWith"];
-const DOCUMENT_UNSCOPABLES: &[&str] = &["append", "fullscreen", "prepend", "replaceChildren"];
+const DOCUMENT_UNSCOPABLES: &[&str] = &[
+    "append",
+    "contentLoaded",
+    "fullscreen",
+    "loaded",
+    "parsed",
+    "prepend",
+    "replaceChildren",
+];
 const DOCUMENT_FRAGMENT_UNSCOPABLES: &[&str] = &["append", "prepend", "replaceChildren"];
 const DOCUMENT_TYPE_UNSCOPABLES: &[&str] = &["after", "before", "remove", "replaceWith"];
 const ELEMENT_UNSCOPABLES: &[&str] = &[

@@ -860,7 +860,6 @@ pub(super) struct DocumentRuntime {
     meta_refresh_scheduler: crate::meta_refresh_scheduler::MetaRefreshScheduler,
     custom_element_reaction_depth: usize,
     structural_mutation_depth: usize,
-    dom_content_loaded_dispatched: bool,
     document_autofocus: HashMap<DomHandle, autofocus::DocumentAutofocusState>,
     document_incarnation: DocumentRuntimeIncarnationIdentity,
     document_input_stream_opened: bool,

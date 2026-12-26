@@ -228,6 +228,7 @@ impl PageScriptHost {
                 document_handle,
                 DocumentReadyState::Loading,
             );
+            host.sync_document_readiness_promises(scope, document_handle);
             if let Some(window) = host.lightweight_popup_window(scope, popup_id) {
                 crate::context_bootstrap::update_history_for_document_open(scope, window, &url);
             }

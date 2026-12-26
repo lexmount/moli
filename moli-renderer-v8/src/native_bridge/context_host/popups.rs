@@ -5530,6 +5530,7 @@ impl PageScriptHost {
             return;
         };
         if self.set_dom_document_ready_state_for_handle(handle, state) {
+            self.sync_document_readiness_promises(scope, handle);
             self.dispatch_lightweight_popup_document_event(scope, popup_id, "readystatechange");
         }
     }
@@ -5629,6 +5630,10 @@ impl PageScriptHost {
         self.lightweight_popup_document_record_mut(task.popup_id())
             .expect("authorized DOMContentLoaded must retain its Document")
             .dom_content_loaded = PopupDomContentLoadedState::Dispatching;
+        if let Some(document) = self.lightweight_popup_document_handle(task.popup_id()) {
+            self.note_dom_content_loaded_for_document(document);
+            self.sync_document_readiness_promises(scope, document);
+        }
         self.dispatch_lightweight_popup_document_event(scope, task.popup_id(), "DOMContentLoaded");
     }
 

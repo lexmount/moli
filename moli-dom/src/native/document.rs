@@ -87,6 +87,7 @@ struct DocumentMetadata {
     character_set: Box<str>,
     allow_declarative_shadow_roots: bool,
     ready_state: DocumentReadyState,
+    dom_content_loaded_dispatched: bool,
     // Retained with the Document when its Window is replaced during navigation.
     visibility_hidden: bool,
     quirks_mode: QuirksMode,
@@ -187,6 +188,7 @@ impl Document {
                 character_set: "UTF-8".into(),
                 allow_declarative_shadow_roots: false,
                 ready_state: DocumentReadyState::Complete,
+                dom_content_loaded_dispatched: false,
                 visibility_hidden: false,
                 quirks_mode: QuirksMode::NoQuirks,
                 kind,
@@ -322,6 +324,14 @@ impl Document {
 
     pub fn ready_state(&self) -> DocumentReadyState {
         self.metadata.ready_state
+    }
+
+    pub fn dom_content_loaded_dispatched(&self) -> bool {
+        self.metadata.dom_content_loaded_dispatched
+    }
+
+    pub fn note_dom_content_loaded_dispatched(&mut self) {
+        self.metadata.dom_content_loaded_dispatched = true;
     }
 
     pub fn is_destroyed(&self) -> bool {
@@ -522,6 +532,9 @@ impl Document {
 
     pub fn set_ready_state(&mut self, ready_state: DocumentReadyState) {
         self.metadata.ready_state = ready_state;
+        if ready_state == DocumentReadyState::Loading {
+            self.metadata.dom_content_loaded_dispatched = false;
+        }
     }
 
     pub fn set_visibility_hidden(&mut self, hidden: bool) {

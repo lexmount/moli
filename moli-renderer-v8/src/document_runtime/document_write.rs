@@ -692,6 +692,7 @@ impl DocumentRuntime {
         // Reaching EOF updates readiness on the parser's current stack, including
         // document.close(). DCL and load still belong to their queued tasks.
         self.set_document_ready_state(DocumentReadyState::Interactive);
+        unsafe { &*host_ptr }.sync_document_readiness_promises(scope, self.document_handle());
         unsafe { &mut *host_ptr }.clear_document_expect_links(self.document_handle());
         let Some(context) = unsafe { &*host_ptr }.page_default_context(scope) else {
             return;

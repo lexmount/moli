@@ -450,6 +450,7 @@ impl PageScriptHost {
             let runtime = unsafe { &mut *host_ptr };
             runtime.remove_all_children_for_document_replacement(scope, host_ptr, document);
             let _ = runtime.start_windowless_document_parser(document);
+            runtime.sync_document_readiness_promises(scope, document);
         });
     }
 
@@ -608,7 +609,10 @@ fn close_windowless_document<'s>(
             unsafe { &mut *runtime_ptr }
                 .dom_host_mut()
                 .set_document_ready_state_for_handle(handle, state);
+        } else {
+            unsafe { &mut *runtime_ptr }.note_dom_content_loaded_for_document(handle);
         }
+        unsafe { &*runtime_ptr }.sync_document_readiness_promises(scope, handle);
         if let Ok(event) = crate::host::create_host_event(
             scope,
             event_type,

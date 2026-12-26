@@ -54,6 +54,7 @@ mod lifecycle;
 mod link;
 mod live_collections;
 mod queries;
+mod readiness;
 mod remove_format;
 mod state;
 mod structure;
@@ -523,6 +524,12 @@ struct DocumentMetadataPrototypeDeclaration {
     document_uri: (),
     #[webapi(accessor_property = "readyState", getter = document_ready_state_getter_function)]
     ready_state: (),
+    #[webapi(accessor_property, getter = readiness::parsed)]
+    parsed: (),
+    #[webapi(accessor_property = "contentLoaded", getter = readiness::content_loaded)]
+    content_loaded: (),
+    #[webapi(accessor_property, getter = readiness::loaded)]
+    loaded: (),
     #[webapi(accessor_property = "contentType", getter = document_content_type_getter_function)]
     content_type: (),
     #[webapi(accessor_property = "characterSet", getter = document_character_set_getter_function)]

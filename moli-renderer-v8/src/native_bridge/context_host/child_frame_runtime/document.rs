@@ -694,6 +694,7 @@ impl PageScriptHost {
                     document_handle,
                     document_url.clone(),
                 );
+                host.sync_document_readiness_promises(scope, document_handle);
                 host.note_child_frame_load_started_for_parent(child_handle);
                 host.queue_child_frame_document_opened_event(child_handle);
                 tracing::debug!(
