@@ -76,6 +76,44 @@
           });
       }
     }
+    const documents = [
+      ['live', realm.document],
+      ['windowless HTML', realm.document.implementation.createHTMLDocument('')],
+      ['XML', new realm.DOMParser().parseFromString(`<svg xmlns="${SVG}"/>`, 'image/svg+xml')],
+    ];
+    for (const [documentName, doc] of documents) {
+      const prefix = `${realmName} ${documentName}`;
+      const anchor = doc.createElementNS(SVG, 'a');
+      for (const property of ['download', 'rel', 'hreflang', 'type']) {
+        const attr = property;
+        for (const value of ['', ' MiXeD value ', 'null'])
+          check(`${prefix} ${property} DOMString ${JSON.stringify(value)}`, () => {
+            Object.getOwnPropertyDescriptor(proto, property).set.call(anchor, value);
+            return (
+              anchor.getAttribute(attr) === value &&
+              Object.getOwnPropertyDescriptor(proto, property).get.call(anchor) === value
+            );
+          });
+        check(`${prefix} ${property} removal`, () => {
+          anchor.removeAttribute(attr);
+          return anchor[property] === '';
+        });
+        check(`${prefix} ${property} original conversion exception`, () => {
+          const marker = new realm.Error('conversion');
+          let error;
+          try {
+            Object.getOwnPropertyDescriptor(proto, property).set.call(anchor, {
+              toString() {
+                throw marker;
+              },
+            });
+          } catch (e) {
+            error = e;
+          }
+          return error === marker && !anchor.hasAttribute(attr);
+        });
+      }
+    }
   }
   globalThis.__uiEventResults = {
     checks,
