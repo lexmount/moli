@@ -2180,31 +2180,28 @@ fn start_connected_child_document_script(
             mode,
             source_kind,
         } => {
-            match unsafe { &mut *host_ptr }
-                .queue_child_dynamic_external_classic_script_for_current_document(
+            // Child scheduling keys the script by its Document and native node.
+            // It does not need a main-document position or wrapper handle.
+            match crate::host::build_runtime_prepared_script(
+                &preparation,
+                node,
+                0,
+                None,
+                &source,
+                source_kind,
+                kind,
+                mode,
+            ) {
+                Ok(script) => PageScriptHost::queue_child_dynamic_document_script(
                     scope,
+                    host_ptr,
                     owner_document_handle,
                     node,
-                    &preparation,
-                    &source,
-                    kind,
-                    mode,
-                    source_kind,
-                ) {
-                Ok(true) => {}
-                Ok(false) => tracing::debug!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    kind = ?kind,
-                    mode = ?mode,
-                    source_kind = ?source_kind,
-                    "child runtime script has no supported current-document queue"
+                    script,
                 ),
                 Err(error) => tracing::warn!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    %error,
-                    "failed to prepare child runtime external classic script"
+                    ?node, ?owner_document_handle, %error,
+                    "failed to prepare child runtime script"
                 ),
             }
         }

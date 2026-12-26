@@ -661,6 +661,26 @@ where
         }
     }
 
+    fn dispatch_external_load(&mut self, work: &Hooks::GraphReadyWork) -> bool {
+        if work.script().source_kind != crate::types::ScriptSourceKind::External {
+            return false;
+        }
+        if let Err(error) = self
+            .hooks
+            .dispatch_script_element_event(work, FrameDocumentScriptElementEventKind::Load)
+        {
+            tracing::warn!(
+                owner = ?work.owner(),
+                realm_id = ?work.realm_id(),
+                script_handle = ?work.script_handle(),
+                ?error,
+                "child module script load event dispatch failed"
+            );
+            return false;
+        }
+        true
+    }
+
     fn apply_graph_success(
         &mut self,
         work: Hooks::GraphReadyWork,
@@ -694,24 +714,8 @@ where
         } else {
             FrameModuleScriptTaskActivity::NoScriptOrEvent
         };
-        if completion_kind.dispatches_script_load_event() {
-            let event_result = self
-                .hooks
-                .dispatch_script_element_event(&work, FrameDocumentScriptElementEventKind::Load);
-            if event_result.is_ok() {
-                activity = FrameModuleScriptTaskActivity::ScriptOrEvent;
-            }
-            if let Err(error) = event_result {
-                tracing::warn!(
-                    owner = ?owner,
-                    realm_id = ?realm_id,
-                    script_handle = ?script_handle,
-                    root_entry = root_entry.raw(),
-                    completion_kind = completion_kind.as_str(),
-                    error = ?error,
-                    "frame parser module script load event dispatch failed"
-                );
-            }
+        if completion_kind.dispatches_script_load_event() && self.dispatch_external_load(&work) {
+            activity = FrameModuleScriptTaskActivity::ScriptOrEvent;
         }
         tracing::debug!(
             owner = ?owner,
@@ -735,22 +739,7 @@ where
         work: Hooks::GraphReadyWork,
         root_entry: ModuleEntryId,
     ) -> FrameModuleScriptOutputAction<Hooks::GraphReadyWork, Hooks::GraphFailureWork> {
-        let owner = work.owner();
-        let realm_id = work.realm_id();
-        let script_handle = work.script_handle();
-        if let Err(error) = self
-            .hooks
-            .dispatch_script_element_event(&work, FrameDocumentScriptElementEventKind::Load)
-        {
-            tracing::warn!(
-                owner = ?owner,
-                realm_id = ?realm_id,
-                script_handle = ?script_handle,
-                root_entry = root_entry.raw(),
-                error = ?error,
-                "frame parser module script load event dispatch failed after starting top-level await"
-            );
-        }
+        self.dispatch_external_load(&work);
         FrameModuleScriptOutputAction::after_script_or_event(
             FrameModuleScriptFinalizationAction::FinishGraphEvaluationPending { work, root_entry },
         )
@@ -816,14 +805,7 @@ where
             tracing::warn!(?owner, ?realm_id, ?script_handle, error = ?dispatch_error,
                 "child module exception could not be reported");
         }
-        if work.script().source_kind == crate::types::ScriptSourceKind::External
-            && let Err(dispatch_error) = self
-                .hooks
-                .dispatch_script_element_event(&work, FrameDocumentScriptElementEventKind::Load)
-        {
-            tracing::warn!(?owner, ?realm_id, ?script_handle, error = ?dispatch_error,
-                "child module terminal load event could not be dispatched");
-        }
+        self.dispatch_external_load(&work);
         self.hooks.record_runtime_warning(format_args!(
             "frame parser module graph `{}` failed during ready-lane evaluation: {}",
             request_url,
@@ -1353,7 +1335,9 @@ mod tests {
             DomHandle::new(6),
             request_key,
             module_tree::ModuleTreeId(7),
-            crate::frame_owner_model::DocumentLoadDelayTokenId(8),
+            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+                crate::frame_owner_model::DocumentLoadDelayTokenId(8),
+            ),
             ModuleGraphHandle {
                 root_entry,
                 entries: vec![root_entry],
@@ -1376,7 +1360,9 @@ mod tests {
             DomHandle::new(6),
             request_key,
             Some(module_tree::ModuleTreeId(7)),
-            crate::frame_owner_model::DocumentLoadDelayTokenId(8),
+            crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+                crate::frame_owner_model::DocumentLoadDelayTokenId(8),
+            ),
             ModuleLoadError::new(ModuleLoadStage::Fetch, "network failed"),
         )
     }

@@ -157,22 +157,18 @@ fn parser_root_script(handle: usize, url: &Url) -> PreparedScript {
     }
 }
 
-fn parser_root_load_delay_token(
-    handle: usize,
-) -> crate::frame_owner_model::DocumentLoadDelayTokenId {
-    crate::frame_owner_model::DocumentLoadDelayTokenId(handle as u64 + 1)
+fn parser_root_load_delay(handle: usize) -> crate::frame_owner_model::ChildDocumentScriptLoadDelay {
+    crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+        crate::frame_owner_model::DocumentLoadDelayTokenId(handle as u64 + 1),
+    )
 }
 
 fn parser_root_client(handle: usize, url: &Url) -> FrameDocumentParserRootModuleClient {
     let script = parser_root_script(handle, url);
     FrameDocumentParserRootModuleClient::new(
-        crate::document_script_scheduler::ParserPendingScriptKey::from_script(&script),
         script,
         DomHandle::new(handle),
-        url.clone(),
-        ScriptFetchMetadata::default(),
-        true,
-        parser_root_load_delay_token(handle),
+        parser_root_load_delay(handle),
     )
 }
 

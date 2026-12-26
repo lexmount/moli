@@ -277,6 +277,96 @@ async fn synthetic_unload_events_do_not_block_document_open() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_dynamic_modules_execute_in_order_after_load_without_reopening_the_document()
+-> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        const doc = frame.contentDocument, original = doc.documentElement;
+        const events = frame.contentWindow.events = [];
+        const url = code => 'data:text/javascript,' + encodeURIComponent(code);
+        const map = doc.createElement('script');
+        map.type = 'importmap';
+        map.textContent = JSON.stringify({imports: {answer: url('export default 42')}});
+        doc.head.append(map);
+        function append(name, source, inline = false) {
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.async = false;
+          if (inline) script.textContent = source;
+          else script.src = source;
+          const settled = new Promise(resolve => {
+            script.onload = script.onerror = event => {
+              events.push([name, event.type]);
+              resolve();
+            };
+          });
+          doc.head.append(script);
+          script.remove();
+          doc.head.append(script);
+          return settled;
+        }
+        append('first', url(`
+          window.events.push(['first', document.currentScript === null, document.readyState]);
+          document.writeln('<p>ignored</p>');
+        `));
+        append('inline', `
+          import answer from 'answer';
+          window.events.push(['inline', answer, document.currentScript === null]);
+          document.write('<p>ignored</p>');
+        `, true);
+        append('missing', 'data:text/javascript;base64,!');
+        const last = append('last', url("window.events.push(['last', document.readyState])"));
+        events.push('appended');
+        await last;
+        return [events, doc.documentElement === original, doc.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [
+                "appended",
+                ["first", true, "complete"],
+                ["first", "load"],
+                ["inline", 42, true],
+                ["missing", "error"],
+                ["last", "complete"],
+                ["last", "load"]
+            ],
+            true,
+            "complete"
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_dynamic_module_started_while_parsing_delays_the_frame_load_event() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', `<main>original</main><script>
+          window.events = [];
+          const script = document.createElement('script');
+          script.type = 'module';
+          script.src = 'data:text/javascript,' + encodeURIComponent(
+            "window.events.push(['executed', document.currentScript === null]);");
+          script.onload = script.onerror = event => window.events.push(event.type);
+          document.head.append(script);
+        </script>`);
+        return [frame.contentWindow.events.slice(), frame.contentDocument.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([[["executed", true], "load"], "complete"])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn late_external_and_module_scripts_cannot_implicitly_replace_their_document() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"

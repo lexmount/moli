@@ -220,8 +220,7 @@ mod tests {
             owner,
             realm_id: Some(FrameRealmId(30)),
             script_handle: DomHandle::new(40),
-            load_delay:
-                crate::frame_owner_model::ChildDocumentAsyncClassicScriptLoadDelay::AlreadyUnblocked,
+            load_delay: crate::frame_owner_model::ChildDocumentScriptLoadDelay::AlreadyUnblocked,
             source_result: Ok("globalThis.__dynamic = true;".to_owned()),
             script_url: script_url.clone(),
             script_base_url: script_url.clone(),

@@ -836,7 +836,9 @@ globalThis.__childParserModuleEvalValue = 144;"#
         script_handle,
         key,
         moli_module_script_tree::ModuleTreeId(1),
-        crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        ),
         crate::module_runtime::ModuleGraphHandle {
             root_entry,
             entries: vec![root_entry],
@@ -1279,7 +1281,9 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         script_handle,
         key,
         moli_module_script_tree::ModuleTreeId(1),
-        crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        ),
         crate::module_runtime::ModuleGraphHandle {
             root_entry,
             entries: vec![root_entry],
@@ -1465,7 +1469,9 @@ async fn child_parser_module_graph_failure_dispatches_error_from_scheduler_lane(
         script_handle,
         key,
         None,
-        crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        crate::frame_owner_model::ChildDocumentScriptLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        ),
         crate::module_runtime::ModuleLoadError::new(
             crate::module_runtime::ModuleLoadStage::Fetch,
             "network failed",

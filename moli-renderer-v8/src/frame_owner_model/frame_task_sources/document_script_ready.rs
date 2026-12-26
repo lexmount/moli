@@ -5,9 +5,9 @@ use crate::document_script_scheduler::{
     FrameDocumentReadyActionRoute, FrameDocumentScriptReadyWork,
 };
 use crate::frame_owner_model::{
-    ChildDocumentAsyncClassicScriptLoadDelay, FrameDocumentNavigationLoadBinding,
-    FrameDocumentOwner, FrameDocumentOwnerTransition, FrameDocumentScriptElementEventKind,
-    FrameDocumentTaskOwner, FrameRealmId, FrameScriptJob,
+    ChildDocumentScriptLoadDelay, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
+    FrameDocumentOwnerTransition, FrameDocumentScriptElementEventKind, FrameDocumentTaskOwner,
+    FrameRealmId, FrameScriptJob,
 };
 use url::Url;
 
@@ -17,7 +17,7 @@ pub(crate) struct PendingChildExternalClassicDocumentScript {
     pub(crate) owner: FrameDocumentTaskOwner,
     pub(crate) realm_id: Option<FrameRealmId>,
     pub(crate) script_handle: DomHandle,
-    pub(crate) load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+    pub(crate) load_delay: ChildDocumentScriptLoadDelay,
     pub(crate) source_result: Result<String, String>,
     pub(crate) script_url: Url,
     pub(crate) script_base_url: Url,
@@ -182,7 +182,7 @@ pub(crate) struct FrameDocumentExternalClassicScriptExecutionTarget {
     task_owner: FrameDocumentTaskOwner,
     realm_id: FrameRealmId,
     script_handle: DomHandle,
-    load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+    load_delay: ChildDocumentScriptLoadDelay,
 }
 
 #[derive(Debug, Clone)]
@@ -389,7 +389,7 @@ impl FrameDocumentExternalClassicScriptExecutionTarget {
         task_owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+        load_delay: ChildDocumentScriptLoadDelay,
     ) -> Self {
         Self {
             child_handle,
@@ -420,7 +420,7 @@ impl FrameDocumentExternalClassicScriptExecutionTarget {
         self.script_handle
     }
 
-    pub(crate) fn load_delay(&self) -> ChildDocumentAsyncClassicScriptLoadDelay {
+    pub(crate) fn load_delay(&self) -> ChildDocumentScriptLoadDelay {
         self.load_delay
     }
 }
