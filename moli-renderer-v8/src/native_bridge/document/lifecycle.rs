@@ -521,7 +521,7 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let Some(value) = editing_command_value(scope, &args) else {
                 return;
             };
-            let inserted = exec_command_insert_text(scope, runtime_ptr, &value);
+            let inserted = exec_command_insert_text(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
@@ -529,23 +529,39 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let Some(value) = editing_command_value(scope, &args) else {
                 return;
             };
-            let inserted = exec_command_insert_html(scope, runtime_ptr, &value);
+            let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
         EditingCommand::Delete | EditingCommand::ForwardDelete => {}
     }
     let command_name: &'static str = command.into();
-    let removed = exec_command_delete_selection(scope, runtime_ptr, args.this(), command_name);
+    let removed = exec_command_delete_selection(
+        scope,
+        runtime_ptr,
+        args.this(),
+        document_handle,
+        command_name,
+    );
     rv.set(v8::Boolean::new(scope, removed).into());
+}
+
+// Focus is tracked per page. Resolve it after argument conversion, which can
+// move focus to a different frame or detach the command document.
+fn active_command_element(runtime: &PageScriptHost, document: DomHandle) -> Option<DomHandle> {
+    let active = runtime.active_element_handle()?;
+    (runtime.document_is_fully_active(document)
+        && runtime.dom_host().owner_document_handle(active) == Some(document))
+    .then_some(active)
 }
 
 fn exec_command_insert_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     replacement: &str,
 ) -> bool {
-    let Some(active) = unsafe { &*runtime_ptr }.active_element_handle() else {
+    let Some(active) = active_command_element(unsafe { &*runtime_ptr }, document) else {
         return false;
     };
     if is_text_control(unsafe { &*runtime_ptr }, active) {
@@ -607,8 +623,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete | EditingCommand::InsertText) => {
-            runtime.document_design_mode_enabled(document_handle)
-                || runtime.active_element_handle().is_some_and(|active| {
+            (runtime.document_is_fully_active(document_handle)
+                && runtime.document_design_mode_enabled(document_handle))
+                || active_command_element(runtime, document_handle).is_some_and(|active| {
                     if is_text_control(runtime, active) {
                         is_text_control_user_editable(runtime, active)
                     } else {
@@ -616,7 +633,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
                     }
                 })
         }
-        Ok(EditingCommand::InsertHtml) => exec_command_insert_html_target(runtime).is_some(),
+        Ok(EditingCommand::InsertHtml) => {
+            exec_command_insert_html_target(runtime, document_handle).is_some()
+        }
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
@@ -794,8 +813,7 @@ fn exec_command_select_all_target(
     let active_modal_dialog = runtime
         .dom_host()
         .active_modal_dialog_for_document(document_handle);
-    if let Some(active) = runtime.active_element_handle()
-        && runtime.dom_host().owner_document_handle(active) == Some(document_handle)
+    if let Some(active) = active_command_element(runtime, document_handle)
         && let Some(editing_host) = if is_text_control(runtime, active) {
             Some(active)
         } else {
@@ -833,18 +851,22 @@ fn editing_command_value<'s>(
 fn exec_command_insert_html(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     value: &str,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(target) = exec_command_insert_html_target(runtime) else {
+    let Some(target) = exec_command_insert_html_target(runtime, document) else {
         return false;
     };
     let insertion_text = super::insert_html::text_control_text_from_html(runtime, target, value);
     replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &insertion_text)
 }
 
-fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle> {
-    let handle = runtime.active_element_handle()?;
+fn exec_command_insert_html_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> Option<DomHandle> {
+    let handle = active_command_element(runtime, document)?;
     let element = runtime.dom_host().node(handle)?.as_element()?;
     let accepts_plain_text = element.is_html_textarea()
         || (element.is_html_input() && element.input_type().supports_text_length_validation());
@@ -855,57 +877,64 @@ fn exec_command_delete_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: v8::Local<'s, v8::Object>,
+    owner: DomHandle,
     command: &str,
 ) -> bool {
-    if let Some(active) = unsafe { &*runtime_ptr }.active_element_handle()
+    let runtime = unsafe { &*runtime_ptr };
+    if !runtime.document_is_fully_active(owner) {
+        return false;
+    }
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, owner)
+    else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some(active) = active_command_element(runtime, owner)
         && let Some(handled) = exec_command_delete_text_control(scope, runtime_ptr, active, command)
     {
         return handled;
     }
-    let Some(owner) = node_or_existing_detached_arg_handle(scope, runtime_ptr, document.into())
-    else {
+    let Some(snapshot) = runtime.document_selection_snapshot(owner) else {
         return false;
     };
-    let Some(snapshot) = (unsafe { &*runtime_ptr }).document_selection_snapshot(owner) else {
+    // Selection.deleteFromDocument() also works on read-only content. An
+    // editing command must stay inside a single editable host, even at a caret.
+    let dom = runtime.dom_host().dom();
+    let parent = snapshot.start.container;
+    let Some(host) = dom.editing_host_including_design_mode(parent) else {
         return false;
     };
-    if snapshot.start != snapshot.end {
-        let Some(context) =
-            crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, owner)
-        else {
+    if dom.editing_host_including_design_mode(snapshot.end.container) != Some(host) {
+        return false;
+    }
+    if inert_ancestor_or_self(runtime, parent).is_some()
+        || inert_ancestor_or_self(runtime, snapshot.end.container).is_some()
+    {
+        if snapshot.start == snapshot.end {
             return false;
-        };
+        }
         let window = context.global(scope);
         let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
         else {
             return false;
         };
-        if !exec_command_delete_non_collapsed_selection(
-            scope,
-            runtime_ptr,
-            document,
-            selection,
-            command,
-        ) {
-            let _ = call_object_method(scope, selection, "deleteFromDocument", &[]);
-        }
-        return true;
+        return exec_command_delete_inert_selection(scope, runtime_ptr, document, selection);
     }
-    let parent = snapshot.start.container;
-    let anchor_offset = snapshot.start.offset as usize;
-    let runtime = unsafe { &*runtime_ptr };
-    if runtime
-        .dom_host()
-        .node(parent)
-        .is_some_and(|node| node.as_text().is_some())
+    if snapshot.start != snapshot.end
+        || dom
+            .node(parent)
+            .is_some_and(|node| node.as_text().is_some())
     {
-        let Some(host) = contenteditable_editing_host(runtime, parent) else {
-            return false;
-        };
-        let direction = if command == "forwarddelete" {
-            TextEditInputType::DeleteContentForward
-        } else {
+        let backward = command == "delete";
+        if host == owner {
+            return crate::context_bootstrap::delete_editing_host_selection(scope, host, backward)
+                .is_some();
+        }
+        let direction = if backward {
             TextEditInputType::DeleteContentBackward
+        } else {
+            TextEditInputType::DeleteContentForward
         };
         return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
             scope,
@@ -915,6 +944,7 @@ fn exec_command_delete_selection<'s>(
             direction,
         );
     }
+    let anchor_offset = snapshot.start.offset as usize;
     let children = unsafe { &*runtime_ptr }
         .dom_host()
         .child_handles(parent)
@@ -1011,12 +1041,11 @@ fn exec_command_delete_text_control(
     Some(changed || selection_changed)
 }
 
-fn exec_command_delete_non_collapsed_selection<'s>(
+fn exec_command_delete_inert_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: v8::Local<'s, v8::Object>,
     selection: v8::Local<'s, v8::Object>,
-    command: &str,
 ) -> bool {
     let Some(anchor_node) = selection.get(scope, v8str(scope, "anchorNode").into()) else {
         return false;
@@ -1044,18 +1073,6 @@ fn exec_command_delete_non_collapsed_selection<'s>(
         return true;
     }
     let Some(protected_inert_root) = inert_ancestor_or_self(runtime, focus_handle) else {
-        if let Some(host) = contenteditable_editing_host(runtime, anchor_handle)
-            && contenteditable_editing_host(runtime, focus_handle) == Some(host)
-        {
-            let input_type = if command == "forwarddelete" {
-                TextEditInputType::DeleteContentForward
-            } else {
-                TextEditInputType::DeleteContentBackward
-            };
-            return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
-                scope, runtime_ptr, host, "", input_type,
-            );
-        }
         return false;
     };
 
