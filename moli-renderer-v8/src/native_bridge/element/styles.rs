@@ -382,20 +382,18 @@ fn style_object_computation_context<'s>(
     style: v8::Local<'s, v8::Object>,
     runtime: &PageScriptHost,
     handle: DomHandle,
-    mode: StyleMode,
 ) -> StyleComputationContext {
     let read_document = style_object_read_document(scope, style);
     // The caller already resolved this declaration's receiver. Only popup
     // declarations have a pinned read document and use the stored viewport.
-    let live_viewport = if mode == StyleMode::Computed && read_document.is_none() {
+    let live_viewport = if read_document.is_none() {
         live_computed_style_viewport(scope, runtime, handle)
     } else {
         None
     };
     let viewport = live_viewport.unwrap_or_else(|| style_object_viewport(scope, style));
     let mut context = StyleComputationContext::new(viewport).with_read_document(read_document);
-    if mode == StyleMode::Computed
-        && runtime.layout_policy().is_realtime()
+    if runtime.layout_policy().is_realtime()
         && let Some(document) = runtime.layout_document_for_source(handle)
         && runtime
             .child_browsing_context_host_for_document_handle(document)
@@ -734,7 +732,6 @@ pub(crate) fn computed_style_properties_for_inspector_handle(
     public_layout::prepare_public_style_read(
         host,
         handle,
-        StyleMode::Computed,
         public_layout::StyleReadTarget::AllValues,
     )?;
     let Some(DocumentSnapshotStyleComputation::Available { context }) =
