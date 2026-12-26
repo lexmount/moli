@@ -1181,6 +1181,17 @@ mod tests {
     }
 
     #[test]
+    fn srcset_invalid_source_lengths_fall_back_to_the_next_size() {
+        for sizes in ["5, 10px", "0garbage, 10px"] {
+            assert_eq!(
+                source_size_for_sizes_attribute(Some(sizes), || None, false, &test_viewport(1.0)),
+                10.0,
+                "{sizes}"
+            );
+        }
+    }
+
+    #[test]
     fn picture_source_only_updates_following_image_siblings() {
         use crate::dom::native::{DomHost, NativeDom};
         let mut dom = DomHost::from_dom(NativeDom::new_html(
