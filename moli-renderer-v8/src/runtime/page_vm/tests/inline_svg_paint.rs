@@ -4102,3 +4102,124 @@ async fn inline_svg_template_contents_preserve_neighboring_graphics_identity() {
     .await
     .expect("SVG element mapping must follow serializer template traversal");
 }
+
+/// Every level uses the next one ten times, so solving all of them would never
+/// end.
+#[test]
+fn nested_svg_resources_that_multiply_do_not_stop_the_layout() {
+    run_page_vm_large_stack_async_test("nested-svg-resources", || async move {
+        let nested = |resource: &dyn Fn(String, String) -> String| {
+            (0..16)
+                .map(|level| resource(format!("r{level}"), format!("url(#r{})", level + 1)))
+                .collect::<String>()
+        };
+        let patterns = nested(&|id, next| {
+            let shapes = format!(r#"<rect width="10" height="10" fill="{next}"/>"#).repeat(10);
+            format!(
+                r#"<pattern id="{id}" width="10" height="10" patternUnits="userSpaceOnUse">{shapes}</pattern>"#
+            )
+        });
+        let masks = nested(&|id, next| {
+            let shapes = format!(r#"<rect width="200" height="100" fill="white" mask="{next}"/>"#)
+                .repeat(10);
+            format!(r#"<mask id="{id}">{shapes}</mask>"#)
+        });
+        let markers = nested(&|id, next| {
+            let shapes = format!(r#"<path d="M0 0H1" marker-start="{next}"/>"#).repeat(10);
+            format!(r#"<marker id="{id}">{shapes}</marker>"#)
+        });
+        let clips = nested(&|id, next| {
+            let shapes =
+                format!(r#"<rect width="200" height="100" clip-path="{next}"/>"#).repeat(10);
+            format!(r#"<clipPath id="{id}">{shapes}</clipPath>"#)
+        });
+
+        for (resources, attribute) in [
+            (patterns, "fill"),
+            (masks, "mask"),
+            (markers, "marker-start"),
+            (clips, "clip-path"),
+        ] {
+            let [after] = lime_pixels(
+                &format!(
+                    r#"{resources}<path d="M100 0H200V100H100Z" {attribute}="url(#r0)"/>
+                       <rect width="50" height="100" fill="lime"/>"#
+                ),
+                [25],
+            )
+            .unwrap();
+            assert!(after, "the shape after the {attribute} should be painted");
+        }
+    });
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn many_elements_can_share_svg_resources() {
+    run_page_vm_async_test(async move {
+        let shape = |x: usize| {
+            format!(
+                r#"<path d="M{x} 0h50v100h-50z" fill="url(#pattern)" mask="url(#mask)"
+                         marker-start="url(#marker)" clip-path="url(#clip)"/>"#
+            )
+        };
+        let shapes = shape(100).repeat(200) + &shape(0);
+        let white = r#"<rect x=".2" width=".8" height="1" fill="white"/>"#;
+
+        // The pattern fills a shape with lime. The other three each take a part
+        // of it away: the mask from 0 to 10, a blue marker from 10 to 20 and the
+        // clip path from 40 to 50.
+        let painted = lime_pixels(
+            &format!(
+                r#"<pattern id="pattern" width="10" height="10" patternUnits="userSpaceOnUse">
+                     <rect width="10" height="10" fill="lime"/><rect width="5" height="5" fill="lime"/>
+                   </pattern>
+                   <mask id="mask" maskContentUnits="objectBoundingBox">{white}{white}</mask>
+                   <marker id="marker" markerWidth="20" markerHeight="100">
+                     <rect x="10" width="10" height="100" fill="blue"/>
+                   </marker>
+                   <clipPath id="clip" clipPathUnits="objectBoundingBox">
+                     <rect width=".8" height="1"/>
+                   </clipPath>{shapes}"#
+            ),
+            [5, 15, 25, 45, 105, 115, 125, 145],
+        )?;
+
+        // Masked, below the marker, filled and clipped.
+        let expected = [false, false, true, false];
+        assert_eq!(painted[..4], expected, "the last shape");
+        assert_eq!(painted[4..], expected, "the shapes before it");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("many SVG elements should be able to share their resources");
+}
+
+/// Whether the pixels at these x positions in the middle row of a white page
+/// are lime.
+fn lime_pixels<const N: usize>(
+    svg_contents: &str,
+    positions: [usize; N],
+) -> anyhow::Result<[bool; N]> {
+    let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+    let mut page = test_page_vm_with_loader_and_document_url(
+        &loader,
+        Vec::new(),
+        Url::parse("https://example.com/svg-resources.html")?,
+    );
+    page.vm_mut().set_layout_policy(LayoutPolicy::Lazy);
+    page.vm_mut().eval(&format!(
+        r#"document.body.style.cssText = "margin:0;background:white";
+           document.body.innerHTML = `<svg width="200" height="100" style="display:block">{svg_contents}</svg>`;"#
+    ))?;
+
+    let snapshot = page
+        .vm_mut()
+        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(200, 100, 1.0))?
+        .expect("resource paint");
+    let image = moli_paint::raster_snapshot(&snapshot)?;
+
+    Ok(positions.map(|x| {
+        let at = (50 * image.width as usize + x) * 4;
+        image.rgba[at..at + 4] == [0, 255, 0, 255]
+    }))
+}

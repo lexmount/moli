@@ -4,22 +4,23 @@ use moli_svg::{SVG_NAMESPACE, SvgElementDescriptor, SvgGeometryElement};
 use style::{
     properties::{ComputedValues, style_structs::Font},
     servo_arc::Arc,
+    url::CssUrl,
     values::{
-        computed::{Length, LengthPercentage, Size},
+        computed::{Length, LengthPercentage, Size, url::ComputedUrl},
         generics::NonNegative,
     },
 };
 
 use crate::{
     InlineSvgReuse, LayoutImageContent, LayoutImageResource, LayoutPoint, LayoutRect, LayoutSize,
-    LayoutTransform2D, PaintBrush, PaintColor, PaintFragment, PaintSnapshot, PaintViewport,
-    svg::SvgViewport,
+    LayoutTransform2D, PaintBrush, PaintColor, PaintFragment, PaintPathElement, PaintSnapshot,
+    PaintViewport, svg::SvgViewport,
 };
 
 use super::{
-    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_image_scene,
-    collect_svg_input, collect_svg_input_reusing, gradient::gradient_brush, svg_element_bounds,
-    svg_text_character_count,
+    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, clip::svg_clip,
+    collect_svg_image_scene, collect_svg_input, collect_svg_input_reusing,
+    gradient::gradient_brush, svg_element_bounds, svg_text_character_count,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -355,6 +356,47 @@ fn svg_solver_reads_gradient_inheritance_and_rejects_reference_cycles() {
 
     source.0[base.0].attributes.push(("href", "#alias"));
     assert!(gradient_brush(&source, alias, viewport, &geometry, 1.0).is_none());
+}
+
+#[test]
+fn svg_solver_builds_a_clip_path_above_the_budget_only_once() {
+    let mut source = TestSource::default();
+    let clip = source.element(None, "clipPath", &[("id", "clip")]);
+    let polygon = source.element(
+        Some(clip),
+        "polygon",
+        &[("points", "0,0 8,0 8,2 6,2 6,4 4,4 4,6 0,6")],
+    );
+    let clipped = source.element(None, "rect", &[]);
+    let url = CssUrl::new_for_testing("https://example.test/#clip");
+    let reference = ComputedUrl::Valid(url.url().unwrap().clone());
+
+    let element_size = size_of::<PaintPathElement>();
+    let resource_bytes = Cell::new(4 * element_size);
+    let solve = || {
+        svg_clip(
+            &source,
+            clipped,
+            &reference,
+            SvgViewport::new(40.0, 20.0),
+            moli_svg::SvgGeometryBox {
+                x: 0.0,
+                y: 0.0,
+                width: 8.0,
+                height: 6.0,
+            },
+            None,
+            &resource_bytes,
+        )
+    };
+    assert!(solve().is_none());
+    assert!(resource_bytes.get() < element_size);
+
+    // The source panics when the solver reads the polygon again.
+    source.1.set(Some(polygon));
+    for _ in 0..1000 {
+        assert!(solve().is_none());
+    }
 }
 
 #[test]

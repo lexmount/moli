@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::{
     DocumentLayoutServices, LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
@@ -31,12 +31,16 @@ pub(super) fn svg_clip<S: SvgLayoutSource>(
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
     services: Option<&RefCell<&mut DocumentLayoutServices>>,
+    resource_bytes: &Cell<usize>,
 ) -> Option<SvgClip> {
+    let element_size = size_of::<crate::PaintPathElement>();
+    let available_bytes = resource_bytes.get();
+    let max_elements = available_bytes.min(MAX_CLIP_GEOMETRY_BYTES) / element_size;
     let mut budget = ClipBudget {
         ancestors: Vec::new(),
-        remaining_elements: MAX_CLIP_GEOMETRY_BYTES / size_of::<crate::PaintPathElement>(),
+        remaining_elements: max_elements,
     };
-    resolve_clip(
+    let clip = resolve_clip(
         reads,
         element,
         reference,
@@ -44,12 +48,26 @@ pub(super) fn svg_clip<S: SvgLayoutSource>(
         bounds,
         services,
         &mut budget,
-    )
+    );
+
+    let used_elements = max_elements - budget.remaining_elements;
+    resource_bytes.set(available_bytes.saturating_sub(used_elements * element_size));
+    clip
 }
 
 struct ClipBudget<N> {
     ancestors: Vec<N>,
     remaining_elements: usize,
+}
+
+impl<N> ClipBudget<N> {
+    /// A path that needs more than is left uses up the rest. Otherwise every
+    /// further reference would build it again.
+    fn spend(&mut self, elements: usize) -> Option<()> {
+        let remaining = self.remaining_elements.checked_sub(elements);
+        self.remaining_elements = remaining.unwrap_or(0);
+        remaining.map(|_| ())
+    }
 }
 
 fn resolve_clip<S: SvgLayoutSource>(
@@ -71,7 +89,10 @@ fn resolve_clip<S: SvgLayoutSource>(
     )?;
     let tag = SvgElement::new(reads, clip)
         .filter(|tag| tag.descriptor().kind == SvgElementKind::ClipPath)?;
-    if budget.ancestors.contains(&clip) || budget.ancestors.len() >= 16 {
+    if budget.ancestors.contains(&clip)
+        || budget.ancestors.len() >= 16
+        || budget.remaining_elements == 0
+    {
         return None;
     }
     let (space, mapping) = match tag.attribute("clipPathUnits") {
@@ -209,7 +230,7 @@ fn clip_contents<S: SvgLayoutSource>(
                 path.elements().len(),
             )
         };
-        budget.remaining_elements = budget.remaining_elements.checked_sub(cost.max(1))?;
+        budget.spend(cost.max(1))?;
         let corners = local.map_rect(bounds).bounding_rect();
         local_region = Some(local_region.map_or(corners, |region| region.union(corners)));
         let shape = if let ClipPath::Url(reference) = style.clone_clip_path()

@@ -4,7 +4,7 @@
 // project the same immutable input without sampling the source again.
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     hash::Hash,
     ops::Range,
@@ -412,6 +412,10 @@ struct SvgCollector<'a, 'services, S: SvgLayoutSource> {
     reused_ranges: Vec<(Range<usize>, usize)>,
     retained_bytes: usize,
     resources: &'a [S::NodeId],
+    /// What the clip paths, masks, patterns and markers of the whole scene may
+    /// still take. They are solved again for every element that uses them, so a
+    /// few nested ones can multiply to work that never ends.
+    resource_bytes: Cell<usize>,
     context_paint: Option<[PaintColor; 2]>,
 }
 
@@ -565,6 +569,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             reused_ranges: Vec::new(),
             retained_bytes: 0,
             resources: &[],
+            resource_bytes: Cell::new(MAX_SVG_SCENE_BYTES),
             context_paint: None,
         }
     }
@@ -623,7 +628,11 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         let previous = previous
             .zip(self.reuse.as_ref())
             .map(|(children, reuse)| reuse.branches(children));
+        let is_resource = self.purpose == SvgPurpose::Resource;
         for child in reads.children(parent) {
+            if is_resource {
+                self.spend_on_resources(size_of::<S::NodeId>())?;
+            }
             if switch.is_some_and(|selected| selected != Some(child)) {
                 continue;
             }
@@ -663,6 +672,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             }
             let element_index = self.elements.len();
             let before = self.retained_bytes;
+            let resource_bytes_before = self.resource_bytes.get();
             let metrics_before = self.dom_metrics.len();
             let dependencies_before = self.reference_dependencies.len();
             let reuse_before = self.reused_ranges.len();
@@ -689,6 +699,12 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             if let Some(dependencies) = dependencies {
                 self.reference_dependencies
                     .push((element_index, Arc::new(dependencies)));
+            }
+            if is_resource {
+                // The resources that this element uses have already paid.
+                let paid = resource_bytes_before.saturating_sub(self.resource_bytes.get());
+                let bytes = self.retained_bytes.saturating_sub(before);
+                self.spend_on_resources(bytes.saturating_sub(paid))?;
             }
             let Some(node) = node else {
                 // A node without a usable scene must not suppress independent
@@ -1561,6 +1577,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             viewport,
             bounds,
             self.text_services,
+            &self.resource_bytes,
         )
     }
 
@@ -1725,9 +1742,18 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             reused_ranges: Vec::new(),
             retained_bytes: 0,
             resources: &resources,
+            resource_bytes: self.resource_bytes.clone(),
             context_paint,
         };
-        content.children(target, viewport, depth + 1, None, 0)
+        let children = content.children(target, viewport, depth + 1, None, 0);
+        self.resource_bytes.set(content.resource_bytes.get());
+        children
+    }
+
+    fn spend_on_resources(&self, bytes: usize) -> Option<()> {
+        let remaining = self.resource_bytes.get().checked_sub(bytes);
+        self.resource_bytes.set(remaining.unwrap_or(0));
+        remaining.map(|_| ())
     }
 }
 
