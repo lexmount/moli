@@ -24,7 +24,7 @@ fn offenders(vm: &mut StandaloneScriptVmHarness, realm_expression: &str) -> (u64
 }
 
 #[test]
-fn dom_parser_and_media_stream_constructors_preserve_new_target_semantics() {
+fn native_constructors_preserve_new_target_semantics_across_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://constructor-entry.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
         .unwrap();
@@ -34,7 +34,7 @@ fn dom_parser_and_media_stream_constructors_preserve_new_target_semantics() {
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "40");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "44");
 }
 
 #[test]

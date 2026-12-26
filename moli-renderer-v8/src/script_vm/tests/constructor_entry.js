@@ -61,6 +61,18 @@
         check(`${realm}/${name}/prototype-exception`, thrown === sentinel);
       } catch (error) { check(`${realm}/${name}/setup`, false, String(error)); }
     }
+    for (const kind of ['object', 'primitive']) {
+      let revoke, reads = 0;
+      const prototype = Object.create(null);
+      const pair = Proxy.revocable(w.Function(), {get(target, key, receiver) {
+        if (key === 'prototype') { reads++; revoke(); return kind === 'object' ? prototype : 7; }
+        return Reflect.get(target, key, receiver);
+      }});
+      revoke = pair.revoke;
+      let value, error;
+      try { value = Reflect.construct(w.VideoColorSpace, [], pair.proxy); } catch (e) { error = e; }
+      check(`${realm}/revoked-after-get-${kind}`, reads === 1 && (kind === 'object' ? value && Object.getPrototypeOf(value) === prototype : error instanceof w.TypeError), {reads, error: String(error)});
+    }
   }
   globalThis.__uiEventResults = {rows, total: rows.length, passed: rows.filter(row => row.ok).length, failed: rows.filter(row => !row.ok)};
   return true;
