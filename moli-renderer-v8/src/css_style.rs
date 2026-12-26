@@ -5,8 +5,8 @@ pub(crate) use moli_css_parse::{
     canonical_style_property_name,
 };
 pub(crate) use moli_dom::native::inline_style::{
-    CssInlineStyleDeclarationState, CssStyleEntry, CssomStyleAttribute, InlineStyleParseContext,
-    box_shorthand_value_components, mask_compat_property_name,
+    CssInlineStyleDeclarationState, CssomStyleAttribute, InlineStyleParseContext,
+    mask_compat_property_name,
 };
 
 /// A single CSSOM mutation. Resolve URLs and quirks in the destination's

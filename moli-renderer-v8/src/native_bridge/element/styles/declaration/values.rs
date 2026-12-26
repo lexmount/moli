@@ -1,10 +1,7 @@
 use crate::{
     dom::native::Node,
     {
-        css_style::{
-            CssStyleEntry as StyleEntry, box_shorthand_value_components,
-            canonical_style_property_name,
-        },
+        css_style::canonical_style_property_name,
         document_runtime::DomHandle,
         native_bridge::element::geometry::{
             ClientRect, observable_bounding_client_rects, observable_used_grid_tracks,
@@ -24,9 +21,9 @@ use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
 
 use super::super::super::super::PageScriptHost;
 use super::super::ComputedStyleExportValues;
+use super::StyleMode;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::used_horizontal_margins_from_layout_snapshot;
-use super::{StyleMode, all_shorthand_applies_to, style_entries};
 
 fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
     use style::{

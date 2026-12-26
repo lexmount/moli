@@ -130,8 +130,8 @@ pub(super) fn computed_style_applies_with_observation(
 mod tests {
     use super::super::super::style_world::connected_shadow_roots_for_test;
     use super::{
-        KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, box_shorthand_component,
-        format_css_px, keyframe_has_supported_animation_values, keyframe_property_values,
+        KEYFRAME_NESTING_DEPTH_LIMIT, animation_shorthand_names, format_css_px,
+        keyframe_has_supported_animation_values, keyframe_property_values,
     };
     use crate::dom::native::{DomHost, NativeDom};
     use crate::native_bridge::DomHandle;
@@ -192,26 +192,6 @@ mod tests {
         assert_eq!(
             connected_shadow_roots_for_test(&host, child_document),
             vec![child_root]
-        );
-    }
-
-    #[test]
-    fn box_shorthand_component_keeps_function_whitespace_internal() {
-        assert_eq!(
-            box_shorthand_component("calc(10px + 5px) auto", 0).as_deref(),
-            Some("calc(10px + 5px)")
-        );
-        assert_eq!(
-            box_shorthand_component("calc(10px + 5px) auto", 1).as_deref(),
-            Some("auto")
-        );
-        assert_eq!(
-            box_shorthand_component("calc(50% + 2px) 4px", 0).as_deref(),
-            Some("calc(50% + 2px)")
-        );
-        assert_eq!(
-            box_shorthand_component("4px calc(50% + 2px)", 1).as_deref(),
-            Some("calc(50% + 2px)")
         );
     }
 

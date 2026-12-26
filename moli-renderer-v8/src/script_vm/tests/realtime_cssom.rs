@@ -1160,3 +1160,24 @@ fn ancestor_overflow_clips_filter_output_but_own_overflow_clips_the_source() {
     assert_eq!(pixel(230, 40), [0, 0, 255, 255]);
     assert_eq!(pixel(250, 40), [255; 4]);
 }
+
+#[test]
+fn cssom_reads_expanded_longhands_from_the_inline_declarations() {
+    let mut vm = realtime_vm("<!doctype html><div id=target></div>");
+    let values = vm.eval(r#"
+        const style = target.style;
+        const pairs = ["calc(10px + 5px) auto", "calc(50% + 2px) 4px", "4px calc(50% + 2px)"]
+          .map(value => {
+            style.margin = value;
+            return [style.marginTop, style.marginRight].join("/");
+          });
+        style.cssText = "transition: opacity 1s allow-discrete !important; transition-property: color; --Foo: 3";
+        JSON.stringify([...pairs, style.transitionProperty, style.transitionBehavior,
+             style.getPropertyPriority("transition-property"), style.getPropertyValue("--Foo"),
+             style.getPropertyValue("--foo")])
+    "#).unwrap();
+    assert_eq!(
+        values,
+        r#"["calc(15px)/auto","calc(50% + 2px)/4px","4px/calc(50% + 2px)","opacity","allow-discrete","important","3",""]"#
+    );
+}
