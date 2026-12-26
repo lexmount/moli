@@ -6,7 +6,7 @@ use style::{
     moli_declaration_block::with_detached_style_context,
     parser::Parse,
     values::{
-        generics::transform::{ToMatrix, ToRadians},
+        generics::transform::{PerspectiveFunction, ToAbsoluteLength, ToMatrix, ToRadians},
         specified::transform::{Transform, TransformOperation as Op},
     },
 };
@@ -15,9 +15,15 @@ use style::{
 /// a reference box. Dimension comes from syntax, even for an identity product.
 pub fn parse_dom_transform_matrix(text: &str) -> Option<([f64; 16], bool)> {
     with_detached_style_context(|context| {
+        // Reject context-dependent units during parsing, before functions such
+        // as sign() can fold the reference to a plain number.
+        let mut context = context.clone();
+        context
+            .parsing_mode
+            .insert(style_traits::ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT);
         let parse = |source: &str| {
             Parser::new(source)
-                .parse_entirely(|p| Transform::parse(context, p))
+                .parse_entirely(|p| Transform::parse(&context, p))
                 .ok()
         };
         let compat;
@@ -38,6 +44,11 @@ pub fn parse_dom_transform_matrix(text: &str) -> Option<([f64; 16], bool)> {
         let mut tokens = Parser::new(source);
         for op in transform.0.iter() {
             tokens.expect_function().ok()?;
+            if let Op::Perspective(PerspectiveFunction::Length(length)) = op
+                && length.to_pixel_length(None).ok()? <= 0.0
+            {
+                return None;
+            }
             let mut matrix = op.to_3d_matrix(None).ok()?;
             match op {
                 Op::Rotate(angle) | Op::RotateZ(angle) => {
@@ -82,7 +93,11 @@ pub fn parse_dom_transform_matrix(text: &str) -> Option<([f64; 16], bool)> {
             is_2d &= !op.is_3d() || matches!(op, Op::RotateZ(_));
             product = matrix.then(&product);
         }
-        Some((product.to_array(), is_2d))
+        let values = product.to_array();
+        values
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some((values, is_2d))
     })
 }
 
