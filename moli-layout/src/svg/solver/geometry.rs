@@ -273,3 +273,20 @@ fn svg_computed_path(d: &style::values::computed::DProperty) -> moli_svg::SvgPat
         style::values::computed::DProperty::None => Default::default(),
     }
 }
+
+/// Both clipPathUnits and maskContentUnits default to userSpaceOnUse.
+/// Resolve lengths in the local viewport and place that content at each use.
+pub(super) fn resource_space(
+    units: Option<&str>,
+    viewport: SvgViewport,
+    bounds: moli_svg::SvgGeometryBox,
+) -> Option<(SvgViewport, LayoutTransform2D)> {
+    match units {
+        None | Some("userSpaceOnUse") => Some((viewport, LayoutTransform2D::IDENTITY)),
+        Some("objectBoundingBox") => Some((
+            SvgViewport::new(1.0, 1.0),
+            LayoutTransform2D::new([bounds.width, 0.0, 0.0, bounds.height, bounds.x, bounds.y]),
+        )),
+        _ => None,
+    }
+}

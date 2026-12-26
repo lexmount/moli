@@ -43,7 +43,7 @@ pub struct SvgPaintScene {
     overflow_clip: bool,
     group_depth: usize,
     group_bounds: Option<LayoutRect>,
-    root_mask: Option<(SvgMask, LayoutTransform2D)>,
+    root_mask: Option<(Arc<SvgMask>, LayoutTransform2D)>,
     requires_raster_tiles: bool,
     commands: Vec<SvgPaintCommand>,
 }
@@ -56,8 +56,12 @@ enum SvgPaintCommand {
         brushes: Arc<[SvgBrush]>,
         transform: LayoutTransform2D,
     },
+    PushViewport {
+        rect: LayoutRect,
+        transform: LayoutTransform2D,
+    },
     PushClip {
-        shape: PaintShape,
+        clip: SvgClipInstance,
         transform: LayoutTransform2D,
     },
     PopClip,
@@ -85,7 +89,8 @@ enum SvgPaintCommand {
         transform: LayoutTransform2D,
     },
     ApplyMask {
-        mask: SvgMask,
+        mask: Arc<SvgMask>,
+        to_content: LayoutTransform2D,
         transform: LayoutTransform2D,
     },
 }
@@ -292,19 +297,18 @@ impl SvgShapeMarkers {
 
 #[derive(Clone, Default)]
 pub struct SvgEffects {
-    pub clip: Option<Arc<SvgClip>>,
+    pub clip: Option<SvgClipInstance>,
     pub filter: Option<SvgFilter>,
-    pub mask: Option<SvgMask>,
+    pub mask: Option<Arc<SvgMask>>,
 }
 
 impl SvgEffects {
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>()
-            + self
-                .clip
-                .as_deref()
-                .map_or(0, |clip| size_of::<SvgClip>() + clip.retained_bytes())
-            + self.mask.as_ref().map_or(0, SvgMask::retained_bytes)
+            + self.clip.as_ref().map_or(0, |clip| {
+                size_of::<SvgClip>() + clip.geometry.retained_bytes()
+            })
+            + self.mask.as_deref().map_or(0, SvgMask::retained_bytes)
             + self.filter.as_ref().map_or(0, |filter| {
                 size_of_val(filter.effects.as_ref())
                     + filter
@@ -325,7 +329,7 @@ pub enum SvgClip {
         shape: PaintShape,
         transform: LayoutTransform2D,
     },
-    Mask(SvgMask),
+    Mask(Arc<SvgMask>),
 }
 
 impl SvgClip {
@@ -361,7 +365,9 @@ impl SvgClip {
 
 #[derive(Clone, Debug)]
 pub struct SvgMask {
+    /// maskUnits selects the region independently of maskContentUnits.
     pub region: LayoutRect,
+    pub content_transform: LayoutTransform2D,
     pub source: SvgMaskSource,
 }
 
@@ -374,20 +380,33 @@ pub enum SvgMaskSource {
 #[derive(Debug)]
 pub struct SvgMaskScene {
     scene: SvgPaintScene,
+    uses_target_space: bool,
     filter: Option<PaintFilter>,
     retained_bytes: usize,
 }
 
 impl SvgMaskScene {
+    /// The root transform places mask content in the target. The enclosing
+    /// SvgMask keeps that mapping for replay when projection can stay local.
     pub fn from_input(
-        scene: SvgSceneInput,
+        mut scene: SvgSceneInput,
         size: LayoutSize,
         filter: Option<PaintFilter>,
     ) -> Option<Self> {
         let retained_bytes = size_of::<Self>().saturating_add(scene.estimated_bytes());
+        // Non-scaling strokes are outlined in viewport units during projection.
+        // A change in the target mapping changes those outlines.
+        let uses_target_space = scene
+            .children
+            .iter()
+            .any(SvgSceneNode::has_non_scaling_stroke);
+        if !uses_target_space {
+            scene.transform = LayoutTransform2D::IDENTITY;
+        }
         let scene = scene.project(Some(size), false).0?;
         Some(Self {
             scene,
+            uses_target_space,
             filter,
             retained_bytes,
         })
@@ -395,6 +414,25 @@ impl SvgMaskScene {
 }
 
 impl SvgMask {
+    fn for_target(
+        self: Arc<Self>,
+        region: LayoutRect,
+        content_transform: LayoutTransform2D,
+    ) -> Option<Arc<Self>> {
+        if self.content_transform == content_transform {
+            if self.region == region {
+                return Some(self);
+            }
+        } else if matches!(&self.source, SvgMaskSource::Scene(scene) if scene.uses_target_space) {
+            return None;
+        }
+        Some(Arc::new(Self {
+            region,
+            content_transform,
+            source: self.source.clone(),
+        }))
+    }
+
     fn requires_raster_tiles(&self) -> bool {
         match &self.source {
             SvgMaskSource::Geometry(shapes) => {
@@ -416,16 +454,17 @@ impl SvgMask {
     }
 
     fn retained_bytes(&self) -> usize {
-        match &self.source {
-            SvgMaskSource::Geometry(shapes) => {
-                size_of_val(shapes.as_ref())
-                    + shapes
-                        .iter()
-                        .map(SvgMaskShape::retained_bytes)
-                        .sum::<usize>()
+        size_of::<Self>()
+            + match &self.source {
+                SvgMaskSource::Geometry(shapes) => {
+                    size_of_val(shapes.as_ref())
+                        + shapes
+                            .iter()
+                            .map(SvgMaskShape::retained_bytes)
+                            .sum::<usize>()
+                }
+                SvgMaskSource::Scene(scene) => scene.retained_bytes,
             }
-            SvgMaskSource::Scene(scene) => scene.retained_bytes,
-        }
     }
 
     fn filter(&self) -> Option<PaintFilter> {
@@ -438,11 +477,19 @@ impl SvgMask {
     fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
         match &self.source {
             SvgMaskSource::Geometry(shapes) => {
+                let transform = transform.concatenate(self.content_transform);
                 for shape in shapes.as_ref() {
                     shape.paint(snapshot, transform);
                 }
             }
-            SvgMaskSource::Scene(scene) => scene.scene.paint(snapshot, transform),
+            SvgMaskSource::Scene(scene) => {
+                let placement = if scene.uses_target_space {
+                    transform
+                } else {
+                    transform.concatenate(self.content_transform)
+                };
+                scene.scene.paint(snapshot, placement);
+            }
         }
     }
 
@@ -452,25 +499,47 @@ impl SvgMask {
         transform: LayoutTransform2D,
         content: impl FnOnce(&mut PaintSnapshot),
     ) {
-        let clip = PaintShape::rect(self.region);
+        Self::begin(snapshot, self.region, transform);
+        content(snapshot);
+        self.apply(snapshot, transform, LayoutTransform2D::IDENTITY);
+    }
+
+    fn begin(snapshot: &mut PaintSnapshot, region: LayoutRect, transform: LayoutTransform2D) {
         snapshot.push_fragment(PaintFragment::PushLayer {
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             composite: crate::PaintCompositeMode::SrcOver,
-            clip: clip.clone(),
+            clip: PaintShape::rect(region),
             transform,
             filters: Box::default(),
         });
-        content(snapshot);
+    }
+
+    // Keep the layer clip in the consumer's coordinate space. Moving the
+    // bounding-box scale into the layer transform changes raster rounding.
+    fn layer_region(&self, to_content: LayoutTransform2D) -> LayoutRect {
+        if to_content == LayoutTransform2D::IDENTITY {
+            self.region
+        } else {
+            to_content.map_rect(self.region).bounding_rect()
+        }
+    }
+
+    fn apply(
+        &self,
+        snapshot: &mut PaintSnapshot,
+        transform: LayoutTransform2D,
+        to_content: LayoutTransform2D,
+    ) {
         snapshot.push_fragment(PaintFragment::PushLayer {
             opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             composite: crate::PaintCompositeMode::DestIn,
-            clip,
+            clip: PaintShape::rect(self.layer_region(to_content)),
             transform,
             filters: self.filter().into_iter().collect(),
         });
-        self.paint(snapshot, transform);
+        self.paint(snapshot, transform.concatenate(to_content));
         snapshot.push_fragment(PaintFragment::PopLayer);
         snapshot.push_fragment(PaintFragment::PopLayer);
     }
@@ -814,7 +883,7 @@ impl SvgPattern {
 pub struct SvgSceneInput {
     pub transform: LayoutTransform2D,
     pub clips_overflow: bool,
-    pub root_mask: Option<SvgMask>,
+    pub root_mask: Option<Arc<SvgMask>>,
     pub children: Vec<SvgSceneNode>,
 }
 
@@ -909,6 +978,19 @@ impl SvgSceneChildren {
 }
 
 impl SvgSceneNode {
+    fn has_non_scaling_stroke(&self) -> bool {
+        match self {
+            Self::Shape(shape) => shape
+                .stroke
+                .as_ref()
+                .is_some_and(|stroke| stroke.non_scaling),
+            Self::Container { children, .. } => {
+                children.nodes().iter().any(Self::has_non_scaling_stroke)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn element_index(&self) -> usize {
         match self {
             Self::Shape(shape) => shape.element_index,
@@ -940,18 +1022,15 @@ impl SvgSceneNode {
                     viewport: content
                         .clips_overflow
                         .then_some((content.bounds, to_viewport)),
-                    path: content.clip.as_deref().map(|clip| SvgClipPlacement {
-                        clip: &clip.clip,
-                        to_viewport: to_viewport.concatenate(clip.to_content),
-                    }),
+                    path: content.clip.as_deref().map(|clip| clip.place(to_viewport)),
                 };
             }
         };
         SvgNodeClips {
             viewport,
             path: effects
-                .and_then(|effects| effects.clip.as_deref())
-                .map(|clip| SvgClipPlacement { clip, to_viewport }),
+                .and_then(|effects| effects.clip.as_ref())
+                .map(|clip| clip.place(to_viewport)),
         }
     }
 
@@ -993,17 +1072,28 @@ pub struct SvgTextSpanGeometry {
 pub struct SvgEmbeddedContent {
     pub bounds: LayoutRect,
     pub clips_overflow: bool,
-    pub clip: Option<Arc<SvgEmbeddedClip>>,
+    pub clip: Option<Arc<SvgClipInstance>>,
     /// A geometry-only publication may shed its paint under decode pressure.
     pub snapshot: Option<Arc<PaintSnapshot>>,
     pub opacity: f32,
     pub blend: PaintBlendMode,
 }
 
-/// A clip resolved in SVG user units and placed in embedded CSS coordinates.
-pub struct SvgEmbeddedClip {
-    pub clip: Arc<SvgClip>,
+/// Local clip geometry shared by the elements that reference it. Only the
+/// mapping into the consuming element's coordinates belongs to this instance.
+#[derive(Clone, Debug)]
+pub struct SvgClipInstance {
+    pub geometry: Arc<SvgClip>,
     pub to_content: LayoutTransform2D,
+}
+
+impl SvgClipInstance {
+    fn place(&self, content_to_viewport: LayoutTransform2D) -> SvgClipPlacement<'_> {
+        SvgClipPlacement {
+            instance: self,
+            content_to_viewport,
+        }
+    }
 }
 
 impl SvgEmbeddedContent {
@@ -1017,7 +1107,7 @@ impl SvgEmbeddedContent {
                     + snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
             })
             + self.clip.as_deref().map_or(0, |clip| {
-                size_of::<SvgEmbeddedClip>() + size_of::<SvgClip>() + clip.clip.retained_bytes()
+                size_of::<SvgClipInstance>() + size_of::<SvgClip>() + clip.geometry.retained_bytes()
             })
     }
 }
@@ -1035,8 +1125,15 @@ pub(crate) struct SvgAncestorClip {
 
 #[derive(Clone, Copy)]
 struct SvgClipPlacement<'a> {
-    clip: &'a SvgClip,
-    to_viewport: LayoutTransform2D,
+    instance: &'a SvgClipInstance,
+    content_to_viewport: LayoutTransform2D,
+}
+
+impl SvgClipPlacement<'_> {
+    fn clip_to_viewport(self) -> LayoutTransform2D {
+        self.content_to_viewport
+            .concatenate(self.instance.to_content)
+    }
 }
 
 /// Paint and spatial queries read the same clip geometry and placement.
@@ -1067,7 +1164,7 @@ impl SvgSceneInput {
     pub fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
             + scene_children_bytes(&self.children)
-            + self.root_mask.as_ref().map_or(0, SvgMask::retained_bytes)
+            + self.root_mask.as_deref().map_or(0, SvgMask::retained_bytes)
     }
 
     pub(crate) fn try_for_each_embedded_placement(
@@ -1092,7 +1189,7 @@ impl SvgSceneInput {
                 let previous_clip_count = clips.len();
                 if let Some(path) = placed.path {
                     clips.push(SvgAncestorClip {
-                        rect: path.clip.bounds_quad(path.to_viewport),
+                        rect: path.instance.geometry.bounds_quad(path.clip_to_viewport()),
                         is_svg_root,
                     });
                 }
@@ -1148,7 +1245,7 @@ impl SvgSceneInput {
         if let Some(paint) = &mut projection.paint {
             paint.requires_raster_tiles = self
                 .root_mask
-                .as_ref()
+                .as_deref()
                 .is_some_and(SvgMask::requires_raster_tiles)
                 || paint
                     .commands
@@ -1354,10 +1451,9 @@ impl SvgProjection {
                 if let Some(paint) = &mut self.paint
                     && let Some((rect, transform)) = clips.viewport
                 {
-                    paint.commands.push(SvgPaintCommand::PushClip {
-                        shape: PaintShape::rect(rect),
-                        transform,
-                    });
+                    paint
+                        .commands
+                        .push(SvgPaintCommand::PushViewport { rect, transform });
                 }
                 let bounds = self.project_children(
                     children.nodes(),
@@ -1657,33 +1753,26 @@ impl SvgPaintScene {
         if let Some(mask) = &effects.mask {
             self.commands.push(SvgPaintCommand::ApplyMask {
                 mask: mask.clone(),
+                to_content: LayoutTransform2D::IDENTITY,
                 transform,
             });
         }
     }
 
     fn begin_clip(&mut self, clip: SvgClipPlacement<'_>) {
-        self.commands.push(match clip.clip {
-            SvgClip::Path {
-                shape,
-                transform: clip_transform,
-            } => SvgPaintCommand::PushClip {
-                shape: shape.clone(),
-                transform: clip.to_viewport.concatenate(*clip_transform),
-            },
-            SvgClip::Mask(mask) => SvgPaintCommand::PushMask {
-                region: mask.region,
-                transform: clip.to_viewport,
-            },
+        self.commands.push(SvgPaintCommand::PushClip {
+            clip: clip.instance.clone(),
+            transform: clip.content_to_viewport,
         });
     }
 
     fn end_clip(&mut self, clip: SvgClipPlacement<'_>) {
-        self.commands.push(match clip.clip {
+        self.commands.push(match clip.instance.geometry.as_ref() {
             SvgClip::Path { .. } => SvgPaintCommand::PopClip,
             SvgClip::Mask(mask) => SvgPaintCommand::ApplyMask {
                 mask: mask.clone(),
-                transform: clip.to_viewport,
+                transform: clip.content_to_viewport,
+                to_content: clip.instance.to_content,
             },
         });
     }
@@ -1770,15 +1859,37 @@ impl SvgPaintScene {
                     brushes,
                     transform: local,
                 } => text.paint(snapshot, transform.concatenate(*local), brushes),
-                SvgPaintCommand::PushClip {
-                    shape,
+                SvgPaintCommand::PushViewport {
+                    rect,
                     transform: local,
                 } => {
                     snapshot.push_fragment(PaintFragment::PushClip {
-                        shape: shape.clone(),
+                        shape: PaintShape::rect(*rect),
                         transform: transform.concatenate(*local),
                     });
                 }
+                SvgPaintCommand::PushClip {
+                    clip,
+                    transform: local,
+                } => match clip.geometry.as_ref() {
+                    SvgClip::Path {
+                        shape,
+                        transform: path,
+                    } => {
+                        snapshot.push_fragment(PaintFragment::PushClip {
+                            shape: shape.clone(),
+                            transform: transform
+                                .concatenate(local.concatenate(clip.to_content).concatenate(*path)),
+                        });
+                    }
+                    SvgClip::Mask(mask) => {
+                        SvgMask::begin(
+                            snapshot,
+                            mask.layer_region(clip.to_content),
+                            transform.concatenate(*local),
+                        );
+                    }
+                },
                 SvgPaintCommand::PopClip => snapshot.push_fragment(PaintFragment::PopLayer),
                 SvgPaintCommand::PushFilter {
                     filter,
@@ -1846,31 +1957,14 @@ impl SvgPaintScene {
                     region,
                     transform: local,
                 } => {
-                    snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: 1.0,
-                        blend_mode: crate::PaintBlendMode::Normal,
-                        composite: crate::PaintCompositeMode::SrcOver,
-                        clip: PaintShape::rect(*region),
-                        transform: transform.concatenate(*local),
-                        filters: Box::default(),
-                    });
+                    SvgMask::begin(snapshot, *region, transform.concatenate(*local));
                 }
                 SvgPaintCommand::ApplyMask {
                     mask,
                     transform: local,
+                    to_content,
                 } => {
-                    let transform = transform.concatenate(*local);
-                    snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: 1.0,
-                        blend_mode: crate::PaintBlendMode::Normal,
-                        composite: crate::PaintCompositeMode::DestIn,
-                        clip: PaintShape::rect(mask.region),
-                        transform,
-                        filters: mask.filter().into_iter().collect(),
-                    });
-                    mask.paint(snapshot, transform);
-                    snapshot.push_fragment(PaintFragment::PopLayer);
-                    snapshot.push_fragment(PaintFragment::PopLayer);
+                    mask.apply(snapshot, transform.concatenate(*local), *to_content);
                 }
             }
         }

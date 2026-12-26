@@ -138,9 +138,9 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                     .is_some_and(|inverse| bounds.contains(inverse.map_point(point)))
             });
             let passes_path = clips.path.is_none_or(|path| {
-                path.to_viewport
-                    .inverse()
-                    .is_some_and(|inverse| clip_contains(path.clip, inverse.map_point(point)))
+                path.clip_to_viewport().inverse().is_some_and(|inverse| {
+                    clip_contains(&path.instance.geometry, inverse.map_point(point))
+                })
             });
             if !passes_viewport || !passes_path {
                 continue;

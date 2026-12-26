@@ -247,6 +247,54 @@ fn svg_solver_builds_each_shared_resource_once_per_scene() {
 }
 
 #[test]
+fn object_box_resources_share_content_and_clip_each_target_separately() {
+    use style::{
+        url::CssUrl,
+        values::computed::{Image, basic_shape::ClipPath, url::ComputedUrl},
+    };
+
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[]);
+    let clip = source.element(
+        None,
+        "clipPath",
+        &[("id", "cut"), ("clipPathUnits", "objectBoundingBox")],
+    );
+    let left = source.element(Some(clip), "polygon", &[("points", "0,0 .5,0 .5,1 0,1")]);
+    let mask = source.element(
+        None,
+        "mask",
+        &[("id", "shade"), ("maskContentUnits", "objectBoundingBox")],
+    );
+    let top = source.element(Some(mask), "polygon", &[("points", "0,0 1,0 1,.5 0,.5")]);
+    source.element(Some(mask), "polygon", &[("points", "0,.5 1,.5 1,1 0,1")]);
+    let url = |id: &str| {
+        let url = CssUrl::new_for_testing(&format!("https://example.test/#{id}"));
+        ComputedUrl::Valid(url.url().unwrap().clone())
+    };
+    let [small, large] = ["2,2 10,2 10,6 2,6", "12,4 28,4 28,12 12,12"].map(|points| {
+        let node = source.element(Some(root), "polygon", &[("points", points)]);
+        let svg = Arc::make_mut(&mut source.0[node.0].style).mutate_svg();
+        svg.set_clip_path(ClipPath::Url(url("cut")));
+        svg.mask_image.0[0] = Image::Url(url("shade"));
+        node
+    });
+    let size = LayoutSize::new(32., 16.);
+    let result = collect_svg_input(&source, root, &source.0[root.0].style, size, None).unwrap();
+    assert_eq!(source.0[left.0].style_reads.get(), 1);
+    assert_eq!(source.0[top.0].style_reads.get(), 1);
+    let hit = |x, y| {
+        result
+            .first_hit_at(size, LayoutPoint::new(x, y), false)
+            .map(|hit| hit.source)
+    };
+    assert_eq!(hit(4., 4.), Some(small));
+    assert_eq!(hit(8., 4.), None);
+    assert_eq!(hit(18., 9.), Some(large));
+    assert_eq!(hit(24., 9.), None);
+}
+
+#[test]
 fn svg_solver_reuses_a_clean_subtree_when_earlier_siblings_change_its_indices() {
     let mut source = TestSource::default();
     let root = source.element(None, "svg", &[]);
