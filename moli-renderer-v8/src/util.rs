@@ -920,6 +920,20 @@ pub(crate) fn utf16_previous_scalar_boundary(units: &[u16], offset: usize) -> us
     previous
 }
 
+/// Find the end of the grapheme at a collapsed text-control caret.
+/// Start at the beginning so regional indicators and joiners retain context.
+pub(crate) fn utf16_next_grapheme_boundary(value: &str, offset: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut end = 0;
+    for cluster in value.graphemes(true) {
+        end += cluster.encode_utf16().count();
+        if end > offset {
+            break;
+        }
+    }
+    end
+}
+
 pub(crate) fn utf16_next_scalar_boundary(units: &[u16], offset: usize) -> usize {
     let offset = offset.min(units.len());
     if offset == units.len() {

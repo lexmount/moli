@@ -2687,6 +2687,35 @@ fn select_setters_only_make_the_matching_option_dirty() {
     assert_eq!(result, "[[true,false],[true,false],[true,false]]");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn forward_key_deletion_segments_the_live_value_after_beforeinput() {
+    let mut vm = new_parsed_test_vm("https://keys.test/", "<!doctype html><textarea></textarea>");
+    vm.eval(
+        r#"
+        const field = document.querySelector("textarea");
+        field.focus();
+        field.value = 'ab';
+        field.setSelectionRange(0,0);
+        const events = [];
+        field.onbeforeinput = e => {
+            events.push(e.inputType);
+            field.value = 'a👩‍🔬b';
+            field.setSelectionRange(1,1);
+        };
+        field.oninput = e => events.push(e.inputType);
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[field.value,field.selectionStart,...events].join()")
+            .unwrap(),
+        "ab,1,deleteContentForward,deleteContentForward"
+    );
+}
+
 #[test]
 fn options_selected_index_uses_the_list_after_numeric_conversion() {
     let mut vm = new_parsed_test_vm(
@@ -2738,6 +2767,30 @@ fn select_options_length_uses_the_select_owner_document() {
 "#,
         )
         .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn forward_delete_in_text_controls_respects_extended_graphemes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const tag of ['input','textarea']) {
+                const control = document.body.appendChild(document.createElement(tag));
+                control.focus();
+                for (const cluster of ['👩‍🔬','á','🇩🇪','👍🏽','1️⃣']) {
+                    control.value = '😀' + cluster + 'z';
+                    control.setSelectionRange(2,2);
+                    if (!document.execCommand('forwardDelete') || control.value !== '😀z' ||
+                        control.selectionStart !== 2 || control.selectionEnd !== 2) return tag+cluster+control.value;
+                }
+                control.value = 'áz';
+                control.setSelectionRange(0,1);
+                if (!document.execCommand('forwardDelete') || control.value !== '́z') return 'range';
+            }
+            return true;
+        })()
+    "##).unwrap();
     assert_eq!(result, "true");
 }
 

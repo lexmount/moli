@@ -16,7 +16,7 @@ use crate::{
     custom_elements,
     document_runtime::DomHandle,
     util::{
-        call_object_method, node_wrapper_from_handle, utf16_next_scalar_boundary,
+        call_object_method, node_wrapper_from_handle, utf16_next_grapheme_boundary,
         utf16_previous_scalar_boundary, utf16_replace_units_range_lossy,
         utf16_scalar_boundary_at_or_after, utf16_units, v8_string, v8str,
     },
@@ -969,7 +969,7 @@ fn exec_command_delete_text_control(
     } else if command == "forwarddelete" {
         (
             start,
-            utf16_next_scalar_boundary(&value_units, start as usize) as u32,
+            utf16_next_grapheme_boundary(&value, start as usize) as u32,
         )
     } else {
         (

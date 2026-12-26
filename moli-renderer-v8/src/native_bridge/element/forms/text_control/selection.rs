@@ -14,7 +14,7 @@ use crate::native_bridge::element::{
 };
 #[cfg(feature = "devtools")]
 use crate::util::{
-    utf16_next_scalar_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
+    utf16_next_grapheme_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
 };
 use crate::util::{utf16_replace_units_range_lossy, utf16_units, v8str};
 use crate::webidl;
@@ -282,7 +282,7 @@ fn replace_text_control_selection_with_events(
                         start = utf16_previous_scalar_boundary(&value_units, start)
                     }
                     TextEditInputType::DeleteContentForward => {
-                        end = utf16_next_scalar_boundary(&value_units, end)
+                        end = utf16_next_grapheme_boundary(&value, end)
                     }
                     _ => unreachable!(),
                 }
