@@ -1575,7 +1575,6 @@ permissions-policy/experimental-features/focus-without-user-activation-setter-po
 permissions-policy/historical.html
 permissions-policy/picture-in-picture-supported-by-permissions-policy.html
 permissions-policy/reporting/sync-xhr-reporting.html
-preload/preload-with-unsupported-type.html
 quirks/line-height-calculation.html
 quirks/percentage-height-calculation.html
 quirks/table-cell-nowrap-minimum-width-calculation.html
