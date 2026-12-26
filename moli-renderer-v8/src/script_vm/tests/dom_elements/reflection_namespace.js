@@ -101,6 +101,7 @@
     ['audio', 'crossOrigin', 'crossorigin', [null, 'anonymous', 'use-credentials']],
   ])
     add('enum', tag, property, attribute, values);
+  for (const property of ['hreflang', 'type']) add('dom', 'area', property, undefined, ['\ud800x', 'ok', null]);
   const descriptor = (object, key) => {
     while (object) {
       const d = Object.getOwnPropertyDescriptor(object, key);
