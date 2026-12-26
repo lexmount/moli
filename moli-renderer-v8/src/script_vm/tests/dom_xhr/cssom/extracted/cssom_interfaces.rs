@@ -1373,7 +1373,7 @@ fn element_scroll_operations_have_enumerable_prototype_descriptors() {
     const d = Object.getOwnPropertyDescriptor(proto, key);
     if (!keys.includes(key) || !d.writable || !d.configurable || d.value.length !== 0) return key;
     const el = document.createElement('div');
-    if (d.value.call(el, {behavior: 'instant', top: 2}) !== undefined) return 'result ' + key;
+    if (!(d.value.call(el, {behavior: 'instant', top: 2}) instanceof Promise)) return 'result ' + key;
   }
   return 'ok';
 })()

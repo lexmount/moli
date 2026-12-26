@@ -1009,8 +1009,7 @@ pub(super) fn window_scroll_to_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, false);
-    rv.set_undefined();
+    scroll_window_from_script(scope, &args, &mut rv, false);
 }
 
 pub(super) fn window_scroll_by_callback<'s>(
@@ -1018,52 +1017,70 @@ pub(super) fn window_scroll_by_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, true);
-    rv.set_undefined();
+    scroll_window_from_script(scope, &args, &mut rv, true);
 }
 
 fn scroll_window_from_script<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
     relative: bool,
 ) {
-    let Some(receiver_context) = args.this().get_creation_context(scope) else {
-        return;
-    };
+    // Convert arguments in the function's realm. A getter can remove the
+    // frame or replace its Window before there is a viewport to scroll.
+    let receiver_context = args.this().get_creation_context(scope);
     let Some(coordinates) = crate::scroll_options::coordinates(scope, args) else {
         return;
     };
-    // Resolve offsets, bounds and scroll events against the same Window.
+    let Some(receiver_context) = receiver_context.filter(|&context| {
+        !crate::util::page_context_is_detached_document(context)
+            && args.this().get_creation_context(scope) == Some(context)
+    }) else {
+        return crate::scroll_options::set_completed_scroll_promise(scope, rv);
+    };
+    // Resolve offsets, bounds, scroll events and completion in the same Window.
     let scope = &mut v8::ContextScope::new(scope, receiver_context);
+    match apply_script_scroll(scope, coordinates, relative) {
+        Ok(()) => crate::scroll_options::set_completed_scroll_promise(scope, rv),
+        Err(error) => {
+            let operation = if relative { "scrollBy" } else { "scrollTo" };
+            throw_scroll_layout_error(scope, operation, error);
+        }
+    }
+}
+
+fn apply_script_scroll(
+    scope: &mut v8::PinScope<'_, '_>,
+    coordinates: crate::scroll_options::ScrollCoordinates,
+    relative: bool,
+) -> Result<(), moli_layout::LayoutError> {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
+        return Ok(());
     };
     let runtime = unsafe { &*host_ptr };
     let (document, root) = window_scroll_target(scope, runtime);
     let global = scope.get_current_context().global(scope);
-    let resolve = || {
+    let mut resolve = || {
         let (left, top) = window_scroll_position(scope, global);
         coordinates.resolve(left, top, relative)
     };
     // Compare and publish the applied position so a request past an edge
     // can't schedule another scroll event at the same offset.
     let (x, y) = if runtime.layout_policy().uses_real_layout() {
-        let Some(root) = root else { return };
-        match clamp_scroll_position(runtime, root, resolve) {
-            Ok(Some(position)) => position,
-            Ok(None) => return,
-            Err(error) => {
-                let operation = if relative { "scrollBy" } else { "scrollTo" };
-                throw_scroll_layout_error(scope, operation, error);
-                return;
-            }
-        }
+        let Some(root) = root else {
+            return Ok(());
+        };
+        let Some(position) = clamp_scroll_position(runtime, root, resolve)? else {
+            return Ok(());
+        };
+        position
     } else {
         // Mock has no measured scroll range and stores synthetic offsets.
         let (x, y) = resolve();
         (x.max(0.0), y.max(0.0))
     };
     apply_window_scroll(scope, host_ptr, document, root, x, y);
+    Ok(())
 }
 
 fn window_scroll_target(
