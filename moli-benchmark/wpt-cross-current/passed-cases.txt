@@ -7773,6 +7773,7 @@ html/semantics/document-metadata/the-link-element/link-type-attribute-crash.html
 html/semantics/document-metadata/the-link-element/stylesheet-bad-mime-type.html
 html/semantics/document-metadata/the-link-element/stylesheet-media-change-no-fetch.html
 html/semantics/document-metadata/the-link-element/stylesheet-non-OK-status.html
+html/semantics/document-metadata/the-link-element/stylesheet-not-removed-until-next-stylesheet-loads.html
 html/semantics/document-metadata/the-meta-element/color-scheme/meta-color-scheme-attribute-changes.html
 html/semantics/document-metadata/the-meta-element/color-scheme/meta-color-scheme-empty-content-value.html
 html/semantics/document-metadata/the-meta-element/color-scheme/meta-color-scheme-first-valid-applies.html
@@ -7806,12 +7807,14 @@ html/semantics/document-metadata/the-style-element/style_media_change.html
 html/semantics/document-metadata/the-style-element/style_non_matching_media.html
 html/semantics/document-metadata/the-style-element/style_type_change.html
 html/semantics/document-metadata/the-style-element/style_type_html.html
+html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-blocked.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-both-blocked.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-nonce-script-only.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-nonce-style-only.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-script-src-blocked.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-style-src-blocked-script-src-allowed.html
+html/semantics/document-metadata/the-style-element/tentative/style-element-fixed.html
 html/semantics/document-metadata/the-title-element/title-multiple-elements.html
 html/semantics/document-metadata/the-title-element/title.text-01.html
 html/semantics/document-metadata/the-title-element/title.text-03.html
