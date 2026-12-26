@@ -73,6 +73,8 @@
     ['template', 'shadowRootDelegatesFocus', 'shadowrootdelegatesfocus'],
   ])
     add('boolean', tag, property, attribute, [true, false, 0]);
+  for (const tag of ['img', 'object', 'marquee'])
+    for (const property of ['hspace', 'vspace']) add('unsigned', tag, property, undefined, [11, '12', 0]);
   const descriptor = (object, key) => {
     while (object) {
       const d = Object.getOwnPropertyDescriptor(object, key);
