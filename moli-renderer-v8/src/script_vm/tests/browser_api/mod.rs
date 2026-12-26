@@ -45,7 +45,7 @@ mod ice_candidate;
 mod ice_error_event;
 mod idle_callbacks;
 mod idle_detection;
-mod images;
+pub(super) mod images;
 mod input_event_init;
 mod joint_history_child_pushes;
 mod legacy_event_init;

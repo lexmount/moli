@@ -5064,6 +5064,7 @@ async fn html_image_decode_uses_owned_resource_state_and_tracks_source_changes()
         "image decode DOM-manipulation tasks should run"
     );
 
+    super::browser_api::images::finish_image_decodes(&mut vm, &loader).await;
     let result = vm
         .eval("JSON.stringify(globalThis.__lmImageDecode)")
         .expect("image decode outcomes should be readable");

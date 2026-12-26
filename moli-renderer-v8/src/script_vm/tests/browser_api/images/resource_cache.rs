@@ -610,8 +610,7 @@ async fn check_frame_image(cache_headers: &'static str, shared: bool) {
     assert_eq!(Arc::ptr_eq(&first, &second), shared, "{cache_headers}");
 }
 
-fn solid_image_url(size: u32, red: u8, corrupt: bool) -> String {
-    use base64::Engine;
+fn solid_png(size: u32, red: u8, corrupt: bool) -> Vec<u8> {
     let image = moli_image::RgbaImage::try_new(
         size,
         size,
@@ -624,9 +623,14 @@ fn solid_image_url(size: u32, red: u8, corrupt: bool) -> String {
         bytes[start + 4] ^= 0xff;
         assert!(moli_image::probe_raster_image(&bytes).is_ok());
     }
+    bytes
+}
+
+fn solid_image_url(size: u32, red: u8, corrupt: bool) -> String {
+    use base64::Engine;
     format!(
         "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
+        base64::engine::general_purpose::STANDARD.encode(solid_png(size, red, corrupt))
     )
 }
 
@@ -713,30 +717,81 @@ async fn metadata_and_geometry_do_not_decode_hidden_images_or_offscreen_fragment
 
 #[tokio::test]
 async fn pixel_stream_failure_rejects_decode_without_refiring_load_or_error() {
+    use moli_page_types::LayoutPolicy::{Lazy, Mock, Realtime};
+    for policy in [Mock, Lazy, Realtime] {
+        for fetch in [false, true] {
+            let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+            loader.set_image_fetch_enabled(fetch);
+            let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+                "https://late-error.test/",
+                &loader,
+            );
+            vm.set_layout_policy(policy);
+            let url = solid_image_url(16, 23, true);
+            vm.eval(&format!(
+                r#"
+                globalThis.image = new Image();
+                globalThis.events = [];
+                image.onload = image.onerror = e => events.push(e.type);
+                image.src = '{url}';
+            "#
+            ))
+            .unwrap();
+            run_next_image_event_task(&mut vm, &loader, "valid metadata").await;
+            vm.eval("image.decode().then(() => events.push('decoded'), e => events.push(e.name))")
+                .unwrap();
+            finish_image_decodes(&mut vm, &loader).await;
+            assert_eq!(
+                vm.eval("[...events,image.complete,image.naturalWidth].join()")
+                    .unwrap(),
+                "load,EncodingError,true,16",
+                "{policy:?}, fetch={fetch}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn explicit_decode_validates_the_accepted_http_body_without_enabling_paint() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
-    let mut vm =
-        new_storage_page_task_executor_test_vm_with_loader("https://late-error.test/", &loader);
-    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
-    let url = solid_image_url(16, 23, true);
-    vm.eval(&format!(
-        r#"
-        globalThis.image = new Image();
-        globalThis.events = [];
-        image.onload = image.onerror = e => events.push(e.type);
-        image.src = '{url}';
-    "#
-    ))
-    .unwrap();
-    run_next_image_event_task(&mut vm, &loader, "valid metadata").await;
-    vm.eval("image.decode().then(() => events.push('decoded'), e => events.push(e.name))")
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader("https://image.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    for (id, broken, expected) in [("valid", false, "ok"), ("broken", true, "EncodingError")] {
+        vm.eval(&format!(
+            r#"
+            globalThis.image = document.body.appendChild(new Image());
+            image.id = '{id}';
+            image.src = '/{id}.png';
+        "#
+        ))
         .unwrap();
-    finish_image_decodes(&mut vm, &loader).await;
-    assert_eq!(
-        vm.eval("[...events,image.complete,image.naturalWidth].join()")
-            .unwrap(),
-        "load,EncodingError,true,16"
-    );
+        let requests = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(requests.len(), 1);
+        vm.fulfill_pending_subresource_fetch(
+            requests[0].internal_id,
+            200,
+            vec![
+                ("Content-Type".into(), b"image/png".to_vec()),
+                ("Cache-Control".into(), b"no-store".to_vec()),
+            ],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(solid_png(1, 23, broken)),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "intercepted image").await;
+        vm.eval("globalThis.result = 'pending'; image.decode().then(() => result = 'ok', e => result = e.name)").unwrap();
+        finish_image_decodes(&mut vm, &loader).await;
+        assert_eq!(vm.eval("result").unwrap(), expected);
+        assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+        let handle = vm.document_runtime.get_element_by_id(id).unwrap();
+        assert!(
+            vm._context_host
+                .borrow()
+                .ready_image_for_layout(handle)
+                .is_none()
+        );
+    }
 }
 
 #[tokio::test]

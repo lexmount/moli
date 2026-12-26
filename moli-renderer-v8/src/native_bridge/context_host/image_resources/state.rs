@@ -127,7 +127,7 @@ pub(super) struct ReadyImageResource {
 
 enum ReadySource {
     MetadataOnly,
-    CanvasOnly(Arc<ImageSource>),
+    DecodeOnly(Arc<ImageSource>),
     Renderable(Arc<ImageSource>),
 }
 
@@ -142,10 +142,17 @@ impl ReadyImageResource {
         }
     }
 
+    pub(super) fn decode_source(&self) -> Option<&Arc<ImageSource>> {
+        match &self.source {
+            ReadySource::Renderable(source) | ReadySource::DecodeOnly(source) => Some(source),
+            ReadySource::MetadataOnly => None,
+        }
+    }
+
     pub(super) fn render_source(&self) -> Option<&Arc<ImageSource>> {
         match &self.source {
             ReadySource::Renderable(source) => Some(source),
-            ReadySource::MetadataOnly | ReadySource::CanvasOnly(_) => None,
+            ReadySource::MetadataOnly | ReadySource::DecodeOnly(_) => None,
         }
     }
 
@@ -480,20 +487,17 @@ impl ImageResourceStore {
         descriptor: ImageResponseDescriptor,
         encoded: crate::resource::EncodedImage,
     ) -> bool {
-        // Even metadata-only pages can draw a local data image. Keep the
-        // accepted response on the normal source path. Re-parsing src at
-        // draw time could bypass the request's failure or its pixel budget.
+        // Explicit decode() can still request pixels in a metadata-only page.
+        // Retain only the accepted input, without doing I/O or enabling paint.
         let source = match descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(metadata)
-                if identity.request_key.url().starts_with("data:") =>
-            {
+            super::ImageDecodeMetadata::Raster(metadata) => {
                 crate::resource::raster_cache::RasterSource::try_resident(
                     self.decode.cache(),
                     &encoded.payload,
                     metadata,
                 )
                 .map_or(ReadySource::MetadataOnly, |raster| {
-                    ReadySource::CanvasOnly(Arc::new(ImageSource::Raster(raster)))
+                    ReadySource::DecodeOnly(Arc::new(ImageSource::Raster(raster)))
                 })
             }
             _ => ReadySource::MetadataOnly,
@@ -633,8 +637,9 @@ impl ImageResourceStore {
         let density = if density > 0.0 { density } else { 1.0 };
         Some(CanvasImageSource {
             source: match &resource.source {
-                ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source.clone(),
-                ReadySource::MetadataOnly => return None,
+                ReadySource::Renderable(source) => source.clone(),
+                ReadySource::DecodeOnly(source) if local_data => source.clone(),
+                _ => return None,
             },
             metadata: resource.descriptor.decode_metadata,
             density,

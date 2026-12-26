@@ -179,7 +179,7 @@ async fn wait_for_image_task(
 }
 
 // Drain only pixel completions. A second image can still be waiting on its network response.
-async fn finish_image_decodes(
+pub(in crate::script_vm::tests) async fn finish_image_decodes(
     page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
     loader: &ResourceRequestClient,
 ) {
@@ -2696,6 +2696,7 @@ async fn responsive_image_natural_dimensions_truncate_fractional_raster_css_pixe
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "fractional natural dimensions").await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(
             vm.eval("[loads, errors, image.complete, decoded].join('|')")
                 .unwrap(),
@@ -2851,6 +2852,7 @@ async fn image_attribute_updates_preserve_an_in_flight_selected_request() {
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, assignment).await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(
             vm.eval("__pendingEvents.join('|')").unwrap(),
             "load",
