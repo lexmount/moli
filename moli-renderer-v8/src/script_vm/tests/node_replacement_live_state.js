@@ -94,6 +94,24 @@
       }
     }
   }
+  // Keep the iframe live throughout the matrix before testing removal of the
+  // main document's root, which disconnects its browsing context.
+  for (const [name, owner] of [...documents].reverse()) {
+    for (const borrowed of [false, true]) {
+      run([name, borrowed, "document root self"].join("/"), () => {
+        const root = owner.documentElement, children = [...owner.childNodes];
+        const previous = root.previousSibling, next = root.nextSibling;
+        const observer = new MutationObserver(() => {}); observer.observe(owner, {childList: true});
+        try {
+          check(replace(owner, borrowed, root, root) === root, "root self return");
+          const records = observer.takeRecords(); check(records.length === 2, "root self removes and inserts");
+          record(records[0], owner, [], [root], previous, next);
+          record(records[1], owner, [root], [], previous, next);
+          check(same(owner.childNodes, children), "document shape preserved");
+        } finally { observer.disconnect(); }
+      });
+    }
+  }
   globalThis.__nodeReplacementResults = {cases, failures};
   if (failures.length) throw new Error(failures.join("\n"));
   return true;
