@@ -112,7 +112,7 @@ pub(crate) fn commit_animation_style_values(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: *mut PageScriptHost,
     handle: DomHandle,
-    values: &[(String, String)],
+    values: Vec<style::properties::PropertyDeclaration>,
 ) {
     if values.is_empty() {
         return;
@@ -123,15 +123,13 @@ pub(crate) fn commit_animation_style_values(
         .element_inline_style_declaration_state(handle)
         .map(|state| state.block.clone())
         .unwrap_or_default();
-    use moli_css_parse::CssSetResult;
+    use moli_css_parse::{CssSetResult, ParsedCssomProperty};
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime, |scope| {
-        declaration::replace_inline_style_block(scope, runtime, handle, &base_url, |context| {
-            // Commit the edited native block. Reparsing cssText would discard
-            // the specified units and doubles of unrelated declarations.
+        declaration::replace_inline_style_block(scope, runtime, handle, &base_url, |_| {
             let mut changed = false;
-            for (property, value) in values {
+            for value in values {
                 changed |= matches!(
-                    block.set_property_in_context(property, value, false, context),
+                    block.set_parsed_property(ParsedCssomProperty::from_declaration(value)),
                     CssSetResult::ModifiedExisting | CssSetResult::ChangedPropertySet,
                 );
             }
