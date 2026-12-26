@@ -795,6 +795,53 @@ async fn explicit_decode_validates_the_accepted_http_body_without_enabling_paint
 }
 
 #[tokio::test]
+async fn full_decode_queue_leaves_room_for_canvas_to_read_an_independent_response() {
+    use crate::resource::image_budget::{IMAGE_DECODE_SLOTS, MAX_QUEUED_IMAGE_BYTES};
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://canvas.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    vm.eval(
+        r#"
+        globalThis.images = [new Image(), new Image()];
+        images.forEach((img, i) => { img.src = '/' + i + '.png'; });
+        const ctx = document.createElement('canvas').getContext('2d');
+        globalThis.draw = i => {
+            ctx.drawImage(images[i], 0, 0);
+            return ctx.getImageData(0, 0, 1, 1).data.join();
+        };
+    "#,
+    )
+    .unwrap();
+    let requests = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        vm.fulfill_pending_subresource_fetch(
+            request.internal_id,
+            200,
+            vec![
+                ("Content-Type".into(), b"image/png".to_vec()),
+                ("Cache-Control".into(), b"no-store".to_vec()),
+            ],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(solid_png(1, 23, false)),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "independent image response").await;
+    }
+    assert_eq!(vm.eval("draw(0)").unwrap(), "23,30,40,255");
+    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    let _busy = (0..IMAGE_DECODE_SLOTS)
+        .map(|_| budget.admit_job(0).unwrap())
+        .collect::<Vec<_>>();
+    let _waiting = budget.admit_job(MAX_QUEUED_IMAGE_BYTES).unwrap();
+    assert!(budget.admit_job(1).is_err());
+    assert_eq!(vm.eval("draw(1)").unwrap(), "23,30,40,255");
+    assert_eq!(budget.raster_stats().0, 1);
+}
+
+#[tokio::test]
 async fn cold_image_decode_fulfills_and_rechecks_the_request_before_publishing() {
     use PageDomManipulationTestFamily::ImageDecode;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
