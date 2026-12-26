@@ -4224,3 +4224,137 @@ async fn focus_emulation_override_applies_to_document_start_surface() {
     let html = loaded_page_html_for_test(&mut ctx).await;
     assert!(html.contains(">true|false|visible<"), "got {html}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_agent_override_without_metadata_derives_platform_and_client_hints() {
+    fn header_json(headers: &HeaderMap) -> serde_json::Value {
+        headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    json!(value.to_str().unwrap_or_default()),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+    async fn page(
+        State(seen): State<Arc<Mutex<Option<HeaderMap>>>>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        *seen.lock() = Some(headers);
+        "<!doctype html><html><body>identity</body></html>"
+    }
+    async fn echo(headers: HeaderMap) -> impl IntoResponse {
+        header_json(&headers).to_string()
+    }
+
+    let seen = Arc::new(Mutex::new(None));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_seen = Arc::clone(&seen);
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route("/page", get(page))
+                .route("/echo", get(echo))
+                .with_state(server_seen),
+        )
+        .await
+        .unwrap();
+    });
+    let mut ctx = TestContext::new();
+    let mut bc = BrowserContext::new("BID-1".into());
+    bc.set_active_target_id("TID-1");
+    bc.attach_active_session("SID-1");
+    ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
+
+    // (UA, navigator.platform, Sec-CH-UA-Platform, Sec-CH-UA-Mobile, architecture)
+    for (index, (user_agent, platform, ch_platform, ch_mobile, architecture)) in [
+        (
+            moli_browser_profile::DEFAULT_USER_AGENT,
+            "Win32",
+            "Windows",
+            "?0",
+            "x86",
+        ),
+        (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+            "MacIntel",
+            "macOS",
+            "?0",
+            "arm",
+        ),
+        (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+            "Linux x86_64",
+            "Linux",
+            "?0",
+            "x86",
+        ),
+        (
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Mobile Safari/537.36",
+            "Linux armv81",
+            "Android",
+            "?1",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 93_000 + 10 * index as u64;
+        expect_session_command_result(
+            &mut ctx,
+            id,
+            "SID-1",
+            "Emulation.setUserAgentOverride",
+            json!({ "userAgent": user_agent }),
+        )
+        .await;
+        ctx.process_async(json!({
+            "id": id + 1, "method": "Page.navigate", "sessionId": "SID-1",
+            "params": { "url": format!("http://{addr}/page") }
+        }))
+        .await;
+        let _ = ctx.take_all();
+        let identity = evaluate(
+            &mut ctx,
+            r#"(async () => ({
+                platform: navigator.platform,
+                vendor: navigator.vendor,
+                appVersion: navigator.appVersion,
+                uaData: navigator.userAgentData.toJSON(),
+                high: await navigator.userAgentData.getHighEntropyValues(['architecture', 'platformVersion']),
+                fetchHeaders: JSON.parse(await (await fetch('/echo')).text()),
+            }))()"#,
+        )
+        .await;
+        let navigation = header_json(&seen.lock().clone().expect("navigation headers"));
+        let quoted = format!("\"{ch_platform}\"");
+        assert_eq!(identity["platform"], platform, "{user_agent}");
+        assert_eq!(identity["vendor"], "Google Inc.", "{user_agent}");
+        assert_eq!(
+            identity["appVersion"],
+            user_agent.trim_start_matches("Mozilla/")
+        );
+        assert_eq!(identity["uaData"]["platform"], ch_platform, "{user_agent}");
+        assert_eq!(identity["uaData"]["mobile"], ch_mobile == "?1");
+        assert_eq!(identity["high"]["architecture"], architecture);
+        assert!(identity["uaData"]["brands"].as_array().unwrap().len() == 3);
+        for headers in [&navigation, &identity["fetchHeaders"]] {
+            assert_eq!(headers["user-agent"], user_agent);
+            assert_eq!(headers["sec-ch-ua-platform"], quoted.as_str(), "{user_agent}");
+            assert_eq!(headers["sec-ch-ua-mobile"], ch_mobile, "{user_agent}");
+            let brands = headers["sec-ch-ua"].as_str().unwrap();
+            let major = moli_browser_profile::chromium_major_version(user_agent).unwrap();
+            assert!(
+                brands.contains(&format!("\"Chromium\";v=\"{major}\"")),
+                "{brands}"
+            );
+        }
+    }
+    server.abort();
+}

@@ -1302,7 +1302,7 @@ fn build_window_navigator_backing_for_owner<'s>(
         app_version: navigator_app_version(user_agent),
         platform: identity.navigator_platform(),
         language: identity.language(),
-        vendor: DEFAULT_NAVIGATOR_VENDOR,
+        vendor: identity.navigator_vendor(),
         vendor_sub: DEFAULT_NAVIGATOR_VENDOR_SUB,
         product: DEFAULT_NAVIGATOR_PRODUCT,
         product_sub: DEFAULT_NAVIGATOR_PRODUCT_SUB,
@@ -1380,6 +1380,9 @@ pub(super) fn update_window_navigator_identity<'s>(
     let platform = v8_string(scope, identity.navigator_platform())
         .ok_or_else(|| anyhow!("failed to allocate navigator.platform string"))?;
     let _ = backing.set(scope, v8str(scope, "platform").into(), platform.into());
+    let vendor = v8_string(scope, identity.navigator_vendor())
+        .ok_or_else(|| anyhow!("failed to allocate navigator.vendor string"))?;
+    let _ = backing.set(scope, v8str(scope, "vendor").into(), vendor.into());
     let language = v8_string(scope, identity.language())
         .ok_or_else(|| anyhow!("failed to allocate navigator.language string"))?;
     let _ = backing.set(scope, v8str(scope, "language").into(), language.into());
@@ -1423,7 +1426,7 @@ fn build_worker_navigator_backing<'s>(
         app_version: navigator_app_version(user_agent),
         platform: identity.navigator_platform(),
         language: identity.language(),
-        vendor: DEFAULT_NAVIGATOR_VENDOR,
+        vendor: identity.navigator_vendor(),
         vendor_sub: DEFAULT_NAVIGATOR_VENDOR_SUB,
         product: DEFAULT_NAVIGATOR_PRODUCT,
         product_sub: DEFAULT_NAVIGATOR_PRODUCT_SUB,

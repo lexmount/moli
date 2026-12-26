@@ -2,11 +2,9 @@ use crate::accept_language::{
     accept_language_from_languages, default_languages, generate_accept_language,
     navigator_languages_from_header, validate_languages,
 };
+use crate::ua_platform::{UserAgentPlatform, user_agent_platform, user_agent_vendor};
 use crate::window_surface::{
-    DEFAULT_NAVIGATOR_PLATFORM, DEFAULT_SEC_CH_UA_ARCH, DEFAULT_SEC_CH_UA_BITNESS,
-    DEFAULT_SEC_CH_UA_FORM_FACTORS, DEFAULT_SEC_CH_UA_MODEL, DEFAULT_SEC_CH_UA_PLATFORM,
-    DEFAULT_SEC_CH_UA_PLATFORM_VERSION, DEFAULT_SEC_CH_UA_WOW64, DEFAULT_USER_AGENT,
-    chromium_full_version, chromium_major_version, chromium_ua_brand_versions,
+    DEFAULT_USER_AGENT, chromium_full_version, chromium_major_version, chromium_ua_brand_versions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,23 +85,26 @@ impl BrowserIdentityProfile {
             .map(BrowserBrandVersion::from)
             .collect();
         let has_user_agent_metadata = !brands.is_empty();
-        let (platform, platform_version, architecture, bitness, model, form_factors) =
-            if has_user_agent_metadata {
-                (
-                    structured_header_string_value(DEFAULT_SEC_CH_UA_PLATFORM),
-                    structured_header_string_value(DEFAULT_SEC_CH_UA_PLATFORM_VERSION),
-                    structured_header_string_value(DEFAULT_SEC_CH_UA_ARCH),
-                    structured_header_string_value(DEFAULT_SEC_CH_UA_BITNESS),
-                    structured_header_string_value(DEFAULT_SEC_CH_UA_MODEL),
-                    DEFAULT_SEC_CH_UA_FORM_FACTORS
-                        .split(',')
-                        .map(structured_header_string_value)
-                        .filter(|value| !value.is_empty())
-                        .collect(),
-                )
-            } else {
-                Default::default()
-            };
+        let derived = user_agent_platform(&user_agent);
+        let navigator_platform = derived.as_ref().map_or_else(
+            || UserAgentPlatform::windows_default().navigator_platform,
+            |derived| derived.navigator_platform.clone(),
+        );
+        // Client hints exist only for Chromium UAs, as in the browsers named.
+        let hints = has_user_agent_metadata
+            .then(|| derived.unwrap_or_else(UserAgentPlatform::windows_default));
+        let (platform, platform_version, architecture, bitness, model, form_factors) = match &hints
+        {
+            Some(hints) => (
+                hints.platform.clone(),
+                hints.platform_version.clone(),
+                hints.architecture.clone(),
+                hints.bitness.clone(),
+                hints.model.clone(),
+                hints.form_factors.clone(),
+            ),
+            None => Default::default(),
+        };
 
         Self {
             major_version: chromium_major_version(&user_agent)
@@ -114,26 +115,27 @@ impl BrowserIdentityProfile {
                 .to_owned(),
             brands,
             full_version_list,
-            mobile: false,
+            mobile: hints.as_ref().is_some_and(|hints| hints.mobile),
             platform,
             platform_version,
             architecture,
             bitness,
             model,
-            wow64: has_user_agent_metadata && DEFAULT_SEC_CH_UA_WOW64 == "?1",
+            wow64: hints.as_ref().is_some_and(|hints| hints.wow64),
             form_factors,
             languages,
             user_agent,
             accept_language,
-            navigator_platform: DEFAULT_NAVIGATOR_PLATFORM.to_owned(),
+            navigator_platform,
         }
     }
 
     /// Builds the coherent identity selected by CDP `setUserAgentOverride`.
     ///
-    /// Chromium does not infer Client Hint metadata from the replacement UA.
-    /// Without `userAgentMetadata`, `navigator.userAgentData` remains exposed
-    /// with empty brands/platform and no `Sec-CH-UA-*` values are generated.
+    /// Unlike Chromium, which drops Client Hints when `userAgentMetadata` is
+    /// absent, Moli derives them (and `navigator.platform`) from the new UA
+    /// exactly as for `--user-agent`, so a Mac UA cannot travel with Windows
+    /// hints. Explicit `userAgentMetadata` and `platform` still win.
     /// Omitted values fall back to the target's normal, non-overridden profile.
     pub fn from_devtools_override(
         base: &Self,
@@ -167,8 +169,16 @@ impl BrowserIdentityProfile {
             };
             (accept_language, languages)
         };
+        let derived = (user_agent_override_active && metadata.is_none())
+            .then(|| Self::from_language_values(user_agent.clone(), String::new(), Vec::new()));
         let navigator_platform = navigator_platform
             .filter(|platform| !platform.is_empty())
+            .or_else(|| {
+                user_agent_override_active
+                    .then(|| user_agent_platform(&user_agent))
+                    .flatten()
+                    .map(|derived| derived.navigator_platform)
+            })
             .unwrap_or_else(|| base.navigator_platform.clone());
         let (
             brands,
@@ -205,19 +215,22 @@ impl BrowserIdentityProfile {
                         .unwrap_or_else(|| base.form_factors.clone()),
                 )
             }
-            (true, None) => (
-                Vec::new(),
-                Vec::new(),
-                String::new(),
-                false,
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                false,
-                Vec::new(),
-            ),
+            (true, None) => {
+                let derived = derived.expect("derived for a metadata-less UA override");
+                (
+                    derived.brands,
+                    derived.full_version_list,
+                    derived.full_version,
+                    derived.mobile,
+                    derived.platform,
+                    derived.platform_version,
+                    derived.architecture,
+                    derived.bitness,
+                    derived.model,
+                    derived.wow64,
+                    derived.form_factors,
+                )
+            }
             // An empty CDP userAgent clears the override. Chromium then
             // exposes the target's natural UA metadata again; the protocol
             // rejects metadata supplied together with an empty UA before this
@@ -297,6 +310,11 @@ impl BrowserIdentityProfile {
         &self.navigator_platform
     }
 
+    /// Derived on demand so persisted identities need no new field.
+    pub fn navigator_vendor(&self) -> &'static str {
+        user_agent_vendor(&self.user_agent)
+    }
+
     pub fn major_version(&self) -> &str {
         &self.major_version
     }
@@ -372,10 +390,6 @@ impl Default for BrowserIdentityProfile {
         let accept_language = accept_language_from_languages(&languages);
         Self::from_language_values(DEFAULT_USER_AGENT.to_owned(), accept_language, languages)
     }
-}
-
-fn structured_header_string_value(value: &str) -> String {
-    value.trim().trim_matches('"').to_owned()
 }
 
 fn format_brand_list(brands: &[BrowserBrandVersion]) -> Option<String> {
