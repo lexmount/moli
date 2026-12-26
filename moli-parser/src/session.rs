@@ -105,8 +105,9 @@ impl EmbedderPausingTreeBuilder {
         opts: TreeBuilderOpts,
     ) -> Self {
         let fragment_context = context_handle.dom_node_id();
+        let form = sink.fragment_form(&context_handle);
         Self {
-            inner: TreeBuilder::new_for_fragment(sink, context_handle, None, opts)
+            inner: TreeBuilder::new_for_fragment(sink, context_handle, form, opts)
                 .with_content_patching(DocumentSink::content_patching()),
             fragment_context,
             deferred_owner_interruption: Cell::new(false),

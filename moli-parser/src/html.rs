@@ -2253,6 +2253,24 @@ impl DocumentSink {
         self.target.borrow().current_parent(node.dom_node_id()?)
     }
 
+    /// A fragment parser starts with the nearest HTML form in the context's
+    /// inclusive ancestors. Use DOM parents so fragment and shadow roots stop
+    /// the walk, even when their hosts are inside a form.
+    pub(super) fn fragment_form(&self, context: &ParseHandle) -> Option<ParseHandle> {
+        let name = QualName::new(None, html5ever::ns!(html), html5ever::local_name!("form"));
+        if context.element_name.as_ref() == Some(&name) {
+            return Some(context.clone());
+        }
+        let mut node = context.dom_node_id()?;
+        let target = self.target.borrow();
+        loop {
+            node = target.read_parent_node(node)?;
+            if target.read_is_html_element_named(node, "form") {
+                return Some(ParseHandle::new(node, Some(name)));
+            }
+        }
+    }
+
     pub(super) fn sanitization() -> html5ever::tree_builder::Sanitization<ParseHandle, Self> {
         html5ever::tree_builder::Sanitization {
             element_action: |sink, element| {
@@ -2865,6 +2883,22 @@ mod tests {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("expected {namespace} {local_name} element"))
+    }
+
+    #[test]
+    fn fragment_form_context_blocks_nested_forms_until_the_end_tag() {
+        let document = HtmlParser::SCRIPTING_ENABLED
+            .parse_fragment_without_declarative_shadow_roots(
+                Url::parse("https://example.test/").unwrap(),
+                HTML_NS,
+                "form",
+                "<form>first</form><form>second</form>".to_owned(),
+            );
+        let root = first_element_by_ns(&document, HTML_NS, "html");
+        assert_eq!(
+            document.inner_html(root).as_deref(),
+            Some("first<form>second</form>")
+        );
     }
 
     #[test]

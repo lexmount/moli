@@ -2683,7 +2683,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
     }
 
-    fn read_parent_node(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+    pub(super) fn read_parent_node(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         if let Some(owner) = &self.runtime_dom_sinks {
             owner.dom_read_sink().parent_node(node_id)
         } else {
