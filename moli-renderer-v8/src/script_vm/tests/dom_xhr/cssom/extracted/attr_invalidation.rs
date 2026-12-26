@@ -497,3 +497,48 @@ fn attr_number_z_index_preserves_the_integer_token_flag() {
     assert_eq!(result["checks"], 3, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn custom_properties_resolve_attr_var_and_env_fallbacks() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-fallback.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const attributes = {
+    'data-number': '23', 'data-other': '31', 'data-present': '29', 'data-invalid': 'bad',
+  };
+  const make = () => {
+    const element = document.createElement('div');
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    document.body.appendChild(element);
+    return element;
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property);
+  for (const [label, expression, expected] of [
+    ['custom attr fallback', 'attr(data-missing type(<integer>), attr(data-number type(<integer>), 5))', '23'],
+    ['custom var fallback', 'var(--missing, attr(data-number type(<integer>), 5))', '23'],
+    ['custom env fallback', 'env(moli-unknown-environment, attr(data-number type(<integer>), 5))', '23'],
+    ['custom invalid fallback', 'attr(data-missing type(<integer>), attr(data-invalid type(<integer>), 7))', '7'],
+  ]) {
+    const element = make();
+    element.style.setProperty('--probe', expression);
+    equal(value(element, '--probe'), expected, label);
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr fallback probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 4, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
