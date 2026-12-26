@@ -188,3 +188,18 @@ fn main_dynamic_inline_script_errors_from_isolated_world_use_document_realm() {
         r#"[["SyntaxError",true,"syntax"],["TypeError",true,"runtime"]]"#
     );
 }
+
+#[test]
+fn early_script_preparation_exits_allow_execution_after_adoption() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://inert-script-preparation.test/");
+    vm.eval("document.body.innerHTML='<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("inert_script_preparation.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.rows.length").unwrap(), "6");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed).slice(0, 10))")
+            .unwrap(),
+        "[]"
+    );
+}
