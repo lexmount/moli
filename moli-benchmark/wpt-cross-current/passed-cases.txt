@@ -4188,6 +4188,7 @@ css/css-values/acos-asin-atan-atan2-computed.html
 css/css-values/acos-asin-atan-atan2-invalid.html
 css/css-values/acos-asin-atan-atan2-serialize.html
 css/css-values/attr-IACVT.html
+css/css-values/attr-argument-grammar.html
 css/css-values/attr-container-style-query.html
 css/css-values/attr-crash.html
 css/css-values/attr-cycle.html
@@ -4203,6 +4204,7 @@ css/css-values/calc-background-position-002.html
 css/css-values/calc-background-position-003.html
 css/css-values/calc-catch-divide-by-0.html
 css/css-values/calc-complex-sign-function-crash.html
+css/css-values/calc-complex-unresolved-serialize.html
 css/css-values/calc-in-color-001.html
 css/css-values/calc-in-font-feature-settings.html
 css/css-values/calc-infinity-nan-computed.html
