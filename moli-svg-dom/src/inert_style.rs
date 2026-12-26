@@ -183,7 +183,7 @@ fn parse_sheet(
             source,
             origin,
             QuirksMode::NoQuirks,
-            media,
+            moli_css_parse::parse_media_query_list_with_context(media, url, QuirksMode::NoQuirks),
         ),
     ))
 }

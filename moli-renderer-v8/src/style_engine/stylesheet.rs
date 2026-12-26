@@ -466,7 +466,14 @@ pub(super) fn append_stylesheet_to_stylist(
     origin: Origin,
     quirks_mode: QuirksMode,
 ) {
-    let stylesheet = parse_stylesheet(shared_lock, base_url, css_text, origin, quirks_mode, "");
+    let stylesheet = parse_stylesheet(
+        shared_lock,
+        base_url,
+        css_text,
+        origin,
+        quirks_mode,
+        style::media_queries::MediaList::empty(),
+    );
     let guard = shared_lock.read();
     stylist.append_stylesheet(DocumentStyleSheet::new(ServoArc::new(stylesheet)), &guard);
 }
@@ -490,7 +497,7 @@ fn author_stylesheet_for_source(
         css_text,
         Origin::Author,
         quirks_mode,
-        source.media_text(),
+        source.media().clone(),
     ))
 }
 

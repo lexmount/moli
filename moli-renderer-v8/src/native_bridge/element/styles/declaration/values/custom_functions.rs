@@ -120,7 +120,9 @@ fn visible_custom_functions_for_scope<'a>(
             let Some(definitions) = input.custom_functions() else {
                 continue;
             };
-            if definitions.is_empty() || !source.media_matches(inputs.environment, viewport) {
+            if definitions.is_empty()
+                || !source.media_matches(inputs.environment, viewport, inputs.quirks_mode)
+            {
                 continue;
             }
             for (_, name) in calls {
