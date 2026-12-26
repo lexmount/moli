@@ -6,7 +6,6 @@ pub mod transform;
 use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
 use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
-use moli_canvas::DEFAULT_FONT;
 use moli_v8_util::{set_private_value, throw_type_error};
 use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectDeclaration};
 use moli_webidl as webidl;
@@ -39,7 +38,6 @@ impl CanvasImageSource {
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
-pub const CANVAS_CONTEXT_FONT_SLOT: &str = "__moliCanvasContextFont";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT: &str =
@@ -64,8 +62,6 @@ pub const DEFAULT_LINE_DASH_OFFSET: f64 = 0.0;
 #[derive(WebApiObject)]
 #[webapi(fragment)]
 struct CanvasLikeContextObjectDeclaration {
-    #[webapi(slot = CANVAS_CONTEXT_FONT_SLOT, constructor_default = DEFAULT_FONT)]
-    font: &'static str,
     #[webapi(
         slot = CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
         constructor_default = true

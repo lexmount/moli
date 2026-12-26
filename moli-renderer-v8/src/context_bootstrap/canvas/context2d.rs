@@ -11,7 +11,7 @@ use super::helpers::{DrawImageCoordinates, parse_draw_image_args};
 use super::path::{canvas_raster_region, stroke_raster_region};
 use super::path2d::path_2d_object;
 use super::state::{
-    CanvasStyle, StyleSlot, canvas_font_and_baseline, canvas_path_state, canvas_style,
+    CanvasStyle, StyleSlot, canvas_font, canvas_font_and_baseline, canvas_path_state, canvas_style,
     set_canvas_font, set_canvas_text_baseline,
 };
 use super::*;
@@ -25,10 +25,9 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    BitmapFont, CompositeOperation, DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline,
-    blit_draw_image_composited, blit_image_data, byte_len, clear_transformed_rect,
-    composite_rgba8_over, draw_text_composited, extract_image_data, measure_text_vertical_bounds,
-    measure_text_width,
+    CompositeOperation, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_composited,
+    blit_image_data, byte_len, clear_transformed_rect, composite_rgba8_over, draw_text_composited,
+    extract_image_data, measure_text_vertical_bounds, measure_text_width,
 };
 use moli_layout::{
     PaintBrush, PaintColor, PaintFillRule, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape,
@@ -475,12 +474,8 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
-        && value.is_string()
-    {
-        rv.set(value);
-    } else if let Some(default) = v8_string(scope, DEFAULT_FONT) {
-        rv.set(default.into());
+    if let Some(value) = canvas_font(scope, instance.target()) {
+        rv.set(value.into());
     }
 }
 
@@ -496,20 +491,7 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    // Preserve the DOMString for reflection. Measurements and both painting
-    // paths share the scale saved and restored with the native drawing state.
-    if let Some(value) = v8_string(scope, &font) {
-        let bitmap = moli_css_parse::absolute_font_size_px(&font)
-            .map(BitmapFont::from_size_px)
-            .unwrap_or_default();
-        set_private_value(
-            scope,
-            instance.target(),
-            CANVAS_CONTEXT_FONT_SLOT,
-            value.into(),
-        );
-        set_canvas_font(scope, instance.target(), bitmap);
-    }
+    set_canvas_font(scope, instance.target(), font);
     rv.set_undefined();
 }
 

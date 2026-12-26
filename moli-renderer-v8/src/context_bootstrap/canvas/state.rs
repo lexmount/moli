@@ -3,7 +3,7 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::{BitmapFont, TextBaseline};
+use moli_canvas::{BitmapFont, DEFAULT_FONT, TextBaseline};
 use moli_layout::LayoutTransform2D;
 use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -92,9 +92,14 @@ enum FontVariantCaps {
     TitlingCaps,
 }
 
-#[derive(Clone, Copy, Default)]
+struct CanvasFont {
+    source: String,
+    bitmap: BitmapFont,
+}
+
+#[derive(Clone, Default)]
 struct TextState {
-    font: BitmapFont,
+    font: Option<Rc<CanvasFont>>,
     baseline: TextBaseline,
     stretch: FontStretch,
     caps: FontVariantCaps,
@@ -105,6 +110,9 @@ struct TextState {
 struct DrawingState {
     path: Rc<RefCell<Canvas2dPathState>>,
     saved: Vec<SavedDrawingState>,
+    // Alternate labels often switch between two fonts. The absolute bitmap
+    // size depends only on the shorthand, so the last font is safe to reuse.
+    previous_font: Option<Rc<CanvasFont>>,
     fill: CanvasStyle,
     stroke: CanvasStyle,
     text: TextState,
@@ -247,6 +255,7 @@ fn with_canvas_state<'s, T>(
             CanvasResource::Drawing(DrawingState {
                 path: Rc::default(),
                 saved: Vec::new(),
+                previous_font: None,
                 fill: CanvasStyle::Color(AbsoluteColor::BLACK),
                 stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
                 text: TextState::default(),
@@ -349,21 +358,54 @@ impl StyleSlot {
     }
 }
 
+pub(super) fn canvas_font<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::String>> {
+    let font = with_canvas_state(scope, context, |state| state.text.font.clone());
+    super::v8_string(
+        scope,
+        font.as_ref().map_or(DEFAULT_FONT, |font| &font.source),
+    )
+}
+
 pub(super) fn canvas_font_and_baseline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> (BitmapFont, TextBaseline) {
     with_canvas_state(scope, context, |state| {
-        (state.text.font, state.text.baseline)
+        let bitmap = state
+            .text
+            .font
+            .as_ref()
+            .map(|font| font.bitmap)
+            .unwrap_or_default();
+        (bitmap, state.text.baseline)
     })
 }
 
 pub(super) fn set_canvas_font<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    font: BitmapFont,
+    source: String,
 ) {
-    with_canvas_state(scope, context, |state| state.text.font = font);
+    with_canvas_state(scope, context, |state| {
+        let matches = |font: &Rc<CanvasFont>| font.source == source;
+        if state.text.font.as_ref().is_some_and(matches) {
+            return;
+        }
+        if state.previous_font.as_ref().is_some_and(matches) {
+            std::mem::swap(&mut state.text.font, &mut state.previous_font);
+            return;
+        }
+        let bitmap = moli_css_parse::absolute_font_size_px(&source)
+            .map(BitmapFont::from_size_px)
+            .unwrap_or_default();
+        state.previous_font = state
+            .text
+            .font
+            .replace(Rc::new(CanvasFont { source, bitmap }));
+    });
 }
 
 pub(super) fn set_canvas_text_baseline<'s>(
@@ -377,8 +419,7 @@ pub(super) fn set_canvas_text_baseline<'s>(
 // Keep JS objects (including pattern wrappers) reachable only through the
 // context. Each private frame links to its predecessor via the final slot.
 const SAVED_STATE: &str = "__moliCanvasSavedState";
-const DRAWING_SLOTS: [&str; 14] = [
-    super::CANVAS_CONTEXT_FONT_SLOT,
+const DRAWING_SLOTS: [&str; 13] = [
     super::CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
     super::CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
     super::CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
@@ -410,7 +451,7 @@ pub(super) fn save_canvas_state<'s>(
             transform: state.path.borrow().transform(),
             fill: state.fill.clone(),
             stroke: state.stroke.clone(),
-            text: state.text,
+            text: state.text.clone(),
         });
     });
 }
@@ -448,6 +489,7 @@ pub(super) fn reset_canvas_state<'s>(
         StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
         with_canvas_state(scope, context, |state| {
             state.saved.clear();
+            state.previous_font = None;
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.text = TextState::default();
         });
