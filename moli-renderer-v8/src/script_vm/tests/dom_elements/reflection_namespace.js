@@ -31,6 +31,48 @@
     ['source', 'src'],
   ])
     add('url', tag, property, undefined, ['#\ud800x', 'relative', null]);
+  for (const [tag, property, attribute] of [
+    ['div', 'autofocus'],
+    ['div', 'inert'],
+    ['div', 'hidden'],
+    ['input', 'disabled'],
+    ['input', 'readOnly', 'readonly'],
+    ['input', 'required'],
+    ['input', 'multiple'],
+    ['input', 'defaultChecked', 'checked'],
+    ['form', 'noValidate', 'novalidate'],
+    ['button', 'disabled'],
+    ['button', 'formNoValidate', 'formnovalidate'],
+    ['select', 'disabled'],
+    ['select', 'multiple'],
+    ['select', 'required'],
+    ['option', 'disabled'],
+    ['option', 'defaultSelected', 'selected'],
+    ['optgroup', 'disabled'],
+    ['textarea', 'disabled'],
+    ['textarea', 'readOnly', 'readonly'],
+    ['textarea', 'required'],
+    ['script', 'defer'],
+    ['script', 'noModule', 'nomodule'],
+    ['img', 'isMap', 'ismap'],
+    ['ol', 'reversed'],
+    ['details', 'open'],
+    ['dialog', 'open'],
+    ['track', 'default'],
+    ['audio', 'autoplay'],
+    ['audio', 'controls'],
+    ['audio', 'loop'],
+    ['audio', 'defaultMuted', 'muted'],
+    ['video', 'autoplay'],
+    ['video', 'controls'],
+    ['video', 'loop'],
+    ['video', 'defaultMuted', 'muted'],
+    ['iframe', 'allowFullscreen', 'allowfullscreen'],
+    ['template', 'shadowRootClonable', 'shadowrootclonable'],
+    ['template', 'shadowRootSerializable', 'shadowrootserializable'],
+    ['template', 'shadowRootDelegatesFocus', 'shadowrootdelegatesfocus'],
+  ])
+    add('boolean', tag, property, attribute, [true, false, 0]);
   const descriptor = (object, key) => {
     while (object) {
       const d = Object.getOwnPropertyDescriptor(object, key);
