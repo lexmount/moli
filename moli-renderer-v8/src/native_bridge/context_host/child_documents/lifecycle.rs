@@ -21,6 +21,7 @@ use crate::{
         FrameRealmId,
     },
     native_bridge::document::DETACHED_STATE_SLOT,
+    resource_ready::RendererPageTaskReadyMetadata,
     util::{
         call_object_method, context_host_ptr_from_global_bridge, get_private_object, v8_string,
         v8str,
@@ -311,6 +312,15 @@ impl PageScriptHost {
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
     ) -> bool {
+        self.queue_child_completion_if_ready(child_handle, owner, None)
+    }
+
+    fn queue_child_completion_if_ready(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        continuation: Option<RendererPageTaskReadyMetadata>,
+    ) -> bool {
         if !self
             .frame_owner_store
             .child_document_task_owner_is_current(child_handle, owner)
@@ -332,10 +342,13 @@ impl PageScriptHost {
             .frame_owner_store
             .current_child_document_load_delivery_is_ready(child_handle, owner)
         {
-            return self.queue_ready_child_host_load_task(FrameDocumentLoadDeliveryTask {
-                child_handle,
-                owner,
-            });
+            return self.queue_ready_child_host_load_task(
+                FrameDocumentLoadDeliveryTask {
+                    child_handle,
+                    owner,
+                },
+                continuation,
+            );
         }
         let Some(realm_request) =
             self.request_child_frame_realm_materialization_for_owner(child_handle, owner)
@@ -593,6 +606,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         action: FrameDocumentLifecycleAction,
+        ready: RendererPageTaskReadyMetadata,
     ) -> FrameDocumentLifecycleTaskEffect {
         if !self.child_document_lifecycle_action_is_current(action) {
             return FrameDocumentLifecycleTaskEffect::NotApplied;
@@ -619,7 +633,7 @@ impl PageScriptHost {
                 self.run_child_document_domcontentloaded_lifecycle_action(scope, action)
             }
             FrameDocumentLifecycleAction::Complete(action) => {
-                self.run_child_document_complete_lifecycle_action(scope, action)
+                self.run_child_document_complete_lifecycle_action(scope, action, ready)
             }
         }
     }
@@ -786,6 +800,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         action: FrameDocumentCompleteLifecycleAction,
+        ready: RendererPageTaskReadyMetadata,
     ) -> FrameDocumentLifecycleTaskEffect {
         let child_handle = action.child_handle();
         if !self
@@ -835,15 +850,10 @@ impl PageScriptHost {
         } else {
             false
         };
-        if self
-            .frame_owner_store
-            .child_document_task_owner_is_current(child_handle, action.owner())
-        {
-            let _ = self.queue_child_document_complete_lifecycle_if_ready_for_owner(
-                child_handle,
-                action.owner(),
-            );
-        }
+        // A ready load continues this completion check after the readystatechange
+        // checkpoint. Preserve its place relative to later messages. If a callback
+        // introduced a blocker, releasing it will schedule a fresh check instead.
+        self.queue_child_completion_if_ready(child_handle, action.owner(), Some(ready));
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
