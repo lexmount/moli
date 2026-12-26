@@ -435,9 +435,9 @@ pub(crate) fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: Layo
     let item = is_flex_or_grid_item(world, id);
     if b.style.is_in_top_layer() {
         Role::TopLayer
-    } else if b.creates_stacking_context(false, item) {
-        Role::Context(b.style.applied_z_index(item).unwrap_or(0))
-    } else if b.style.position() != LayoutPosition::Static {
+    } else if let Some(level) = b.stacking_context_level(false, item) {
+        Role::Context(level)
+    } else if b.style.position().is_positioned() {
         Role::Positioned
     } else if b.style.is_floated() && !item {
         Role::Float

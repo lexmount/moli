@@ -1334,6 +1334,71 @@ async fn realtime_hover_controls_top_layer_paints_over_positioned_cells() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn z_index_and_will_change_isolate_descendants_only_where_applicable() {
+    use moli_layout::PaintColor;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin: 0 }
+                    #host { position: relative; width: 96px; height: 40px }
+                    #leaf, #cover { width: 96px; height: 40px }
+                    #leaf { position: relative; z-index: 2; background: lime }
+                    #cover { position: absolute; inset: 0; z-index: 1; background: blue }
+                </style>
+                <div id="host"><div id="wrapper"><div id="leaf"></div></div><div id="cover"></div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let green = PaintColor::new(0., 1., 0., 1.);
+            let blue = PaintColor::new(0., 0., 1., 1.);
+            // The leaf outranks the cover unless the wrapper isolates it at level zero.
+            for (display, style, expected, computed_z) in [
+                ("block", "z-index:0", "leaf", "0"),
+                ("block", "will-change:z-index", "leaf", "auto"),
+                ("block", "will-change:z-index;z-index:3", "leaf", "3"),
+                ("block", "will-change:opacity,z-index", "cover", "auto"),
+                ("block", "position:relative;will-change:z-index", "cover", "auto"),
+                ("block", "position:relative;will-change:z-index;z-index:3", "leaf", "3"),
+                ("block", "position:relative;z-index:auto", "leaf", "auto"),
+                ("block", "position:relative;z-index:0", "cover", "0"),
+                ("block", "position:sticky", "cover", "auto"),
+                ("block", "transform:translateX(0);z-index:3", "cover", "3"),
+                ("flex", "transform:translateX(0);z-index:3", "leaf", "3"),
+                ("flex", "will-change:z-index", "cover", "auto"),
+                ("grid", "will-change:z-index", "cover", "auto"),
+                ("block", "will-change:z-index", "leaf", "auto"),
+            ] {
+                let edit = format!(
+                    "document.getElementById('host').style.display='{display}';
+                     document.getElementById('wrapper').style.cssText='{style}';"
+                );
+                let hit = vm
+                    .eval(&format!("{edit} document.elementFromPoint(10,10).id"))
+                    .unwrap();
+                assert_eq!(hit, expected, "{edit}");
+                assert_eq!(
+                    vm.eval("getComputedStyle(document.getElementById('wrapper')).zIndex")
+                        .unwrap(),
+                    computed_z,
+                    "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+                let colors = snapshot
+                    .fragments
+                    .iter()
+                    .filter_map(|f| f.solid_fill().map(|(_, color, _)| color))
+                    .filter(|&c| c == green || c == blue)
+                    .collect::<Vec<_>>();
+                let order = if expected == "leaf" { [blue, green] } else { [green, blue] };
+                assert_eq!(colors, order, "{edit}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retain_groups_open_before_the_first_capture() {
     tokio::task::LocalSet::new()
         .run_until(async {
