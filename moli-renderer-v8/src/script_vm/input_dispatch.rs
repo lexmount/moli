@@ -4320,12 +4320,7 @@ impl ScriptVm {
                     return Ok(input_dispatch_outcome(true));
                 };
                 let next = options[next_index];
-                if !runtime.apply_select_option_states(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    options.into_iter().map(|option| (option, option == next)),
-                ) {
+                if !runtime.pick_select_option(scope, runtime_ptr, handle, next) {
                     return Ok(input_dispatch_outcome(true));
                 }
                 runtime.set_user_validity(handle, true);

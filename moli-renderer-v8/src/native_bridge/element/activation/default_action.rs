@@ -1487,34 +1487,23 @@ fn perform_option_click_default_action(
             }
         )
         && select_display_size(select) != 1;
-    let mut changed = false;
-    {
+    let changed = {
         let runtime = unsafe { &mut *runtime_ptr };
-        if is_multiple && !replace_selection {
+        let changed = if is_multiple && !replace_selection {
             let was_selected = runtime
                 .dom_host()
                 .dom()
                 .element(handle)
                 .is_some_and(Element::selected);
-            changed = runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected);
-        } else if is_multiple
-            || !runtime
-                .dom_host()
-                .select_selected_option_elements(select_handle)
-                .contains(&handle)
-        {
-            let options = runtime.dom_host().select_option_elements(select_handle);
-            changed = runtime.apply_select_option_states(
-                scope,
-                runtime_ptr,
-                select_handle,
-                options.into_iter().map(|option| (option, option == handle)),
-            );
-        }
+            runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected)
+        } else {
+            runtime.pick_select_option(scope, runtime_ptr, select_handle, handle)
+        };
         if source.is_trusted() {
             runtime.set_user_validity(select_handle, true);
         }
-    }
+        changed
+    };
     if changed {
         if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
             let _ = dispatch_public_event(scope, runtime_ptr, select_handle, event);
