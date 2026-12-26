@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use moli_layout::{PaintCaptureSurface, PaintSnapshot, PaintTextShadow, PaintViewport};
+use moli_layout::{
+    PaintCaptureSurface, PaintGlyphRun, PaintSnapshot, PaintTextShadow, PaintViewport,
+};
 use peniko::{
     Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     kurbo::{Affine, Rect},
@@ -32,6 +34,25 @@ struct Entry {
     shadow: PaintTextShadow,
     seen: bool,
     state: State,
+}
+
+impl Entry {
+    fn matches(&self, font: (u64, u32), shadow: &PaintTextShadow) -> bool {
+        let cached = &self.shadow.run;
+        let run = &shadow.run;
+        self.font == font
+            && self.shadow.color == shadow.color
+            && self.shadow.offset == shadow.offset
+            && self.shadow.blur_radius == shadow.blur_radius
+            && cached.font == run.font
+            && cached.font_size == run.font_size
+            && cached.color == run.color
+            && cached.glyph_skew_radians == run.glyph_skew_radians
+            && cached.glyph_embolden == run.glyph_embolden
+            && cached.transform == run.transform
+            && cached.normalized_coords == run.normalized_coords
+            && cached.glyphs == run.glyphs
+    }
 }
 
 enum State {
@@ -105,20 +126,24 @@ impl ShadowCache {
         }
         let face = &snapshot.font(shadow.run.font)?.font;
         let font = (face.data.id(), face.index);
-        // Shadows draw only glyph fills. Never keep paragraph strings, cluster
-        // maps, or SVG stroke data alive through the raster worker.
-        let mut key = shadow.clone();
-        key.run.text = None;
-        key.run.stroke = None;
         let Some(index) = self
             .entries
             .iter()
-            .position(|item| item.font == font && item.shadow == key)
+            .position(|entry| entry.matches(font, shadow))
         else {
             if self.entries.len() < MAX_ENTRIES {
+                // Shadows draw only glyph fills. Skip paragraph strings, cluster
+                // maps and strokes even when copying a new cache entry.
+                let run = PaintGlyphRun {
+                    glyphs: shadow.run.glyphs.clone(),
+                    normalized_coords: shadow.run.normalized_coords.clone(),
+                    text: None,
+                    stroke: None,
+                    ..shadow.run
+                };
                 self.entries.push(Entry {
                     font,
-                    shadow: key,
+                    shadow: PaintTextShadow { run, ..*shadow },
                     seen: true,
                     state: State::Observing(1),
                 });
