@@ -105,6 +105,123 @@ fn wheel_default_action_scrolls_unless_canceled() {
     );
 }
 #[test]
+fn scroll_into_view_and_focus_respect_scroll_margin_and_scroll_padding() {
+    let mut vm = new_storage_html_test_vm("https://scroll-margin.test/");
+    vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+        inner_width: 800,
+        inner_height: 600,
+        device_pixel_ratio: 1.0,
+        ..Default::default()
+    }))
+    .expect("scroll margin viewport should match the fixture");
+    vm.eval(
+        r#"
+        document.body.innerHTML = `
+          <style>
+            html { scroll-padding: 50px 0 10% }
+            body { margin: 0 }
+            .space { height: 2000px }
+            #target { height: 20px; scroll-margin: 30px 0 8px }
+            #box { height: 200px; overflow: auto; scroll-padding-top: 10% }
+            #box > .space { height: 1000px }
+            #inner { height: 20px; scroll-margin-top: 5px }
+          </style>
+          <div class="space"></div>
+          <div id="target" tabindex="-1"></div>
+          <div class="space"></div>
+          <div id="box">
+            <div class="space"></div>
+            <div id="inner"></div>
+            <div class="space"></div>
+          </div>
+          <div class="space"></div>`;
+        "#,
+    )
+    .expect("scroll margin fixture should initialize");
+    publish_layout_for_test(&mut vm);
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const target = document.getElementById("target");
+              const reveal = (from, block) => {
+                scrollTo(0, from);
+                target.scrollIntoView({ block });
+                return scrollY;
+              };
+              const aligned = [
+                reveal(0, "start"), reveal(0, "center"), reveal(0, "end"),
+                reveal(0, "nearest"),
+              ];
+
+              scrollTo(0, 0);
+              target.focus();
+              const focused = scrollY;
+
+              document.getElementById("inner").scrollIntoView();
+              const nested = [document.getElementById("box").scrollTop, scrollY];
+
+              return JSON.stringify({ aligned, focused, nested });
+            })()
+            "#,
+        )
+        .expect("scroll margin probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"aligned":[1920,1704,1488,1488],"focused":1704,"nested":[975,3990]}"#
+    );
+
+    for (from, expected) in [(4000, "1920"), (1600, "1600")] {
+        vm.eval(&format!("scrollTo(0, {from})")).unwrap();
+        // This policy reads the published geometry, which still has the old position.
+        publish_layout_for_test(&mut vm);
+
+        let position = vm
+            .eval(r#"document.getElementById("target").scrollIntoView({ block: "nearest" }); String(scrollY)"#)
+            .unwrap();
+        assert_eq!(position, expected, "nearest from {from}");
+    }
+}
+
+#[test]
+fn an_outer_scroller_shows_the_part_of_the_target_that_the_inner_one_shows() {
+    let mut vm = new_storage_html_test_vm("https://clipped-scroll-target.test/");
+    vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+        inner_width: 800,
+        inner_height: 600,
+        device_pixel_ratio: 1.0,
+        ..Default::default()
+    }))
+    .expect("clipped target viewport should match the fixture");
+    vm.eval(
+        r#"
+        document.body.style.margin = "0";
+        document.body.innerHTML = `
+          <div style="height: 1000px"></div>
+          <div id="box" style="height: 200px; overflow: auto">
+            <div style="height: 300px"></div>
+            <div id="target" style="height: 700px"></div>
+          </div>
+          <div style="height: 2000px"></div>`;
+        "#,
+    )
+    .expect("clipped target fixture should initialize");
+    publish_layout_for_test(&mut vm);
+
+    let result = vm
+        .eval(
+            r#"
+            document.getElementById("target").scrollIntoView({ block: "end" });
+            [document.getElementById("box").scrollTop, scrollY].join()
+            "#,
+        )
+        .expect("clipped target probe should evaluate");
+
+    assert_eq!(result, "800,600");
+}
+#[test]
 fn intersection_checks_after_scroll_reuse_geometry_until_fresh_paint() {
     let mut vm = new_storage_test_vm("https://scroll-intersection-observer.test/");
     vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
