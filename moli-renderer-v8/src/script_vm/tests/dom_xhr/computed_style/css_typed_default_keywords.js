@@ -120,6 +120,16 @@ JSON.stringify((() => {
       opaque(connected.computedStyleMap().getAll('transition-property'), connected.style.getPropertyValue('transition-property'), source + ': computed opaque list');
     } catch (e) { failures.push(source + ': computed list: ' + e); }
   }
+  try {
+    connected.attributeStyleMap.set('counter-reset', 'none');
+    throws(() => connected.attributeStyleMap.set('counter-reset', CSSStyleValue.parse('counter-increment', 'chapter 3')), 'opaque association across valid counter properties');
+    connected.attributeStyleMap.set('transition-property', 'none');
+    throws(() => connected.attributeStyleMap.append('transition-property', CSSStyleValue.parse('transition-property', 'width')), 'none cannot become a transition list');
+    keyword(connected.attributeStyleMap.getAll('transition-property'), 'none', 'invalid append leaves none intact');
+    keyword(CSSStyleValue.parseAll('transform', 'none'), 'none', 'transform none control');
+    keyword(CSSStyleValue.parseAll('container-name', 'none'), 'none', 'container none control');
+    keyword(CSSStyleValue.parseAll('quotes', 'auto'), 'auto', 'quotes auto control');
+  } catch (e) { failures.push('boundaries: ' + e); }
   owner.remove(); connected.remove(); svg.remove();
   return {checks, cases, failures};
 })())
