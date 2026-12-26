@@ -58,35 +58,18 @@ fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
 
 #[derive(Clone, Copy)]
 struct StyleResolutionContext<'a> {
-    computation: StyleComputationContext,
     observation: &'a ComputedStyleRead<'a>,
-    retained_style: Option<(DomHandle, &'a StyloComputedStyleSnapshot)>,
+    sample: Option<&'a StyloComputedStyleSnapshot>,
 }
 
-impl<'a> StyleResolutionContext<'a> {
-    const fn observed(
-        computation: StyleComputationContext,
-        observation: &'a ComputedStyleRead<'a>,
-        handle: DomHandle,
-        style: Option<&'a StyloComputedStyleSnapshot>,
-    ) -> Self {
-        Self {
-            computation,
-            observation,
-            retained_style: match style {
-                Some(style) => Some((handle, style)),
-                None => None,
-            },
-        }
-    }
-
+impl StyleResolutionContext<'_> {
     fn with_style<T>(
         self,
         handle: DomHandle,
         read: impl FnOnce(&StyloComputedStyleSnapshot) -> Option<T>,
     ) -> Option<T> {
-        if let Some((retained_handle, style)) = self.retained_style
-            && retained_handle == handle
+        if self.observation.handle == handle
+            && let Some(style) = self.sample
         {
             return read(style);
         }
@@ -160,7 +143,17 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     fn resolution_context(&self) -> StyleResolutionContext<'_> {
-        StyleResolutionContext::observed(self.context, self, self.handle, self.stylo_style.as_ref())
+        self.resolution_with_sample(self.stylo_style.as_ref())
+    }
+
+    fn resolution_with_sample<'s>(
+        &'s self,
+        sample: Option<&'s StyloComputedStyleSnapshot>,
+    ) -> StyleResolutionContext<'s> {
+        StyleResolutionContext {
+            observation: self,
+            sample,
+        }
     }
 
     pub(in crate::native_bridge::element) fn display(
@@ -428,10 +421,8 @@ impl<'a> ComputedStyleRead<'a> {
         style: Option<&StyloComputedStyleSnapshot>,
     ) -> String {
         computed_style_property_value_after_style_update(
-            self.runtime,
-            self.handle,
             property,
-            StyleResolutionContext::observed(self.context, self, self.handle, style),
+            self.resolution_with_sample(style),
         )
     }
 

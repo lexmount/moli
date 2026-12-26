@@ -19,7 +19,7 @@ pub(super) fn resolved_transform(
             return geometry::transform_reference_box(runtime, handle, style);
         }
         // Mock rectangles are synthetic. Prefer actual author dimensions.
-        let dimension = |axis| cascaded_dimension(runtime, handle, style, resolution, axis);
+        let dimension = |axis| cascaded_dimension(handle, style, resolution, axis);
         let width = dimension(PhysicalAxis::Horizontal);
         let height = dimension(PhysicalAxis::Vertical);
         let fallback = (width.is_none() || height.is_none())
@@ -47,14 +47,7 @@ impl ComputedStyleRead<'_> {
         let resolution = self.resolution_context();
         let length = |value: &LengthPercentage, axis| {
             css_length(&style, value, || {
-                containing_block_dimension(
-                    self.runtime,
-                    self.handle,
-                    self.context,
-                    resolution,
-                    axis,
-                    0,
-                )
+                containing_block_dimension(self.handle, resolution, axis, 0)
             })
         };
         let size = |value: Size, axis| match value {
@@ -88,10 +81,9 @@ impl ComputedStyleRead<'_> {
         &self,
     ) -> (Option<f64>, Option<f64>) {
         self.with_style_sample(None, |read, snapshot| {
-            let resolution =
-                StyleResolutionContext::observed(read.context, read, read.handle, snapshot);
+            let resolution = read.resolution_with_sample(snapshot);
             let dimension = |axis| {
-                used_dimension(read.runtime, read.handle, resolution, axis)
+                used_dimension(read.handle, resolution, axis)
                     .or_else(|| {
                         // An inline replaced frame can have a definite CSS size
                         // before it has a layout box, including in detached trees.
@@ -134,7 +126,7 @@ pub(super) fn resolved_box_property(
         });
         return auto.then(|| resolve_computed_auto_min_size(runtime, handle, resolution));
     }
-    if resolution.computation.boxless_document {
+    if resolution.observation.context.boxless_document {
         return None;
     }
     if matches!(property, "grid-template-columns" | "grid-template-rows") {
@@ -162,7 +154,7 @@ pub(super) fn resolved_box_property(
                     }
                     _ => PhysicalAxis::Vertical,
                 };
-                cascaded_dimension(runtime, handle, style, resolution, axis)?
+                cascaded_dimension(handle, style, resolution, axis)?
             };
             Some(format_non_negative_used_css_px(px))
         }
@@ -190,16 +182,8 @@ pub(super) fn resolved_box_property(
                     return Some(format_css_px(f64::from(px)));
                 }
             }
-            let basis = || {
-                containing_block_dimension(
-                    runtime,
-                    handle,
-                    resolution.computation,
-                    resolution,
-                    PhysicalAxis::Horizontal,
-                    0,
-                )
-            };
+            let basis =
+                || containing_block_dimension(handle, resolution, PhysicalAxis::Horizontal, 0);
             let px = match margin {
                 Margin::LengthPercentage(v) => css_length(style, &v, basis)?,
                 Margin::Auto => {
@@ -211,7 +195,7 @@ pub(super) fn resolved_box_property(
                         .map(|size| f64::from(size.width))
                         .or_else(basis)?;
                     let available = parent_width
-                        - used_dimension(runtime, handle, resolution, PhysicalAxis::Horizontal)?;
+                        - used_dimension(handle, resolution, PhysicalAxis::Horizontal)?;
                     match other {
                         Margin::Auto => available / 2.0,
                         Margin::LengthPercentage(v) => {
@@ -245,7 +229,6 @@ fn css_length(
 }
 
 fn used_dimension(
-    runtime: &PageScriptHost,
     handle: DomHandle,
     resolution: StyleResolutionContext<'_>,
     axis: PhysicalAxis,
@@ -257,18 +240,11 @@ fn used_dimension(
         }));
     }
     resolution.with_style(handle, |snapshot| {
-        cascaded_dimension(
-            runtime,
-            handle,
-            snapshot.computed_values_ref(),
-            resolution,
-            axis,
-        )
+        cascaded_dimension(handle, snapshot.computed_values_ref(), resolution, axis)
     })
 }
 
 fn cascaded_dimension(
-    runtime: &PageScriptHost,
     handle: DomHandle,
     style: &ComputedValues,
     resolution: StyleResolutionContext<'_>,
@@ -286,7 +262,7 @@ fn cascaded_dimension(
         return None;
     };
     css_length(style, &v.0, || {
-        containing_block_dimension(runtime, handle, resolution.computation, resolution, axis, 0)
+        containing_block_dimension(handle, resolution, axis, 0)
     })
 }
 
@@ -430,9 +406,7 @@ pub(super) fn resolved_pseudo_width(
     css_length(style, &width.0, || {
         let mut current = Some(handle);
         while let Some(element) = current {
-            if let Some(width) =
-                used_dimension(runtime, element, resolution, PhysicalAxis::Horizontal)
-            {
+            if let Some(width) = used_dimension(element, resolution, PhysicalAxis::Horizontal) {
                 return Some(width);
             }
             current = flat_tree_element_parent(runtime, element);
@@ -607,13 +581,13 @@ fn resolve_computed_inset(
 }
 
 fn containing_block_dimension(
-    runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
     resolution: StyleResolutionContext<'_>,
     axis: PhysicalAxis,
     depth: usize,
 ) -> Option<f64> {
+    let runtime = resolution.observation.runtime;
+    let context = resolution.observation.context;
     if depth > 32 {
         return None;
     }
@@ -631,7 +605,7 @@ fn containing_block_dimension(
                 PhysicalAxis::Vertical => context.viewport().height.unwrap_or(default.inner_height),
             });
         }
-        containing_block_dimension(runtime, parent, context, resolution, axis, depth + 1)
+        containing_block_dimension(parent, resolution, axis, depth + 1)
     };
     resolution.with_style(parent, |snapshot| {
         let style = snapshot.computed_values_ref();

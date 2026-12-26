@@ -24,18 +24,15 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_with_conte
 }
 
 pub(super) fn computed_style_property_value_after_style_update(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
     property: &str,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
-    if !computed_style_applies_with_observation(runtime, handle, Some(resolution.observation)) {
+    let read = resolution.observation;
+    let (runtime, handle) = (read.runtime, read.handle);
+    if !computed_style_applies_with_observation(runtime, handle, Some(read)) {
         return String::new();
     }
-    let prepared_style = resolution
-        .retained_style
-        .filter(|(retained_handle, _)| *retained_handle == handle)
-        .map(|(_, style)| style);
+    let prepared_style = resolution.sample;
     if property == "direction" {
         return computed_direction_with_resolution(runtime, handle, resolution);
     }
