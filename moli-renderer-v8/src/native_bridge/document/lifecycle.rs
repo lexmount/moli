@@ -7,6 +7,7 @@ use super::insert_text::{editing_insertion_target, exec_command_insert_text};
 use super::{
     PageScriptHost, document_receiver_runtime_and_handle, is_html_document, throw_dom_exception,
 };
+use crate::dom::native::Node;
 use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
@@ -454,6 +455,8 @@ enum EditingCommand {
     InsertHtml,
     InsertText,
     SelectAll,
+    StyleWithCss,
+    UseCss,
 }
 
 fn editing_command_document<'s>(
@@ -534,6 +537,29 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
+        EditingCommand::StyleWithCss | EditingCommand::UseCss => {
+            let Some(value) = editing_command_value(scope, &args) else {
+                return;
+            };
+            let value_is_false = value.eq_ignore_ascii_case("false");
+            let enabled = if matches!(command, EditingCommand::UseCss) {
+                value_is_false
+            } else {
+                !value_is_false
+            };
+            let runtime = unsafe { &mut *runtime_ptr };
+            let applied = runtime.document_is_fully_active(document_handle)
+                && runtime
+                    .dom_host_mut()
+                    .node_mut(document_handle)
+                    .and_then(|node| node.data_mut().as_document_mut())
+                    .is_some_and(|document| {
+                        document.set_css_styling_enabled(enabled);
+                        true
+                    });
+            rv.set(v8::Boolean::new(scope, applied).into());
+            return;
+        }
         EditingCommand::Delete | EditingCommand::ForwardDelete => {}
     }
     let command_name: &'static str = command.into();
@@ -555,7 +581,7 @@ pub(in crate::native_bridge) fn node_document_query_command_supported_callback<'
     let Some(command) = normalized_editing_command(scope, &args) else {
         return;
     };
-    let Some((_runtime_ptr, _document_handle)) = editing_command_document(
+    let Some((runtime_ptr, document_handle)) = editing_command_document(
         scope,
         &args,
         &mut rv,
@@ -563,7 +589,15 @@ pub(in crate::native_bridge) fn node_document_query_command_supported_callback<'
     ) else {
         return;
     };
-    rv.set(v8::Boolean::new(scope, command.parse::<EditingCommand>().is_ok()).into());
+    let runtime = unsafe { &*runtime_ptr };
+    let supported = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::StyleWithCss | EditingCommand::UseCss) => {
+            runtime.document_is_fully_active(document_handle)
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    rv.set(v8::Boolean::new(scope, supported).into());
 }
 
 pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>(
@@ -605,23 +639,12 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
         Ok(EditingCommand::Copy) => runtime.document_has_transient_user_activation(document_handle),
+        Ok(EditingCommand::StyleWithCss | EditingCommand::UseCss) => {
+            runtime.document_is_fully_active(document_handle)
+        }
         Err(_) => false,
     };
     rv.set(v8::Boolean::new(scope, enabled).into());
-}
-
-fn query_command_constant_boolean<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    rv: &mut v8::ReturnValue<'s, v8::Value>,
-    non_html_message: &'static str,
-) {
-    if normalized_editing_command(scope, args).is_none() {
-        return;
-    }
-    if editing_command_document(scope, args, rv, non_html_message).is_some() {
-        rv.set(v8::Boolean::new(scope, false).into());
-    }
 }
 
 pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s>(
@@ -629,12 +652,19 @@ pub(in crate::native_bridge) fn node_document_query_command_indeterm_callback<'s
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    query_command_constant_boolean(
+    if normalized_editing_command(scope, &args).is_none() {
+        return;
+    }
+    if editing_command_document(
         scope,
         &args,
         &mut rv,
         "queryCommandIndeterm is only supported on HTML documents.",
-    );
+    )
+    .is_some()
+    {
+        rv.set(v8::Boolean::new(scope, false).into());
+    }
 }
 
 pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
@@ -642,12 +672,26 @@ pub(in crate::native_bridge) fn node_document_query_command_state_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    query_command_constant_boolean(
+    let Some(command) = normalized_editing_command(scope, &args) else {
+        return;
+    };
+    let Some((runtime_ptr, document_handle)) = editing_command_document(
         scope,
         &args,
         &mut rv,
         "queryCommandState is only supported on HTML documents.",
-    );
+    ) else {
+        return;
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let state = matches!(command.parse(), Ok(EditingCommand::StyleWithCss))
+        && runtime.document_is_fully_active(document_handle)
+        && runtime
+            .dom_host()
+            .node(document_handle)
+            .and_then(Node::as_document)
+            .is_some_and(|document| document.css_styling_enabled());
+    rv.set(v8::Boolean::new(scope, state).into());
 }
 
 pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
