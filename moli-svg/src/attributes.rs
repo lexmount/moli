@@ -95,7 +95,7 @@ pub enum SvgAnimationKind {
 pub struct SvgAttributeSpec {
     pub property: SvgPropertyId,
     pub grammar: SvgAttributeGrammar,
-    pub initial: Option<&'static str>,
+    pub initial_length: Option<SvgLength>,
     /// Negative lengths are serialized normally but reflect the initial value.
     pub non_negative_length: bool,
     pub animation: SvgAnimationKind,
@@ -105,6 +105,18 @@ pub struct SvgAttributeSpec {
 impl SvgAttributeSpec {
     pub const fn name(self) -> SvgAttributeName {
         self.property.name()
+    }
+
+    pub fn reflected_length(self, state: &SvgAttributeState) -> Option<SvgLength> {
+        let initial = self.initial_length?;
+        Some(match state {
+            SvgAttributeState::Valid(SvgValue::Length(length))
+                if !self.non_negative_length || length.value >= 0.0 =>
+            {
+                *length
+            }
+            _ => initial,
+        })
     }
 
     pub fn parse(self, raw: Option<&str>) -> SvgAttributeState {
@@ -154,7 +166,8 @@ impl SvgAttributeSpec {
                 .join(" "),
             Points(points) if points.iter().all(|(x, y)| x.is_finite() && y.is_finite()) => points
                 .iter()
-                .map(|(x, y)| format!("{x},{y}"))
+                .flat_map(|&(x, y)| [x, y])
+                .map(serialize_number)
                 .collect::<Vec<_>>()
                 .join(" "),
             Path(path) if valid_path_data(path) => path.to_string(),

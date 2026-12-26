@@ -38,9 +38,8 @@ pub const SVG_ANIMATED_STRING_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedStringAnim
 pub const SVG_ANIMATED_STRING_BASE_VAL_SLOT: &str = "__moliSvgAnimatedStringBaseVal";
 pub const SVG_ANIMATED_TRANSFORM_LIST_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedTransformListAnimVal";
 pub const SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT: &str = "__moliSvgAnimatedTransformListBaseVal";
-pub const SVG_LENGTH_UNIT_SUFFIX_SLOT: &str = "__moliSvgLengthUnitSuffix";
-pub const SVG_LENGTH_UNIT_TYPE_SLOT: &str = "__moliSvgLengthUnitType";
-pub const SVG_LENGTH_VALUE_AS_STRING_SLOT: &str = "__moliSvgLengthValueAsString";
+pub const SVG_LENGTH_UNIT_SLOT: &str = "__moliSvgLengthUnit";
+pub const SVG_LENGTH_WEBIDL_FLOAT_SLOT: &str = "__moliSvgLengthWebIdlFloat";
 pub const SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT: &str = "__moliSvgLengthValueInSpecifiedUnits";
 pub const SVG_LENGTH_VALUE_SLOT: &str = "__moliSvgLengthValue";
 pub const SVG_NUMBER_VALUE_SLOT: &str = "__moliSvgNumberValue";
@@ -186,16 +185,14 @@ struct SvgAnimatedPreserveAspectRatioObjectDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::SVGLength, fallback_to_string_tag = "SVGLength")]
 pub struct SvgLengthObjectDeclaration {
-    #[webapi(slot = SVG_LENGTH_UNIT_TYPE_SLOT)]
-    unit_type: u32,
-    #[webapi(slot = SVG_LENGTH_UNIT_SUFFIX_SLOT)]
-    unit_suffix: String,
+    #[webapi(slot = SVG_LENGTH_UNIT_SLOT)]
+    unit: u32,
     #[webapi(slot = SVG_LENGTH_VALUE_SLOT)]
     value: f64,
     #[webapi(slot = SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)]
     value_in_specified_units: f64,
-    #[webapi(slot = SVG_LENGTH_VALUE_AS_STRING_SLOT)]
-    value_as_string: String,
+    #[webapi(slot = SVG_LENGTH_WEBIDL_FLOAT_SLOT)]
+    webidl_float: bool,
 }
 
 #[derive(WebApiObject)]

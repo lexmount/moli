@@ -14,7 +14,7 @@ pub use interface_names::{
     html_element_interface_name, is_mathml_namespace, mathml_element_interface_name,
     svg_element_interface_name,
 };
-pub use svg::{SvgElementRef, SvgGeometryRef};
+pub use svg::{SvgBaseValueWrite, SvgElementRef, SvgGeometryRef};
 
 use super::inline_style::CssomStyleAttribute;
 use attribute::{html_aware_text_content, split_class_names};
@@ -1589,6 +1589,8 @@ impl Element {
             // preserve its current namespace/prefix and only update the value. Callers that need
             // namespace/local-name replacement semantics must go through `set_attribute_ns()`.
             if self.attributes[index].value() == value {
+                // The previous SVG value may have come from a numeric setter.
+                self.invalidate_svg_attribute_at(index);
                 return false;
             }
             self.attributes[index].set_value(value);
@@ -1645,6 +1647,7 @@ impl Element {
             let attribute = &mut self.attributes[index];
             let prefix_changed = replace_existing_prefix && attribute.prefix() != prefix.as_deref();
             if !prefix_changed && attribute.value() == value {
+                self.invalidate_svg_attribute_at(index);
                 return false;
             }
             if prefix_changed {

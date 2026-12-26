@@ -9,57 +9,16 @@ use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleO
 use moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
-const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "0"),
-    ("y", "0"),
-    ("width", "0"),
-    ("height", "0"),
-    ("rx", "0"),
-    ("ry", "0"),
-];
-const SVG_CIRCLE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("cx", "0"), ("cy", "0"), ("r", "0")];
-const SVG_ELLIPSE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("cx", "0"), ("cy", "0"), ("rx", "0"), ("ry", "0")];
-const SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("x1", "0"), ("y1", "0"), ("x2", "0"), ("y2", "0")];
-const SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("x", "0"), ("y", "0"), ("width", "0"), ("height", "0")];
-const SVG_FILTER_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "-10%"),
-    ("y", "-10%"),
-    ("width", "120%"),
-    ("height", "120%"),
-];
-const SVG_FILTER_PRIMITIVE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "0%"),
-    ("y", "0%"),
-    ("width", "100%"),
-    ("height", "100%"),
-];
-const SVG_LINEAR_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("x1", "0%"), ("y1", "0%"), ("x2", "100%"), ("y2", "0%")];
-const SVG_RADIAL_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("cx", "50%"),
-    ("cy", "50%"),
-    ("r", "50%"),
-    ("fx", "50%"),
-    ("fy", "50%"),
-    ("fr", "0%"),
-];
-const SVG_MARKER_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("refX", "0"),
-    ("refY", "0"),
-    ("markerWidth", "3"),
-    ("markerHeight", "3"),
-];
-const SVG_SVG_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "0"),
-    ("y", "0"),
-    ("width", "100%"),
-    ("height", "100%"),
-];
-const SVG_TEXT_PATH_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[("startOffset", "0")];
+const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["x", "y", "width", "height", "rx", "ry"];
+const SVG_CIRCLE_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["cx", "cy", "r"];
+const SVG_ELLIPSE_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["cx", "cy", "rx", "ry"];
+const SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["x1", "y1", "x2", "y2"];
+const SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["x", "y", "width", "height"];
+const SVG_RADIAL_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES: &[&str] =
+    &["cx", "cy", "r", "fx", "fy", "fr"];
+const SVG_MARKER_ANIMATED_LENGTH_ATTRIBUTES: &[&str] =
+    &["refX", "refY", "markerWidth", "markerHeight"];
+const SVG_TEXT_PATH_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["startOffset"];
 const SVG_LENGTH_ACCESSOR_NAMES: &[&str] = &[
     "unitType",
     "value",
@@ -509,7 +468,7 @@ pub(super) fn svg_filter_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_FILTER_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGFilterElement animated length attributes",
     );
 }
@@ -525,7 +484,7 @@ pub(super) fn svg_filter_primitive_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_FILTER_PRIMITIVE_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGFilterPrimitiveStandardAttributes animated length attributes",
     );
 }
@@ -557,7 +516,7 @@ pub(super) fn svg_linear_gradient_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_LINEAR_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGLinearGradientElement animated length attributes",
     );
 }
@@ -605,7 +564,7 @@ pub(super) fn svg_mask_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_FILTER_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGMaskElement animated length attributes",
     );
 }
@@ -621,7 +580,7 @@ pub(super) fn svg_svg_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_SVG_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGSVGElement animated length attributes",
     );
 }
@@ -647,14 +606,14 @@ fn svg_element_animated_length_getter<'s>(
     owner: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
-    attributes: &'static [(&'static str, &'static str)],
+    attributes: &'static [&'static str],
     label: &'static str,
 ) {
-    let Some((name, initial_value)) = callback_data_item(scope, args, attributes, label) else {
+    let Some(name) = callback_data_item(scope, args, attributes, label) else {
         rv.set_undefined();
         return;
     };
-    svg_animated_length_attribute_getter(scope, owner, rv, name, initial_value);
+    svg_animated_length_attribute_getter(scope, owner, rv, name);
 }
 
 fn svg_animated_length_attribute_getter<'s>(
@@ -662,7 +621,6 @@ fn svg_animated_length_attribute_getter<'s>(
     owner: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     name: &'static str,
-    initial_value: &'static str,
 ) {
     let Some(context) = owner.get_creation_context(scope) else {
         return;
@@ -671,19 +629,11 @@ fn svg_animated_length_attribute_getter<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     let slot = svg_animated_length_attribute_slot(name);
     if let Some(value) = get_private_value(scope, owner, slot) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_length_from_owner_attribute(
-                scope,
-                object,
-                owner,
-                name,
-                initial_value,
-            );
-        }
+        // baseVal and animVal synchronize lazily when their fields are read.
         rv.set(value);
         return;
     }
-    let value = build_svg_animated_length_for_attribute(scope, owner, name, initial_value);
+    let value = build_svg_animated_length_for_attribute(scope, owner, name);
     set_private_value(scope, owner, slot, value.into());
     rv.set(value.into());
 }
@@ -985,7 +935,7 @@ pub(super) fn svg_text_content_text_length_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    svg_animated_length_attribute_getter(scope, instance.target(), rv, "textLength", "0");
+    svg_animated_length_attribute_getter(scope, instance.target(), rv, "textLength");
 }
 
 pub(super) fn svg_element_animated_enumeration_getter<'s>(
@@ -1495,24 +1445,24 @@ pub(super) fn svg_length_getter<'s>(
     sync_svg_length_from_owner_attribute(scope, length);
     match name {
         "unitType" => {
-            let value = svg_length_number_slot(scope, length, SVG_LENGTH_UNIT_TYPE_SLOT)
-                .unwrap_or(SVG_LENGTH_TYPE_NUMBER as f64);
-            rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
+            let unit = svg_length_unit_slot(scope, length);
+            rv.set(v8::Integer::new_from_unsigned(scope, svg_length_unit_type(unit)).into());
         }
         "value" => {
             let value = svg_length_value_in_user_units(scope, length);
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueInSpecifiedUnits" => {
-            let value =
-                svg_length_number_slot(scope, length, SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)
-                    .unwrap_or(0.0);
+            let value = svg_number_slot(scope, length, SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)
+                .unwrap_or(0.0);
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueAsString" => {
+            let value = svg_specified_length(scope, length).serialize();
             rv.set(
-                get_private_value(scope, length, SVG_LENGTH_VALUE_AS_STRING_SLOT)
-                    .unwrap_or_else(|| v8str(scope, "0").into()),
+                v8_string(scope, &value)
+                    .unwrap_or_else(|| v8str(scope, "0"))
+                    .into(),
             );
         }
         _ => rv.set_undefined(),
@@ -1538,18 +1488,17 @@ pub(super) fn svg_angle_getter<'s>(
     sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "unitType" => {
-            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_UNIT_TYPE_SLOT)
+            let value = svg_number_slot(scope, angle, SVG_ANGLE_UNIT_TYPE_SLOT)
                 .unwrap_or(SVG_ANGLE_TYPE_UNSPECIFIED as f64);
             rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
         }
         "value" => {
-            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
+            let value = svg_number_slot(scope, angle, SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "valueInSpecifiedUnits" => {
-            let value =
-                svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
-                    .unwrap_or(0.0);
+            let value = svg_number_slot(scope, angle, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
+                .unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "valueAsString" => rv.set(
@@ -1662,7 +1611,9 @@ pub(super) fn svg_length_setter<'s>(
             if name == "value" {
                 set_svg_length_value_in_user_units(scope, length, value);
             } else {
-                set_svg_length_value_in_specified_units(scope, length, value);
+                let unit = svg_length_unit_slot(scope, length);
+                let specified = SvgLength::from_webidl(f64::from(value), unit);
+                set_svg_length_from_specified_units(scope, length, specified);
             }
             reflect_svg_length_to_owner_attribute(scope, length);
             reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
@@ -1683,11 +1634,11 @@ pub(super) fn svg_length_setter<'s>(
             if !require_writable_svg_length(scope, length) {
                 return;
             }
-            let Some(parsed) = parse_svg_length_value(&string_value) else {
+            let Some(parsed) = svg_geometry::parse_length(&string_value) else {
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG length value.");
                 return;
             };
-            set_svg_length_parsed_value(scope, length, parsed);
+            set_svg_length_from_specified_units(scope, length, parsed);
             reflect_svg_length_to_owner_attribute(scope, length);
             reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
         }
@@ -1699,9 +1650,7 @@ fn require_writable_svg_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: v8::Local<'s, v8::Object>,
 ) -> bool {
-    if get_private_value(scope, length, SVG_LENGTH_READ_ONLY_SLOT)
-        .is_some_and(|value| value.is_true())
-    {
+    if svg_value_list_item_is_read_only(scope, length, SvgListKind::Length) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -1742,7 +1691,7 @@ pub(super) fn svg_number_setter<'s>(
         }
     };
     let number = instance.target();
-    if get_private_value(scope, number, SVG_NUMBER_READ_ONLY_SLOT).is_some_and(|v| v.is_true()) {
+    if svg_value_list_item_is_read_only(scope, number, SvgListKind::Number) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -1883,7 +1832,7 @@ pub(super) fn svg_animated_enumeration_getter<'s>(
     let initial_value = svg_animated_enumeration_property(scope, receiver)
         .map(|property| property.initial_value)
         .unwrap_or(SVG_LENGTH_ADJUST_SPACING);
-    let value = svg_length_number_slot(scope, receiver, slot).unwrap_or(initial_value as f64);
+    let value = svg_number_slot(scope, receiver, slot).unwrap_or(initial_value as f64);
     rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
 }
 
@@ -3227,7 +3176,7 @@ pub(super) fn svg_svg_element_create_length_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if require_svg_svg_element_receiver(scope, instance.target(), "createSVGLength") {
-        rv.set(build_svg_length(scope, 0.0).into());
+        rv.set(build_svg_length(scope, SvgLength::default()).into());
     }
 }
 
@@ -3457,7 +3406,7 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
     if !require_writable_svg_length(scope, length) {
         return;
     }
-    if !svg_length_unit_type_is_supported(parsed.unit_type as u32) {
+    let Some(unit) = svg_length_unit_from_type(u32::from(parsed.unit_type)) else {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3465,8 +3414,9 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
             "The SVG length unit type is not supported.",
         );
         return;
-    }
-    set_svg_length_numeric_value(scope, length, parsed.value, parsed.unit_type as u32);
+    };
+    let specified = SvgLength::from_webidl(f64::from(parsed.value), unit);
+    set_svg_length_from_specified_units(scope, length, specified);
     reflect_svg_length_to_owner_attribute(scope, length);
     reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
     rv.set_undefined();
@@ -3520,7 +3470,7 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     if !require_writable_svg_length(scope, length) {
         return;
     }
-    if !svg_length_unit_type_is_supported(parsed.unit_type as u32) {
+    let Some(unit) = svg_length_unit_from_type(u32::from(parsed.unit_type)) else {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3528,8 +3478,8 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
             "The SVG length unit type is not supported.",
         );
         return;
-    }
-    if !convert_svg_length_to_unit(scope, length, parsed.unit_type as u32) {
+    };
+    if !convert_svg_length_to_unit(scope, length, unit) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3541,10 +3491,6 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     reflect_svg_length_to_owner_attribute(scope, length);
     reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
     rv.set_undefined();
-}
-
-fn svg_length_unit_type_is_supported(unit_type: u32) -> bool {
-    (SVG_LENGTH_TYPE_NUMBER..=SVG_LENGTH_TYPE_PC).contains(&unit_type)
 }
 
 pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
