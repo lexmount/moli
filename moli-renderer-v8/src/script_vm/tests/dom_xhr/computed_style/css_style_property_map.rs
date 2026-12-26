@@ -249,3 +249,15 @@ fn typed_default_keywords_and_compound_values_retain_their_category() {
     assert_eq!(result["failures"], serde_json::json!([]));
     assert_eq!(result["checks"], 3788);
 }
+
+#[test]
+fn step_easings_distinguish_specified_keywords_from_computed_functions() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-easings.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_easings.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 657);
+}
