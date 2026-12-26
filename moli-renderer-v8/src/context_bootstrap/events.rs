@@ -115,6 +115,34 @@ pub(crate) fn event_is_error_event<'s>(
     event_subclass_kind(scope, event) == Some(EventSubclassKind::ErrorEvent)
 }
 
+/// Dedicated and shared workers report startup failures with a cancelable
+/// Event. Runtime exceptions carry the details of a worldless ErrorEvent.
+pub(super) fn construct_worker_parent_error_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: crate::worker::WorkerParentErrorEventKind,
+    message: &str,
+    filename: &str,
+    lineno: u32,
+    colno: u32,
+) -> Option<v8::Local<'s, v8::Object>> {
+    use crate::worker::WorkerParentErrorEventKind;
+    let event = match kind {
+        WorkerParentErrorEventKind::Event => moli_webapi::events::construct_native_event(
+            scope,
+            "error",
+            moli_webapi::events::init::EventInit {
+                cancelable: true,
+                ..Default::default()
+            },
+        ),
+        WorkerParentErrorEventKind::ErrorEvent => {
+            construct_worker_error_event(scope, message, filename, lineno, colno)
+        }
+    }?;
+    mark_event_trusted(scope, event);
+    Some(event)
+}
+
 const WORLDLESS_ERROR_SLOT: &str = "moli.event.worldlessError";
 
 pub(crate) fn construct_worker_error_event<'s>(
