@@ -1,8 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
 use crate::webidl;
-#[cfg(test)]
-use moli_selector::StyleRuleNamespaceContext;
 pub use moli_webapi::css_stylesheet::{
     CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT, CSS_RULE_CONTAINER_RULE_TYPE,
     CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_FONT_FACE_RULE_TYPE,
@@ -96,36 +94,6 @@ pub const CSS_RULE_LIST_PARENT_RULE_SLOT: &str = "__moliCssRuleListParentRule";
 
 pub const ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT: &str =
     "__moliAdoptedStyleSheetsArrayTrackedSheets";
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CssAtRuleKind {
-    Unknown,
-    Import,
-    Layer,
-    Media,
-    CustomMedia,
-    Scope,
-    FontFace,
-    FontFeatureValues,
-    Keyframes,
-    Page,
-    Namespace,
-    CounterStyle,
-    Supports,
-    Container,
-    StartingStyle,
-    Property,
-    Function,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CssStyleRuleTextParts {
-    pub css_text: String,
-    pub selector_text: String,
-    pub style_text: String,
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StyleSheet, enumerable)]
@@ -645,54 +613,4 @@ pub struct MediaListAppendMediumArgs {
 pub struct CssomSelectorNamespaceContext {
     pub default_namespace_uri: Option<String>,
     pub namespace_prefixes: Vec<(String, String)>,
-}
-
-impl CssomSelectorNamespaceContext {
-    #[cfg(test)]
-    pub(crate) fn record_rule_text(&mut self, css_text: &str) {
-        let Some(namespace) = parse_namespace_rule_view_with_stylo(css_text) else {
-            return;
-        };
-        self.record_namespace_rule_view(&namespace);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_namespace_rule_view(&mut self, namespace: &CssNamespaceRuleView) {
-        if namespace.prefix.is_empty() {
-            self.default_namespace_uri = Some(namespace.namespace_uri.clone());
-        } else {
-            self.namespace_prefixes
-                .push((namespace.prefix.clone(), namespace.namespace_uri.clone()));
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn style_rule_namespace_context(&self) -> StyleRuleNamespaceContext {
-        StyleRuleNamespaceContext {
-            default_namespace_uri: self.default_namespace_uri.clone(),
-            namespace_prefixes: self.namespace_prefixes.clone(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stylo_parent_rule_texts(&self) -> Vec<String> {
-        let mut rule_texts = Vec::new();
-        if let Some(uri) = &self.default_namespace_uri {
-            rule_texts.push(css_namespace_rule_text_for_stylo_context(None, uri));
-        }
-        rule_texts.extend(
-            self.namespace_prefixes
-                .iter()
-                .map(|(prefix, uri)| css_namespace_rule_text_for_stylo_context(Some(prefix), uri)),
-        );
-        rule_texts
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CssRuleOrderKind {
-    Import,
-    Namespace,
-    Other,
 }
