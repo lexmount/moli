@@ -1444,7 +1444,8 @@ fn malformed_clip_and_font_references_are_structured_errors() {
             id: 1,
             x: 0.0,
             y: 1.0,
-        }],
+        }]
+        .into(),
         transform: moli_layout::PaintTransform2D::IDENTITY,
         stroke: None,
     }));
@@ -1480,7 +1481,8 @@ fn raster_synthetic_oblique_box(skew_degrees: f32) -> RasterImage {
             id: 0,
             x: 20.0,
             y: 50.0,
-        }],
+        }]
+        .into(),
         transform: moli_layout::PaintTransform2D::IDENTITY,
         stroke: None,
     }));
@@ -1567,7 +1569,8 @@ fn ahem_run(
             id: 0,
             x: 20.0,
             y: 50.0,
-        }],
+        }]
+        .into(),
         transform: moli_layout::PaintTransform2D::IDENTITY,
         stroke,
     }
@@ -1648,7 +1651,8 @@ fn text_stroke_uses_miter_joins_and_bevels_above_limit_four() {
             x: 150.0,
             y: 130.0,
         },
-    ];
+    ]
+    .into();
     snapshot.push_fragment(PaintFragment::GlyphRun(run));
     let image = raster_snapshot(&snapshot).unwrap();
     // A's miter ratio is 2.85: the pointed join reaches above a round join.

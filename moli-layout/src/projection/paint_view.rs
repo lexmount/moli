@@ -200,6 +200,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         layout_box.replaced_image.as_deref().map(Cow::Borrowed)
     }
 
+    pub(crate) fn is_published(&self) -> bool {
+        matches!(self.fragments, FragmentView::Published(_))
+    }
+
     pub(crate) fn geometry(&self, index: usize) -> &LayoutBoxGeometry {
         &self.boxes[index].geometry
     }
