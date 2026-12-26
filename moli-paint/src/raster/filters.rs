@@ -49,6 +49,15 @@ fn stage_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> 
     if input.is_finite() { input } else { output }
 }
 
+/// Row-major 4 by 5 transform operating on straight RGBA. RGB-only filters
+/// preserve the alpha channel. Opacity and spatial filters are separate passes.
+pub fn color_filter_matrix(filter: &PaintFilter) -> Option<[f32; 20]> {
+    if matches!(filter, PaintFilter::Opacity(_)) {
+        return None;
+    }
+    crate::scene::color_matrix(filter).map(|matrix| matrix.0)
+}
+
 pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter) {
     if let PaintFilter::LuminanceToAlpha { linear_rgb } = *filter {
         apply_luminance_to_alpha(rgba, linear_rgb);
@@ -115,6 +124,35 @@ mod tests {
             stage_input_bounds(output, &blur, rotated),
             output.inflate(24., 6.)
         );
+    }
+
+    #[test]
+    fn paint_rgb_matrices_match_the_software_filters_on_translucent_pixels() {
+        for filter in [
+            PaintFilter::Brightness(1.2),
+            PaintFilter::Contrast(0.7),
+            PaintFilter::Grayscale(0.4),
+            PaintFilter::HueRotate(0.5),
+            PaintFilter::Invert(0.2),
+            PaintFilter::Saturate(0.8),
+            PaintFilter::Sepia(0.5),
+        ] {
+            let matrix = crate::color_filter_matrix(&filter).unwrap();
+            assert_eq!(matrix[15..], [0., 0., 0., 1., 0.]);
+            let mut reference = [44, 80, 177, 122];
+            let mut transformed = reference;
+            apply_software_color_filter(&mut reference, &filter);
+            apply_color_matrix(&mut transformed, &matrix);
+            assert_eq!(transformed, reference);
+            assert_eq!(transformed[3], 122);
+        }
+        for filter in [
+            PaintFilter::Blur(1.),
+            PaintFilter::Opacity(0.3),
+            PaintFilter::LuminanceToAlpha { linear_rgb: true },
+        ] {
+            assert!(crate::color_filter_matrix(&filter).is_none());
+        }
     }
 
     #[test]
