@@ -4,6 +4,7 @@ mod custom_media_rule;
 mod detached_mutations;
 mod font_palette_values;
 mod grouping_rule;
+mod indexed;
 mod install;
 mod media_list;
 mod mutations;
