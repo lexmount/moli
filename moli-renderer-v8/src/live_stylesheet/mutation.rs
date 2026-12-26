@@ -699,7 +699,7 @@ impl LiveStylesheet {
         &self,
         parent_path: &[usize],
         index: usize,
-        selector_text: &str,
+        selector: KeyframeSelectors,
     ) -> Result<(), CssRuleInsertError> {
         let rule_path = child_rule_path(parent_path, index);
         if !matches!(
@@ -708,7 +708,6 @@ impl LiveStylesheet {
         ) {
             return Err(CssRuleInsertError::IndexSize);
         }
-        let selector = parse_keyframe_selectors(selector_text)?;
         self.ensure_owned_contents_for_mutation();
         self.native_rule_at_path(&rule_path)
             .ok_or(CssRuleInsertError::IndexSize)?

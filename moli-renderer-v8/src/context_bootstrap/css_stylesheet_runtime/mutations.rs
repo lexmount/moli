@@ -287,15 +287,12 @@ pub(crate) fn nested_rule_block_text_from_stylo_mutation(
 pub(crate) fn apply_css_keyframe_rule_selector_mutation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    selector_text: &str,
+    selectors: style::stylesheets::keyframes_rule::KeyframeSelectors,
 ) -> bool {
     if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        return crate::live_stylesheet::parse_keyframe_selectors(selector_text)
-            .and_then(|selectors| {
-                binding
-                    .native_rule()
-                    .replace_keyframe_selectors(binding.shared_lock(), selectors)
-            })
+        return binding
+            .native_rule()
+            .replace_keyframe_selectors(binding.shared_lock(), selectors)
             .is_ok();
     }
     let Some(parent_rule) = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
@@ -326,7 +323,7 @@ pub(crate) fn apply_css_keyframe_rule_selector_mutation<'s>(
         parent_style_sheet,
         &parent_path,
         index as usize,
-        selector_text,
+        selectors,
     ) else {
         return false;
     };

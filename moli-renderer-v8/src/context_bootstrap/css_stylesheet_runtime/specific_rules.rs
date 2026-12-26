@@ -1046,12 +1046,12 @@ pub(crate) fn css_keyframe_rule_key_text_setter_callback<'s>(
     else {
         return;
     };
-    let Some(key_text) = normalize_keyframe_selector_text_with_stylo(&key_text) else {
+    let Ok(selectors) = crate::live_stylesheet::parse_keyframe_selectors(&key_text) else {
         throw_dom_exception_value(scope, "Invalid keyframe selector.", "SyntaxError");
         return;
     };
     let this = css_rule_receiver(scope, &args);
-    apply_css_keyframe_rule_selector_mutation(scope, this, &key_text);
+    apply_css_keyframe_rule_selector_mutation(scope, this, selectors);
     rv.set_undefined();
 }
 

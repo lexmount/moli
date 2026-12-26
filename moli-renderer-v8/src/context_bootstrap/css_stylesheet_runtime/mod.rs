@@ -61,6 +61,8 @@ use crate::{
 use cssparser::serialize_identifier;
 use cssparser::serialize_string;
 #[cfg(test)]
+use moli_css_parse::normalize_keyframe_selector_text_with_stylo;
+#[cfg(test)]
 use moli_css_parse::{
     CssDetachedRuleListMutation, CssKeyframesRuleView, CssPageRuleView, CssRuleSnapshot,
     parse_condition_rule_view_with_stylo, parse_constructed_stylesheet_rule_snapshots_with_stylo,
@@ -73,8 +75,9 @@ use moli_css_parse::{
 use moli_css_parse::{
     CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView, CssImportRuleView,
     CssNamespaceRuleView, CssPropertyRuleView, CssRuleInsertError,
-    normalize_keyframe_selector_text_with_stylo, normalize_page_selector_text_with_stylo,
 };
-use moli_selector::{StyleRuleSelectorContext, canonicalize_cssom_style_rule_selector_text};
+use moli_selector::StyleRuleSelectorContext;
+#[cfg(test)]
+use moli_selector::canonicalize_cssom_style_rule_selector_text;
 use moli_webapi_declare::WebApiFunctionTemplate;
 use style::stylesheets::CssRuleType;
