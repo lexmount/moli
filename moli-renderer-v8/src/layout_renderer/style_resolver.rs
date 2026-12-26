@@ -878,19 +878,13 @@ mod tests {
 
         for contexts in [1, 0] {
             with_layout_styles(&host, document, viewport, None, None, |resolver| {
-                for (target, expected) in [(shallow, "47px"), (deep, "31px"), (shallow, "47px")] {
+                for (target, expected) in [(shallow, 47.0), (deep, 31.0), (shallow, 47.0)] {
                     let style = resolver
                         .retained_pass_for_test()
                         .element_styles(target)
                         .unwrap();
-                    assert_eq!(
-                        style
-                            .property_value_by_id(&style::properties::PropertyId::NonCustom(
-                                style::properties::LonghandId::FontSize.into()
-                            ))
-                            .as_deref(),
-                        Some(expected)
-                    );
+                    let size = &style.computed_values_ref().get_font().font_size;
+                    assert_eq!(size.computed_size.0.px(), expected);
                 }
                 assert!(resolver.placeholder_style(input).unwrap().is_some());
             });
