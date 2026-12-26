@@ -260,7 +260,10 @@ fn source_changed(
 // require a separate recording per run to fit the smaller decode windows.
 const MAX_RUNS: usize = 4;
 
-struct Damage {
+/// Device rows missing from a retained viewport buffer. This uses the same
+/// bounded union as draw damage. A long-lived reader can cost an extra copy
+/// when gaps coalesce, but cannot grow an unbounded history of frames.
+pub struct Damage {
     layout: RasterBufferLayout,
     rows: Vec<Range<u32>>,
 }
@@ -270,6 +273,36 @@ impl Damage {
         Self {
             layout,
             rows: Vec::new(),
+        }
+    }
+
+    /// Uninitialized storage, or a buffer left incomplete by a failed write.
+    pub fn full(layout: RasterBufferLayout) -> Self {
+        Self {
+            layout,
+            rows: std::iter::once(0..layout.height).collect(),
+        }
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        self.rows.iter().cloned()
+    }
+
+    /// The buffer now contains the complete frame.
+    pub fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    /// This buffer did not receive the committed update. Scrolls invalidate
+    /// moved rows as well as the exposed strip.
+    pub fn accumulate(&mut self, plan: &super::ViewportPlan<'_>) {
+        debug_assert_eq!(self.layout, plan.layout());
+        for rows in plan.changed_rows() {
+            self.include(rows);
         }
     }
 

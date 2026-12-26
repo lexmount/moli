@@ -70,46 +70,67 @@ impl<'a> ViewportPlan<'a> {
             .chain(self.repaint.iter().filter(|_| !self.scrolls()).cloned())
     }
 
-    /// Restore only gaps in the repaint. In-place moves visit gaps from the
-    /// far end of the shift, so no destination clobbers a later source.
-    /// For an unshifted frame the caller supplies the stale bands of its slot.
+    /// Only gaps between aligned writes can need pixels from the previous frame.
+    fn gaps(&self, range: Range<u32>) -> impl DoubleEndedIterator<Item = Range<u32>> + '_ {
+        let limit = range.end.min(self.layout.height);
+        (0..=self.repaint.len()).filter_map(move |i| {
+            let start = if i == 0 {
+                range.start
+            } else {
+                self.repaint[i - 1].end.max(range.start)
+            };
+            let end = self.repaint.get(i).map_or(limit, |r| r.start.min(limit));
+            (start < end).then_some(start..end)
+        })
+    }
+
+    /// The scroll overlap supersedes the destination's history. For in-place
+    /// moves toward larger indices the far end must be visited first.
+    fn for_each_repair(
+        &self,
+        stale: impl Iterator<Item = Range<u32>>,
+        mut visit: impl FnMut(Range<u32>),
+    ) {
+        if self.shift > 0 {
+            self.gaps(0..self.layout.height).rev().for_each(visit);
+        } else if self.shift < 0 {
+            self.gaps(0..self.layout.height).for_each(visit);
+        } else {
+            for range in stale {
+                self.gaps(range).for_each(&mut visit);
+            }
+        }
+    }
+
+    /// Number of rows to restore if this buffer is chosen.
+    pub fn repair_cost(&self, missing: &super::ViewportDamage) -> u32 {
+        let mut rows = 0;
+        self.for_each_repair(missing.rows(), |r| rows += r.end - r.start);
+        rows
+    }
+
     fn restore(
         &self,
         pixels: &mut [u8],
         source: Option<&[u8]>,
         stale: impl Iterator<Item = Range<u32>>,
     ) -> u32 {
-        if self.shift == 0 && source.is_none() {
+        if !self.scrolls() && source.is_none() {
             return 0;
         }
         let mut copied = 0;
-        let mut restore = |range: Range<u32>| {
-            let last = self.repaint.len();
-            for i in 0..=last {
-                let i = if self.shift > 0 { last - i } else { i };
-                let start = if i == 0 { 0 } else { self.repaint[i - 1].end };
-                let end = self.repaint.get(i).map_or(self.layout.height, |r| r.start);
-                let dst = start.max(range.start)..end.min(range.end);
-                if dst.is_empty() {
-                    continue;
-                }
-                let src = dst.start.strict_add_signed(-self.shift)
-                    ..dst.end.strict_add_signed(-self.shift);
-                let from = self.layout.byte_range(&src);
-                let to = self.layout.byte_range(&dst);
-                if let Some(source) = source {
-                    pixels[to].copy_from_slice(&source[from]);
-                } else {
-                    pixels.copy_within(from, to.start);
-                }
-                copied += dst.end - dst.start;
+        self.for_each_repair(stale, |dst| {
+            let src =
+                dst.start.strict_add_signed(-self.shift)..dst.end.strict_add_signed(-self.shift);
+            let from = self.layout.byte_range(&src);
+            let to = self.layout.byte_range(&dst);
+            if let Some(source) = source {
+                pixels[to].copy_from_slice(&source[from]);
+            } else {
+                pixels.copy_within(from, to.start);
             }
-        };
-        if self.scrolls() {
-            restore(0..self.layout.height);
-        } else {
-            stale.for_each(restore);
-        }
+            copied += dst.end - dst.start;
+        });
         copied
     }
 
