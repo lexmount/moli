@@ -90,7 +90,7 @@ mod location_navigation;
 mod location_runtime;
 pub(crate) use location_runtime::install_constructed_document_location_runtime_state;
 mod media_cues;
-pub(crate) use media_cues::new_media_error_value;
+pub(crate) use media_cues::{new_media_error_value, new_vtt_region_for_parsed};
 mod media_file_template;
 mod media_queries;
 mod media_streams;
