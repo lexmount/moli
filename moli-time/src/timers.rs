@@ -177,6 +177,44 @@ impl<T> TimerScheduler<T> {
         self.take_ready(head)
     }
 
+    /// Promote due timers and claim the highest-ranked eligible admission.
+    pub fn take_next_ready_ranked<K: Ord>(
+        &mut self,
+        now: Instant,
+        rank: impl FnMut(&T) -> Option<K>,
+    ) -> Option<ReadyTimer<T>> {
+        self.promote_due(now);
+        let head = self.ready_head_ranked(None, rank)?;
+        self.take_ready(head)
+    }
+
+    /// Compute priorities at selection time so pending work can be reprioritized.
+    /// A missing rank excludes a payload. Equal ranks keep FIFO admission order.
+    pub fn ready_head_ranked<K: Ord>(
+        &self,
+        kind: Option<TaskQueueKind>,
+        mut rank: impl FnMut(&T) -> Option<K>,
+    ) -> Option<ReadyTimerHead> {
+        self.ready
+            .iter()
+            .filter(|&(&(queue, _), _)| kind.is_none_or(|kind| queue == kind))
+            .filter_map(|(&key, timer)| rank(&timer.payload).map(|rank| (key, timer, rank)))
+            .max_by(
+                |((_, left_order), _, left_rank), ((_, right_order), _, right_rank)| {
+                    left_rank
+                        .cmp(right_rank)
+                        .then_with(|| right_order.cmp(left_order))
+                },
+            )
+            .map(|((kind, order), timer, _)| ReadyTimerHead {
+                id: timer.id,
+                deadline: timer.deadline,
+                ready_at: timer.ready_at,
+                order,
+                kind,
+            })
+    }
+
     /// Claim the exact admission selected by the event loop.
     pub fn take_ready(&mut self, head: ReadyTimerHead) -> Option<ReadyTimer<T>> {
         let key = (head.kind, head.order);
@@ -332,6 +370,57 @@ impl<T> TimerScheduler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranked_selection_respects_deadlines_and_fifo_across_queues() {
+        let now = Instant::now();
+        let mut timers = TimerScheduler::default();
+        let first = timers.schedule_after(1, 0, now);
+        let delayed = timers.schedule_after(1, 5, now);
+        let urgent = timers.schedule_after(2, 10, now);
+        let later = now + Duration::from_millis(5);
+        timers.promote_due(later);
+        let last = timers.schedule_after(1, 0, later);
+        let rank = |value: &u8| Some(*value);
+        let head = timers
+            .ready_head_ranked(Some(TaskQueueKind::Delayed), rank)
+            .unwrap();
+        assert_eq!(head.id, delayed);
+        assert_eq!(
+            timers.take_next_ready_ranked(later, rank).unwrap().id,
+            first
+        );
+        assert_eq!(
+            timers.take_next_ready_ranked(later, rank).unwrap().id,
+            delayed
+        );
+        assert!(timers.take_ready(head).is_none());
+        let end = now + Duration::from_millis(10);
+        assert_eq!(timers.take_next_ready_ranked(end, rank).unwrap().id, urgent);
+        assert_eq!(timers.take_next_ready_ranked(end, rank).unwrap().id, last);
+    }
+
+    #[test]
+    fn changing_priorities_and_filters_do_not_consume_skipped_timers() {
+        let now = Instant::now();
+        let mut timers = TimerScheduler::default();
+        let a = timers.schedule_after(0_usize, 0, now);
+        let b = timers.schedule_after(1_usize, 0, now);
+        let mut ranks = [Some(1), Some(2)];
+        assert_eq!(timers.ready_head_ranked(None, |&i| ranks[i]).unwrap().id, b);
+        ranks[0] = Some(3);
+        assert_eq!(timers.ready_head_ranked(None, |&i| ranks[i]).unwrap().id, a);
+        ranks[0] = None;
+        assert_eq!(
+            timers
+                .take_next_ready_ranked(now, |&i| ranks[i])
+                .unwrap()
+                .id,
+            b
+        );
+        assert!(timers.take_next_ready_ranked(now, |&i| ranks[i]).is_none());
+        assert_eq!(timers.take_next_ready().unwrap().id, a);
+    }
 
     #[test]
     fn keep_alive_observes_future_timers_but_not_canceled_or_other_payloads() {
