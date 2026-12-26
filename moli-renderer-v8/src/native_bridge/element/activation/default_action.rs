@@ -1611,7 +1611,7 @@ fn send_anchor_ping_requests(
 }
 
 fn anchor_ping_urls(runtime: &PageScriptHost, handle: DomHandle) -> Option<(url::Url, String)> {
-    let ping_urls = element_attribute(runtime, handle, "ping")?;
+    let ping_urls = runtime.dom_host().get_attribute_ns(handle, None, "ping")?;
     if ping_urls.is_empty() {
         return None;
     }

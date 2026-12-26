@@ -29,7 +29,7 @@ async fn link_audit_ping_uses_its_adopted_document_base_policy_and_owner() {
         "real child Document commits before parent script activates an adopted link",
     )
     .await;
-    vm.eval("document.head.appendChild(Object.assign(document.createElement('meta'),{httpEquiv:'Content-Security-Policy',content:\"connect-src 'none'\"}));globalThis.link=document.createElement('a');link.href=frame.contentWindow.location.href+'#destination';link.ping='audit';frame.contentDocument.body.appendChild(link);HTMLElement.prototype.click.call(link);true").unwrap();
+    vm.eval("document.head.appendChild(Object.assign(document.createElement('meta'),{httpEquiv:'Content-Security-Policy',content:\"connect-src 'none'\"}));globalThis.link=document.createElement('a');link.href=frame.contentWindow.location.href+'#destination';link.setAttributeNS('urn:other','ping','foreign');link.ping='audit';frame.contentDocument.body.appendChild(link);HTMLElement.prototype.click.call(link);true").unwrap();
     let accepted = vm
         ._context_host
         .borrow()
