@@ -24,20 +24,13 @@ mod util;
 mod value;
 
 pub use color::{
-    css_system_color_srgb, is_css_system_color_keyword, is_valid_css_color,
-    parse_absolute_css_color, parse_canvas_color, parse_css_color_scheme_flags,
+    is_valid_css_color, parse_absolute_css_color, parse_canvas_color, parse_css_color_scheme_flags,
     parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
-pub use cssom_property::{
-    cssom_border_components, parse_cssom_property, parse_cssom_property_without_document,
-    parse_typed_property,
-};
-pub use declaration::{
-    CssDeclaration, DeclarationParseOptions, parse_declaration_list,
-    parse_declaration_list_with_source_check,
-};
+pub use cssom_property::{parse_cssom_property_without_document, parse_typed_property};
+pub use declaration::{CssDeclaration, parse_inspector_declarations};
 pub use device::create_device as create_media_query_device;
 pub use font_face::{
     CssFontFace, CssFontFamily, CssFontShorthand, CssFontSource, FontLoadQuery,
@@ -64,9 +57,7 @@ pub use media::{
     parse_media_query_list_with_context, screen_media_query_matches,
 };
 pub use root_margin::{ObserverMargin, normalize_root_margin, root_margin_components};
-pub use style::moli_declaration_block::{
-    CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
-};
+pub use style::moli_declaration_block::{CssRemoveResult, CssSetResult, ParsedCssomProperty};
 pub use stylesheet_imports::{
     StylesheetImportPlaceholderLoader, StylesheetImports,
     clone_detached_stylesheet_contents_with_stylo, native_stylesheet_import_rules,
@@ -111,17 +102,9 @@ pub use transform::{
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
-    escape_top_level_semicolons, is_cssom_custom_property_name, serialize_style_property_name,
-    split_important_priority, unescape_top_level_semicolons, unquote_css_string,
+    is_cssom_custom_property_name, unquote_css_string,
 };
-pub use value::{
-    box_shorthand_value_components, css_declaration_value_has_valid_env_functions,
-    css_value_may_contain_env_function, css_value_may_contain_var_function, join_css_token_streams,
-    normalize_css_variable_specified_value, normalize_cssom_component_value_serialization,
-    normalize_cssom_component_value_serialization_with_spaced_slash,
-    normalize_custom_property_specified_value, serialize_component_values_single_line,
-    serialize_unparsed_tokens, top_level_comma_separated_component_values,
-};
+pub use value::{join_css_token_streams, serialize_unparsed_tokens};
 
 /// Returns the public non-custom CSS properties that Stylo currently enables
 /// in an ordinary author style rule. Callers must install their Stylo

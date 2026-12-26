@@ -12,7 +12,7 @@ use chromiumoxide_cdp::cdp::browser_protocol::css::{
 use moli_core::page::{
     CompletedPageCommand, Page, PendingPageCommand, RendererDocumentNodeAttributesResolution,
 };
-use moli_css_parse::{DeclarationParseOptions, parse_declaration_list};
+use moli_css_parse::parse_inspector_declarations;
 use serde_json::{Value, json};
 
 mod style_sheets;
@@ -590,15 +590,8 @@ fn style_attribute_text(attributes: &[(String, String)]) -> Option<&str> {
         .find_map(|(name, value)| name.eq_ignore_ascii_case("style").then_some(value.as_str()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CssDeclaration {
-    name: String,
-    value: String,
-    important: bool,
-}
-
 fn cdp_css_style(css_text: &str) -> Value {
-    let css_properties = parse_inline_style_declarations(css_text)
+    let css_properties = parse_inspector_declarations(css_text)
         .into_iter()
         .map(|declaration| {
             let text = if declaration.important {
@@ -623,27 +616,9 @@ fn cdp_css_style(css_text: &str) -> Value {
     })
 }
 
-fn parse_inline_style_declarations(style_text: &str) -> Vec<CssDeclaration> {
-    parse_declaration_list(
-        style_text,
-        DeclarationParseOptions {
-            canonicalize_property_name: true,
-            unescape_value_semicolons: false,
-            preserve_empty_values: false,
-        },
-    )
-    .into_iter()
-    .map(|declaration| CssDeclaration {
-        name: declaration.name,
-        value: declaration.value,
-        important: declaration.important,
-    })
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::parse_inline_style_declarations;
+    use super::parse_inspector_declarations;
     use crate::conn::{BrowserContext, CdpCommandTaskStep, CdpSchedulerEvent, PageTargetHost};
     use crate::domains::page::LOADER_ID;
     use crate::testing::{TestContext, wait_until_renderer_document_load};
@@ -1085,7 +1060,7 @@ mod tests {
 
     #[test]
     fn inline_style_parser_preserves_cssparser_declaration_boundaries() {
-        let declarations = parse_inline_style_declarations(
+        let declarations = parse_inspector_declarations(
             r#"color: red; content: "a;b"; background-image: url("data:image/svg+xml;a=b");"#,
         );
 
@@ -1098,7 +1073,7 @@ mod tests {
 
     #[test]
     fn inline_style_parser_drops_invalid_blocks_and_reads_priority() {
-        let declarations = parse_inline_style_declarations(
+        let declarations = parse_inspector_declarations(
             "display: block !important; broken { color: red; } width: 10px;",
         );
 

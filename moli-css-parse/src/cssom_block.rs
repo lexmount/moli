@@ -1,9 +1,8 @@
 use cssparser::Parser;
 use style::{
     moli_declaration_block::{
-        CssDeclarationEntry, CssRemoveResult, CssSetResult, ParsedCssomProperty,
-        declaration_block_css_text, declaration_entry, parse_declarations, property_value_by_id,
-        with_detached_style_context,
+        CssRemoveResult, CssSetResult, ParsedCssomProperty, declaration_block_css_text,
+        parse_declarations, property_value_by_id, with_detached_style_context,
     },
     parser::ParserContext,
     properties::{
@@ -115,15 +114,6 @@ impl CssDeclarationBlock {
 
     pub fn item(&self, index: usize) -> Option<String> {
         self.with_declarations(|block| block.cssom_item(index).map(std::borrow::Cow::into_owned))
-    }
-
-    pub fn entries(&self) -> Vec<CssDeclarationEntry> {
-        self.with_declarations(|block| {
-            block
-                .declaration_importance_iter()
-                .filter_map(|(declaration, importance)| declaration_entry(declaration, importance))
-                .collect()
-        })
     }
 
     pub fn property_value(&self, name: &str) -> Option<String> {
@@ -256,6 +246,266 @@ pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_css_text(text: &str) -> CssDeclarationBlock {
+        crate::ensure_stylo_browser_compat_prefs();
+        with_detached_style_context(|context| CssDeclarationBlock::parse_css_text(text, context))
+    }
+
+    #[test]
+    fn escaped_custom_property_names_and_values_round_trip_through_css_text() {
+        let mut block = parse_css_text("");
+        assert_eq!(
+            block.set_property("--x", "Hello; world!", false),
+            CssSetResult::ParseError
+        );
+        assert_eq!(
+            block.set_property("cont", "unknown", false),
+            CssSetResult::ParseError
+        );
+        for (name, value) in [(r"--a;b", r"Hello\; world\!"), (r"--\", "other")] {
+            assert_eq!(
+                block.set_property(name, value, false),
+                CssSetResult::ChangedPropertySet
+            );
+        }
+        let text = block.css_text();
+        assert_eq!(text, r"--a\;b: Hello\; world\!; --\\: other;");
+        let parsed = parse_css_text(&text);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.property_value("--a;b").as_deref(),
+            Some(r"Hello\; world\!")
+        );
+        assert_eq!(parsed.property_value(r"--\").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn specified_values_use_the_property_grammar_for_numbers_and_keywords() {
+        for (input, expected) in [
+            (
+                "width: 0; height: 0; top: -0; left: 0; color: 0;",
+                "width: 0px; height: 0px; top: 0px; left: 0px;",
+            ),
+            ("flex-basis: 0;", "flex-basis: 0px;"),
+            (
+                "flex: initial; flex-basis: 0px; flex-shrink: 2;",
+                "flex-grow: initial; flex-basis: 0px; flex-shrink: 2;",
+            ),
+            (
+                "flex: initial; flex-basis: initial; flex-shrink: initial;",
+                "flex: initial;",
+            ),
+            (
+                r"width: \69 nherit/**/; height: unset auto;",
+                "width: inherit;",
+            ),
+        ] {
+            assert_eq!(parse_css_text(input).css_text(), expected, "{input}");
+        }
+        let flex = parse_css_text("flex: 0;");
+        assert_eq!(flex.property_value("flex-grow").as_deref(), Some("0"));
+        assert_eq!(flex.property_value("flex-basis").as_deref(), Some("0%"));
+    }
+
+    #[test]
+    fn pending_shorthand_components_survive_partial_overrides() {
+        for (input, expected) in [
+            (
+                "margin: var(--prop); margin-top: 10px;",
+                "margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;",
+            ),
+            (
+                "border-width: var(--width); border-left-width: 3px;",
+                "border-top-width: ; border-right-width: ; border-bottom-width: ; border-left-width: 3px;",
+            ),
+        ] {
+            assert_eq!(parse_css_text(input).css_text(), expected, "{input}");
+        }
+        let border = parse_css_text("border: var(--edge); border-top: 1px;");
+        assert!(border.property_has_unparsed_value("border-right-width"));
+        assert!(border.property_has_unparsed_value("border-image-source"));
+        assert!(!border.property_has_unparsed_value("border-top-width"));
+        assert_eq!(
+            border.property_value("border-top-width").as_deref(),
+            Some("1px")
+        );
+        assert_eq!(
+            border.property_value("border-right-width").as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn shorthand_components_follow_the_complete_property_grammar() {
+        for (source, property, expected) in [
+            (
+                "background: url(bg.png) no-repeat green;",
+                "background-color",
+                "green",
+            ),
+            (
+                "background: linear-gradient(red, blue) #0f0;",
+                "background-color",
+                "rgb(0, 255, 0)",
+            ),
+            (
+                "background: left / cover rgb(1, 2, 3);",
+                "background-color",
+                "rgb(1, 2, 3)",
+            ),
+            ("border: solid thick red;", "border-top-width", "thick"),
+            ("border: 5px DOTTED red;", "border-left-style", "dotted"),
+            (
+                "border: solid rgb(1, 2, 3);",
+                "border-right-color",
+                "rgb(1, 2, 3)",
+            ),
+        ] {
+            assert_eq!(
+                parse_css_text(source).property_value(property).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+        }
+        let border = parse_css_text(r"border: 2px s\6flid color-mix(in srgb, red, blue);");
+        assert_eq!(
+            border.property_value("border-top-width").as_deref(),
+            Some("2px")
+        );
+        assert_eq!(
+            border.property_value("border-top-style").as_deref(),
+            Some("solid")
+        );
+        assert!(
+            border
+                .property_value("border-top-color")
+                .unwrap()
+                .starts_with("color-mix(")
+        );
+        for invalid in ["border: 4deg solid red;", "border: dotted solid;"] {
+            assert!(parse_css_text(invalid).is_empty(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn shorthands_preserve_nested_component_boundaries() {
+        for (property, value) in [
+            ("margin", "calc(10px + 5px) var(--gap, 1px 2px)"),
+            (
+                "box-shadow",
+                "1px 1px menutext, 2px 2px linktext, inset var(--shadow, 1px, 2px)",
+            ),
+            ("font", "var(--font, 16px/2) / var(--line, 1.5) Ahem"),
+        ] {
+            let mut block = parse_css_text("");
+            assert_eq!(
+                block.set_property(property, value, false),
+                CssSetResult::ChangedPropertySet
+            );
+            assert_eq!(
+                block.property_value(property).as_deref(),
+                Some(value),
+                "{property}"
+            );
+        }
+        let font = parse_css_text(r#"font: italic small-caps bold 16px /2 "A,B", serif;"#);
+        assert_eq!(font.property_value("font-size").as_deref(), Some("16px"));
+        assert_eq!(font.property_value("line-height").as_deref(), Some("2"));
+        assert_eq!(
+            font.property_value("font-family").as_deref(),
+            Some(r#""A,B", serif"#)
+        );
+        assert!(parse_css_text("box-shadow: 1px 1px,;").is_empty());
+    }
+
+    #[test]
+    fn css_text_respects_logical_margin_group_boundaries() {
+        let separated = parse_css_text(
+            "margin: 10px; margin-inline: 10px; margin-block: 10px; margin-inline-end: 10px; margin-bottom: 10px;",
+        );
+        assert_eq!(
+            separated.css_text(),
+            "margin-top: 10px; margin-right: 10px; margin-left: 10px; margin-inline-start: 10px; margin-block: 10px; margin-inline-end: 10px; margin-bottom: 10px;"
+        );
+        let grouped = parse_css_text(
+            "margin-top: 10px; margin-left: 10px; margin-right: 10px; margin-bottom: 10px; margin-inline-start: 10px; margin-inline-end: 10px; margin-block-start: 10px; margin-block-end: 10px;",
+        );
+        assert_eq!(
+            grouped.css_text(),
+            "margin: 10px; margin-inline: 10px; margin-block: 10px;"
+        );
+    }
+
+    #[test]
+    fn css_text_combines_longhands_into_shorthands() {
+        let block = parse_css_text(
+            "outline-width: 2px; outline-style: dotted; outline-color: blue; \
+             list-style-type: circle; list-style-position: inside; list-style-image: none; \
+             overscroll-behavior-x: contain; overscroll-behavior-y: contain; \
+             padding-top: 1px; padding-right: 2px; padding-bottom: 3px; padding-left: 4px;",
+        );
+        assert_eq!(
+            block.css_text(),
+            "outline: blue dotted 2px; list-style: inside circle; overscroll-behavior: contain; padding: 1px 2px 3px 4px;"
+        );
+    }
+
+    #[test]
+    fn css_text_canonicalizes_border_shorthands() {
+        let cases = [
+            ("border: 1px; border-top: 1px;", "border: 1px;"),
+            (
+                "border-top: 1px; border-right: 1px; border-bottom: 1px; border-left: 1px; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-top: 1px; border-right: 2px; border-bottom: 3px; border-left: 4px;",
+                "border-width: 1px 2px 3px 4px; border-style: none; border-color: currentcolor;",
+            ),
+            (
+                "border-top-width: 1px; border-top-style: none; border-top-color: currentcolor; border-right-width: 1px; border-right-style: none; border-right-color: currentcolor; border-bottom-width: 1px; border-bottom-style: none; border-bottom-color: currentcolor; border-left-width: 1px; border-left-style: none; border-left-color: currentcolor; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-top-width: 1px; border-right-width: 1px; border-bottom-width: 1px; border-left-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor; border-image: none;",
+                "border: 1px;",
+            ),
+            (
+                "border-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: currentcolor; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor;",
+                "border-width: 1px; border-style: none; border-color: currentcolor;",
+            ),
+            (
+                "border: 1px; border-top: 2px;",
+                "border-width: 2px 1px 1px; border-style: none; border-color: currentcolor; border-image: none;",
+            ),
+            (
+                "border-top-width: 1px; border-top-style: none; border-top-color: red; border-right-width: 1px; border-right-style: none; border-right-color: currentcolor; border-bottom-width: 1px; border-bottom-style: none; border-bottom-color: currentcolor; border-left-width: 1px; border-left-style: none; border-left-color: currentcolor;",
+                "border-width: 1px; border-style: none; border-color: red currentcolor currentcolor;",
+            ),
+            (
+                "border-width: 1px; border-top-style: none; border-right-style: none; border-bottom-style: none; border-left-style: none; border-top-color: red; border-right-color: currentcolor; border-bottom-color: currentcolor; border-left-color: currentcolor;",
+                "border-width: 1px; border-style: none; border-color: red currentcolor currentcolor;",
+            ),
+            (
+                "border: 1px; border-top: 1px !important;",
+                "border-right: 1px; border-bottom: 1px; border-left: 1px; border-image: none; border-top: 1px !important;",
+            ),
+            (
+                "border: 1px; border-top-color: red;",
+                "border-width: 1px; border-style: none; border-color: red currentcolor currentcolor; border-image: none;",
+            ),
+            ("border: solid; border-style: dotted;", "border: dotted;"),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(parse_css_text(input).css_text(), expected, "{input}");
+        }
+    }
 
     #[test]
     fn selected_declarations_preserve_priority_order_and_pending_substitution() {
