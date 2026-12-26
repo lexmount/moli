@@ -206,21 +206,31 @@ fn chromium_bom_in_content_is_preserved_by_xml_decoding() {
 }
 
 #[test]
-fn json_text_document_defaults_to_utf8_across_every_chunk_split() {
-    let input = "{\"name\":\"Gülçek\"}";
-    for split in 0..=input.len() {
-        let mut decoder = DocumentStreamingDecoder::new_text_document(
-            &[],
-            "https://example.test/",
-            unexpected_legacy_encoding_detector,
-            true,
-            Some("GBK"),
-        );
-        let mut output = decoder.push(&input.as_bytes()[..split]).join("");
-        output.push_str(&decoder.push(&input.as_bytes()[split..]).join(""));
-        output.push_str(&decoder.finish().unwrap_or_default());
-        assert_eq!(output, input, "split {split}");
-        assert_eq!(decoder.selected_encoding_name(), Some("UTF-8"));
+fn json_text_documents_use_utf8_across_every_chunk_split() {
+    let text = r#"{"name":"Gülçek ☃"}"#;
+    let with_bom = format!("\u{feff}{text}");
+    for (mime, input) in [
+        ("application/json", text),
+        ("application/json;charset=windows-1251", text),
+        ("text/json;charset=gbk", with_bom.as_str()),
+        ("application/problem+json;charset=utf-16", text),
+    ] {
+        let headers = [("Content-Type".to_owned(), mime.as_bytes().to_vec())];
+        for split in 0..=input.len() {
+            let mut decoder = DocumentStreamingDecoder::new_text_document(
+                &headers,
+                "https://example.test/",
+                unexpected_legacy_encoding_detector,
+                true,
+                Some("GBK"),
+            );
+            assert_eq!(decoder.document_encoding_name(), "UTF-8", "{mime}");
+            let mut output = decoder.push(&input.as_bytes()[..split]).join("");
+            output.push_str(&decoder.push(&input.as_bytes()[split..]).join(""));
+            output.push_str(&decoder.finish().unwrap_or_default());
+            assert_eq!(output, text, "{mime} split {split}");
+            assert_eq!(decoder.selected_encoding_name(), Some("UTF-8"));
+        }
     }
 }
 
