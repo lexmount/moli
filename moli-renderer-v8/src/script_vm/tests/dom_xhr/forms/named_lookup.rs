@@ -31,6 +31,18 @@ fn form_controls_named_item_checks_its_own_receiver_before_converting_the_name()
           }
           if (get.call(controls, key) !== controls[0] || conversions !== 1 ||
               controls.namedItem !== HTMLFormControlsCollection.prototype.namedItem) return 'collision';
+          const items = form.children;
+          const duplicate = form.appendChild(document.createElement('input'));
+          controls[0].name = duplicate.id = 'pair';
+          if (!('pair' in items) || items.pair !== controls[0] ||
+              items.namedItem('pair') !== controls[0] ||
+              Object.getOwnPropertyDescriptor(items, 'pair').value !== controls[0] ||
+              w.HTMLCollection.prototype.namedItem.call(controls, 'pair') !== controls[0] ||
+              get.call(controls, 'pair').length !== 2) return 'duplicate';
+          controls[0].remove();
+          if (items.pair !== duplicate || get.call(controls, 'pair') !== duplicate) return 'mutation';
+          duplicate.remove();
+          if ('pair' in items || items.namedItem('pair') !== null) return 'removed';
           return 'ok';
         })()"#).expect("borrow the form collection operation from another realm"),
         "ok"
@@ -713,4 +725,56 @@ fn registered_radio_node_lists_share_the_checked_member_and_first_match() {
         return 'ok';
     })()"###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn form_controls_named_item_returns_fresh_live_lists_in_the_collections_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-collection-groups.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    assert_eq!(
+        vm.eval(r#"(() => {
+          const w = document.querySelector('iframe').contentWindow;
+          const get = HTMLFormControlsCollection.prototype.namedItem;
+          const first = HTMLCollection.prototype.namedItem;
+          for (const doc of [w.document, w.document.implementation.createHTMLDocument(''),
+              new w.DOMParser().parseFromString('<body></body>', 'text/html')]) {
+            const form = doc.body.appendChild(doc.createElement('form'));
+            form.id = 'owner';
+            form.innerHTML = '<input id=pair name=pair type=radio value=a><button name=pair></button>' +
+                             '<input type=image name=pair><img name=pair>';
+            const controls = form.elements, [a, b] = controls;
+            if (get.call(controls, '') !== null || get.call(controls, 'absent') !== null) return 'missing';
+            if (first.call(controls, 'pair') !== a) return 'base operation';
+            const lists = [get.call(controls, 'pair'), controls.namedItem('pair'), controls.pair,
+                           Object.getOwnPropertyDescriptor(controls, 'pair').value];
+            const group = Object.getOwnPropertyDescriptor(form, 'pair').value;
+            if (form.elements !== controls || group !== form.pair) return 'form identity';
+            if (new Set([...lists, group]).size !== 5) return 'collection identity';
+            lists.push(group);
+            if (!lists.every(list => Object.getPrototypeOf(list) === w.RadioNodeList.prototype &&
+                list.length === 2 && list[0] === a && list[1] === b)) return 'initial group';
+            lists[0].value = 'a';
+            if (!a.checked || lists[1].value !== 'a') return 'radio state';
+            const key = { toString() { b.name = 'other'; return 'pair'; } };
+            if (get.call(controls, key) !== a || lists[0].length !== 1) return 'conversion mutation';
+            b.id = 'pair';
+            form.prepend(b);
+            const external = doc.createElement('input');
+            external.name = 'pair';
+            external.setAttribute('form', form.id);
+            form.before(external);
+            if (first.call(controls, 'pair') !== external ||
+                !lists.every(list => list.length === 3 && list[0] === external &&
+                    list[1] === b && list[2] === a)) return 'external control order';
+            external.removeAttribute('form');
+            a.remove();
+            b.remove();
+            if (lists[0].length || get.call(controls, 'pair') !== null) return 'empty group';
+          }
+          return 'ok';
+        })()"#).expect("resolve form controls from active and inactive documents"),
+        "ok"
+    );
 }

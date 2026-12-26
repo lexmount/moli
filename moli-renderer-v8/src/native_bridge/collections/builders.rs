@@ -365,33 +365,31 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
+    if let Some(wrapper) = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .cached_live_collection_wrapper(scope, &descriptor)
     {
-        let host = unsafe { &mut *runtime_ptr };
-        if let Some(wrapper) = host
-            .native_bridge_mut()
-            .cached_live_collection_wrapper(scope, &descriptor)
-        {
-            return wrapper;
-        }
+        return wrapper;
     }
-
-    let collection_id = {
-        let host = unsafe { &mut *runtime_ptr };
-        host.native_bridge_mut()
-            .register_live_collection(descriptor.clone())
-    };
-    let wrapper = instantiate_live_collection_wrapper(
-        scope,
-        runtime_ptr,
-        collection_id,
-        descriptor.collection_kind,
-    );
-    {
-        let host = unsafe { &mut *runtime_ptr };
-        host.native_bridge_mut()
-            .cache_live_collection_wrapper(scope, descriptor, wrapper);
-    }
+    let wrapper = new_live_collection_wrapper(scope, runtime_ptr, descriptor.clone());
+    unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .cache_live_collection_wrapper(scope, descriptor, wrapper);
     wrapper
+}
+
+/// Collection getters can return a fresh JS object for a shared native query.
+/// The form's own named properties still use the realm cache above.
+pub(super) fn new_live_collection_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    descriptor: LiveCollectionDescriptor,
+) -> v8::Local<'s, v8::Object> {
+    let kind = descriptor.collection_kind;
+    let collection_id = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .register_live_collection(descriptor);
+    instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind)
 }
 
 fn instantiate_live_collection_wrapper<'s>(
