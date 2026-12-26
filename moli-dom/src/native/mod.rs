@@ -243,6 +243,15 @@ impl AsRef<NativeDom> for NativeDom {
 }
 
 impl NativeDom {
+    /// Read the current COW state without cloning the chunk table for a probe.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn node_chunk_for_test(&self, id: NativeNodeId) -> (usize, bool) {
+        let index = id.index() / NATIVE_DOM_NODE_CHUNK_CAPACITY;
+        let chunk = self.nodes.chunks[index].as_ref().expect("resident node");
+        let shared = Arc::strong_count(&self.nodes.chunks) > 1 || Arc::strong_count(chunk) > 1;
+        (index, shared)
+    }
+
     fn retire_private_nodes(&mut self, handles: &[NativeNodeId]) {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::Mutation);
@@ -4261,7 +4270,10 @@ mod tests {
 
         let changed = handles[NATIVE_DOM_NODE_CHUNK_CAPACITY + 7];
         let changed_chunk = changed.index() / NATIVE_DOM_NODE_CHUNK_CAPACITY;
+        assert_eq!(dom.node_chunk_for_test(changed), (changed_chunk, true));
         assert!(dom.set_attribute(changed, "data-state", "changed"));
+        assert_eq!(dom.node_chunk_for_test(changed), (changed_chunk, false));
+        assert_eq!(dom.node_chunk_for_test(handles[0]), (0, true));
 
         assert!(!Arc::ptr_eq(&dom.nodes.chunks, &snapshot.nodes.chunks));
         for (index, (live, frozen)) in dom

@@ -1,0 +1,81 @@
+diff --git a/moli-renderer-v8/src/native_bridge/collections/builders.rs b/moli-renderer-v8/src/native_bridge/collections/builders.rs
+index 66f10d4a8a..19cea17331 100644
+--- a/moli-renderer-v8/src/native_bridge/collections/builders.rs
++++ b/moli-renderer-v8/src/native_bridge/collections/builders.rs
+@@ -324,5 +324,21 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
+         .native_bridge_mut()
+         .static_handle_node_list_wrapper_template();
+-    let wrapper = crate::native_value::new_node_list_snapshot(scope, template, snapshot);
++    let wrapper = crate::native_value::new_node_list_snapshot(scope, template, None);
++    let state = if let Some(snapshot) = snapshot {
++        let table = unsafe { &mut *runtime_ptr }.native_bridge_mut().identity.snapshots.clone();
++        let id = {
++            let mut store = table.borrow_mut();
++            store.last = store.last.checked_sub(1).unwrap();
++            let id = store.last;
++            assert!(store.slices.insert(id, snapshot).is_none());
++            id
++        };
++        crate::v8_finalizer::track_context_owned_v8_finalizer(scope, wrapper, move || {
++            table.borrow_mut().slices.remove(&id);
++        });
++        v8::Integer::new(scope, id).into()
++    } else {
++        state
++    };
+     #[cfg(test)]
+     unsafe { &mut *runtime_ptr }.observe_static_snapshot(scope, wrapper, nodes);
+diff --git a/moli-renderer-v8/src/native_bridge/collections/shared.rs b/moli-renderer-v8/src/native_bridge/collections/shared.rs
+index 0dcfa25a45..a75c15fa39 100644
+--- a/moli-renderer-v8/src/native_bridge/collections/shared.rs
++++ b/moli-renderer-v8/src/native_bridge/collections/shared.rs
+@@ -62,10 +62,14 @@ pub(super) fn read_static_node_list<'s, R>(
+             inline(&[])
+         }
+-    } else {
+-        let id = v8::Local::<v8::BigInt>::try_from(marker).ok()?;
++    } else if let Ok(id) = v8::Local::<v8::BigInt>::try_from(marker) {
+         let (index, true) = id.u64_value() else {
+             return None;
+         };
+         inline(&[DomHandle::new(usize::try_from(index).ok()?)])
++    } else {
++        let key = v8::Local::<v8::Int32>::try_from(marker).ok()?.value();
++        if key >= 0 { return None; }
++        let store = unsafe { &mut *runtime }.native_bridge_mut().identity.snapshots.borrow();
++        read(store.slices.get(&key)?)
+     };
+     Some((runtime, result))
+diff --git a/moli-renderer-v8/src/native_bridge/identity.rs b/moli-renderer-v8/src/native_bridge/identity.rs
+index b0af51d87a..b17e6e08c5 100644
+--- a/moli-renderer-v8/src/native_bridge/identity.rs
++++ b/moli-renderer-v8/src/native_bridge/identity.rs
+@@ -19,4 +19,11 @@ use super::{PageScriptHost, RuntimeObservableContextToken};
+ use dense_reflector_map::DenseReflectorMap;
+
++// Benchmark control. Keep all PR optimizations except cppgc ownership of multi-node snapshots.
++#[derive(Default, Debug)]
++pub(super) struct SnapshotTable {
++    pub(super) last: i32,
++    pub(super) slices: HashMap<i32, std::sync::Arc<[DomHandle]>>,
++}
++
+ mod dense_reflector_map;
+ #[cfg(test)]
+@@ -501,4 +508,5 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
+ #[derive(Debug, Default)]
+ pub(super) struct BridgeIdentityStore {
++    pub(super) snapshots: Rc<RefCell<SnapshotTable>>,
+     reflector_handles: IndexSet<BridgeHandle>,
+     live_collections: LiveCollectionStore,
+diff --git a/moli-v8-util/src/finalizers.rs b/moli-v8-util/src/finalizers.rs
+index 07fd350e29..8e17132020 100644
+--- a/moli-v8-util/src/finalizers.rs
++++ b/moli-v8-util/src/finalizers.rs
+@@ -4,5 +4,5 @@ use std::{
+ };
+
+-const FINALIZER_COMPACTION_INTERVAL: usize = 64;
++const FINALIZER_COMPACTION_INTERVAL: usize = 4096;
+
+ type FinalizerCleanup = Box<dyn FnOnce()>;

@@ -363,8 +363,22 @@ fn indexed_node_list_item<'s>(
     args: &v8::PropertyCallbackArguments<'s>,
     index: u32,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let (runtime, handle) = static_node_list_item(scope, args.holder(), index as usize)?;
+    // SAFETY: Both interceptors are exclusive to the static NodeList template.
+    // V8 supplies its holder, independently of any JS receiver or prototype.
+    let holder = unsafe { crate::native_value::NodeListReceiver::indexed(args) };
+    let (runtime, handle) = static_node_list_item(scope, holder, index as usize)?;
     Some((runtime, handle?))
+}
+
+fn static_node_list_length<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+) -> usize {
+    let length = builders::static_collection_length_from_internal_field(scope, holder)
+        .expect("static NodeList holds its original length");
+    v8::Local::<v8::Uint32>::try_from(length)
+        .expect("NodeList length is a u32")
+        .value() as usize
 }
 
 pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_getter<'s>(

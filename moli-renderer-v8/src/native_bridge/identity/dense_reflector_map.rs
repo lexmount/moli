@@ -63,6 +63,13 @@ impl<V> DenseReflectorMap<V> {
     }
 
     #[cfg(test)]
+    pub(super) fn remove(&mut self, id: ReflectorId) -> Option<V> {
+        self.dense_index(id)
+            .and_then(|index| self.dense[index].take())
+            .or_else(|| self.sparse.remove(&id))
+    }
+
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.dense_base = None;
         self.dense.clear();

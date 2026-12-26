@@ -7,12 +7,10 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 // Detached collections do not have the native snapshot fields.
 pub(in crate::native_bridge) const STATIC_COLLECTION_LENGTH_SLOT: &str =
     "__lmStaticCollectionLength";
-// Only live collections set this field. Snapshots leave it undefined.
-pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
+// Field 1 distinguishes live queries (Uint32) and eager collections (undefined)
+// from indexed snapshots (false for empty, one exact BigInt ID, true for cppgc).
+pub(super) const COLLECTION_KIND_FIELD: usize = 1;
 const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 2;
-// Only the indexed static template has this field. Its immutable length
-// distinguishes no payload, one node index, and a registered slice ID.
-pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 3;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -311,36 +309,29 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     handles: Option<&std::sync::Arc<[DomHandle]>>,
 ) -> v8::Local<'s, v8::Object> {
+    let nodes = handles.map_or(&[][..], |handles| handles.as_ref());
+    // Single-node mutation records are frequent. Store that ID directly on
+    // the wrapper so it needs neither a per-list finalizer nor a cppgc cell.
+    let (state, snapshot): (v8::Local<v8::Value>, _) = match nodes {
+        [] => (v8::Boolean::new(scope, false).into(), None),
+        [node] => (
+            v8::BigInt::new_from_u64(scope, node.index() as u64).into(),
+            None,
+        ),
+        _ => (v8::Boolean::new(scope, true).into(), handles.cloned()),
+    };
     let template = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .static_handle_node_list_wrapper_template();
-    let wrapper = template
-        .new_instance(scope)
-        .expect("failed to instantiate handle-backed static NodeList wrapper");
-    let length = handles.map_or(0, |nodes| nodes.len());
-    let payload = match handles.filter(|nodes| !nodes.is_empty()) {
-        None => 0,
-        Some(nodes) if length == 1 => nodes[0].index_u32(),
-        Some(nodes) => {
-            let store = unsafe { &mut *runtime_ptr }
-                .native_bridge_mut()
-                .static_handle_collection_store();
-            let id = store.borrow_mut().register(nodes.clone());
-            crate::v8_finalizer::track_context_owned_v8_finalizer(scope, wrapper, move || {
-                store.borrow_mut().remove(id);
-            });
-            id
-        }
-    };
+    let wrapper = crate::native_value::new_node_list_snapshot(scope, template, snapshot);
+    #[cfg(test)]
+    unsafe { &mut *runtime_ptr }.observe_static_snapshot(scope, wrapper, nodes);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(wrapper.set_internal_field(0, runtime_external.into()));
+    assert!(wrapper.set_internal_field(COLLECTION_KIND_FIELD, state.into()));
     assert!(wrapper.set_internal_field(
         STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
-        v8::Number::new(scope, length as f64).into(),
-    ));
-    assert!(wrapper.set_internal_field(
-        STATIC_NODE_LIST_PAYLOAD_FIELD,
-        v8::Integer::new_from_unsigned(scope, payload).into(),
+        v8::Number::new(scope, nodes.len() as f64).into(),
     ));
     set_collection_prototype(scope, wrapper, CollectionKind::NodeList);
     wrapper
@@ -422,7 +413,7 @@ fn instantiate_live_collection_wrapper<'s>(
     );
     assert!(
         wrapper.set_internal_field(
-            LIVE_COLLECTION_ID_INTERNAL_FIELD,
+            COLLECTION_KIND_FIELD,
             v8::Integer::new_from_unsigned(scope, collection_id).into(),
         ),
         "live collection wrapper must expose its descriptor id field"

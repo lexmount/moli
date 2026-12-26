@@ -13,8 +13,8 @@ pub(in crate::native_bridge) fn build_static_handle_node_list_wrapper_template<'
 ) -> v8::Local<'s, v8::ObjectTemplate> {
     let template = v8::ObjectTemplate::new(scope);
     assert!(
-        template.set_internal_field_count(4),
-        "handle-backed static NodeList template must expose four internal fields"
+        template.set_internal_field_count(3),
+        "handle-backed static NodeList template must expose three internal fields"
     );
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
