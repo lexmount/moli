@@ -6,7 +6,7 @@ fn token_list_values_track_reflected_ordered_sets_across_documents() {
     vm.eval("document.body.innerHTML='<iframe></iframe>'")
         .unwrap();
     vm.eval(include_str!("dom_token_list_values.js")).unwrap();
-    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "4896");
+    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "5856");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
             .unwrap(),

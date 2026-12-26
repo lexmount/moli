@@ -123,6 +123,14 @@
         reset('\ufffd second third');
         return iterator.next().value === 'second' && iterator.next().value === 'third' && iterator.next().done;
       });
+      for (const whitespace of [' ', '\t', '\n', '\r', '\f']) for (const method of ['add', 'remove', 'toggle', 'replace']) {
+        check(`${prefix} ${method} rejects ${JSON.stringify(whitespace)} atomically`, () => {
+          reset('\ud83d\ude00 original'); let error;
+          try { method === 'replace' ? list.replace('\ud83d\ude00', `a${whitespace}b`) : list[method](`a${whitespace}b`); }
+          catch (caught) { error = caught; }
+          return error instanceof realm.DOMException && error.name === 'InvalidCharacterError' && state('\ud83d\ude00 original', ['\ud83d\ude00', 'original']);
+        });
+      }
     }
   }
   globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
