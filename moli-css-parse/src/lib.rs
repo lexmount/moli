@@ -9,6 +9,7 @@ mod cssom_block;
 mod cssom_property;
 mod declaration;
 mod device;
+mod filter;
 mod font_face;
 mod font_palette;
 mod font_selection;
@@ -39,6 +40,7 @@ pub use declaration::{
     parse_declaration_list_with_source_check,
 };
 pub use device::create_device as create_media_query_device;
+pub use filter::parse_css_filter_list;
 pub use font_face::{
     CssFontFace, CssFontFamily, CssFontShorthand, CssFontSource, FontLoadQuery,
     absolute_font_size_px, font_family_name_key, font_load_query_contains_css_wide_keyword,
