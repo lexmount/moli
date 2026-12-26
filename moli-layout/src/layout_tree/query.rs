@@ -116,6 +116,7 @@ pub struct LayoutScrollContainerMetrics<N> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutScrollInput<N> {
     pub source: N,
+    pub scrollport_size: LayoutSize,
     pub minimum_offset: LayoutPoint,
     pub maximum_offset: LayoutPoint,
     /// Horizontal and vertical axes, in that order.

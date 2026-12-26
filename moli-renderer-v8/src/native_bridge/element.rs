@@ -444,11 +444,11 @@ pub(crate) use geometry::observable_input_hit_test;
 pub(crate) use geometry::observable_scrollbar_hit_test;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::{
-    InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, WheelScrollTarget,
-    apply_scroll_observable_effects, input_surface_hit_test, input_target_in_document,
-    observable_geometry_query, perform_latched_wheel_scroll_default_action,
-    perform_scrollbar_scroll_default_action, perform_wheel_scroll_default_action,
-    select_wheel_scroll_target,
+    InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, KeyboardScroll, KeyboardScrollStep,
+    WheelScrollTarget, apply_scroll_observable_effects, input_surface_hit_test,
+    input_target_in_document, observable_geometry_query, perform_keyboard_scroll_default_action,
+    perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
+    perform_wheel_scroll_default_action, select_wheel_scroll_target,
 };
 pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,

@@ -15,6 +15,8 @@ pub(crate) struct HoverSample {
 #[derive(Default)]
 pub(super) struct MouseInputState {
     pub(super) presses: std::collections::BTreeMap<i32, DomHandle>,
+    /// The target of the last press, also after its release.
+    last_press_target: Option<DomHandle>,
     pub(super) origin: BoundaryOrigin,
     hover: Option<HoverSample>,
     pre_focus_range: Option<(DomHandle, u64)>,
@@ -78,6 +80,13 @@ impl PageScriptHost {
 
     pub(crate) fn begin_mouse_press(&mut self, handle: DomHandle, button: i32) {
         self.mouse_input.presses.insert(button, handle);
+        self.mouse_input.last_press_target = Some(handle);
+    }
+
+    pub(crate) fn last_mouse_press_target(&self) -> Option<DomHandle> {
+        self.mouse_input
+            .last_press_target
+            .filter(|&target| self.dom_host().is_connected(target))
     }
 
     pub(crate) fn clear_mouse_button_press(&mut self, button: i32) {
@@ -133,6 +142,7 @@ impl PageScriptHost {
     pub(crate) fn cancel_mouse_presses(&mut self) {
         self.mouse_input = MouseInputState {
             origin: self.mouse_input.origin,
+            last_press_target: self.mouse_input.last_press_target,
             ..Default::default()
         };
     }
