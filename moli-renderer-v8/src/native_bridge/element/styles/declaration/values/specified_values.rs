@@ -156,14 +156,8 @@ fn font_family_can_be_identifiers(name: &str) -> bool {
     {
         return false;
     }
-    let mut escaped = String::new();
-    name.split(' ').all(|ident| {
-        escaped.clear();
-        !ident.is_empty()
-            && !ident.starts_with("--")
-            && serialize_identifier(ident, &mut escaped).is_ok()
-            && escaped == ident
-    })
+    name.split(' ')
+        .all(crate::css_style::is_unescaped_font_family_identifier)
 }
 
 pub(super) fn default_display(

@@ -797,10 +797,8 @@ fn font_feature_values_family_normalization_matches_chromium_raw_string_contract
     ];
 
     for (input, expected) in cases {
-        let (serialized, native) = normalize_cssom_font_feature_values_families(input).into_parts();
-        assert_eq!(serialized, expected, "input: {input:?}");
         assert_eq!(
-            native
+            normalize_cssom_font_feature_values_families(input)
                 .iter()
                 .map(ToCss::to_css_string)
                 .collect::<Vec<_>>()
@@ -814,17 +812,13 @@ fn font_feature_values_family_normalization_matches_chromium_raw_string_contract
 #[test]
 fn font_feature_values_family_normalization_tracks_enabled_css_wide_keywords() {
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let (serialized, native) =
-        normalize_cssom_font_feature_values_families("revert-rule, ReVeRt-RuLe").into_parts();
-
-    assert_eq!(serialized, r#""revert-rule", "ReVeRt-RuLe""#);
     assert_eq!(
-        native
+        normalize_cssom_font_feature_values_families("revert-rule, ReVeRt-RuLe")
             .iter()
             .map(ToCss::to_css_string)
             .collect::<Vec<_>>()
             .join(", "),
-        serialized
+        r#""revert-rule", "ReVeRt-RuLe""#
     );
 }
 

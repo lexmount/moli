@@ -106,42 +106,6 @@ pub(crate) fn css_rule_css_text_setter_callback<'s>(
     rv.set_undefined();
 }
 
-pub(crate) struct CssomFontFeatureValuesFamilies {
-    serialized: String,
-    native: Vec<FamilyName>,
-}
-
-impl CssomFontFeatureValuesFamilies {
-    pub(crate) fn into_parts(self) -> (String, Vec<FamilyName>) {
-        (self.serialized, self.native)
-    }
-}
-
-fn is_css_name_start_code_point(character: char) -> bool {
-    character.is_ascii_alphabetic() || character == '_' || !character.is_ascii()
-}
-
-fn is_css_name_code_point(character: char) -> bool {
-    is_css_name_start_code_point(character) || character.is_ascii_digit() || character == '-'
-}
-
-// Mirrors Blink's IsCSSTokenizerIdentifier(): an identifier without escape
-// sequences. CSSFontFeatureValuesRule intentionally classifies each raw,
-// comma-separated family string instead of parsing a <family-name>.
-fn is_unescaped_css_tokenizer_identifier(value: &str) -> bool {
-    let mut characters = value.chars();
-    let Some(mut first) = characters.next() else {
-        return false;
-    };
-    if first == '-' {
-        let Some(character) = characters.next() else {
-            return false;
-        };
-        first = character;
-    }
-    is_css_name_start_code_point(first) && characters.all(is_css_name_code_point)
-}
-
 fn is_chromium_generic_font_family(value: &str) -> bool {
     // FontFamily::InferredTypeFor performs case-sensitive comparisons.
     matches!(
@@ -157,7 +121,7 @@ fn cssom_font_feature_values_family_syntax(value: &str) -> FontFamilyNameSyntax 
     let requires_quotes = CSSWideKeyword::from_ident(value).is_ok()
         || value.eq_ignore_ascii_case("default")
         || is_chromium_generic_font_family(value)
-        || !is_unescaped_css_tokenizer_identifier(value);
+        || !crate::css_style::is_unescaped_font_family_identifier(value);
     if requires_quotes {
         FontFamilyNameSyntax::Quoted
     } else {
@@ -165,31 +129,18 @@ fn cssom_font_feature_values_family_syntax(value: &str) -> FontFamilyNameSyntax 
     }
 }
 
-pub(crate) fn normalize_cssom_font_feature_values_families(
-    value: &str,
-) -> CssomFontFeatureValuesFamilies {
-    let mut serialized = String::with_capacity(value.len());
-    let mut native = Vec::new();
-    for family in value
+// CSSFontFeatureValuesRule classifies each raw comma-separated family
+// independently, including any quotes or escapes supplied by the caller.
+pub(crate) fn normalize_cssom_font_feature_values_families(value: &str) -> Vec<FamilyName> {
+    value
         .split(',')
         .map(str::trim)
         .filter(|family| !family.is_empty())
-    {
-        if !native.is_empty() {
-            serialized.push_str(", ");
-        }
-        let syntax = cssom_font_feature_values_family_syntax(family);
-        match syntax {
-            FontFamilyNameSyntax::Quoted => serialize_string(family, &mut serialized)
-                .expect("serializing CSS font family should not fail"),
-            FontFamilyNameSyntax::Identifiers => serialized.push_str(family),
-        }
-        native.push(FamilyName {
+        .map(|family| FamilyName {
             name: style::Atom::from(family),
-            syntax,
-        });
-    }
-    CssomFontFeatureValuesFamilies { serialized, native }
+            syntax: cssom_font_feature_values_family_syntax(family),
+        })
+        .collect()
 }
 
 pub(crate) fn css_page_rule_selector_text_getter_callback<'s>(

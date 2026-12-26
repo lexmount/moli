@@ -9,6 +9,16 @@ pub(crate) use moli_dom::native::inline_style::{
     mask_compat_property_name,
 };
 
+/// A family-name token that CSSOM can emit without quoting or escaping.
+/// This permits one leading hyphen and excludes dashed identifiers. Callers
+/// handle reserved family names and CSS-wide keywords in their own grammar.
+pub(crate) fn is_unescaped_font_family_identifier(value: &str) -> bool {
+    let mut bytes = value.strip_prefix('-').unwrap_or(value).bytes();
+    let name_start = |b: u8| b.is_ascii_alphabetic() || b == b'_' || !b.is_ascii();
+    bytes.next().is_some_and(name_start)
+        && bytes.all(|b| name_start(b) || b.is_ascii_digit() || b == b'-')
+}
+
 /// A single CSSOM mutation. Resolve URLs and quirks in the destination's
 /// parser context and commit any Typed OM inputs with that same declaration.
 pub(crate) enum CssPropertyInput<'a> {
