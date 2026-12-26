@@ -97,6 +97,14 @@ pub(super) fn request_for_pending_subresource(
         }
         SubresourceResourceType::Fetch => request
             .with_browser_request_metadata(moli_fetch::BrowserRequestMetadata::Fetch)
+            .with_redirect_mode(
+                pending
+                    .continuation
+                    .window_fetch()
+                    .map_or(moli_fetch::RequestRedirectMode::Follow, |fetch| {
+                        fetch.redirect_mode()
+                    }),
+            )
             .with_cache_mode(
                 pending
                     .continuation
@@ -227,5 +235,56 @@ impl ScriptVm {
             true,
             sync_child_records,
         )
+    }
+}
+
+#[cfg(all(test, feature = "devtools"))]
+mod tests {
+    use super::*;
+    use crate::script_vm::tests::new_storage_test_vm;
+
+    #[test]
+    fn intercepted_window_fetch_reconstruction_keeps_redirect_mode() {
+        let mut vm = new_storage_test_vm("https://pending-redirect.test/");
+        vm.set_fetch_subresource_interception(
+            crate::types::SubresourceInterceptionClasses::for_resource_type(
+                SubresourceResourceType::Fetch,
+            ),
+        );
+        for (redirect, expected) in [
+            ("follow", moli_fetch::RequestRedirectMode::Follow),
+            ("manual", moli_fetch::RequestRedirectMode::Manual),
+            ("error", moli_fetch::RequestRedirectMode::Error),
+        ] {
+            vm.eval(&format!(
+                "void fetch('/redirect', {{redirect: '{redirect}'}}).catch(() => undefined)"
+            ))
+            .unwrap();
+            let requests = vm.take_pending_subresource_fetch_infos();
+            assert_eq!(requests.len(), 1);
+            let info = &requests[0];
+            vm.with_default_context_scope_for_test(|_, host_ptr| {
+                let host = unsafe { &mut *host_ptr };
+                let mut pending = host
+                    .take_pending_subresource_fetch(info.internal_id)
+                    .unwrap();
+                // Reconstruct from the installed Fetch continuation when the
+                // original network request is unavailable.
+                let PendingSubresourceContinuation::Fetch(fetch) = &mut pending.continuation else {
+                    panic!("the paused request should hold a Window Fetch continuation");
+                };
+                assert!(fetch.intercepted_request.take().is_some());
+                let request = request_for_pending_subresource(
+                    &pending,
+                    &info.url,
+                    &info.method,
+                    info.request_headers.clone(),
+                    None,
+                );
+                assert_eq!(request.redirect_mode(), expected);
+                Ok(())
+            })
+            .unwrap();
+        }
     }
 }

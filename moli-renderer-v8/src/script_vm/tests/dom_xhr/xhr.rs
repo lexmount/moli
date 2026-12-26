@@ -172,6 +172,7 @@ fn pending_fetch_continuation<'s>(
                 dispatch_scope,
             )
             .expect("test Fetch should capture its CSP report context"),
+            moli_fetch::RequestRedirectMode::Follow,
         ),
     )
 }
