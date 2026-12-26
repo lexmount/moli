@@ -76,6 +76,13 @@ impl<'s> MapSource<'s> {
         }
     }
 
+    pub(super) fn size(self, scope: &mut v8::PinScope<'s, '_>) -> Option<usize> {
+        match self {
+            Self::Computed(style) => element::computed_style_map_size_from_object(scope, style),
+            Self::Declared(owner) => owner.read(scope, CssDeclarationBlock::len),
+        }
+    }
+
     pub(super) fn property_names(self, scope: &mut v8::PinScope<'s, '_>) -> Option<Vec<String>> {
         match self {
             Self::Computed(style) => computed_style_property_names_from_object(scope, style),

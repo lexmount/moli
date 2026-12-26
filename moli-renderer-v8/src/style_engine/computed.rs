@@ -423,6 +423,12 @@ impl StyloComputedStyleSnapshot {
 
     pub(crate) fn custom_property_names(&self) -> Vec<style::custom_properties::Name> {
         computed_custom_property_names_for_style(&self.primary)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn custom_property_count(&self) -> usize {
+        computed_custom_property_names_for_style(&self.primary).count()
     }
 }
 
@@ -812,24 +818,20 @@ fn computed_style_snapshot_after_style_update_with_key(
 
 fn computed_custom_property_names_for_style(
     style: &ComputedValues,
-) -> Vec<style::custom_properties::Name> {
+) -> impl Iterator<Item = &style::custom_properties::Name> {
     let custom_properties = style.custom_properties();
     let property_count = custom_properties.inherited.len() + custom_properties.non_inherited.len();
     let mut seen = HashSet::with_capacity(property_count);
-    let mut names = Vec::with_capacity(property_count);
-    for (name, _) in custom_properties
+    custom_properties
         .inherited
         .iter()
         .chain(custom_properties.non_inherited.iter())
-    {
-        // Stylo's maps are copy-on-write chains. Walk each chain once, but
-        // publish a name only when its effective entry is live; an older
-        // ancestor entry may be shadowed by a tombstone in the child map.
-        if seen.insert(name) && custom_properties.get_for_cssom(name).is_some() {
-            names.push(name.clone());
-        }
-    }
-    names
+        .filter_map(move |(name, _)| {
+            // Stylo's maps are copy-on-write chains. Walk each chain once, but
+            // publish a name only when its effective entry is live; an older
+            // ancestor entry may be shadowed by a tombstone in the child map.
+            (seen.insert(name) && custom_properties.get_for_cssom(name).is_some()).then_some(name)
+        })
 }
 
 fn with_resolved_style<R>(

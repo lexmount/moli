@@ -483,6 +483,12 @@ impl<'a> ComputedStyleRead<'a> {
         ))
     }
 
+    pub(in crate::native_bridge::element::styles) fn custom_property_count(&self) -> usize {
+        self.with_style_sample(None, |_, style| {
+            style.map_or(0, StyloComputedStyleSnapshot::custom_property_count)
+        })
+    }
+
     pub(in crate::native_bridge::element::styles) fn custom_property_names(
         &self,
     ) -> Vec<style::custom_properties::Name> {

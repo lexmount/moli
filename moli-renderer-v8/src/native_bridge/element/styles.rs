@@ -36,9 +36,10 @@ use declaration::{
 pub(crate) use declaration::{StyleMode, css_animation_effect_keyframes, with_inline_longhand};
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
-    computed_style_map_values_from_object, computed_style_property_names_from_object,
-    style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
-    style_remove_property_callback, style_set_property_callback,
+    computed_style_map_size_from_object, computed_style_map_values_from_object,
+    computed_style_property_names_from_object, style_get_property_priority_callback,
+    style_get_property_value_callback, style_item_callback, style_remove_property_callback,
+    style_set_property_callback,
 };
 pub(crate) use named::{live_style_named_property_value, set_live_style_named_property_value};
 use named::{style_indexed_enumerator, style_indexed_getter, style_indexed_query};
@@ -434,6 +435,21 @@ fn style_object_property_count_with_context<'s>(
         return style_property_count_with_context(runtime, handle, mode, context);
     }
 
+    // An effect can introduce or remove a custom property between samples
+    // without invalidating the document's computed-style generation.
+    let animated = || {
+        let service = runtime.animation_service();
+        service.has_effects()
+            && service.affects_path(
+                crate::native_bridge::animation::service::animation_owner_for_node(runtime, handle),
+                runtime.dom_host(),
+                handle,
+                None,
+            )
+    };
+    if animated() {
+        return style_property_count_with_context(runtime, handle, mode, context);
+    }
     let (document, epoch) = runtime.style_target_context_key(handle);
     let generation = runtime.computed_style_cache_generation_for_document(document);
     let key = [document.index() as u64, epoch, generation];
@@ -450,6 +466,10 @@ fn style_object_property_count_with_context<'s>(
     }
 
     let count = style_property_count_with_context(runtime, handle, mode, context);
+    // The first observation can start a CSS animation.
+    if animated() {
+        return count;
+    }
     let count_value = v8::Integer::new_from_unsigned(scope, count as u32);
     set_private_value(
         scope,

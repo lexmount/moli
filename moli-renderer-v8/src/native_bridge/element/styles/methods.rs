@@ -122,25 +122,16 @@ fn with_computed_style_map<'s, R: Default>(
     style: v8::Local<'s, v8::Object>,
     project: impl FnOnce(&super::ComputedStyleRead<'_>) -> R,
 ) -> Option<R> {
-    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
-    if mode != StyleMode::Computed {
-        return None;
-    }
-    if style_object_read_target(scope, style, mode).is_err() {
-        return Some(R::default());
-    }
-    let runtime = unsafe { &*runtime_ptr };
-    let context = live_style_read_context(
+    with_computed_target(
         scope,
         style,
-        runtime,
-        handle,
-        mode,
         StyleReadTarget::Computed,
-    )?;
-    Some(project(&super::ComputedStyleRead::new_with_context(
-        runtime, handle, context,
-    )))
+        |_, runtime, handle, context| {
+            project(&super::ComputedStyleRead::new_with_context(
+                runtime, handle, context,
+            ))
+        },
+    )
 }
 
 pub(crate) fn computed_style_map_values_from_object<'s>(
@@ -169,25 +160,62 @@ pub(crate) fn computed_style_map_entries_from_object<'s>(
     with_computed_style_map(scope, style, |read| read.typed_om_entries())
 }
 
-pub(crate) fn computed_style_property_names_from_object<'s>(
+fn with_computed_target<'s, R: Default>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-) -> Option<Vec<String>> {
-    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
-        return None;
-    };
+    target: StyleReadTarget<'_>,
+    project: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        &PageScriptHost,
+        DomHandle,
+        super::StyleComputationContext,
+    ) -> R,
+) -> Option<R> {
+    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
     if mode != StyleMode::Computed {
         return None;
     }
     if style_object_read_target(scope, style, mode).is_err() {
-        return Some(Vec::new());
+        return Some(R::default());
     }
     let runtime = unsafe { &*runtime_ptr };
-    let context =
-        live_style_read_context(scope, style, runtime, handle, mode, StyleReadTarget::Names)?;
-    Some(style_property_names_with_context(
-        runtime, handle, mode, context,
-    ))
+    let context = live_style_read_context(scope, style, runtime, handle, mode, target)?;
+    Some(project(scope, runtime, handle, context))
+}
+
+pub(crate) fn computed_style_map_size_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> Option<usize> {
+    with_computed_target(
+        scope,
+        style,
+        StyleReadTarget::Names,
+        |scope, runtime, handle, context| {
+            super::style_object_property_count_with_context(
+                scope,
+                style,
+                runtime,
+                handle,
+                StyleMode::Computed,
+                context,
+            )
+        },
+    )
+}
+
+pub(crate) fn computed_style_property_names_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> Option<Vec<String>> {
+    with_computed_target(
+        scope,
+        style,
+        StyleReadTarget::Names,
+        |_, runtime, handle, context| {
+            style_property_names_with_context(runtime, handle, StyleMode::Computed, context)
+        },
+    )
 }
 
 pub(crate) fn style_remove_property_callback<'s>(
