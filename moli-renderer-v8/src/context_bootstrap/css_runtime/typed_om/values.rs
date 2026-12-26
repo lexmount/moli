@@ -2,6 +2,7 @@ use super::*;
 use crate::native_bridge::element::StyleMapValue;
 use crate::native_value_slot::NativeValueSlot;
 use crate::web_api_interfaces;
+use moli_webapi_declare::WebApiInstance;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
 use style::typed_om::{ImageValue, NumericValue, TypedValue};
@@ -66,7 +67,7 @@ pub(super) fn bind<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
 struct CssStyleValuePrototypeDeclaration {
-    #[webapi(method = "toString", callback = css_style_value_to_string_callback, length = 0)]
+    #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),
 }
 
@@ -89,10 +90,11 @@ pub(super) fn install_typed_value_template_bindings<'s>(
 
 fn css_style_value_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize(scope, args.this())
+    if let Some(text) = serialize(scope, instance)
         && let Some(text) = v8_string(scope, &text)
     {
         rv.set(text.into());
@@ -101,24 +103,24 @@ fn css_style_value_to_string_callback<'s>(
 
 pub(super) fn serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<String> {
-    if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
-        return math::serialize(scope, object);
-    }
-    if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
-        return unparsed::serialize(scope, object);
-    }
-    if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
-        return transforms::serialize(scope, object);
-    }
-    if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
-        return Some(IMAGE.get(scope, object)?.to_css_string());
-    }
-    let instance = moli_webapi_declare::WebApiInstance::from_object(scope, object)?;
     if let Some(text) = opaque::with_snapshot(scope, instance, |snapshot| snapshot.value.css_text())
     {
         return text;
+    }
+    let object = instance.target();
+    if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
+        return math::serialize(scope, object);
+    }
+    if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
+        return unparsed::serialize(scope, object);
+    }
+    if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
+        return transforms::serialize(scope, object);
+    }
+    if instance.implements(scope, web_api_interfaces::CSSImageValue::DESCRIPTOR) {
+        return Some(IMAGE.get(scope, object)?.to_css_string());
     }
     moli_webapi::css_values::serialize_style_value(scope, object)
 }

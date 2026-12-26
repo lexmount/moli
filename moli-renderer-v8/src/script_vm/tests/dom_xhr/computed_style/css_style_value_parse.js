@@ -22,6 +22,25 @@
     equal(reparsed.value, magnitude, 'reparsed magnitude ' + source);
   }
   const {parse, parseAll} = CSSStyleValue;
+  const stringify = CSSStyleValue.prototype.toString;
+  const color = parse('color', 'red');
+  const length = CSS.px(4);
+  for (const [item, expected] of [
+    [color, 'red'], [length, '4px'], [parse('display', 'block'), 'block'],
+    [parse('background-image', 'url(pic.png)'), 'url("pic.png")'],
+    [parse('width', 'calc(100% - 4px)'), 'calc(100% - 4px)'],
+    [parse('width', 'var(--w)'), 'var(--w)'],
+    [parse('transform', 'translateX(2px)'), 'translate(2px, 0px)'],
+  ]) {
+    equal(stringify.call(item), expected, 'base stringifier on ' + item.constructor.name);
+  }
+  for (const fake of [Object.create(color), new Proxy(color, {})]) {
+    throws(() => stringify.call(fake), TypeError, 'unbranded style value');
+  }
+  Object.setPrototypeOf(color, CSSUnitValue.prototype);
+  Object.setPrototypeOf(length, CSSStyleValue.prototype);
+  equal(stringify.call(color), 'red', 'opaque value with changed prototype');
+  equal(stringify.call(length), '4px', 'unit with changed prototype');
   for (const name of ['parse', 'parseAll']) {
     const descriptor = Object.getOwnPropertyDescriptor(CSSStyleValue, name);
     equal(descriptor.writable && descriptor.enumerable && descriptor.configurable, true, name + ' descriptor');

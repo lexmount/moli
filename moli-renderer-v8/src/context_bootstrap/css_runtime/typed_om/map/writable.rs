@@ -213,7 +213,7 @@ fn native_input<'s>(
         return value.map(TypedInput::Opaque);
     }
     let object = instance.target();
-    if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSUnitValue::DESCRIPTOR) {
         let value = values::css_unit_value_number(scope, object)?;
         if !value.is_finite() {
             return Some(TypedInput::Math(math::snapshot(scope, object)?));
@@ -221,19 +221,19 @@ fn native_input<'s>(
         let unit = values::css_unit_value_unit(scope, object)?;
         return Some(TypedInput::Unit { value, unit });
     }
-    if web_api_interfaces::CSSKeywordValue::is_instance(scope, object) {
+    if instance.implements(scope, web_api_interfaces::CSSKeywordValue::DESCRIPTOR) {
         return moli_webapi::css_values::css_keyword_value(scope, object).map(TypedInput::Keyword);
     }
     // Read internal slots only. Preserve any exception raised by a malformed
     // or cyclic value before the owner is mutated.
     Some(
-        if web_api_interfaces::CSSUnparsedValue::is_instance(scope, object) {
+        if instance.implements(scope, web_api_interfaces::CSSUnparsedValue::DESCRIPTOR) {
             TypedInput::Unparsed(unparsed::serialize(scope, object)?)
-        } else if web_api_interfaces::CSSMathValue::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
             TypedInput::Math(math::snapshot(scope, object)?)
-        } else if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::CSSTransformValue::DESCRIPTOR) {
             TypedInput::Transform(transforms::snapshot(scope, object)?)
-        } else if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
+        } else if instance.implements(scope, web_api_interfaces::CSSImageValue::DESCRIPTOR) {
             TypedInput::Image(values::IMAGE.get(scope, object)?)
         } else {
             throw_type_error(scope, "Invalid CSSStyleValue");
