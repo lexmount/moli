@@ -86,5 +86,31 @@ function probe(owner, callee, kind, label) {
     }
     return false;
   });
+  check('style identity and no conversion', () => {
+    const p = pattern();
+    p.toString = () => {
+      throw Error('converted');
+    };
+    ctx.fillStyle = p;
+    ctx.strokeStyle = p;
+    return ctx.fillStyle === p && ctx.strokeStyle === p;
+  });
+  check('snapshot immutable', () => {
+    const p = pattern();
+    tileCtx.fillStyle = 'blue';
+    tileCtx.fillRect(0, 0, 2, 2);
+    paint(p);
+    tileCtx.fillStyle = 'red';
+    tileCtx.fillRect(0, 0, 2, 2);
+    return pixel(0, 0) === '255,0,0,255';
+  });
+  check('global alpha', () => {
+    const p = pattern();
+    ctx.reset();
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = p;
+    ctx.fillRect(0, 0, 8, 8);
+    return pixel(0, 0) === '255,0,0,128';
+  });
   return rows;
 }
