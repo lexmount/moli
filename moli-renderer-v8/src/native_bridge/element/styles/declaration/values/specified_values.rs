@@ -75,7 +75,7 @@ pub(crate) fn css_animation_effect_keyframes(
 pub(super) fn normalized_stylo_computed_pseudo_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
     property: &str,
     context: StyleComputationContext,
 ) -> Option<String> {
@@ -83,6 +83,16 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
     let property = canonical_computed_cssom_query_property_name(property)?;
     read.with_style_sample(Some(pseudo_element), |read, snapshot| {
         let snapshot = snapshot?;
+        // A normal marker generates the list item’s counter or bullet.
+        if property == "content"
+            && !pseudo_element.is_marker()
+            && matches!(
+                snapshot.computed_values_ref().get_counters().content,
+                style::values::computed::Content::Normal
+            )
+        {
+            return Some("none".to_owned());
+        }
         if property == "width"
             && !context.boxless_document
             && let Some(width) = resolved_pseudo_width(

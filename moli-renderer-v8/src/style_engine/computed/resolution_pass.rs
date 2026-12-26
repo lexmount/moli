@@ -37,7 +37,7 @@ use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
     StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
     marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
-    stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
+    with_cached_pseudo_style,
 };
 
 /// One binding and stylesheet read scope for a stable document world. Create
@@ -479,12 +479,11 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(crate) fn pseudo_style(
         &mut self,
         handle: DomHandle,
-        pseudo: &str,
+        pseudo: &PseudoElement,
     ) -> Option<ServoArc<ComputedValues>> {
-        let pseudo = stylo_pseudo_element_for_computed_style(pseudo)?;
         let element = self.prepare(handle)?;
         let primary = element.borrow_data()?.styles.primary().clone();
-        self.lazy_pseudo_style(handle, element, &pseudo, &primary)
+        self.lazy_pseudo_style(handle, element, pseudo, &primary)
     }
 
     pub(crate) fn marker_for_generation(

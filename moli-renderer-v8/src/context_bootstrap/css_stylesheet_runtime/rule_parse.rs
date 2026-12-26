@@ -36,33 +36,6 @@ pub(crate) fn parse_grouping_rule_insert_rule_args<'s>(
     Some(CssGroupingRuleInsertRuleArgs { index, ..parsed })
 }
 
-pub(crate) fn stylo_parse_relative_rule_type(
-    style_rule_context: StyleRuleSelectorContext,
-) -> Option<CssRuleType> {
-    match style_rule_context {
-        StyleRuleSelectorContext::Nested => Some(CssRuleType::Style),
-        StyleRuleSelectorContext::Scope => Some(CssRuleType::Scope),
-        StyleRuleSelectorContext::TopLevel => None,
-    }
-}
-
-pub(crate) fn css_style_rule_selector_context_for_parent_rule<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_rule: Option<v8::Local<'s, v8::Object>>,
-) -> StyleRuleSelectorContext {
-    let mut current = parent_rule;
-    while let Some(rule) = current {
-        match css_rule_current_stylo_rule_type_from_object(scope, rule) {
-            Some(CssRuleType::Style) => return StyleRuleSelectorContext::Nested,
-            Some(CssRuleType::Scope) => return StyleRuleSelectorContext::Scope,
-            _ => {}
-        }
-        current = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    }
-    StyleRuleSelectorContext::TopLevel
-}
-
 pub(crate) fn font_feature_values_map_values_are_supported(slot: &str, values: &[u32]) -> bool {
     match slot {
         CSS_FONT_FEATURE_VALUES_RULE_ANNOTATION_SLOT

@@ -17,7 +17,7 @@ use super::declaration::{
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
-use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
+use super::{style_object_lists_empty_computed_names, style_object_read_target};
 
 pub(crate) fn style_set_property_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -94,10 +94,10 @@ pub(crate) fn style_get_property_value_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    if style_object_forces_empty_computed(scope, args.this(), mode) {
+    let Ok(pseudo) = style_object_read_target(scope, args.this(), mode) else {
         rv.set_empty_string();
         return;
-    }
+    };
     let runtime = unsafe { &*runtime_ptr };
     let Some(value) = read_live_style_property(
         scope,
@@ -105,6 +105,7 @@ pub(crate) fn style_get_property_value_callback<'s>(
         runtime,
         handle,
         mode,
+        pseudo.as_ref(),
         cssom_property_name_for_stylo(&parsed.property),
     ) else {
         return;
@@ -125,7 +126,7 @@ fn with_computed_style_map<'s, R: Default>(
     if mode != StyleMode::Computed {
         return None;
     }
-    if style_object_forces_empty_computed(scope, style, mode) {
+    if style_object_read_target(scope, style, mode).is_err() {
         return Some(R::default());
     }
     let runtime = unsafe { &*runtime_ptr };
@@ -178,7 +179,7 @@ pub(crate) fn computed_style_property_names_from_object<'s>(
     if mode != StyleMode::Computed {
         return None;
     }
-    if style_object_forces_empty_computed(scope, style, mode) {
+    if style_object_read_target(scope, style, mode).is_err() {
         return Some(Vec::new());
     }
     let runtime = unsafe { &*runtime_ptr };
@@ -240,7 +241,7 @@ pub(crate) fn style_get_property_priority_callback<'s>(
         rv.set(v8::String::empty(scope).into());
         return;
     };
-    if style_object_forces_empty_computed(scope, args.this(), mode) {
+    if style_object_read_target(scope, args.this(), mode).is_err() {
         rv.set(v8::String::empty(scope).into());
         return;
     }
@@ -277,8 +278,8 @@ pub(crate) fn style_item_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.this(), mode) {
-        if style_object_lists_empty_computed_names(scope, runtime, args.this(), mode, handle)
+    if let Err(reason) = style_object_read_target(scope, args.this(), mode) {
+        if style_object_lists_empty_computed_names(runtime, handle, reason)
             && let Some(name) =
                 crate::style_engine::computed_longhand_name_at(parsed.index as usize)
             && let Some(name) = v8_string(scope, name)

@@ -4,7 +4,7 @@ use super::declaration::{
     style_runtime_and_handle_from_object,
 };
 use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
-use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
+use super::{style_object_lists_empty_computed_names, style_object_read_target};
 use crate::{
     css_style::css_style_declaration_property_value,
     style_engine::{computed_longhand_count, computed_longhand_name_at},
@@ -20,14 +20,22 @@ pub(crate) fn live_style_named_property_value<'s>(
         throw_type_error(scope, "Illegal invocation");
         return None;
     };
-    if style_object_forces_empty_computed(scope, style, mode) {
+    let Ok(pseudo) = style_object_read_target(scope, style, mode) else {
         return Some(String::new());
-    }
+    };
     let runtime = unsafe { &*runtime_ptr };
     if !style_property_exists(runtime, handle, mode, property) {
         return Some(String::new());
     }
-    read_live_style_property(scope, style, runtime, handle, mode, property)
+    read_live_style_property(
+        scope,
+        style,
+        runtime,
+        handle,
+        mode,
+        pseudo.as_ref(),
+        property,
+    )
 }
 
 pub(crate) fn set_live_style_named_property_value<'s>(
@@ -82,8 +90,8 @@ pub(super) fn style_indexed_getter<'s>(
         return v8::Intercepted::kNo;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        if !style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle) {
+    if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
+        if !style_object_lists_empty_computed_names(runtime, handle, reason) {
             return v8::Intercepted::kNo;
         }
         let Some(name) = computed_longhand_name_at(index as usize) else {
@@ -129,8 +137,8 @@ pub(super) fn style_indexed_query<'s>(
         return v8::Intercepted::kNo;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        if !style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle)
+    if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
+        if !style_object_lists_empty_computed_names(runtime, handle, reason)
             || index as usize >= computed_longhand_count()
         {
             return v8::Intercepted::kNo;
@@ -167,14 +175,12 @@ pub(super) fn style_indexed_enumerator<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        let count =
-            if style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle)
-            {
-                computed_longhand_count()
-            } else {
-                0
-            };
+    if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
+        let count = if style_object_lists_empty_computed_names(runtime, handle, reason) {
+            computed_longhand_count()
+        } else {
+            0
+        };
         let keys = (0..count)
             .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
             .collect::<Vec<_>>();

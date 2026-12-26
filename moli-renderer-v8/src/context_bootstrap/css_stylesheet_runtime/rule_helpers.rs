@@ -1,5 +1,6 @@
 use super::*;
 pub(crate) use crate::webidl::dom_string_property_value as cssom_dom_string_property_value;
+use style::stylesheets::CssRuleTypes;
 
 pub(crate) fn object_list_contains<'s>(
     objects: &[v8::Local<'s, v8::Object>],
@@ -38,19 +39,23 @@ pub(crate) fn constructor_document_base_url(
         .or_else(|| Some(host.document_url().clone()))
 }
 
-pub(crate) fn stylo_containing_rule_type_bits_for_parent_rule<'s>(
+pub(crate) fn rule_nesting_for_parent<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     parent_rule: v8::Local<'s, v8::Object>,
-) -> Option<u32> {
-    let mut bits = 0;
+) -> Option<(CssRuleTypes, Option<CssRuleType>)> {
+    let mut containing = CssRuleTypes::default();
+    let mut relative = None;
     let mut current = Some(parent_rule);
     while let Some(rule) = current {
         let rule_type = stylo_rule_type_for_css_rule_object(scope, rule)?;
-        bits |= rule_type.bit();
-        current = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+        containing.insert(rule_type);
+        // The innermost style rule or @scope determines relative selector parsing.
+        if relative.is_none() && matches!(rule_type, CssRuleType::Style | CssRuleType::Scope) {
+            relative = Some(rule_type);
+        }
+        current = get_private_object(scope, rule, CSS_RULE_PARENT_RULE_SLOT);
     }
-    Some(bits)
+    Some((containing, relative))
 }
 
 pub(crate) fn stylo_containing_rule_type_for_stylo_rule_type(

@@ -368,7 +368,7 @@ fn serialize_used_grid_track_list(
 pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo_with_context(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
     property: &str,
     context: StyleComputationContext,
 ) -> String {
@@ -403,12 +403,14 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
         "display" => value
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| default_pseudo_display(runtime, handle, pseudo_element)),
-        // A normal marker generates the list item’s counter or bullet.
-        "content" if pseudo_element == "marker" => value.unwrap_or_else(|| "normal".to_owned()),
-        "content" => match value.as_deref() {
-            Some("normal") | None => "none".to_owned(),
-            Some(value) => value.to_owned(),
-        },
+        "content" => value.unwrap_or_else(|| {
+            if pseudo_element.is_marker() {
+                "normal"
+            } else {
+                "none"
+            }
+            .to_owned()
+        }),
         _ if color_property_is_resolved_color(&property) => {
             value.unwrap_or_else(|| "rgb(0, 0, 0)".to_owned())
         }
@@ -443,9 +445,9 @@ pub(super) fn resolved_pseudo_width(
 fn default_pseudo_display(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    pseudo_element: &str,
+    pseudo_element: &PseudoElement,
 ) -> String {
-    if matches!(pseudo_element, "before" | "after")
+    if pseudo_element.is_before_or_after()
         && ComputedStyleRead::new(runtime, handle)
             .display()
             .is_item_container()
