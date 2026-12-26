@@ -198,6 +198,34 @@
             }
           }
   }
+  for (let realm = 0; realm < realms.length; realm++) {
+    const w = realms[realm];
+    const docs = [
+      ['live', w.document],
+      ['windowless', w.document.implementation.createHTMLDocument('')],
+      ['parsed', new w.DOMParser().parseFromString('<body></body>', 'text/html')],
+    ];
+    for (const [kind, doc] of docs) {
+      const run = (name, fn) => {
+        try {
+          rows.push({ label: realm + '/' + kind + '/' + name, checks: fn() });
+        } catch (e) {
+          errors.push({ label: realm + '/' + kind + '/' + name, error: String(e) });
+        }
+      };
+      run('qualified-dom-methods', () => {
+        const e = doc.createElement('div');
+        e.setAttributeNS(ns, 'hidden', 'foreign');
+        const present = e.hasAttribute('hidden') && e.getAttribute('hidden') === 'foreign';
+        const result = e.toggleAttribute('hidden', false);
+        return {
+          qualifiedRead: present,
+          toggleResult: result === false,
+          qualifiedRemove: !e.hasAttributeNS(ns, 'hidden'),
+        };
+      });
+    }
+  }
   const failures = rows.filter(r => Object.values(r.checks).some(v => v !== true));
   return JSON.stringify({ total: rows.length, errors: errors.slice(0, 8), failures: failures.slice(0, 8) });
 })();
