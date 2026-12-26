@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   const assert=(value,label)=>{if(!value)throw Error(label);};
   document.body.style.cssText='width:5000px;height:5000px;margin:0';
   const box=document.createElement('div');box.style.cssText='width:100px;height:100px;overflow:auto';
@@ -8,25 +8,43 @@
     cases.push([object,method,['behavior','left','top']]);
   cases.push([box,'scrollIntoView',['behavior','block','container','inline']]);
   for(const [object,method,members] of cases) {
+    const first=object[method](),second=object[method]();
+    assert(first instanceof Promise && second instanceof Promise && first!==second,method+' fresh promises');
+    const result=await first;
+    const descriptor=Object.getOwnPropertyDescriptor(result,'interrupted');
+    assert(Object.getPrototypeOf(result)===Object.prototype && descriptor.value===false &&
+      descriptor.writable && descriptor.configurable && descriptor.enumerable,method+' ScrollResult');
+    result.interrupted=true;
+    const other=await second;
+    assert(other!==result && other.interrupted===false,method+' independent results');
     for(const key of members) for(const sentinel of [{},null,undefined,7]) {
-      const reads=[];let caught=false;
-      try {object[method](new Proxy({}, {get(_,name) {
+      const reads=[];let caught=false,error;
+      const pending=object[method](new Proxy({}, {get(_,name) {
         reads.push(name); if(name===key) throw sentinel;return undefined;
-      }, has() {throw Error('Get required');}}));} catch(e) {caught=true;}
-      assert(!caught, method+' silently cancels conversion failure');
+      }, has() {throw Error('Get required');}}));
+      assert(pending instanceof Promise,method+' getter error returns a promise');
+      try {await pending;} catch(e) {caught=true;error=e;}
+      assert(caught && error===sentinel,method+' preserves getter exception identity');
       assert(reads.join()===members.slice(0,members.indexOf(key)+1).join(),method+' conversion order/short circuit: '+reads);
     }
     const reads=[];
-    object[method](new Proxy({}, {get(_,name) {reads.push(name);return 'invalid';}}));
+    let error;
+    try {await object[method](new Proxy({}, {get(_,name) {reads.push(name);return 'invalid';}}));}
+    catch(e) {error=e;}
+    assert(error instanceof TypeError,method+' rejects invalid enum');
     assert(reads.join()==='behavior',method+' invalid enum must stop conversion');
   }
   window.scrollTo(10,20);
   for(const init of [1,true,'init',1n,Symbol(),{behavior:'invalid',left:99,top:99}]) {
-    window.scrollTo(init);
+    let error;
+    try {await window.scrollTo(init);} catch(e) {error=e;}
+    assert(error instanceof TypeError,'invalid Window dictionary rejects');
     assert(scrollX===10 && scrollY===20,'failed one-argument dictionary must not change position');
   }
   let later=0;
-  window.scrollTo({get left(){throw 7;},get top(){later++;return 99;}});
+  let failure;
+  try {await window.scrollTo({get left(){throw 7;},get top(){later++;return 99;}});} catch(e) {failure=e;}
+  assert(failure===7,'Window preserves conversion exception identity');
   assert(later===0 && scrollX===10 && scrollY===20,'abrupt conversion cannot partially scroll');
   for(const object of [window,box]) for(const method of ['scrollTo','scrollBy']) {
     const reads=[];const options=function(){};
@@ -34,7 +52,10 @@
     object[method](options);
     assert(reads.join()==='behavior,left,top',method+' callable dictionary branch');
     let first=0,second=0;
-    object[method]({valueOf(){first++;throw 7;}},{valueOf(){second++;return 2;}});
+    let error;
+    try {await object[method]({valueOf(){first++;throw 7;}},{valueOf(){second++;return 2;}});}
+    catch(e) {error=e;}
+    assert(error===7,method+' numeric error boundary');
     assert(first===1 && second===0,method+' numeric overload stops at first error');
   }
   window.scrollTo(10,20);
@@ -46,10 +67,15 @@
   assert(scrollX===10 && scrollY===20,'nonfinite deltas normalize to zero');
   for(const method of ['scroll','scrollTo','scrollBy','scrollIntoView']) {
     const detached=document.createElement('div'),reads=[];
-    detached[method](new Proxy({}, {get(_,name){reads.push(name);return undefined;}}));
+    const result=await detached[method](new Proxy({}, {get(_,name){reads.push(name);return undefined;}}));
+    assert(result.interrupted===false,method+' detached scroll completes');
     const expected=method==='scrollIntoView'?'behavior,block,container,inline':'behavior,left,top';
     assert(reads.join()===expected,method+' converts detached receiver options');
   }
+  const removed=document.createElement('div');
+  document.body.append(removed);
+  const result=await removed.scrollIntoView({get behavior(){removed.remove();return 'instant';}});
+  assert(!removed.isConnected && result.interrupted===false,'removal during conversion completes');
   let prototypeReads=0;
   try {
     for(const name of ['behavior','left','top']) Object.defineProperty(Object.prototype,name,{configurable:true,get(){prototypeReads++;throw Error('nullish prototype');}});
