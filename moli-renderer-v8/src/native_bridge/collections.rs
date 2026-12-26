@@ -35,6 +35,16 @@ mod radio_node_list;
 mod shared;
 mod templates;
 
+#[cfg(test)]
+thread_local! {
+    static NAMED_ITEM_INSPECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_named_item_inspections_for_test() -> usize {
+    NAMED_ITEM_INSPECTIONS.replace(0)
+}
+
 pub(super) use bridge_callbacks::{
     bridge_create_html_collection_callback, bridge_create_live_html_collection_callback,
     bridge_create_live_node_list_callback, bridge_create_node_list_callback,

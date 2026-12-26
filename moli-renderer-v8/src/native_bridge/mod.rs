@@ -65,6 +65,8 @@ pub(crate) use active_child_window::{
     restore_deferred_active_child_window_scope_if_present,
 };
 pub(crate) use child_window_surface::CALLBACK_ERROR_WINDOW_HANDLE_SLOT;
+#[cfg(test)]
+pub(crate) use collections::take_named_item_inspections_for_test;
 pub(crate) use collections::{
     build_static_handle_node_list_wrapper, install_collection_template_bindings,
     serialize_collection,

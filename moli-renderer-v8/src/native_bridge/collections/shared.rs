@@ -107,6 +107,8 @@ pub(super) fn matching_items<'a>(
     key: &'a str,
 ) -> impl Iterator<Item = DomHandle> + 'a {
     handles.iter().copied().filter(move |handle| {
+        #[cfg(test)]
+        NAMED_ITEM_INSPECTIONS.set(NAMED_ITEM_INSPECTIONS.get() + 1);
         host.dom_host()
             .node(*handle)
             .and_then(Node::as_element)
