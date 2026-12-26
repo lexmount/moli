@@ -595,6 +595,12 @@ impl PageScriptHost {
             .document_snapshot(self.dom_host(), document)
     }
 
+    pub(crate) fn document_selection_is_backward(&self, document: DomHandle) -> bool {
+        self.selection_record_registry
+            .document_record(document)
+            .is_some_and(|record| record.direction == SelectionDirection::Backward)
+    }
+
     pub(crate) fn document_editing_selection(
         &self,
         document: DomHandle,
