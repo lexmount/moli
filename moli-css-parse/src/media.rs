@@ -1,6 +1,6 @@
 //! Native Stylo media-query parsing and evaluation, shared by DOM and renderer users.
 
-use crate::device::create_device;
+use crate::device::create_style_device;
 use cssparser::Parser;
 use euclid::{Scale, Size2D};
 use style::{
@@ -79,14 +79,14 @@ pub fn screen_media_query_matches(
     } else {
         QuirksMode::NoQuirks
     };
-    let device = create_device(
+    let device = create_style_device(
         style::media_queries::MediaType::screen(),
         quirks_mode,
         Size2D::new(viewport.0, viewport.1),
         Size2D::new(screen.0 * pixel_ratio, screen.1 * pixel_ratio),
         Scale::new(pixel_ratio),
         style::queries::values::PrefersColorScheme::Light,
-        Default::default(),
+        None,
     );
     let mut context = detached_rule_context(CssRuleType::Media, quirks_mode);
     let media = MediaList::parse(&mut context, &mut Parser::new(media_text));
