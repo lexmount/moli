@@ -57,9 +57,74 @@
         }
       }
     }
+
+    for (let t = 0; t < owners.length; ++t) {
+      const target = owners[t];
+      target.__handlerOwnerMarker = t;
+      for (let s = 0; s < owners.length; ++s) {
+        for (const name of ['onresize', 'onerror']) {
+          check(`${s}->${t}:${name}:lazy-content`, true, () => {
+            owners.forEach(owner => { owner[name] = null; });
+            target.document.body.setAttribute(name, 'return __handlerOwnerMarker;');
+            try {
+              const accessor = Object.getOwnPropertyDescriptor(owners[s], name).get;
+              const handler = accessor.call(target);
+              const TargetFunction = Object.getOwnPropertyDescriptor(target, name).get.constructor;
+              return typeof handler === 'function' && handler() === t && handler.call(target) === t &&
+                handler.constructor === TargetFunction &&
+                handler === target.document.body[name] &&
+                owners.every((owner, i) => i === t || owner[name] === null);
+            } finally {
+              target.document.body.removeAttribute(name);
+            }
+          });
+        }
+        check(`${s}->${t}:dispatch-order`, ['before', 'replacement', 'after',
+          'before', 'after', 'before', 'after', 'readded'], () => {
+          const trace = [];
+          const before = () => trace.push('before');
+          const after = () => trace.push('after');
+          const descriptor = Object.getOwnPropertyDescriptor(owners[s], 'onresize');
+          const callback = label => function (event) {
+            trace.push(this === target && event.currentTarget === target ? label : 'wrong receiver');
+            return false;
+          };
+          const dispatch = () => target.dispatchEvent(new Event('resize', {cancelable: true}));
+          try {
+            target.addEventListener('resize', before);
+            descriptor.set.call(target, callback('original'));
+            target.addEventListener('resize', after);
+            descriptor.set.call(target, callback('replacement'));
+            if (dispatch() !== false) trace.push('not canceled');
+            descriptor.set.call(target, null);
+            if (dispatch() !== true) trace.push('still canceled');
+            descriptor.set.call(target, callback('readded'));
+            if (dispatch() !== false) trace.push('not canceled');
+            return trace;
+          } finally {
+            target.removeEventListener('resize', before);
+            target.removeEventListener('resize', after);
+            target.onresize = null;
+          }
+        });
+      }
+      for (let s = 0; s < 2; ++s) {
+        check(`${s}->${t}:borrowed-body-getter`, true, () => {
+          target.document.body.setAttribute('onresize', 'return this.__handlerOwnerMarker;');
+          try {
+            const getter = Object.getOwnPropertyDescriptor(owners[s].HTMLBodyElement.prototype,
+              'onresize').get;
+            const handler = getter.call(target.document.body);
+            return handler === target.onresize && handler.call(target) === t &&
+              handler.constructor === Object.getOwnPropertyDescriptor(target, 'onresize').get.constructor;
+          } finally { target.document.body.removeAttribute('onresize'); }
+        });
+      }
+    }
   } finally {
     owners.forEach((owner, i) => {
       names.forEach((name, j) => { owner[name] = saved[i][j]; });
+      delete owner.__handlerOwnerMarker;
     });
   }
   const failures = rows.filter(row => !row.pass);
