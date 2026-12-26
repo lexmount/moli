@@ -41,5 +41,16 @@
       }
     }
   }
+  for (const [property, make] of [
+    ['width', () => new CSSMathSum(CSS.px(2), CSS.em(3))],
+    ['font-size', () => new CSSMathSum(CSS.px(2), CSS.em(3))],
+    ['opacity', () => new CSSMathSum(CSS.number(.2), CSS.number(.3))],
+    ['line-height', () => new CSSMathSum(CSS.number(2), CSS.number(3))],
+    ['transition-delay', () => new CSSMathSum(CSS.s(2), CSS.ms(3))]
+  ]) {
+    const el = document.createElement('div'); let error = null;
+    try { el.attributeStyleMap.set(property, make()); } catch(e) { error = e.name; }
+    check(error === null && el.style.getPropertyValue(property) !== '', property + ':valid numeric longhand', {error, cssText: el.style.cssText});
+  }
   return JSON.stringify(result);
 })()

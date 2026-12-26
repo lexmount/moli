@@ -273,5 +273,5 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
         .unwrap();
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]));
-    assert_eq!(result["checks"], 684);
+    assert_eq!(result["checks"], 689);
 }
