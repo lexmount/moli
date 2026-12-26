@@ -101,7 +101,7 @@ impl ImageStylesheets {
         let (lock, ua) = &*IMAGE_UA;
         let adapter = StyloDomStyleAdapter::with_shared_lock(lock.clone());
         let document = host.document_handle();
-        let metrics = BrowserFontMetrics::for_svg_image();
+        let metrics = BrowserFontMetrics::new(1.0);
         let initial_style = metrics.initial_style();
         let device = Device::new(
             MediaType::screen(),

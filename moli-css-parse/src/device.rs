@@ -49,7 +49,7 @@ pub(crate) fn create_device(
     color_scheme: PrefersColorScheme,
     preferences: style::device::servo::ServoMediaFeaturePreferences,
 ) -> Device {
-    let metrics = BrowserFontMetrics::for_document(1.0);
+    let metrics = BrowserFontMetrics::new(1.0);
     let initial_style = metrics.initial_style();
     let mut device = Device::new(
         media_type,
@@ -75,24 +75,14 @@ const FIXED_MEDIUM_PX: f32 = 13.0;
 pub struct BrowserFontMetrics {
     medium: Length,
     fixed: Length,
-    use_ahem_metrics: bool,
 }
 
 impl BrowserFontMetrics {
     /// Scale each default independently before Stylo looks up keyword sizes.
-    pub fn for_document(text_scale: f32) -> Self {
+    pub fn new(text_scale: f32) -> Self {
         Self {
             medium: Length::new((FONT_MEDIUM_PX * text_scale).round()),
             fixed: Length::new((FIXED_MEDIUM_PX * text_scale).round()),
-            use_ahem_metrics: true,
-        }
-    }
-
-    /// Inert SVG images have no document text scaling or test font metrics.
-    pub fn for_svg_image() -> Self {
-        Self {
-            use_ahem_metrics: false,
-            ..Self::for_document(1.0)
         }
     }
 
@@ -116,9 +106,7 @@ impl FontMetricsProvider for BrowserFontMetrics {
         _flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
         let mut metrics = FontMetrics::default();
-        if self.use_ahem_metrics
-            && let Some(SingleFontFamily::FamilyName(name)) =
-                font.font_family.families.iter().next()
+        if let Some(SingleFontFamily::FamilyName(name)) = font.font_family.families.iter().next()
             && AsRef::<str>::as_ref(&name.name).eq_ignore_ascii_case("Ahem")
         {
             metrics.zero_advance_measure = Some(base_size);

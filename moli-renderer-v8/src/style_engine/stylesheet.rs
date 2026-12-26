@@ -343,7 +343,7 @@ pub(super) fn new_style_device_with_viewport(
     let screen_width = viewport.screen_width.unwrap_or(f64::from(width)) as f32;
     let screen_height = viewport.screen_height.unwrap_or(f64::from(height)) as f32;
     let scale = environment.preferred_text_scale();
-    let metrics = BrowserFontMetrics::for_document(scale);
+    let metrics = BrowserFontMetrics::new(scale);
     let initial_style = metrics.initial_style();
     let mut device = Device::new(
         environment.stylo_media_type(),
