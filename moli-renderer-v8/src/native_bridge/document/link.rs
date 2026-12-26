@@ -1,5 +1,4 @@
-use super::insert_html::plaintext_insertion;
-use super::insert_text::{editing_host_at_boundary, rich_editing_host_for_selection};
+use super::insert_text::{node_has_rich_editing_host, rich_editing_host_for_selection};
 use crate::context_bootstrap::{link_editable_selection, unlink_editable_selection};
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -39,8 +38,7 @@ pub(super) fn exec_command_link(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     let is_editable = |runtime: &PageScriptHost, handle| {
-        editing_host_at_boundary(runtime, document, handle) == Some(host)
-            && !plaintext_insertion(runtime, document, host, handle)
+        node_has_rich_editing_host(runtime, document, host, handle)
     };
     let (notify, input_type) = match href {
         Some(href) => (

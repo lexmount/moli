@@ -1,11 +1,11 @@
 use smallvec::SmallVec;
 
-use super::{PageScriptHost, insert_html::plaintext_insertion};
+use super::PageScriptHost;
 use crate::context_bootstrap::{
     TextInsertion, replace_editable_selection_paragraph, replace_editable_selection_text,
 };
 use crate::document_runtime::DomHandle;
-use crate::dom::native::NodeType;
+use crate::dom::native::{ContentEditableState, Node, NodeType};
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, dispatch_public_event, is_text_control_user_editable,
     replace_text_control_selection_with_input_event,
@@ -78,6 +78,25 @@ pub(crate) fn editing_host_for_input(
     (host == target_host || runtime.document_design_mode_enabled(document)).then_some(host)
 }
 
+// Use the host returned by contenteditable_editing_host. Only a non-editable
+// boundary can start a separate editor with a different mode.
+pub(crate) fn is_plaintext_editing_host(runtime: &PageScriptHost, host: DomHandle) -> bool {
+    let dom = runtime.dom_host();
+    if !dom.element(host).is_some_and(|element| {
+        element.content_editable_state() == ContentEditableState::PlaintextOnly
+    }) {
+        return false;
+    }
+    // In designMode the body represents the document editor.
+    !dom.owner_document_handle(host).is_some_and(|document| {
+        runtime.document_design_mode_enabled(document)
+            && dom
+                .node(document)
+                .and_then(Node::as_document)
+                .is_some_and(|node| node.body_handle(dom.dom(), document) == Some(host))
+    })
+}
+
 pub(super) fn rich_editing_host_for_selection(
     runtime: &PageScriptHost,
     document: DomHandle,
@@ -86,11 +105,7 @@ pub(super) fn rich_editing_host_for_selection(
     else {
         return None;
     };
-    let selection = runtime.document_editing_selection(document)?;
-    [selection.start, selection.end]
-        .into_iter()
-        .all(|point| !plaintext_insertion(runtime, document, host, point.container))
-        .then_some(host)
+    (!is_plaintext_editing_host(runtime, host)).then_some(host)
 }
 
 pub(super) fn editing_host_at_boundary(
@@ -112,7 +127,7 @@ pub(crate) fn node_has_rich_editing_host(
     node: DomHandle,
 ) -> bool {
     editing_host_at_boundary(runtime, document, node) == Some(host)
-        && !plaintext_insertion(runtime, document, host, node)
+        && !is_plaintext_editing_host(runtime, host)
 }
 
 pub(super) fn exec_command_insert_text(

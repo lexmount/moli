@@ -1,8 +1,7 @@
 use super::PageScriptHost;
-use super::insert_html::plaintext_insertion;
 use super::insert_text::{
     EditingInsertionTarget, editing_host_at_boundary, editing_insertion_target,
-    rich_editing_host_for_selection,
+    node_has_rich_editing_host, rich_editing_host_for_selection,
 };
 use crate::context_bootstrap::{
     replace_editable_selection_horizontal_rule, replace_editable_selection_line_break,
@@ -33,8 +32,7 @@ pub(super) fn exec_command_insert_horizontal_rule(
     let scope = &mut v8::ContextScope::new(scope, context);
     let is_editable = |runtime: &PageScriptHost, node| {
         runtime.document_is_fully_active(document)
-            && editing_host_at_boundary(runtime, document, node) == Some(host)
-            && !plaintext_insertion(runtime, document, host, node)
+            && node_has_rich_editing_host(runtime, document, host, node)
     };
     if replace_editable_selection_horizontal_rule(scope, runtime_ptr, document, host, is_editable)
         .is_none()

@@ -1,7 +1,8 @@
 use super::*;
 use crate::context_bootstrap::readonly_data_transfer_for_input;
 use crate::dom::forms::{InputStepDirection, step_number_from_user_input};
-use crate::dom::native::{ContentEditableState, SelectedFile};
+use crate::dom::native::SelectedFile;
+use crate::native_bridge::document::is_plaintext_editing_host;
 use crate::native_bridge::element::{
     cache_input_files_from_selected_files, construct_transfer_input_event,
     focus_element_preserving_selection, is_text_control_user_editable,
@@ -252,16 +253,6 @@ fn child_index<'s>(
         }
     }
     None
-}
-
-fn is_plaintext_editing_host(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .dom()
-        .element(handle)
-        .is_some_and(|element| {
-            element.content_editable_state() == ContentEditableState::PlaintextOnly
-        })
 }
 
 fn perform_contenteditable_drop_default_action<'s>(

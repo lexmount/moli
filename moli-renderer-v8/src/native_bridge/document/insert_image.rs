@@ -1,5 +1,4 @@
-use super::insert_html::plaintext_insertion;
-use super::insert_text::{editing_host_at_boundary, rich_editing_host_for_selection};
+use super::insert_text::{node_has_rich_editing_host, rich_editing_host_for_selection};
 use crate::context_bootstrap::replace_editable_selection_with_image;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::DomStringValue;
@@ -26,8 +25,7 @@ pub(super) fn exec_command_insert_image(
     let scope = &mut v8::ContextScope::new(scope, context);
     let is_editable = |runtime: &PageScriptHost, node| {
         runtime.document_is_fully_active(document)
-            && editing_host_at_boundary(runtime, document, node) == Some(host)
-            && !plaintext_insertion(runtime, document, host, node)
+            && node_has_rich_editing_host(runtime, document, host, node)
     };
     if replace_editable_selection_with_image(
         scope,

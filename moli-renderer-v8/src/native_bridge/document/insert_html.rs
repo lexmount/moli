@@ -1,13 +1,14 @@
 use super::PageScriptHost;
 use super::insert_text::{
     EditingInsertionTarget, editing_host_at_boundary, editing_insertion_target,
+    is_plaintext_editing_host,
 };
 use crate::{
     context_bootstrap::{
         TextInsertion, replace_editable_selection_fragment, replace_editable_selection_text,
     },
     document_runtime::DomHandle,
-    dom::native::{ContentEditableState, DomHost, NativeDom, Node, NodeData},
+    dom::native::{DomHost, NativeDom, Node, NodeData},
     native_bridge::{
         element::{
             ComputedStyleRead, TextEditInputType, construct_input_event, dispatch_public_event,
@@ -126,7 +127,7 @@ fn insert_editing_content(
         runtime.document_is_fully_active(document)
             && editing_host_at_boundary(runtime, document, node) == Some(host)
     };
-    let plaintext = plaintext_insertion(runtime, document, host, context);
+    let plaintext = is_plaintext_editing_host(runtime, host);
     let (text, insertion) = match content {
         EditingContent::InsertHtml(markup) if !plaintext => {
             let fragment = runtime.build_editing_fragment(
@@ -243,38 +244,6 @@ fn insert_editing_content(
         )?;
     }
     Some(())
-}
-
-pub(super) fn plaintext_insertion(
-    runtime: &PageScriptHost,
-    document: DomHandle,
-    host: DomHandle,
-    mut context: DomHandle,
-) -> bool {
-    let dom = runtime.dom_host();
-    if runtime.document_design_mode_enabled(document)
-        && dom
-            .node(document)
-            .and_then(Node::as_document)
-            .is_some_and(|node| node.body_handle(dom.dom(), document) == Some(host))
-    {
-        return false;
-    }
-    while let Some(node) = dom.node(context) {
-        match node
-            .as_element()
-            .map(|element| element.content_editable_state())
-        {
-            Some(ContentEditableState::PlaintextOnly) => return true,
-            Some(ContentEditableState::True | ContentEditableState::False) => return false,
-            _ => {}
-        }
-        let Some(parent) = node.parent_node_id().filter(|_| context != host) else {
-            break;
-        };
-        context = parent;
-    }
-    false
 }
 
 fn preserves_spaces(white_space: ComputedWhiteSpaceCollapseKind) -> bool {
