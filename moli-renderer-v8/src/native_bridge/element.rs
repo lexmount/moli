@@ -1373,6 +1373,10 @@ fn element_attributes_getter_function<'s>(
         rv.set_undefined();
         return;
     };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let wrapper = super::document::live_named_node_map_wrapper(scope, runtime_ptr, args.this());
     rv.set(wrapper.into());
 }
