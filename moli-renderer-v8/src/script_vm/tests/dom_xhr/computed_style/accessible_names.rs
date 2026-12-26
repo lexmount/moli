@@ -81,6 +81,70 @@ fn labelledby_follows_live_shadow_reference_targets_in_all_reference_sources() {
 }
 
 #[test]
+fn native_labels_follow_shadow_targets_in_shadow_including_tree_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/shadow-control-labels.html",
+        r#"<!doctype html>
+        <label id=first for=outer>A</label>
+        <div id=outer></div>
+        <label for=outer>F</label>
+        <label for=field>Outside</label>"#,
+    );
+    let reflected = vm
+        .eval(
+            r#"
+            (() => {
+              const host = document.getElementById('outer');
+              const root = host.attachShadow({mode: 'closed', referenceTarget: 'inner'});
+              root.innerHTML = '<label for="inner">B</label><div id="inner"></div><label for="inner">E</label>';
+              window.controls = root.getElementById('inner').attachShadow({
+                mode: 'open', referenceTarget: 'field'
+              });
+              controls.innerHTML = '<label for="field">C</label><input id="field"><label for="field">D</label><input id="other">';
+              window.fieldLabels = controls.getElementById('field').labels;
+              return [document.getElementById('first').control === host,
+                      Array.from(fieldLabels, label => label.textContent).join('')].join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(reflected, "true|ABCDEF");
+    check_name(&vm, "field", "A B C D E F");
+    check_name(&vm, "other", "");
+
+    vm.eval("controls.referenceTarget = 'other'").unwrap();
+    assert_eq!(vm.eval("fieldLabels.length").unwrap(), "2");
+    check_name(&vm, "field", "C D");
+    check_name(&vm, "other", "A B E F");
+    vm.eval("controls.referenceTarget = 'missing'").unwrap();
+    check_name(&vm, "other", "");
+}
+
+#[test]
+fn implicit_labels_use_the_first_labelable_shadow_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/implicit-shadow-label.html",
+        r#"<!doctype html>
+        <label>Choose<input type=hidden><span><x-control id=host></x-control></span><input id=next></label>"#,
+    );
+    vm.eval(
+        r#"
+        window.controlRoot = document.getElementById('host').attachShadow({
+          mode: 'open', referenceTarget: 'choice'
+        });
+        controlRoot.innerHTML = '<input id="choice">';
+        "#,
+    )
+    .unwrap();
+    check_name(&vm, "choice", "Choose");
+    check_name(&vm, "next", "");
+
+    vm.eval("controlRoot.referenceTarget = null").unwrap();
+    check_name(&vm, "choice", "");
+    check_name(&vm, "next", "Choose");
+}
+
+#[test]
 fn generated_text_wraps_contents_without_implicit_spaces_or_overriding_labels() {
     let vm = new_parsed_test_vm(
         "https://example.test/ax-pseudo.html",

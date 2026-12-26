@@ -432,24 +432,24 @@ fn ax_native_element_name(
     element: &Element,
     visited: &mut HashSet<NodeId>,
 ) -> Result<Option<String>, AxUnavailable> {
-    if ax_is_labelable(element) {
-        let labels = ax_labels_for_control(document, node_id);
-        if !labels.is_empty() {
-            let mut parts = Vec::new();
-            for label_id in labels {
-                let part = ax_node_name(
-                    document,
-                    projection,
-                    label_id,
-                    AxNameTraversal::NativeLabel,
-                    visited,
-                )?;
-                if !part.value.is_empty() {
-                    parts.push(part.value);
-                }
+    let labels = document.labels_for_control(node_id, |_, element| {
+        element.is_builtin_labelable() || element.is_form_associated_custom_element()
+    });
+    if !labels.is_empty() {
+        let mut parts = Vec::new();
+        for label_id in labels {
+            let part = ax_node_name(
+                document,
+                projection,
+                label_id,
+                AxNameTraversal::NativeLabel,
+                visited,
+            )?;
+            if !part.value.is_empty() {
+                parts.push(part.value);
             }
-            return Ok(Some(parts.join(" ")));
         }
+        return Ok(Some(parts.join(" ")));
     }
 
     if element.is_html_option() {
@@ -553,72 +553,6 @@ fn sole_image_caption(document: &NativeDom, image: NodeId) -> Option<NodeId> {
 fn nonempty_ax_text(value: &str) -> Option<String> {
     let value = normalize_ax_whitespace(value);
     (!value.is_empty()).then_some(value)
-}
-
-fn ax_labels_for_control(document: &NativeDom, control_id: NodeId) -> Vec<NodeId> {
-    let Some(control) = document.node(control_id).and_then(Node::as_element) else {
-        return Vec::new();
-    };
-    if !ax_is_labelable(control) {
-        return Vec::new();
-    }
-
-    let tree_scope = ax_tree_scope_root(document, control_id);
-    document
-        .elements_by_tag_name(tree_scope, "label", true)
-        .into_iter()
-        .filter(|label_id| ax_label_controls(document, *label_id, control_id, tree_scope))
-        .collect()
-}
-
-fn ax_label_controls(
-    document: &NativeDom,
-    label_id: NodeId,
-    control_id: NodeId,
-    tree_scope: NodeId,
-) -> bool {
-    let Some(label) = document.node(label_id).and_then(Node::as_element) else {
-        return false;
-    };
-    if !label.is_html_label() {
-        return false;
-    }
-
-    if let Some(for_id) = label.attribute("for") {
-        return ax_element_by_id(document, tree_scope, for_id) == Some(control_id)
-            && document
-                .node(control_id)
-                .and_then(Node::as_element)
-                .is_some_and(ax_is_labelable);
-    }
-
-    ax_first_labelable_descendant(document, label_id) == Some(control_id)
-}
-
-fn ax_first_labelable_descendant(document: &NativeDom, label_id: NodeId) -> Option<NodeId> {
-    let mut stack = document.child_ids_reversed(label_id).collect::<Vec<_>>();
-    while let Some(node_id) = stack.pop() {
-        if document
-            .node(node_id)
-            .and_then(Node::as_element)
-            .is_some_and(ax_is_labelable)
-        {
-            return Some(node_id);
-        }
-        stack.extend(document.child_ids_reversed(node_id));
-    }
-    None
-}
-
-fn ax_is_labelable(element: &Element) -> bool {
-    if element.namespace() != "http://www.w3.org/1999/xhtml" {
-        return false;
-    }
-    match element.local_name() {
-        "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
-        "input" => element.is_html_input() && element.input_type() != InputType::Hidden,
-        _ => false,
-    }
 }
 
 fn ax_is_text_control(element: &Element) -> bool {

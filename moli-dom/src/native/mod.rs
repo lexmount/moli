@@ -49,9 +49,9 @@ pub use host::{
 };
 use host::{ContentPatchMarkers, StylesheetCandidateRegistries};
 pub use host::{
-    ElementReference, HostElementSnapshot, HtmlContentPatchPlan, ShadowRootBindingSnapshot,
-    ShadowRootInclusion, ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile,
-    ShadowRootRegistryAttributePolicy, SvgUseInstance,
+    ElementReference, HostElementSnapshot, HtmlContentPatchPlan, LabelAssociation,
+    ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit, ShadowRootKind,
+    ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy, SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,

@@ -616,6 +616,17 @@ impl Element {
         self.is_html_element("label")
     }
 
+    pub fn is_builtin_labelable(&self) -> bool {
+        if self.namespace() != "http://www.w3.org/1999/xhtml" {
+            return false;
+        }
+        match self.local_name() {
+            "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
+            "input" => self.input_type() != InputType::Hidden,
+            _ => false,
+        }
+    }
+
     pub fn is_html_textarea(&self) -> bool {
         self.is_html_element("textarea")
     }

@@ -25,6 +25,7 @@ mod html_serialization;
 mod image_map;
 mod inheritance;
 pub use inheritance::{CssDirection, first_strong_text_direction, html_auto_directionality_root};
+mod labels;
 mod layout_tracking;
 mod mutation;
 mod parser;
@@ -45,6 +46,7 @@ pub use focus::DomFocusStateChange;
 pub use html_serialization::{
     ShadowRootInclusion, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
 };
+pub use labels::LabelAssociation;
 pub use stylesheet_candidates::StylesheetCandidateTreeScopeSnapshots;
 pub(crate) use stylesheet_candidates::{StylesheetCandidateChanges, StylesheetCandidateRegistries};
 
