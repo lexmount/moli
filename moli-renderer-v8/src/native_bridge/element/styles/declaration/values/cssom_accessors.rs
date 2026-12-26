@@ -21,11 +21,6 @@ pub(super) fn canonical_computed_cssom_query_property_name(property: &str) -> Op
             .then(|| property.to_owned());
     }
     let property = canonical_style_property_name(property);
-    let property = if property == "-webkit-transform" {
-        "transform".to_owned()
-    } else {
-        property
-    };
     computed_property_is_queryable(&property).then_some(property)
 }
 

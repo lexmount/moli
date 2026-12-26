@@ -81,7 +81,6 @@ fn property_may_observe_used_geometry(property: &str) -> bool {
             | "top"
             | "bottom"
             | "transform"
-            | "-webkit-transform"
             | "transform-origin"
             | "perspective-origin"
     ) || ["min-", "max-", "margin", "padding", "inset", "grid", "flex"]

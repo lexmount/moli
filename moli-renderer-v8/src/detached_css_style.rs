@@ -1,12 +1,12 @@
 use crate::web_api_interfaces;
+use indexmap::IndexMap;
 use moli_css_parse::cssom_property_name_for_stylo;
-use std::{collections::HashSet, sync::LazyLock};
+use std::sync::LazyLock;
 
 use super::{
     css_style::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
         CssStyleDeclarationSetPropertyArgs, camel_case_style_property_name,
-        canonical_style_property_identifier,
     },
     util::{set_private_value, throw_type_error, v8_string},
     webidl,
@@ -90,432 +90,45 @@ struct CssStylePropertiesPrototypeDeclaration {
     css_float: (),
 }
 
-const LIGHTWEIGHT_STYLE_PROPERTIES: &[&str] = &[
-    "accent-color",
-    "all",
-    "align-content",
-    "align-items",
-    "align-self",
-    "alignment-baseline",
-    "aspect-ratio",
-    "baseline-shift",
-    "animation",
-    "animation-delay",
-    "animation-direction",
-    "animation-duration",
-    "animation-fill-mode",
-    "animation-iteration-count",
-    "animation-name",
-    "animation-play-state",
-    "animation-range",
-    "animation-range-end",
-    "animation-range-start",
-    "animation-timeline",
-    "animation-timing-function",
-    "appearance",
-    "backface-visibility",
-    "background",
-    "background-attachment",
-    "background-blend-mode",
-    "background-clip",
-    "background-color",
-    "background-image",
-    "background-origin",
-    "background-position",
-    "background-repeat",
-    "background-size",
-    "baseline-source",
-    "block-size",
-    "bookmark-level",
-    "bookmark-state",
-    "border",
-    "border-block-end-color",
-    "border-block-start-color",
-    "border-bottom",
-    "border-bottom-color",
-    "border-bottom-left-radius",
-    "border-bottom-right-radius",
-    "border-bottom-style",
-    "border-bottom-width",
-    "border-collapse",
-    "border-color",
-    "border-image",
-    "border-image-outset",
-    "border-image-repeat",
-    "border-image-slice",
-    "border-image-source",
-    "border-image-width",
-    "border-inline-end-color",
-    "border-inline-start-color",
-    "border-left",
-    "border-left-color",
-    "border-left-style",
-    "border-left-width",
-    "border-radius",
-    "border-right",
-    "border-right-color",
-    "border-right-style",
-    "border-right-width",
-    "border-spacing",
-    "border-style",
-    "border-top",
-    "border-top-color",
-    "border-top-left-radius",
-    "border-top-right-radius",
-    "border-top-style",
-    "border-top-width",
-    "border-width",
-    "bottom",
-    "box-shadow",
-    "box-sizing",
-    "caption-side",
-    "caret-color",
-    "clear",
-    "clip",
-    "clip-path",
-    "color",
-    "color-scheme",
-    "column-gap",
-    "column-rule-width",
-    "column-span",
-    "column-width",
-    "container",
-    "container-name",
-    "container-type",
-    "content",
-    "content-visibility",
-    "cursor",
-    "direction",
-    "display",
-    "empty-cells",
-    "filter",
-    "flex",
-    "flex-basis",
-    "flex-direction",
-    "flex-flow",
-    "flex-grow",
-    "flex-shrink",
-    "flex-wrap",
-    "float",
-    "font",
-    "font-family",
-    "font-kerning",
-    "font-size",
-    "font-style",
-    "font-variant",
-    "font-variant-alternates",
-    "font-variant-caps",
-    "font-variant-east-asian",
-    "font-variant-emoji",
-    "font-variant-ligatures",
-    "font-variant-numeric",
-    "font-variant-position",
-    "font-weight",
-    "forced-color-adjust",
-    "gap",
-    "grid-column",
-    "grid-column-end",
-    "grid-column-start",
-    "height",
-    "inset",
-    "isolation",
-    "justify-content",
-    "justify-self",
-    "left",
-    "letter-spacing",
-    "line-height",
-    "link-parameters",
-    "list-style",
-    "list-style-image",
-    "list-style-position",
-    "list-style-type",
-    "margin",
-    "margin-block",
-    "margin-block-end",
-    "margin-block-start",
-    "margin-bottom",
-    "margin-inline",
-    "margin-inline-end",
-    "margin-inline-start",
-    "margin-left",
-    "margin-right",
-    "margin-top",
-    "mask",
-    "mask-clip",
-    "mask-composite",
-    "mask-image",
-    "mask-mode",
-    "mask-origin",
-    "mask-position",
-    "mask-repeat",
-    "mask-size",
-    "max-height",
-    "max-width",
-    "min-height",
-    "min-width",
-    "mix-blend-mode",
-    "object-position",
-    "opacity",
-    "order",
-    "orphans",
-    "overscroll-behavior",
-    "overscroll-behavior-block",
-    "overscroll-behavior-inline",
-    "overscroll-behavior-x",
-    "overscroll-behavior-y",
-    "overflow",
-    "overflow-x",
-    "overflow-y",
-    "outline",
-    "outline-color",
-    "outline-style",
-    "outline-width",
-    "padding",
-    "padding-bottom",
-    "padding-block-end",
-    "padding-block-start",
-    "padding-inline-end",
-    "padding-inline-start",
-    "padding-left",
-    "padding-right",
-    "padding-top",
-    "page-break-after",
-    "page-break-before",
-    "page-break-inside",
-    "perspective",
-    "perspective-origin",
-    "place-content",
-    "pointer-events",
-    "position",
-    "print-color-adjust",
-    "quotes",
-    "reading-flow",
-    "reading-order",
-    "right",
-    "rotate",
-    "row-gap",
-    "scale",
-    "scroll-margin-top",
-    "scroll-padding-bottom",
-    "scroll-snap-align",
-    "scrollbar-color",
-    "scrollbar-width",
-    "shape-margin",
-    "table-layout",
-    "text-align",
-    "text-decoration",
-    "text-decoration-color",
-    "text-decoration-fill",
-    "text-decoration-inset",
-    "text-decoration-line",
-    "text-decoration-skip-ink",
-    "text-decoration-skip-spaces",
-    "text-decoration-stroke",
-    "text-decoration-style",
-    "text-decoration-thickness",
-    "text-emphasis",
-    "text-emphasis-color",
-    "text-emphasis-position",
-    "text-emphasis-style",
-    "text-indent",
-    "text-shadow",
-    "text-size-adjust",
-    "text-transform",
-    "text-underline-offset",
-    "text-underline-position",
-    "tab-size",
-    "top",
-    "touch-action",
-    "transform",
-    "transform-origin",
-    "transform-style",
-    "transition",
-    "transition-behavior",
-    "transition-delay",
-    "transition-duration",
-    "transition-property",
-    "transition-timing-function",
-    "unicode-bidi",
-    "user-select",
-    "visibility",
-    "widows",
-    "will-change",
-    "zoom",
-    "-webkit-text-fill-color",
-    "-webkit-text-stroke",
-    "-webkit-text-stroke-color",
-    "-webkit-text-stroke-width",
-    "white-space",
-    "width",
-    "z-index",
-    "word-spacing",
-    "writing-mode",
-];
-const CSS_STYLE_DECLARATION_PROPERTY_ALIASES: &[&str] = &["color-adjust", "font-width"];
-const CSS_STYLE_DECLARATION_WEBKIT_ALIASES: &[&str] = &[
-    "webkitAlignContent",
-    "webkitAlignItems",
-    "webkitAlignSelf",
-    "webkitAnimation",
-    "webkitAnimationDelay",
-    "webkitAnimationDirection",
-    "webkitAnimationDuration",
-    "webkitAnimationFillMode",
-    "webkitAnimationIterationCount",
-    "webkitAnimationName",
-    "webkitAnimationPlayState",
-    "webkitAnimationTimingFunction",
-    "webkitAppearance",
-    "webkitBackfaceVisibility",
-    "WebKitBackgroundClip",
-    "webkitBackgroundOrigin",
-    "webkitBackgroundSize",
-    "webkitBorderBottomLeftRadius",
-    "webkitBorderBottomRightRadius",
-    "webkitBorderRadius",
-    "webkitBorderTopLeftRadius",
-    "webkitBorderTopRightRadius",
-    "webkitBoxShadow",
-    "webkitBoxSizing",
-    "webkitFilter",
-    "webkitFlex",
-    "webkitFlexBasis",
-    "webkitFlexDirection",
-    "webkitFlexFlow",
-    "webkitFlexGrow",
-    "webkitFlexShrink",
-    "webkitFlexWrap",
-    "webkitJustifyContent",
-    "webkitMask",
-    "webkitMaskBoxImage",
-    "webkitMaskBoxImageOutset",
-    "webkitMaskBoxImageRepeat",
-    "webkitMaskBoxImageSlice",
-    "webkitMaskBoxImageSource",
-    "webkitMaskBoxImageWidth",
-    "webkitMaskClip",
-    "webkitMaskComposite",
-    "webkitMaskImage",
-    "webkitMaskOrigin",
-    "webkitMaskPosition",
-    "webkitMaskRepeat",
-    "webkitMaskSize",
-    "webkitOrder",
-    "webkitPerspective",
-    "webkitPerspectiveOrigin",
-    "webkitTransform",
-    "webkitTransformOrigin",
-    "webkitTransformStyle",
-    "webkitTransition",
-    "webkitTransitionDelay",
-    "webkitTransitionDuration",
-    "webkitTransitionProperty",
-    "webkitTransitionTimingFunction",
-    "webkitUserSelect",
-];
-
-static CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES: LazyLock<HashSet<String>> =
-    LazyLock::new(|| {
-        let mut names = HashSet::new();
-        for_each_css_style_declaration_exposed_property_name(&mut |name| {
-            names.insert(name.to_owned());
-        });
-        names
-    });
-
-static CSS_STYLE_DECLARATION_STANDARD_PROPERTY_NAMES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| {
-        crate::style_engine::ensure_stylo_browser_compat_prefs();
-        let mut names = Vec::from(LIGHTWEIGHT_STYLE_PROPERTIES);
-        let mut seen = names.iter().copied().collect::<HashSet<_>>();
-        for name in moli_css_parse::stylo_enabled_style_rule_property_names() {
-            if seen.insert(name) {
-                names.push(name);
+// Install the same public spellings for CSSStyleProperties and lightweight
+// declarations. Derive the callback data once from the CSS spelling, before
+// converting to IDL case. The ordering of generated Stylo IDs is internal.
+static STYLE_ACCESSORS: LazyLock<IndexMap<String, String>> = LazyLock::new(|| {
+    crate::style_engine::ensure_stylo_browser_compat_prefs();
+    let mut accessors = IndexMap::new();
+    // Stylo exposes font-stretch for FontWidth. Also expose the CSS Fonts 4 spelling.
+    for css in moli_css_parse::stylo_enabled_style_rule_property_names()
+        .into_iter()
+        .chain(["font-width"])
+    {
+        let canonical = moli_css_parse::canonical_style_property_name(css);
+        for name in [
+            camel_case_style_property_name(css),
+            webkit_cased_style_property_name(css),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if name != css {
+                accessors.insert(name, canonical.clone());
             }
         }
-        names
-    });
+        accessors.insert(css.to_owned(), canonical);
+    }
+    // Historical mixed-case WebKit IDL spelling in addition to webkitBackgroundClip.
+    accessors.insert("WebKitBackgroundClip".into(), "background-clip".into());
+    accessors.sort_unstable_keys();
+    accessors
+});
 
 pub(crate) fn css_style_declaration_exposes_property_name(property: &str) -> bool {
-    CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES.contains(property)
-}
-
-pub(crate) fn css_style_declaration_standard_property_names() -> &'static [&'static str] {
-    &CSS_STYLE_DECLARATION_STANDARD_PROPERTY_NAMES
-}
-
-fn for_each_css_style_declaration_exposed_property_name(visit: &mut impl FnMut(&str)) {
-    let mut seen = HashSet::new();
-    for name in css_style_declaration_standard_property_names() {
-        for_each_css_property_accessor_name(name, &mut |name| {
-            if seen.insert(name.to_owned()) {
-                visit(name);
-            }
-        });
-    }
-    for_each_css_style_declaration_compat_alias_name_with_seen(&mut seen, visit);
-}
-
-fn for_each_css_style_declaration_compat_alias_name_with_seen(
-    seen: &mut HashSet<String>,
-    visit: &mut impl FnMut(&str),
-) {
-    for name in CSS_STYLE_DECLARATION_PROPERTY_ALIASES {
-        for_each_css_property_accessor_name(name, &mut |name| {
-            if seen.insert(name.to_owned()) {
-                visit(name);
-            }
-        });
-    }
-    for alias in CSS_STYLE_DECLARATION_WEBKIT_ALIASES {
-        if seen.insert((*alias).to_owned()) {
-            visit(alias);
-        }
-        if let Some(property_name) = webkit_css_property_name_for_alias(alias) {
-            for_each_css_property_accessor_name(&property_name, &mut |name| {
-                if seen.insert(name.to_owned()) {
-                    visit(name);
-                }
-            });
-        }
-    }
-}
-
-fn for_each_css_property_accessor_name(css_property_name: &str, visit: &mut impl FnMut(&str)) {
-    visit(css_property_name);
-    if let Some(camel_name) = camel_case_style_property_name(css_property_name)
-        && camel_name != css_property_name
-    {
-        visit(&camel_name);
-    }
-    if let Some(webkit_name) = webkit_cased_style_property_name(css_property_name) {
-        visit(&webkit_name);
-    }
+    STYLE_ACCESSORS.contains_key(property)
 }
 
 fn webkit_cased_style_property_name(property: &str) -> Option<String> {
     let suffix = property.strip_prefix("-webkit-")?;
     let camel = camel_case_style_property_name(suffix)?;
     Some(format!("webkit{}", uppercase_ascii_head(&camel)))
-}
-
-fn webkit_css_property_name_for_alias(alias: &str) -> Option<String> {
-    for prefix in ["WebKit", "Webkit", "webkit"] {
-        let Some(rest) = alias.strip_prefix(prefix) else {
-            continue;
-        };
-        if rest
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_uppercase())
-        {
-            return Some(format!(
-                "-webkit-{}",
-                moli_css_parse::camel_to_kebab(&lowercase_ascii_head(rest))
-            ));
-        }
-    }
-    None
 }
 
 fn uppercase_ascii_head(input: &str) -> String {
@@ -528,8 +141,6 @@ fn uppercase_ascii_head(input: &str) -> String {
     out.extend(chars);
     out
 }
-
-use moli_css_parse::decapitalize_ascii_head as lowercase_ascii_head;
 
 pub(crate) fn build_lightweight_css_font_face_descriptors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -642,17 +253,18 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
         "CSSStyleProperties" => {
             install_lightweight_css_style_prototype_template(scope, prototype, false);
             CssStylePropertiesPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            for_each_css_style_declaration_exposed_property_name(&mut |name| {
+            for (name, css) in &*STYLE_ACCESSORS {
                 if name != "cssFloat" {
                     install_style_property_template_accessor(
                         scope,
                         prototype,
                         name,
+                        css,
                         css_style_properties_property_getter_callback,
                         css_style_properties_property_setter_callback,
                     );
                 }
-            });
+            }
         }
         "CSSFontFaceDescriptors" => {
             install_lightweight_css_style_prototype_template(scope, prototype, true);
@@ -759,27 +371,29 @@ fn install_lightweight_style_property_template_accessors<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
 ) {
-    for_each_css_style_declaration_exposed_property_name(&mut |name| {
+    for (name, css) in &*STYLE_ACCESSORS {
         install_style_property_template_accessor(
             scope,
             target,
             name,
+            css,
             style_named_property_getter_callback,
             style_named_property_setter_callback,
         );
-    });
+    }
 }
 
 fn install_style_property_template_accessor<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
     name: &str,
+    css: &str,
     getter: impl v8::MapFnTo<v8::FunctionCallback>,
     setter: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
     // Preserve the public accessor spelling and store its CSS name as
     // callback data. Aliases and camel case are fixed at installation.
-    if let Some(name_value) = v8_string(scope, &canonical_style_property_identifier(name)) {
+    if let Some(name_value) = v8_string(scope, css) {
         let data = name_value.into();
         install_lightweight_style_template_accessor(
             scope,
@@ -797,21 +411,22 @@ fn install_descriptor_prototype_template_properties<'s>(
     prototype: v8::Local<'s, v8::ObjectTemplate>,
     properties: &[&str],
 ) {
-    let mut define = |name: &str| {
+    let mut define = |name: &str, css: &str| {
         install_style_property_template_accessor(
             scope,
             prototype,
             name,
+            css,
             style_named_property_getter_callback,
             style_named_property_setter_callback,
         );
     };
     for name in properties {
-        define(name);
+        define(name, name);
         if let Some(camel_name) = camel_case_style_property_name(name)
             && camel_name != *name
         {
-            define(&camel_name);
+            define(&camel_name, name);
         }
     }
 }
@@ -1193,107 +808,44 @@ fn style_item_callback<'s>(
 mod tests {
     use super::*;
 
-    fn scanned_css_property_accessor_exposes_name(
-        css_property_name: &str,
-        exposed_name: &str,
-    ) -> bool {
-        css_property_name == exposed_name
-            || camel_case_style_property_name(css_property_name)
-                .as_deref()
-                .is_some_and(|camel_name| camel_name == exposed_name)
-            || webkit_cased_style_property_name(css_property_name)
-                .as_deref()
-                .is_some_and(|webkit_name| webkit_name == exposed_name)
-    }
-
-    fn scanned_css_style_declaration_exposes_property_name(property: &str) -> bool {
-        css_style_declaration_standard_property_names()
-            .iter()
-            .any(|name| scanned_css_property_accessor_exposes_name(name, property))
-            || CSS_STYLE_DECLARATION_PROPERTY_ALIASES
-                .iter()
-                .any(|name| scanned_css_property_accessor_exposes_name(name, property))
-            || CSS_STYLE_DECLARATION_WEBKIT_ALIASES.contains(&property)
-            || CSS_STYLE_DECLARATION_WEBKIT_ALIASES.iter().any(|alias| {
-                webkit_css_property_name_for_alias(alias)
-                    .as_deref()
-                    .is_some_and(|name| scanned_css_property_accessor_exposes_name(name, property))
-            })
-    }
-
-    fn add_accessor_name_probes(probes: &mut HashSet<String>, property: &str) {
-        probes.insert(property.to_owned());
-        probes.insert(format!("{property}-unknown"));
-        probes.insert(uppercase_ascii_head(property));
-        if let Some(camel_name) = camel_case_style_property_name(property) {
-            probes.insert(camel_name.clone());
-            probes.insert(format!("{camel_name}Unknown"));
-            probes.insert(uppercase_ascii_head(&camel_name));
-        }
-        if let Some(webkit_name) = webkit_cased_style_property_name(property) {
-            probes.insert(webkit_name.clone());
-            probes.insert(format!("{webkit_name}Unknown"));
-            probes.insert(uppercase_ascii_head(&webkit_name));
-        }
-    }
-
     #[test]
-    fn css_style_declaration_exposed_name_registry_matches_scan_semantics() {
-        let mut probes = HashSet::new();
-        for property in css_style_declaration_standard_property_names()
-            .iter()
-            .chain(CSS_STYLE_DECLARATION_PROPERTY_ALIASES)
-        {
-            add_accessor_name_probes(&mut probes, property);
+    fn style_accessors_cover_enabled_author_properties_and_preserve_their_css_spelling() {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        for css in moli_css_parse::stylo_enabled_style_rule_property_names() {
+            let expected = moli_css_parse::canonical_style_property_name(css);
+            assert_eq!(STYLE_ACCESSORS.get(css), Some(&expected), "{css}");
+            let camel = camel_case_style_property_name(css).unwrap();
+            assert_eq!(STYLE_ACCESSORS.get(&camel), Some(&expected), "{camel}");
         }
-        for alias in CSS_STYLE_DECLARATION_WEBKIT_ALIASES {
-            probes.insert((*alias).to_owned());
-            probes.insert(format!("{alias}Unknown"));
-            probes.insert(uppercase_ascii_head(alias));
-            if let Some(property) = webkit_css_property_name_for_alias(alias) {
-                add_accessor_name_probes(&mut probes, &property);
-            }
-        }
-        probes.extend(
-            [
-                "",
-                "notAProperty",
-                "FontSize",
-                "font_size",
-                "WebKitTransform",
-                "WebkitTransform",
-                "webkitTransform",
-                "WebKitBackgroundClip",
-                "-webkit-transform",
-                "webkit-text-fill-color",
-                "webkitTextFillColor",
-                "color-adjust",
-                "colorAdjust",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-
-        for property in probes {
+        for (name, expected) in [
+            ("fontWidth", "font-stretch"),
+            ("cssFloat", "float"),
+            ("WebKitBackgroundClip", "background-clip"),
+            ("WebkitBackgroundClip", "background-clip"),
+            ("webkitBackgroundClip", "background-clip"),
+            ("webkitTransform", "transform"),
+            ("webkitMaskComposite", "-webkit-mask-composite"),
+            ("webkitMaskPositionX", "-webkit-mask-position-x"),
+            ("colorAdjust", "print-color-adjust"),
+        ] {
             assert_eq!(
-                css_style_declaration_exposes_property_name(&property),
-                scanned_css_style_declaration_exposes_property_name(&property),
-                "exposure changed for {property:?}"
+                STYLE_ACCESSORS.get(name).map(String::as_str),
+                Some(expected),
+                "{name}"
             );
         }
-    }
-
-    #[test]
-    fn css_style_declaration_registry_is_the_accessor_name_set() {
-        let mut accessor_names = HashSet::new();
-        for_each_css_style_declaration_exposed_property_name(&mut |name| {
-            accessor_names.insert(name.to_owned());
-        });
-
-        assert_eq!(
-            &*CSS_STYLE_DECLARATION_EXPOSED_PROPERTY_NAMES,
-            &accessor_names
-        );
+        for name in [
+            "",
+            "FontSize",
+            "WebKitTransform",
+            "-moz-animation",
+            "--x",
+            "widthUnknown",
+            "size",
+            "font_size",
+        ] {
+            assert!(!css_style_declaration_exposes_property_name(name), "{name}");
+        }
     }
 
     #[test]
