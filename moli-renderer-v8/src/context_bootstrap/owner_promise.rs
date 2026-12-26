@@ -49,6 +49,14 @@ pub(crate) enum OwnerPromiseSink {
 }
 
 impl OwnerPromiseSink {
+    /// Whether the page or worker still exists that waits for the result.
+    pub(crate) fn has_open_owner(&self) -> bool {
+        match self {
+            Self::Page(producer) => producer.is_open(),
+            Self::Worker { tx, .. } => !tx.is_closed(),
+        }
+    }
+
     /// Deliver exactly one result through the owner captured at registration.
     pub(crate) fn send(self, result: impl Into<OwnerPromiseResult>) {
         let result = result.into();

@@ -179,23 +179,18 @@ pub(crate) fn crypto_subtle_generate_key_callback<'s>(
             }
             if let Some((handle, completion_tx)) = register_webcrypto_task(scope, &promise) {
                 let usages = usages.clone();
-                handle.spawn_blocking(move || {
-                    let result = generate_rsa_key_pair(modulus_length_bits, &public_exponent)
+                spawn_webcrypto_job(handle, completion_tx, WebCryptoJobLength::Long, move || {
+                    generate_rsa_key_pair(modulus_length_bits, &public_exponent)
                         .map(|key_pair| {
-                            let (private_key, public_key) = generated_rsa_key_pair_payloads(
+                            key_pair_task_result(generated_rsa_key_pair_payloads(
                                 name,
                                 hash,
                                 extractable,
                                 &usages,
                                 key_pair,
-                            );
-                            WebCryptoTaskResult::CryptoKeyPair {
-                                private_key: Box::new(private_key),
-                                public_key: Box::new(public_key),
-                            }
+                            ))
                         })
-                        .map_err(WebCryptoRejection::from);
-                    completion_tx.send(result);
+                        .map_err(WebCryptoRejection::from)
                 });
                 return;
             }

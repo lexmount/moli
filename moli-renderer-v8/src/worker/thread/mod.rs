@@ -1518,6 +1518,9 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
                 #[cfg(test)]
                 nested_error_selection_gate,
             ));
+
+            // Its owner can join this thread and must not wait for blocking jobs.
+            runtime.shutdown_background();
         })
         .expect("failed to spawn worker thread");
 

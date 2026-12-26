@@ -383,10 +383,17 @@ pub(crate) fn crypto_subtle_derive_key_callback<'s>(
 
     if let Some((handle, completion_tx)) = register_webcrypto_task(scope, &promise) {
         let usages = usages.clone();
-        spawn_webcrypto_key_task(handle, completion_tx, move || {
+        let length = match &source {
+            DeriveKeySourceMaterial::Kdf { algorithm, .. } => kdf_job_length(*algorithm),
+            _ => WebCryptoJobLength::Short,
+        };
+        spawn_webcrypto_job(handle, completion_tx, length, move || {
             derive_source_material_bytes(source, target_length_bits)
                 .map_err(WebCryptoRejection::from)
-                .map(|key_bytes| derived_key_clone_payload(target, extractable, usages, key_bytes))
+                .map(|key_bytes| {
+                    let key = derived_key_clone_payload(target, extractable, usages, key_bytes);
+                    WebCryptoTaskResult::CryptoKey(Box::new(key))
+                })
         });
         return;
     }

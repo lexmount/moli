@@ -6,6 +6,7 @@ mod child_navigation_wait;
 mod child_script_network_progress;
 mod child_script_redirect_extra_info;
 mod child_script_service_worker;
+mod close_during_key_generation;
 mod concurrent_frontends;
 mod dialog_sessions;
 mod document_response_chain;

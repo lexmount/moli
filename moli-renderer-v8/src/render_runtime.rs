@@ -171,6 +171,11 @@ impl RenderRuntimeOwner {
                     shared_worker_wake_rx,
                     service_worker_wake_rx,
                 ));
+
+                // The thread that closes a page serves other pages as well and
+                // joins this one. Key generation can run for minutes and cannot
+                // be interrupted, so it must not hold up the end of this thread.
+                runtime.shutdown_background();
             })
             .context("failed to spawn render runtime thread")?;
         let runtime = Self {
