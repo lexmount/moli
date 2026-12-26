@@ -2339,6 +2339,7 @@ mod option_select_values;
 mod svg_href_reflection;
 mod svg_marker_orient;
 mod svg_text_value_lists;
+mod window_handler_ownership;
 
 mod exception_utf16_arguments;
 
