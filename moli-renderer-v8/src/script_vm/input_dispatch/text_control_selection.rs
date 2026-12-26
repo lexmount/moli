@@ -2,7 +2,7 @@ use moli_input::InputModifiers;
 use moli_layout::{LayoutError, LayoutPoint, LayoutTextControlCaret};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::text_boundaries::{WordMovement, grapheme_boundary, line_boundary, word_boundary};
+use super::text_boundaries::{grapheme_boundary, line_boundary, platform_word_boundary};
 use super::{InputDocument, InputPosition, current_selection_state};
 use crate::{
     document_runtime::DomHandle,
@@ -366,14 +366,7 @@ pub(super) fn move_text_control_selection(
     } else {
         match unit {
             KeyboardMovementUnit::Grapheme => grapheme_boundary(&value, focus, forward),
-            KeyboardMovementUnit::Word => {
-                let mode = if cfg!(target_os = "windows") {
-                    WordMovement::SkipTrailingSpaces
-                } else {
-                    WordMovement::StopAtEnd
-                };
-                word_boundary(&value, focus, forward, mode)
-            }
+            KeyboardMovementUnit::Word => platform_word_boundary(&value, focus, forward),
             KeyboardMovementUnit::Line => line_boundary(&value, focus, forward),
             KeyboardMovementUnit::Value if forward => value_units.len() as u32,
             KeyboardMovementUnit::Value => 0,

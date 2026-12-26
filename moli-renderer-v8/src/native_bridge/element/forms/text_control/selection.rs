@@ -13,6 +13,8 @@ use crate::native_bridge::element::{
     rendered_state::{ElementBoxState, ElementRenderedState},
 };
 #[cfg(feature = "devtools")]
+use crate::script_vm::word_deletion_boundary;
+#[cfg(feature = "devtools")]
 use crate::util::{
     utf16_next_scalar_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
 };
@@ -216,6 +218,24 @@ pub(crate) fn is_text_control_user_editable(runtime: &PageScriptHost, handle: Do
             .is_some_and(|style| style.visibility_visible && !style.hides_contents)
 }
 
+/// A deletion by word that finds selected text removes only that text, and its
+/// events report a plain deletion.
+#[cfg(feature = "devtools")]
+fn deletion_type_for_selection(
+    requested_type: TextEditInputType,
+    has_selected_text: bool,
+) -> TextEditInputType {
+    match requested_type {
+        TextEditInputType::DeleteWordBackward if has_selected_text => {
+            TextEditInputType::DeleteContentBackward
+        }
+        TextEditInputType::DeleteWordForward if has_selected_text => {
+            TextEditInputType::DeleteContentForward
+        }
+        _ => requested_type,
+    }
+}
+
 fn replace_text_control_selection_with_events(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -233,6 +253,15 @@ fn replace_text_control_selection_with_events(
         let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
             return false;
         };
+        #[cfg(feature = "devtools")]
+        let input_type = {
+            let has_selected_text = unsafe { &*runtime_ptr }
+                .dom_host()
+                .element(handle)
+                .is_some_and(|element| element.selection_start() < element.selection_end());
+            deletion_type_for_selection(input_type, has_selected_text)
+        };
+
         if !dispatch_beforeinput(
             scope,
             runtime_ptr,
@@ -277,23 +306,39 @@ fn replace_text_control_selection_with_events(
     let start = (start as usize).min(value_units.len());
     let end = (end as usize).min(value_units.len()).max(start);
     #[cfg(feature = "devtools")]
-    let (start, end) = {
-        let (mut start, mut end) = (start, end);
+    let (start, end, input_type) = {
+        let (mut start, mut end, mut input_type) = (start, end, input_type);
         if matches!(
             input_type,
-            TextEditInputType::DeleteContentBackward | TextEditInputType::DeleteContentForward
+            TextEditInputType::DeleteContentBackward
+                | TextEditInputType::DeleteContentForward
+                | TextEditInputType::DeleteWordBackward
+                | TextEditInputType::DeleteWordForward
         ) {
             // Recompute against the live selection after beforeinput. In particular,
             // never expose a temporary expanded deletion range to event listeners.
             start = utf16_scalar_boundary_at_or_after(&value_units, start);
             end = utf16_scalar_boundary_at_or_after(&value_units, end);
+            input_type = deletion_type_for_selection(input_type, start < end);
             if start == end {
+                // Like Blink, do not show where the words of a password end.
+                let is_password = runtime.dom_host().element(handle).is_some_and(|element| {
+                    element.is_html_input() && element.input_type() == InputType::Password
+                });
                 match input_type {
                     TextEditInputType::DeleteContentBackward => {
                         start = utf16_previous_scalar_boundary(&value_units, start)
                     }
                     TextEditInputType::DeleteContentForward => {
                         end = utf16_next_scalar_boundary(&value_units, end)
+                    }
+                    TextEditInputType::DeleteWordBackward if is_password => start = 0,
+                    TextEditInputType::DeleteWordForward if is_password => end = value_units.len(),
+                    TextEditInputType::DeleteWordBackward => {
+                        start = word_deletion_boundary(&value, start as u32, false) as usize
+                    }
+                    TextEditInputType::DeleteWordForward => {
+                        end = word_deletion_boundary(&value, end as u32, true) as usize
                     }
                     _ => unreachable!(),
                 }
@@ -302,7 +347,7 @@ fn replace_text_control_selection_with_events(
                 return false;
             }
         }
-        (start, end)
+        (start, end, input_type)
     };
     let replacement_units = text_control_user_edit_replacement_units(
         runtime,

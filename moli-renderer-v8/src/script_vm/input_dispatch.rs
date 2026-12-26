@@ -3415,16 +3415,26 @@ impl ScriptVm {
             }
 
             if target.is_text_control && matches!(key_lower.as_str(), "backspace" | "delete") {
+                let word_modifier = if cfg!(target_os = "macos") {
+                    moli_input::InputModifiers::ALT
+                } else {
+                    moli_input::InputModifiers::CONTROL
+                };
+                let deletes_word =
+                    moli_input::InputModifiers::from_bits(modifiers) == word_modifier;
+                let is_backward = key_lower == "backspace";
+                let input_type = match (is_backward, deletes_word) {
+                    (true, false) => TextEditInputType::DeleteContentBackward,
+                    (false, false) => TextEditInputType::DeleteContentForward,
+                    (true, true) => TextEditInputType::DeleteWordBackward,
+                    (false, true) => TextEditInputType::DeleteWordForward,
+                };
                 return Ok(input_dispatch_outcome(replace_text_control_selection(
                     scope,
                     runtime_ptr,
                     handle,
                     "",
-                    if key_lower == "backspace" {
-                        TextEditInputType::DeleteContentBackward
-                    } else {
-                        TextEditInputType::DeleteContentForward
-                    },
+                    input_type,
                 )));
             }
 
@@ -3508,4 +3518,9 @@ fn single_changed_mouse_button(mask: i32) -> Option<i32> {
     } else {
         None
     }
+}
+
+/// Where the deletion of a word from `offset`, counted in UTF-16 units, ends.
+pub(crate) fn word_deletion_boundary(value: &str, offset: u32, forward: bool) -> u32 {
+    text_boundaries::word_deletion_boundary(value, offset, forward)
 }
