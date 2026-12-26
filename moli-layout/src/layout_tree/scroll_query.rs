@@ -83,6 +83,12 @@ where
             .find_map(|fragment| self.fragment_box(*fragment))
         {
             (box_id, self.content_quads_for_output(&output))
+        } else if let Some(object) = output
+            .object_geometry
+            .first()
+            .and_then(|&index| self.object_geometry.get(index))
+        {
+            (object.owner, self.content_quads_for_output(&output))
         } else {
             output.scroll_proxy_boxes.iter().find_map(|box_id| {
                 let rects = self.scroll_target_rects_for_box(*box_id);

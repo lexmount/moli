@@ -1,4 +1,7 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    f64::consts::SQRT_2,
+    sync::{Arc, OnceLock},
+};
 
 mod filter;
 mod hit;
@@ -191,8 +194,8 @@ pub struct SvgShapeInput {
     pub transform: LayoutTransform2D,
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
-    /// Stroke metrics when the stroke can receive events without drawing ink.
-    pub hit_stroke: Option<Box<kurbo::Stroke>>,
+    /// A stroke that draws no ink but can receive events or widen the shape.
+    pub invisible_stroke: Option<Box<SvgInvisibleStroke>>,
     pub opacity: f32,
     pub blend: PaintBlendMode,
     pub crisp_edges: bool,
@@ -898,6 +901,8 @@ pub enum SvgSceneNode {
         opacity: f32,
         blend: PaintBlendMode,
         effects: Option<Box<SvgEffects>>,
+        /// Width of the element's own stroke, whether or not it is visible.
+        stroke_width: f32,
     },
     Embedded {
         element_index: usize,
@@ -1006,6 +1011,38 @@ impl SvgSceneNode {
             Self::Text { transform, .. }
             | Self::Embedded { transform, .. }
             | Self::Container { transform, .. } => *transform,
+        }
+    }
+
+    /// Bounds in the node's user space, with the strokes of its shapes.
+    fn stroked_bounds(&self, to_viewport: LayoutTransform2D) -> Option<LayoutRect> {
+        match self {
+            Self::Shape(shape) => shape.stroked_bounds(to_viewport),
+            Self::Text {
+                text, stroke_width, ..
+            } => {
+                let bounds = text.bounds();
+                if bounds.width <= 0.0 || bounds.height <= 0.0 {
+                    return Some(bounds);
+                }
+
+                // Chromium adds the whole width of a text stroke, not half.
+                let outset = *stroke_width;
+                Some(crate::overflow::outset_rect(
+                    bounds, outset, outset, outset, outset,
+                ))
+            }
+            Self::Embedded { content, .. } => Some(content.bounds),
+            Self::Container { children, .. } => children
+                .nodes()
+                .iter()
+                .filter_map(|child| {
+                    let local = child.local_transform();
+                    let bounds = child.stroked_bounds(to_viewport.concatenate(local))?;
+                    Some(local.map_rect(bounds).bounding_rect())
+                })
+                .filter(|bounds| bounds.width > 0.0 && bounds.height > 0.0)
+                .reduce(LayoutRect::union),
         }
     }
 
@@ -1144,6 +1181,33 @@ struct SvgNodeClips<'a> {
 }
 
 impl SvgSceneInput {
+    /// The quad of an element with its stroke, in the SVG's viewport. Returns
+    /// `None` for elements without a node of their own, such as a text span.
+    pub(crate) fn stroked_quad(&self, element_index: usize) -> Option<LayoutQuad> {
+        let mut nodes = self.children.as_slice();
+        let mut index_offset = 0;
+        let mut transform = self.transform;
+        loop {
+            // Nodes are in tree order, so the last one that does not start
+            // after the element is the element or contains it.
+            let index_of =
+                |node: &SvgSceneNode| node.element_index().saturating_add_signed(index_offset);
+            let after = nodes.partition_point(|node| index_of(node) <= element_index);
+            let node = nodes.get(after.checked_sub(1)?)?;
+
+            transform = transform.concatenate(node.local_transform());
+            if index_of(node) == element_index {
+                return Some(transform.map_rect(node.stroked_bounds(transform)?));
+            }
+
+            let SvgSceneNode::Container { children, .. } = node else {
+                return None;
+            };
+            nodes = children.nodes();
+            index_offset += children.index_offset;
+        }
+    }
+
     pub(crate) fn discard_embedded_paint(&mut self) {
         fn discard(nodes: &mut [SvgSceneNode]) {
             for node in nodes {
@@ -1485,6 +1549,61 @@ impl SvgProjection {
 }
 
 impl SvgShapeInput {
+    /// Chromium's estimate for the bounds of a stroked shape. Every path but a
+    /// single straight line gets room for the longest miter, and every path and
+    /// line gets room for square caps. An invisible stroke counts too.
+    fn stroked_bounds(&self, to_viewport: LayoutTransform2D) -> Option<LayoutRect> {
+        let bounds = layout_rect(self.geometry.bounds?);
+        let visible = self
+            .stroke
+            .as_deref()
+            .map(|stroke| (&stroke.style, stroke.non_scaling));
+        let Some((style, non_scaling)) = visible.or_else(|| {
+            let stroke = self.invisible_stroke.as_deref()?;
+            stroke
+                .has_paint
+                .then_some((&stroke.style, stroke.non_scaling))
+        }) else {
+            return Some(bounds);
+        };
+
+        let (has_caps, has_joins) = match &self.geometry.element {
+            SvgGeometryElement::Path { path } => {
+                let is_line = matches!(
+                    path.elements(),
+                    [kurbo::PathEl::MoveTo(_), kurbo::PathEl::LineTo(_)]
+                );
+                (true, !is_line)
+            }
+            SvgGeometryElement::Polyline { points, closed } => (true, *closed || points.len() != 2),
+            SvgGeometryElement::Line { .. } => (true, false),
+            SvgGeometryElement::Circle { .. }
+            | SvgGeometryElement::Ellipse { .. }
+            | SvgGeometryElement::Rect { .. } => (false, false),
+        };
+        let has_square_caps = has_caps && style.start_cap == kurbo::Cap::Square;
+        let has_miters = has_joins && style.join == kurbo::Join::Miter;
+        let reach = if has_square_caps && !(has_miters && style.miter_limit >= SQRT_2) {
+            SQRT_2
+        } else if has_miters {
+            style.miter_limit.max(1.0)
+        } else {
+            1.0
+        };
+        let outset = (style.width * 0.5 * reach) as f32;
+        let expand = |rect| crate::overflow::outset_rect(rect, outset, outset, outset, outset);
+        if !non_scaling {
+            return Some(expand(bounds));
+        }
+
+        // This stroke keeps its width in the viewport.
+        let Some(from_viewport) = to_viewport.inverse() else {
+            return Some(bounds);
+        };
+        let in_viewport = expand(to_viewport.map_rect(bounds).bounding_rect());
+        Some(bounds.union(from_viewport.map_rect(in_viewport).bounding_rect()))
+    }
+
     pub fn retained_bytes(&self) -> usize {
         let geometry_bytes = size_of::<SvgShapeGeometry>()
             + match &self.geometry.element {
@@ -1507,8 +1626,9 @@ impl SvgShapeInput {
                     + stroke.brush.retained_bytes()
                     + stroke.style.dash_pattern.capacity() * size_of::<f64>()
             })
-            + self.hit_stroke.as_deref().map_or(0, |stroke| {
-                size_of::<kurbo::Stroke>() + stroke.dash_pattern.capacity() * size_of::<f64>()
+            + self.invisible_stroke.as_deref().map_or(0, |stroke| {
+                size_of::<SvgInvisibleStroke>()
+                    + stroke.style.dash_pattern.capacity() * size_of::<f64>()
             })
     }
 }
@@ -2135,6 +2255,14 @@ pub struct SvgShapeStroke {
     pub brush: SvgBrush,
     pub paint_first: bool,
     pub non_scaling: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SvgInvisibleStroke {
+    pub style: kurbo::Stroke,
+    pub non_scaling: bool,
+    /// False for `stroke: none`, which can receive events but has no extent.
+    pub has_paint: bool,
 }
 
 impl SvgShapeStroke {

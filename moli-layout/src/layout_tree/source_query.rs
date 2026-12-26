@@ -15,7 +15,7 @@ use super::{
         LayoutResizeObserverSize, LayoutScrollInput,
     },
     source_view::LayoutSourceView,
-    tree::{CssSizingBox, FrozenLayoutBox, FrozenLayoutTree},
+    tree::{CssSizingBox, FrozenLayoutBox, FrozenLayoutTree, LayoutObjectGeometry},
 };
 
 #[cfg(test)]
@@ -547,9 +547,19 @@ where
             return self.project_fragment_box_models(&fragment_models);
         }
 
-        let box_id = output.principal_box?;
-        let geometry = self.box_geometry(box_id)?;
-        self.project_local_box_model(geometry.coordinate_space, geometry.into())
+        if let Some(box_id) = output.principal_box {
+            let geometry = self.box_geometry(box_id)?;
+            return self.project_local_box_model(geometry.coordinate_space, geometry.into());
+        }
+
+        // An SVG object has no CSS boxes. Chromium reports its quad for all four.
+        let quad = self.stroked_object_quads_for_output(output).next()?;
+        Some(LayoutBoxModel {
+            content: quad,
+            padding: quad,
+            border: quad,
+            margin: quad,
+        })
     }
 
     pub fn client_rects_for_source(&self, source: N) -> Vec<LayoutQuad> {
@@ -592,21 +602,30 @@ where
                 self.coordinate_space(fragment.coordinate_space)
                     .map(|space| space.local_to_viewport.map_rect(fragment.rect))
             })
-            .chain(self.object_quads_for_output(output))
+            .chain(self.object_quads_for_output(output, |object| object.quad))
             .collect()
+    }
+
+    /// CSSOM rectangles leave out the stroke of an SVG object. Its content
+    /// quads, box model and scroll target include it.
+    fn stroked_object_quads_for_output<'a>(
+        &'a self,
+        output: &'a LayoutNodeOutput,
+    ) -> impl Iterator<Item = LayoutQuad> + 'a {
+        self.object_quads_for_output(output, move |object| self.stroked_object_quad(object))
     }
 
     fn object_quads_for_output<'a>(
         &'a self,
         output: &'a LayoutNodeOutput,
+        quad: impl Fn(&LayoutObjectGeometry<N>) -> LayoutQuad + 'a,
     ) -> impl Iterator<Item = LayoutQuad> + 'a {
-        output.object_geometry.iter().filter_map(|index| {
+        output.object_geometry.iter().filter_map(move |index| {
             let object = self.object_geometry.get(*index)?;
             let geometry = self.box_geometry(object.owner)?;
             let space = self.coordinate_space(geometry.coordinate_space)?;
             Some(LayoutQuad {
-                points: object
-                    .quad
+                points: quad(object)
                     .points
                     .map(|point| space.local_to_viewport.map_point(point)),
             })
@@ -638,7 +657,7 @@ where
                 self.coordinate_space(fragment.coordinate_space)
                     .map(|space| space.local_to_viewport.map_rect(rect))
             })
-            .chain(self.object_quads_for_output(output))
+            .chain(self.stroked_object_quads_for_output(output))
             .collect()
     }
 
