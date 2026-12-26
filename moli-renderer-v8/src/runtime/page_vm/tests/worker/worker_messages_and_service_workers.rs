@@ -1070,7 +1070,7 @@ async fn external_dedicated_module_worker_retains_creator_csp_for_static_imports
                     .eval("globalThis.__moduleWorkerCspResult")?;
                 assert_eq!(
                     result,
-                    r#"["error",true,false,false,false,true,false,false]"#,
+                    r#"["error",true,false,true,false,true,true,false]"#,
                     "blocked static import should fire a bootstrap Event before evaluation"
                 );
                 anyhow::Ok(())

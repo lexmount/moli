@@ -16,7 +16,6 @@ use std::time::Instant;
 
 use crate::{
     broadcast_channel_runtime::SharedBroadcastChannelRegistry,
-    content_security_policy::ContentSecurityPolicyReportingEndpoints,
     message_port_runtime::SharedMessagePortRegistry,
     runtime::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     service_worker_runtime::ServiceWorkerRequestDestination,
@@ -181,7 +180,7 @@ pub(crate) use messaging::{
 };
 pub(crate) use nested_workers::{
     NestedWorkerContext, forget_nested_worker_context,
-    forward_nested_worker_error_after_owner_close, reserve_nested_worker_context,
+    forward_nested_worker_error_after_owner_close,
 };
 pub(super) use nested_workers::{close_worker_owned_nested_workers, dispatch_nested_worker_event};
 pub(super) use network_state::{
