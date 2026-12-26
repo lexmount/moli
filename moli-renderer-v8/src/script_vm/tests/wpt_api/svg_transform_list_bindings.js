@@ -412,6 +412,88 @@
           },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
+        for (const callee of [window, child]) {
+          const which = callee === window ? 'main' : 'child';
+          for (const member of ['length', 'numberOfItems'])
+            check(label + '/receiver/' + which + '/' + member, () => {
+              const { base } = setup(),
+                get = Object.getOwnPropertyDescriptor(
+                  callee.SVGTransformList.prototype,
+                  member
+                ).get;
+              return (
+                get.call(base) === 2 &&
+                throws(() => get.call(new Proxy(base, {})), callee.TypeError) &&
+                throws(() => get.call(Object.create(base)), callee.TypeError)
+              );
+            });
+          for (const method of [
+            'clear',
+            'initialize',
+            'getItem',
+            'insertItemBefore',
+            'replaceItem',
+            'removeItem',
+            'appendItem',
+            'createSVGTransformFromMatrix',
+            'consolidate',
+          ]) {
+            for (const invalid of [
+              'plain',
+              'prototype',
+              'inherits-real',
+              'proxy',
+              'revoked',
+              'wrong-brand',
+            ])
+              check(label + '/receiver/' + which + '/' + method + '/' + invalid, () => {
+                const { base, root } = setup();
+                let conversions = 0,
+                  traps = 0,
+                  receiver;
+                const poisoned = {
+                  valueOf() {
+                    conversions++;
+                    return 0;
+                  },
+                  get a() {
+                    conversions++;
+                    return 1;
+                  },
+                };
+                if (invalid === 'plain') receiver = {};
+                else if (invalid === 'prototype')
+                  receiver = Object.create(callee.SVGTransformList.prototype);
+                else if (invalid === 'inherits-real') receiver = Object.create(base);
+                else if (invalid === 'proxy')
+                  receiver = new Proxy(base, {
+                    get() {
+                      traps++;
+                      throw Error('trap');
+                    },
+                  });
+                else if (invalid === 'revoked') {
+                  const p = Proxy.revocable(base, {});
+                  p.revoke();
+                  receiver = p.proxy;
+                } else receiver = root.createSVGTransform();
+                const args =
+                  method === 'getItem' || method === 'removeItem'
+                    ? [poisoned]
+                    : method === 'createSVGTransformFromMatrix'
+                      ? [poisoned]
+                      : [root.createSVGTransform(), poisoned];
+                return (
+                  throws(
+                    () => callee.SVGTransformList.prototype[method].apply(receiver, args),
+                    callee.TypeError
+                  ) &&
+                  conversions === 0 &&
+                  traps === 0
+                );
+              });
+          }
+        }
       }
     }
   }
