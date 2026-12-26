@@ -18,6 +18,18 @@
   for (const [style, map] of [...elements.map(el => [el.style, el.attributeStyleMap]), [rule.style, rule.styleMap]]) {
     equal(map instanceof StylePropertyMap, true, 'mutable brand');
     equal(map instanceof StylePropertyMapReadOnly, true, 'base brand');
+    map.set('-WEBKIT-USER-SELECT', 'none');
+    equal(style.removeProperty('User-Select'), 'none', 'remove through the canonical name');
+    style.setProperty('USER-SELECT', 'text');
+    map.delete('-webkit-user-select');
+    equal(style.userSelect, '', 'delete through an alias');
+    map.set('--Mixed', 'first');
+    style.setProperty('--mixed', 'second');
+    equal(style.removeProperty('--Mixed'), 'first', 'remove only the matching case');
+    equal(String(map.get('--mixed')), 'second', 'custom property spelling survives mutation');
+    map.delete('--mixed');
+    raises(() => map.set('--', 'invalid'));
+    raises(() => map.set(' user-select ', 'none'));
     style.cssText = '--first: auto; width: 10px; transition-duration: 1s, 2s;';
     equal([...map.keys()].join('|'), '--first|width|transition-duration', 'declaration order');
     equal(map.size, 3, 'declaration count');

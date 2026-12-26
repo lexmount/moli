@@ -10,6 +10,7 @@ use crate::{
     webidl,
 };
 use moli_css_parse::cssom_property_name_for_stylo;
+use style::properties::PropertyId;
 
 use super::declaration::{
     StyleMode, set_inline_style_property, style_property_name_at_with_context,
@@ -63,12 +64,27 @@ pub(super) fn set_live_inline_style_property(
     value: &str,
     priority: bool,
 ) {
-    moli_css_parse::ensure_stylo_browser_compat_prefs();
-    if style::properties::PropertyId::parse_enabled_for_all_content(name).is_err() {
+    let Some(property) = inline_property_id(name) else {
         return;
-    }
+    };
+    set_inline_property_by_id(scope, runtime_ptr, handle, &property, value, priority);
+}
+
+fn inline_property_id(name: &str) -> Option<PropertyId> {
+    moli_css_parse::ensure_stylo_browser_compat_prefs();
+    PropertyId::parse_enabled_for_all_content(name).ok()
+}
+
+fn set_inline_property_by_id(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    property: &PropertyId,
+    value: &str,
+    priority: bool,
+) {
     crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let input = crate::css_style::CssPropertyInput::cssom(name, value, priority);
+        let input = crate::css_style::CssPropertyInput::cssom_by_id(property, value, priority);
         if !set_inline_style_property(scope, runtime_ptr, handle, input) {
             crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
                 scope,
@@ -241,13 +257,15 @@ pub(crate) fn style_remove_property_callback<'s>(
         );
         return;
     }
-    let name = cssom_property_name_for_stylo(&parsed.property);
+    let Some(property) = inline_property_id(cssom_property_name_for_stylo(&parsed.property)) else {
+        rv.set_empty_string();
+        return;
+    };
     let previous = unsafe { &*runtime_ptr }
         .element_inline_style_declaration_state(handle)
-        .filter(|state| state.block.property_is_declared(name))
-        .and_then(|state| state.block.property_value(name))
+        .and_then(|state| state.block.declared_property_value(&property))
         .unwrap_or_default();
-    set_live_inline_style_property(scope, runtime_ptr, handle, name, "", false);
+    set_inline_property_by_id(scope, runtime_ptr, handle, &property, "", false);
     rv.set(
         v8_string(scope, &previous)
             .unwrap_or_else(|| v8::String::empty(scope))

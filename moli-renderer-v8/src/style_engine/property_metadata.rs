@@ -6,8 +6,6 @@ use style::properties::{
 use style::stylesheets::{CssRuleType, CssRuleTypes};
 use style::values::computed::TransitionProperty;
 
-use crate::css_style::mask_compat_property_name;
-
 struct ComputedLonghandMetadata {
     longhands: Box<[(&'static str, NonCustomPropertyId)]>,
     first_vendor_index: usize,
@@ -25,10 +23,6 @@ impl ComputedLonghandMetadata {
             .is_ok()
     }
 }
-
-// Computed getPropertyValue() also accepts implemented compatibility
-// shorthands and aliases that are deliberately absent from indexed names.
-const COMPAT_COMPUTED_QUERY_PROPERTIES: &[&str] = &["animation-range", "mask"];
 
 static COMPUTED_LONGHAND_METADATA: LazyLock<ComputedLonghandMetadata> = LazyLock::new(|| {
     super::ensure_stylo_browser_compat_prefs();
@@ -81,25 +75,35 @@ pub(crate) fn is_enumerated_longhand(name: &str) -> bool {
     COMPUTED_LONGHAND_METADATA.contains_name(name)
 }
 
-/// A validated public spelling and the property parsed at the map boundary.
+/// A validated public spelling and the property resolved at the CSSOM or Typed OM boundary.
 pub(crate) struct StyleMapProperty {
     pub name: String,
     pub id: PropertyId,
 }
 
-pub(crate) fn computed_property_is_queryable(name: &str) -> bool {
-    is_enumerated_longhand(name)
-        || style_rule_property_id(name).is_some()
-        || mask_compat_property_name(name)
-        || COMPAT_COMPUTED_QUERY_PROPERTIES.contains(&name)
+impl StyleMapProperty {
+    pub(crate) fn computed(property: &str) -> Option<Self> {
+        super::ensure_stylo_browser_compat_prefs();
+        let (name, id) = moli_css_parse::parse_computed_style_property(property)?;
+        id.non_custom_id()
+            .is_none_or(allowed_in_style_rule)
+            .then_some(Self { name, id })
+    }
+}
+
+fn allowed_in_style_rule(id: NonCustomPropertyId) -> bool {
+    id.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
+}
+
+fn computed_property_is_queryable(name: &str) -> bool {
+    is_enumerated_longhand(name) || style_rule_property_id(name).is_some()
 }
 
 fn style_rule_property_id(name: &str) -> Option<NonCustomPropertyId> {
     let id = PropertyId::parse_enabled_for_all_content(name)
         .ok()?
         .non_custom_id()?;
-    id.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
-        .then_some(id)
+    allowed_in_style_rule(id).then_some(id)
 }
 
 static TRANSITION_ALL_LONGHANDS: LazyLock<Box<[LonghandId]>> = LazyLock::new(|| {
@@ -366,20 +370,27 @@ mod tests {
             "object-fit",
             "overflow-wrap",
             "white-space-collapse",
-            "zoom",
-        ] {
-            assert!(PropertyId::parse_enabled_for_all_content(name).is_ok());
-            assert!(computed_property_is_queryable(name));
-        }
-        for name in [
+            "mask",
             "-webkit-mask",
+            "-webkit-mask-box-image",
+            "-webkit-mask-box-image-source",
             "-webkit-mask-image",
+            "-webkit-mask-box-image-outset",
+            "-webkit-mask-box-image-slice",
+            "-webkit-mask-box-image-repeat",
+            "-webkit-mask-box-image-width",
+            "-webkit-mask-size",
+            "-webkit-mask-clip",
+            "-webkit-mask-origin",
+            "-webkit-mask-composite",
+            "-webkit-mask-position",
+            "-webkit-mask-repeat",
             "animation-range",
             "zoom",
         ] {
-            assert!(computed_property_is_queryable(name));
+            assert!(super::StyleMapProperty::computed(name).is_some(), "{name}");
         }
-        assert!(!computed_property_is_queryable("size"));
-        assert!(!computed_property_is_queryable("moli-not-a-property"));
+        assert!(super::StyleMapProperty::computed("size").is_none());
+        assert!(super::StyleMapProperty::computed("moli-not-a-property").is_none());
     }
 }

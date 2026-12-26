@@ -76,11 +76,11 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     pseudo_element: &PseudoElement,
-    property: &str,
+    query: &StyleMapProperty,
     context: StyleComputationContext,
 ) -> Option<String> {
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    let property = canonical_computed_cssom_query_property_name(property)?;
+    let property = query.name.as_str();
     read.with_style_sample(Some(pseudo_element), |read, snapshot| {
         let snapshot = snapshot?;
         // A normal marker generates the list item’s counter or bullet.
@@ -104,7 +104,7 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
         {
             return Some(width);
         }
-        computed_properties::resolved_longhand(snapshot, &property)
+        computed_properties::resolved_longhand(snapshot, property, &query.id)
             .filter(|value| !value.is_empty())
     })
 }
@@ -199,10 +199,11 @@ pub(super) fn inherited_computed_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
+    id: &PropertyId,
     initial: &str,
 ) -> String {
     inherited_style_parent(runtime, handle)
-        .map(|parent| ComputedStyleRead::new(runtime, parent).property(property))
+        .map(|parent| ComputedStyleRead::new(runtime, parent).property_by_id(property, id))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| initial.to_owned())
 }

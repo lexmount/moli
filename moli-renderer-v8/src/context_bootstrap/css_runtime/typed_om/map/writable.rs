@@ -140,7 +140,7 @@ fn delete_callback<'s>(
     {
         owner.change(
             scope,
-            Some(CssPropertyInput::cssom(&property.name, "", false)),
+            Some(CssPropertyInput::cssom_by_id(&property.id, "", false)),
         );
     }
 }
@@ -167,7 +167,7 @@ fn mutate<'s>(
     let Some(input) = webidl::parse_args::<SetArgs>(scope, args) else {
         return;
     };
-    let Some(name) = canonical_map_property_name(&input.property) else {
+    let Some(property) = map_property(&input.property) else {
         throw_type_error(scope, "Invalid CSS property");
         return;
     };
@@ -179,7 +179,7 @@ fn mutate<'s>(
     let Some(values) = input
         .values
         .into_iter()
-        .map(|value| native_input(scope, &name, value))
+        .map(|value| native_input(scope, &property.name, value))
         .collect::<Option<Vec<_>>>()
     else {
         return;
@@ -187,7 +187,7 @@ fn mutate<'s>(
     owner.change(
         scope,
         Some(CssPropertyInput::Typed {
-            name: &name,
+            property: &property.id,
             values: &values,
             append,
         }),

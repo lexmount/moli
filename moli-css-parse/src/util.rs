@@ -25,6 +25,20 @@ fn property_spelling(property: &str) -> String {
     css_spelling(property)
 }
 
+/// CSSOM queries accept cssFloat and trim ordinary property names. Custom
+/// properties are addressed by their exact spelling, including trailing spaces.
+pub fn parse_computed_style_property(property: &str) -> Option<(String, PropertyId)> {
+    if property.starts_with("--") {
+        return parse_style_map_property(property);
+    }
+    let name = property_spelling(property);
+    if name.starts_with("--") {
+        return None;
+    }
+    let (name, id) = resolve_property(name);
+    Some((name, id?))
+}
+
 /// Typed OM takes CSS spelling, with no IDL conversion or whitespace trimming.
 pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> {
     if property.starts_with("--") {
@@ -75,10 +89,6 @@ fn resolve_property(name: String) -> (String, Option<PropertyId>) {
         );
     }
     (name, id)
-}
-
-pub fn is_cssom_custom_property_name(property: &str) -> bool {
-    style::custom_properties::parse_name(property).is_ok()
 }
 
 pub fn canonical_style_property_identifier(property: &str) -> String {
@@ -188,7 +198,7 @@ pub fn style_sheet_text_end_position(text: &str) -> (u32, u32) {
 mod tests {
     use super::{
         camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
-        decapitalize_ascii_head, is_cssom_custom_property_name,
+        decapitalize_ascii_head, parse_computed_style_property,
     };
 
     #[test]
@@ -340,15 +350,17 @@ mod tests {
     }
 
     #[test]
-    fn cssom_custom_property_name_requires_nonempty_suffix_without_whitespace() {
-        assert!(is_cssom_custom_property_name("--x"));
-        assert!(is_cssom_custom_property_name("---"));
-        assert!(is_cssom_custom_property_name("--a;b"));
-        assert!(is_cssom_custom_property_name("--\\"));
-
-        assert!(!is_cssom_custom_property_name("--"));
-        assert!(is_cssom_custom_property_name("--x "));
-        assert!(is_cssom_custom_property_name("--x y"));
-        assert!(!is_cssom_custom_property_name(" --x"));
+    fn computed_cssom_preserves_custom_property_keys() {
+        for key in ["--x", "---", "--a;b", "--\\", "--x ", "--x y", "--Mixed"] {
+            let (name, id) = parse_computed_style_property(key).unwrap();
+            assert_eq!(name, key);
+            let style::properties::PropertyId::Custom(custom) = id else {
+                panic!("expected custom property");
+            };
+            assert_eq!(custom.to_string(), &key[2..]);
+        }
+        for key in ["--", " --x"] {
+            assert!(parse_computed_style_property(key).is_none());
+        }
     }
 }

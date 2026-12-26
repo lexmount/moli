@@ -3,28 +3,9 @@ use style::properties::ShorthandId;
 
 mod background;
 
-pub(in crate::native_bridge::element::styles) fn style_property_value_with_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    mode: StyleMode,
-    property: &str,
-    context: StyleComputationContext,
-) -> String {
-    if mode == StyleMode::Inline {
-        return runtime
-            .element_inline_style_declaration_state(handle)
-            .and_then(|state| state.block.property_value(property))
-            .unwrap_or_default();
-    }
-    let Some(property) = canonical_computed_cssom_query_property_name(property) else {
-        return String::new();
-    };
-    ComputedStyleRead::new_with_context(runtime, handle, context)
-        .property_in_prepared_scope(&property)
-}
-
 pub(super) fn computed_style_property_value_after_style_update(
     property: &str,
+    id: &PropertyId,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
     let read = resolution.observation;
@@ -73,15 +54,16 @@ pub(super) fn computed_style_property_value_after_style_update(
     let raw_value = prepared_style
         .and_then(|snapshot| {
             authored_decoration_color(runtime, handle, property, snapshot.computed_values_ref())
-                .or_else(|| resolved_longhand(snapshot, property))
+                .or_else(|| resolved_longhand(snapshot, property, id))
         })
-        .or_else(|| computed_style_property_value_from_moli(runtime, handle, property));
+        .or_else(|| computed_style_property_value_from_moli(runtime, handle, property, id));
     raw_value.unwrap_or_default()
 }
 
 pub(super) fn resolved_longhand(
     snapshot: &StyloComputedStyleSnapshot,
     property: &str,
+    id: &PropertyId,
 ) -> Option<String> {
     use style::values::specified::box_::TouchAction;
     let style = snapshot.computed_values_ref();
@@ -94,7 +76,6 @@ pub(super) fn resolved_longhand(
             Some("manipulation".into())
         }
         _ => {
-            let id = style::properties::PropertyId::parse_enabled_for_all_content(property).ok()?;
             if let Ok(shorthand) = id.as_shorthand()
                 && !matches!(
                     shorthand,
@@ -103,7 +84,7 @@ pub(super) fn resolved_longhand(
             {
                 return Some(resolved_shorthand(style, shorthand));
             }
-            snapshot.resolved_property_value(id)
+            snapshot.resolved_property_value(id.clone())
         }
     }
 }
@@ -163,8 +144,9 @@ fn computed_style_property_value_from_moli(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
+    id: &PropertyId,
 ) -> Option<String> {
-    use style::properties::{CSSWideKeyword, PropertyDeclaration, PropertyId};
+    use style::properties::{CSSWideKeyword, PropertyDeclaration};
     let (inherited, initial) = match property {
         "bookmark-level" | "link-parameters" => (false, "none"),
         "bookmark-state" => (false, "open"),
@@ -173,7 +155,6 @@ fn computed_style_property_value_from_moli(
         "print-color-adjust" => (true, "economy"),
         "scrollbar-width" => (false, "auto"),
         "transition-property" | "transition-behavior" => {
-            let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
             return runtime
                 .element_inline_style_declaration_state(handle)?
                 .block
@@ -188,17 +169,16 @@ fn computed_style_property_value_from_moli(
     };
     // Determine inheritance before serialization and release the declaration
     // lock before resolving a value on the parent.
-    let inherit = || inherited_computed_style_value(runtime, handle, property, initial);
+    let inherit = || inherited_computed_style_value(runtime, handle, property, id, initial);
     let value = runtime
         .element_inline_style_declaration_state(handle)
         .and_then(|state| {
-            let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
             state.block.with_declarations(|block| {
                 let (declaration, _) = block.get(id.as_shorthand().err()?)?;
                 Some(match declaration {
                     PropertyDeclaration::CSSWideKeyword(value) => Err(value.keyword),
                     _ => Ok(style::moli_declaration_block::property_value_by_id(
-                        block, &id,
+                        block, id,
                     )),
                 })
             })

@@ -120,6 +120,14 @@ impl CssDeclarationBlock {
         Some(self.with_declarations(|block| property_value_by_id(block, &property)))
     }
 
+    /// CSSOM removeProperty returns the previous value only for explicit declarations.
+    pub fn declared_property_value(&self, property: &PropertyId) -> Option<String> {
+        self.with_declarations(|block| {
+            block.first_declaration_to_remove(property)?;
+            Some(property_value_by_id(block, property))
+        })
+    }
+
     pub fn property_priority(&self, name: &str) -> bool {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return false;
