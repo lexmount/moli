@@ -88,7 +88,7 @@ struct HtmlFormElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable)]
 pub(super) struct HtmlMediaElementPrototypeMethodsDeclaration {
-    #[webapi(method, length = 0, callback = media_play_callback)]
+    #[webapi(method, length = 0, callback = media_play_callback, returns_promise)]
     play: (),
     #[webapi(method, length = 0, callback = media_pause_callback)]
     pause: (),
