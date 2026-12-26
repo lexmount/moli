@@ -23,9 +23,7 @@ mod types;
 // Re-export everything from submodules so siblings can cross-reference via `use super::*`
 pub(crate) use constructor::*;
 pub(crate) use counter_style_rule::CssCounterStyleRulePrototypeDeclaration;
-use custom_media_rule::{
-    CssCustomMediaRulePrototypeDeclaration, custom_media_rule_view, sync_custom_media_rule_query,
-};
+use custom_media_rule::CssCustomMediaRulePrototypeDeclaration;
 pub(crate) use detached_mutations::*;
 pub(crate) use grouping_rule::*;
 pub(crate) use install::*;
@@ -57,10 +55,6 @@ use crate::webidl;
 use crate::{
     document_runtime::DomHandle,
     dom::native::Node,
-    style_engine::media_list::{
-        append_media_query_list_medium, delete_media_query_list_medium, media_query_list_items,
-        normalize_media_query_list,
-    },
     util::{
         call_object_method, get_private_object, get_private_value, global_constructor_prototype,
         serialize_v8_array, set_private_value,

@@ -2,7 +2,6 @@ use crate::context_bootstrap::{
     bind_css_style_sheet_to_live_stylesheet, css_style_sheet_id,
     initialize_css_style_sheet_rules_from_text, new_css_style_sheet_object,
     set_css_style_sheet_href, set_css_style_sheet_origin_clean, set_css_style_sheet_owner_node,
-    sync_css_style_sheet_media_list_from_owner,
 };
 use crate::style_engine::link_rel_qualifies_as_stylesheet;
 use crate::util::{
@@ -52,19 +51,6 @@ fn linked_stylesheet_source(
     handle: crate::document_runtime::DomHandle,
 ) -> Option<crate::style_engine::StyloStylesheetSource> {
     runtime.linked_stylesheet_source_for_owner(handle)
-}
-
-fn sync_linked_sheet_media_from_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) {
-    let media = runtime
-        .dom_host()
-        .get_attribute(handle, "media")
-        .unwrap_or_default();
-    sync_css_style_sheet_media_list_from_owner(scope, sheet, &media);
 }
 
 pub(crate) fn style_sheet_getter_function<'s>(
@@ -184,7 +170,6 @@ pub(crate) fn style_sheet_for_element<'s>(
                 return None;
             }
             set_css_style_sheet_owner_node(scope, existing, receiver);
-            sync_linked_sheet_media_from_owner(scope, existing, runtime, handle);
         } else if link_csp_blocked {
             sync_csp_blocked_link_sheet_metadata(scope, existing, runtime, handle);
             set_css_style_sheet_owner_node(scope, existing, receiver);
@@ -208,7 +193,6 @@ pub(crate) fn style_sheet_for_element<'s>(
         if !sync_sheet_from_linked_source(scope, sheet, runtime, source) {
             return None;
         }
-        sync_linked_sheet_media_from_owner(scope, sheet, runtime, handle);
     } else if link_csp_blocked {
         initialize_css_style_sheet_rules_from_text(scope, sheet, "");
         sync_csp_blocked_link_sheet_metadata(scope, sheet, runtime, handle);
@@ -246,19 +230,6 @@ pub(crate) fn detach_cached_style_sheet_if_live_stylesheet_changed<'s>(
     }
     detach_cached_style_sheet_for_element(scope, receiver);
     true
-}
-
-pub(crate) fn sync_cached_style_sheet_media_from_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    media_text: &str,
-) {
-    let Some(sheet) = get_private_value(scope, receiver, STYLE_SHEET_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    sync_css_style_sheet_media_list_from_owner(scope, sheet, media_text);
 }
 
 fn style_sheet_for_processing_instruction<'s>(

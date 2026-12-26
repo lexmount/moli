@@ -687,7 +687,7 @@ pub(super) use styles::{
 };
 pub(crate) use stylesheets::{
     detach_cached_style_sheet_for_element, detach_cached_style_sheet_if_live_stylesheet_changed,
-    style_sheet_for_element, style_sheet_getter_function, sync_cached_style_sheet_media_from_owner,
+    style_sheet_for_element, style_sheet_getter_function,
 };
 
 use stylesheets::{

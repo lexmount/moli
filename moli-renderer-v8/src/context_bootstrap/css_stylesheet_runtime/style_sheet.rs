@@ -552,13 +552,7 @@ pub(crate) fn css_style_sheet_media_getter_callback<'s>(
         rv.set(list);
         return;
     }
-    let media_text = require_css_style_sheet_live_stylesheet(scope, instance.target()).media_text();
-    let list = build_media_list_object(
-        scope,
-        instance.target(),
-        &media_text,
-        CSS_MEDIA_LIST_OWNER_STYLE_SHEET,
-    );
+    let list = build_media_list_object(scope, instance.target());
     set_private_value(
         scope,
         instance.target(),
@@ -1020,32 +1014,13 @@ pub(crate) fn css_rule_parent_style_sheet_getter_callback<'s>(
     );
 }
 
-pub(crate) fn sync_style_sheet_media_text<'s>(
+pub(super) fn set_style_sheet_media<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
-    media_text: &str,
+    media: style::media_queries::MediaList,
 ) {
-    let media_text = normalize_media_query_list(media_text);
-    if let Some(list) = get_private_value(scope, sheet, CSS_STYLE_SHEET_MEDIA_LIST_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        set_media_list_from_text(scope, list, &media_text, false);
-    }
-    let change = require_css_style_sheet_live_stylesheet(scope, sheet).set_media_text(&media_text);
+    let change = require_css_style_sheet_live_stylesheet(scope, sheet).set_media(media);
     notify_css_style_sheet_runtime_state_change(scope, sheet, change);
-}
-
-pub(crate) fn sync_css_style_sheet_media_list_from_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    media_text: &str,
-) {
-    let media_text = normalize_media_query_list(media_text);
-    if let Some(list) = get_private_value(scope, sheet, CSS_STYLE_SHEET_MEDIA_LIST_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        set_media_list_from_text(scope, list, &media_text, false);
-    }
 }
 
 fn notify_css_style_sheet_runtime_state_change<'s>(
@@ -1120,7 +1095,6 @@ pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
     bind_css_style_sheet_to_live_stylesheet(scope, sheet, stylesheet.clone());
     set_css_style_sheet_href(scope, sheet, stylesheet.base_url());
     set_css_style_sheet_origin_clean(scope, sheet, stylesheet.origin_clean());
-    sync_css_style_sheet_media_list_from_owner(scope, sheet, &stylesheet.media_text());
     set_private_value(
         scope,
         sheet,

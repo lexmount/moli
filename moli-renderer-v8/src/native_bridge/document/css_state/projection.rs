@@ -164,23 +164,6 @@ pub(crate) fn apply_stylesheet_owner_css_projections(
             continue;
         }
         with_cached_node_wrapper_realm(scope, host, owner, |scope, owner_wrapper| {
-            if matches!(
-                change.kind(),
-                DomStylesheetOwnerChangeKind::Attribute {
-                    namespace: None,
-                    local_name,
-                } if local_name == "media"
-            ) {
-                let media = host
-                    .dom_host()
-                    .get_attribute(owner, "media")
-                    .unwrap_or_default();
-                crate::native_bridge::element::sync_cached_style_sheet_media_from_owner(
-                    scope,
-                    owner_wrapper,
-                    &media,
-                );
-            }
             if should_detach_cached_sheet {
                 crate::native_bridge::element::detach_cached_style_sheet_for_element(
                     scope,

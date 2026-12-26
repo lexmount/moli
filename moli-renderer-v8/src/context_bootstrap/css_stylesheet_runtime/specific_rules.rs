@@ -919,15 +919,7 @@ pub(crate) fn css_import_rule_media_getter_callback<'s>(
         rv.set(list);
         return;
     }
-    let media = css_import_rule_view_from_object(scope, instance.target())
-        .map(|view| view.media_text)
-        .unwrap_or_default();
-    let list = build_media_list_object(
-        scope,
-        instance.target(),
-        &media,
-        CSS_MEDIA_LIST_OWNER_IMPORT_RULE,
-    );
+    let list = build_media_list_object(scope, instance.target());
     set_private_value(
         scope,
         instance.target(),
