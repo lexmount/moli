@@ -230,32 +230,22 @@ impl StyloStylesheetSource {
 
     pub(in crate::style_engine) fn font_face_registration_slot(
         &self,
-        rule: &style::servo_arc::Arc<style::shared_lock::Locked<style::font_face::FontFaceRule>>,
-        fingerprint: &str,
-        occurrence: usize,
+        rule: &super::super::NativeStylesheetFontFaceRuleProjection,
+        index: usize,
     ) -> String {
         match &self.contents {
             StyloStylesheetSourceContents::Live {
                 id, derived_state, ..
             } => {
-                let identity = derived_state.font_face_rule_identity(rule, fingerprint);
+                let identity = derived_state.font_face_rule_identity(rule);
                 format!("stylesheet-font-face:live:{}:{identity}", id.get())
             }
-            StyloStylesheetSourceContents::Text { .. } => {
-                let namespace = self.source_id.as_ref().map_or_else(
-                    || self.font_face_identity.to_string(),
-                    |id| format!("{id:?}"),
-                );
-                let identity = format!(
-                    "{}:{namespace}:{}:{fingerprint}:{occurrence}",
-                    namespace.len(),
-                    fingerprint.len()
-                );
-                format!(
-                    "stylesheet-font-face:text:{}",
-                    moli_crypto::sha256_hex(identity.as_bytes())
-                )
-            }
+            // The index disambiguates duplicates in an immutable source.
+            // Reconciliation carries slots across edits to the same owner.
+            StyloStylesheetSourceContents::Text { .. } => format!(
+                "stylesheet-font-face:text:{}:{index}:{:?}",
+                self.font_face_identity, self.source_id
+            ),
         }
     }
 

@@ -33,6 +33,7 @@ use style::{
 };
 use style_traits::{CssStringWriter, ParsingMode, ToCss};
 
+use crate::style_engine::NativeStylesheetFontFaceRuleProjection;
 use moli_crypto::Sha256Context;
 use moli_css_parse::{
     CssCounterStyleProperty, CssRuleInsertError, StylesheetImportPlaceholderLoader,
@@ -1018,13 +1019,21 @@ impl LiveStylesheetCascadeMutationBatch {
 struct FontFaceRuleIdentity {
     id: u64,
     rule: ServoArc<Locked<FontFaceRule>>,
-    fingerprint: String,
+    descriptors: StdArc<style::font_face::Descriptors>,
+    descriptor_importance: u64,
+}
+
+impl FontFaceRuleIdentity {
+    fn matches(&self, rule: &NativeStylesheetFontFaceRuleProjection) -> bool {
+        self.descriptor_importance == rule.descriptor_importance
+            && crate::font_loading::same_font_face_descriptors(&self.descriptors, &rule.descriptors)
+    }
 }
 
 #[derive(Debug, Default)]
 struct FontFaceRuleIdentities {
     next_id: u64,
-    entries: Vec<FontFaceRuleIdentity>,
+    entries: HashMap<usize, FontFaceRuleIdentity>,
 }
 
 #[derive(Debug, Default)]
@@ -1037,50 +1046,46 @@ pub(crate) struct LiveStylesheetDerivedState {
 impl LiveStylesheetDerivedState {
     pub(crate) fn retain_font_face_rule_identities(
         &self,
-        rules: &[crate::style_engine::NativeStylesheetFontFaceRuleProjection],
+        rules: &[NativeStylesheetFontFaceRuleProjection],
     ) {
-        self.font_face_rule_identities
-            .lock()
+        let mut identities = self.font_face_rule_identities.lock();
+        if identities.entries.is_empty() {
+            return;
+        }
+        let current: HashSet<_> = rules.iter().map(|rule| rule.rule_address()).collect();
+        identities
             .entries
-            .retain(|entry| {
-                rules
-                    .iter()
-                    .any(|rule| ServoArc::ptr_eq(&entry.rule, &rule.rule))
-            });
+            .retain(|address, _| current.contains(address));
     }
 
-    /// Both native resource discovery and lazy JS projection use the same
-    /// declaration identity. Strong rule references prevent address reuse.
+    /// Native resource discovery and JS projection share declaration identity.
+    /// Pin the allocation against address reuse and compare a snapshot because
+    /// CSSOM can change descriptor values and priorities in place.
     pub(crate) fn font_face_rule_identity(
         &self,
-        rule: &ServoArc<Locked<FontFaceRule>>,
-        fingerprint: &str,
+        rule: &NativeStylesheetFontFaceRuleProjection,
     ) -> u64 {
         let mut identities = self.font_face_rule_identities.lock();
-        let existing = identities
-            .entries
-            .iter()
-            .position(|entry| ServoArc::ptr_eq(&entry.rule, rule));
-        if let Some(index) = existing
-            && identities.entries[index].fingerprint == fingerprint
+        let address = rule.rule_address();
+        if let Some(existing) = identities.entries.get(&address)
+            && existing.matches(rule)
         {
-            return identities.entries[index].id;
+            return existing.id;
         }
         identities.next_id = identities
             .next_id
             .checked_add(1)
             .expect("font-face rule identity space exhausted");
         let id = identities.next_id;
-        let entry = FontFaceRuleIdentity {
-            id,
-            rule: rule.clone(),
-            fingerprint: fingerprint.to_owned(),
-        };
-        if let Some(index) = existing {
-            identities.entries[index] = entry;
-        } else {
-            identities.entries.push(entry);
-        }
+        identities.entries.insert(
+            address,
+            FontFaceRuleIdentity {
+                id,
+                rule: rule.rule.clone(),
+                descriptors: rule.descriptors.clone(),
+                descriptor_importance: rule.descriptor_importance,
+            },
+        );
         id
     }
 
@@ -1554,30 +1559,31 @@ impl LiveStylesheet {
     ) -> crate::style_engine::StylesheetFontFaceProjection {
         let mut projection = crate::style_engine::StylesheetFontFaceProjection::default();
 
-        for native_rule in &native_projection.all_rules {
-            let rule_address = native_rule.rule.raw_ptr().as_ptr() as usize;
-            let identity = self
-                .derived_state
-                .font_face_rule_identity(&native_rule.rule, &native_rule.rule_fingerprint);
+        self.derived_state
+            .retain_font_face_rule_identities(&native_projection.all_rules);
+        for native_rule in native_projection.all_rules {
+            let rule_address = native_rule.rule_address();
+            let identity = self.derived_state.font_face_rule_identity(&native_rule);
+            let resource =
+                crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
+                    &native_rule.descriptors,
+                    native_rule.sources,
+                )
+                .map(|resource| {
+                    resource
+                        .with_registration_slot(format!(
+                            "stylesheet-font-face:live:{}:{identity}",
+                            self.id.get()
+                        ))
+                        .with_stylesheet_url(native_rule.stylesheet_url)
+                });
             projection
                 .all_rules
                 .push(crate::style_engine::StylesheetFontFaceRuleProjection {
-                rule_identity: identity,
-                descriptors: native_rule.descriptors.clone(),
-                resource:
-                    crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
-                        &native_rule.descriptors,
-                        native_rule.sources.clone(),
-                    )
-                    .map(|resource| {
-                        resource
-                            .with_registration_slot(format!(
-                                "stylesheet-font-face:live:{}:{identity}",
-                                self.id.get()
-                            ))
-                            .with_stylesheet_url(native_rule.stylesheet_url.clone())
-                    }),
-            });
+                    rule_identity: identity,
+                    descriptors: native_rule.descriptors,
+                    resource,
+                });
             if native_projection
                 .effective_rule_addresses
                 .contains(&rule_address)
@@ -1586,16 +1592,6 @@ impl LiveStylesheet {
             }
         }
 
-        self.derived_state
-            .font_face_rule_identities
-            .lock()
-            .entries
-            .retain(|identity| {
-                native_projection
-                    .all_rules
-                    .iter()
-                    .any(|native_rule| ServoArc::ptr_eq(&identity.rule, &native_rule.rule))
-            });
         projection
     }
 
@@ -1762,27 +1758,18 @@ impl LiveStylesheet {
 
     fn remap_font_face_rule_identities_after_contents_clone(
         &self,
-        previous_rules: &[crate::style_engine::NativeStylesheetFontFaceRuleProjection],
-        current_rules: &[crate::style_engine::NativeStylesheetFontFaceRuleProjection],
+        previous_rules: &[NativeStylesheetFontFaceRuleProjection],
+        current_rules: &[NativeStylesheetFontFaceRuleProjection],
     ) {
-        for identity in self
-            .derived_state
-            .font_face_rule_identities
-            .lock()
-            .entries
-            .iter_mut()
-        {
-            let Some(index) = previous_rules
-                .iter()
-                .position(|rule| ServoArc::ptr_eq(&identity.rule, &rule.rule))
-            else {
-                continue;
-            };
-            let Some(current_rule) = current_rules.get(index) else {
-                continue;
-            };
-            if current_rule.rule_fingerprint == identity.fingerprint {
-                identity.rule = current_rule.rule.clone();
+        let mut identities = self.derived_state.font_face_rule_identities.lock();
+        let mut previous = std::mem::take(&mut identities.entries);
+        for (old, current) in previous_rules.iter().zip(current_rules) {
+            if let Some(mut identity) = previous.remove(&old.rule_address())
+                && identity.matches(current)
+            {
+                debug_assert!(ServoArc::ptr_eq(&identity.rule, &old.rule));
+                identity.rule = current.rule.clone();
+                identities.entries.insert(current.rule_address(), identity);
             }
         }
     }

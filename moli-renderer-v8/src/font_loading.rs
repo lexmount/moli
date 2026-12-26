@@ -18,6 +18,26 @@ pub(crate) mod usage;
 pub(crate) type FontFaceLoad = Rc<RefCell<FontFaceResource>>;
 pub(crate) type FontSourceLoad = Rc<RefCell<FontSourceResource>>;
 
+/// Stylo compares URL values by destination. FontFace.source also exposes
+/// the specified spelling, even when two paths load the same resource.
+pub(crate) fn same_font_face_descriptors(
+    left: &style::font_face::Descriptors,
+    right: &style::font_face::Descriptors,
+) -> bool {
+    use style::font_face::{Descriptors, Source};
+    fn specified_urls(descriptors: &Descriptors) -> impl Iterator<Item = &str> {
+        descriptors
+            .src
+            .iter()
+            .flat_map(|sources| &sources.0)
+            .filter_map(|source| match source {
+                Source::Url(value) => Some(value.url.as_specified_str()),
+                Source::Local(_) => None,
+            })
+    }
+    left == right && specified_urls(left).eq(specified_urls(right))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FontFaceStatus {
     Unloaded,

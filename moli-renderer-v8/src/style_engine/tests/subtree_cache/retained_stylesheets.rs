@@ -424,6 +424,56 @@ fn document_stylesheet_change_updates_the_retained_system_in_place() {
 }
 
 #[test]
+fn text_font_slots_match_duplicates_by_value_and_occurrence_across_owner_edits() {
+    use crate::style_engine::{
+        active_stylesheets::ActiveStylesheetCollection, stylesheet::install_active_stylesheet,
+    };
+    let host = test_host();
+    let document = host.document_handle();
+    let lock = style::shared_lock::SharedRwLock::new();
+    let mut sheets = ActiveStylesheetCollection::default();
+    let mut slots = |owner, css: &str| {
+        let source = StyloStylesheetSource::new(
+            css.into(),
+            url::Url::parse("https://example.test/style.css").unwrap(),
+        )
+        .with_source_id(Some(StyleSourceId::document_adopted_style_sheet(
+            document, owner,
+        )));
+        sheets.reconcile(&[source], |source| {
+            install_active_stylesheet(&host, &lock, source, style::context::QuirksMode::NoQuirks)
+        });
+        sheets.entries()[0]
+            .web_font_resources()
+            .iter()
+            .map(|entry| {
+                entry
+                    .resource()
+                    .web_font()
+                    .unwrap()
+                    .registration_slot()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = "@font-face{font-family:A;src:url(same);font-weight:400}";
+    let b = "@font-face{font-family:A;src:url(same);font-weight:700}";
+    let initial = slots(1, &format!("{a}{b}{a}"));
+    assert_ne!(initial[0], initial[2]);
+    let reordered = slots(1, &format!("body {{ color: red }} {a}{a}{b}"));
+    assert_eq!(
+        reordered,
+        [initial[0].clone(), initial[2].clone(), initial[1].clone()]
+    );
+    let css = format!("{a}{a}@font-face{{font-family:A;src:url(same);font-weight:800}}");
+    let changed = slots(1, &css);
+    assert_eq!(changed[..2], reordered[..2]);
+    assert_ne!(changed[2], reordered[2]);
+    let other = slots(2, &css);
+    assert!(other.iter().all(|slot| !changed.contains(slot)));
+}
+
+#[test]
 fn retained_stylesheet_resource_manifest_advances_only_when_resources_change() {
     reset_author_source_text_parse_count_for_test();
     reset_stylesheet_resource_manifest_build_count_for_test();
