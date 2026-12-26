@@ -9,9 +9,8 @@ use moli_css_parse::parse_stylesheet_without_import_loader as parse_stylesheet;
 use style::{
     context::QuirksMode,
     device::{Device, servo::FontMetricsProvider},
-    font_face::{FontFaceRule, Source, SourceList},
+    font_face::{FontFaceRule, SourceList},
     font_metrics::FontMetrics,
-    moli_font_face::supports_font_source,
     properties::{ComputedValues, PropertyDeclarationId, style_structs::Font},
     servo::media_features::PointerCapabilities,
     servo_arc::Arc as ServoArc,
@@ -319,24 +318,10 @@ fn collect_font_face_rule_projections(
 }
 
 pub(crate) fn native_font_sources(source_list: &SourceList) -> Vec<moli_css_parse::CssFontSource> {
-    source_list
-        .0
-        .iter()
-        .filter_map(|source| {
-            if let Source::Local(name) = source {
-                return Some(moli_css_parse::CssFontSource::Local(name.name.to_string()));
-            }
-            let Source::Url(source) = source else {
-                return None;
-            };
-            if !supports_font_source(source) {
-                return None;
-            }
-            let url = source.url.url()?;
-            crate::css_resource_urls::font_source_url_is_fetchable(url)
-                .then(|| moli_css_parse::CssFontSource::Url(url.to_string()))
-        })
-        .collect()
+    moli_css_parse::CssFontSource::from_source_list(
+        source_list,
+        crate::css_resource_urls::font_source_url_is_fetchable,
+    )
 }
 
 pub(super) fn new_stylist_with_viewport(

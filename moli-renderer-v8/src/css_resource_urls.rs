@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use moli_crypto::sha256_hex;
+use moli_css_parse::CssFontSource;
 use moli_layout::WebFontFace;
 use url::Url;
 
@@ -20,10 +21,7 @@ pub(crate) enum StylesheetLoadBlockingResourceKind {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StylesheetLoadBlockingResource {
     Image(Url),
-    Font {
-        request_url: Option<Url>,
-        font: StylesheetWebFont,
-    },
+    Font(StylesheetWebFont),
 }
 
 impl StylesheetLoadBlockingResource {
@@ -31,29 +29,25 @@ impl StylesheetLoadBlockingResource {
         Self::Image(request_url)
     }
 
-    pub(crate) fn font(request_url: Option<Url>, web_font: StylesheetWebFont) -> Self {
-        Self::Font {
-            request_url,
-            font: web_font,
-        }
-    }
-
     pub(crate) fn request_url(&self) -> Option<&Url> {
         match self {
             Self::Image(url) => Some(url),
-            Self::Font { request_url, .. } => request_url.as_ref(),
+            Self::Font(font) => font.sources.iter().find_map(|source| match source {
+                CssFontSource::Url(url) => Some(&**url),
+                CssFontSource::Local(_) => None,
+            }),
         }
     }
 
     pub(crate) fn web_font(&self) -> Option<&StylesheetWebFont> {
         match self {
             Self::Image(_) => None,
-            Self::Font { font, .. } => Some(font),
+            Self::Font(font) => Some(font),
         }
     }
 
     pub(crate) fn with_registration_slot(mut self, slot: String) -> Self {
-        if let Self::Font { font, .. } = &mut self {
+        if let Self::Font(font) = &mut self {
             font.registration_slot = slot;
         }
         self
@@ -63,7 +57,7 @@ impl StylesheetLoadBlockingResource {
     /// part of the resource identity: the same font from two sheets is one
     /// resource, and the first request's referrer wins (as with HTTP caching).
     pub(crate) fn with_stylesheet_url(mut self, url: Url) -> Self {
-        if let Self::Font { font, .. } = &mut self {
+        if let Self::Font(font) = &mut self {
             font.stylesheet_url = StylesheetReferrer(Some(url));
         }
         self
@@ -72,7 +66,7 @@ impl StylesheetLoadBlockingResource {
     pub(crate) fn kind(&self) -> StylesheetLoadBlockingResourceKind {
         match self {
             Self::Image(_) => StylesheetLoadBlockingResourceKind::Image,
-            Self::Font { .. } => StylesheetLoadBlockingResourceKind::Font,
+            Self::Font(_) => StylesheetLoadBlockingResourceKind::Font,
         }
     }
 }
@@ -129,7 +123,7 @@ pub(crate) struct StylesheetWebFont {
     resource_key: String,
     registration_slot: String,
     face: Arc<WebFontFace>,
-    sources: Vec<moli_css_parse::CssFontSource>,
+    sources: Vec<CssFontSource>,
     /// See [`StylesheetLoadBlockingResource::with_stylesheet_url`].
     stylesheet_url: StylesheetReferrer,
 }
@@ -157,7 +151,7 @@ impl StylesheetWebFont {
         }
     }
 
-    pub(crate) fn sources(&self) -> &[moli_css_parse::CssFontSource] {
+    pub(crate) fn sources(&self) -> &[CssFontSource] {
         &self.sources
     }
 
@@ -264,17 +258,11 @@ fn stylesheet_web_font_resources(
 /// serialized, relative `src` value against the root stylesheet again.
 pub(crate) fn stylesheet_web_font_resource_with_resolved_sources(
     descriptors: &style::font_face::Descriptors,
-    sources: Vec<moli_css_parse::CssFontSource>,
+    sources: Vec<CssFontSource>,
 ) -> Option<StylesheetLoadBlockingResource> {
     if sources.is_empty() {
         return None;
     }
-    // A font declaration can resolve entirely through local() without ever
-    // producing a URL. Admission selects a network source only if needed.
-    let request_url = sources.iter().find_map(|source| match source {
-        moli_css_parse::CssFontSource::Url(url) => Url::parse(url).ok(),
-        moli_css_parse::CssFontSource::Local(_) => None,
-    });
     let family = descriptors.font_family.as_ref()?;
     let face = WebFontFace::new(family.name.to_string()).with_font_face_descriptors(descriptors);
     // Resource identity includes the complete resolved source list, independently
@@ -283,27 +271,24 @@ pub(crate) fn stylesheet_web_font_resource_with_resolved_sources(
     let mut slot_material = Vec::new();
     for source in &sources {
         let (kind, value) = match source {
-            moli_css_parse::CssFontSource::Local(value) => (0, value),
-            moli_css_parse::CssFontSource::Url(value) => (1, value),
+            CssFontSource::Local(value) => (0, value.as_str()),
+            CssFontSource::Url(value) => (1, value.as_str()),
         };
         slot_material.push(kind);
         slot_material.extend_from_slice(&(value.len() as u64).to_le_bytes());
         slot_material.extend_from_slice(value.as_bytes());
     }
     let slot = format!("stylesheet-font:{}", sha256_hex(&slot_material));
-    Some(StylesheetLoadBlockingResource::font(
-        request_url,
-        StylesheetWebFont {
-            resource_key: slot,
-            registration_slot: format!(
-                "stylesheet-font-face:anonymous:{}",
-                NEXT_CSS_FONT_FACE.fetch_add(1, Ordering::Relaxed)
-            ),
-            face: Arc::new(face),
-            sources,
-            stylesheet_url: StylesheetReferrer::default(),
-        },
-    ))
+    Some(StylesheetLoadBlockingResource::Font(StylesheetWebFont {
+        resource_key: slot,
+        registration_slot: format!(
+            "stylesheet-font-face:anonymous:{}",
+            NEXT_CSS_FONT_FACE.fetch_add(1, Ordering::Relaxed)
+        ),
+        face: Arc::new(face),
+        sources,
+        stylesheet_url: StylesheetReferrer::default(),
+    }))
 }
 
 /// The owning document's request client authorizes file access at load time.
@@ -315,6 +300,7 @@ pub(crate) fn font_source_url_is_fetchable(url: &Url) -> bool {
 mod tests {
     use super::*;
     use moli_layout::{WebFontStyle, WebFontUnicodeRange};
+    use style::servo_arc::Arc as ServoArc;
 
     fn stylesheet_web_font_resource(
         css: &str,
@@ -370,6 +356,28 @@ mod tests {
     }
 
     #[test]
+    fn stylesheet_font_sources_skip_invalid_and_disallowed_urls_before_local_fallbacks() {
+        let resource = stylesheet_web_font_resource(
+            r#"@font-face {
+                font-family: Sources;
+                src: url("http://["), url("javascript:foo"), local(First),
+                     url("ftp://example.test/skip"), url("../second.woff2");
+            }"#,
+            &base_url(),
+        )
+        .unwrap();
+        let resolved = Url::parse("https://example.test/second.woff2").unwrap();
+        assert_eq!(resource.request_url(), Some(&resolved));
+        assert_eq!(
+            resource.web_font().unwrap().sources(),
+            [
+                CssFontSource::Local("First".into()),
+                CssFontSource::Url(ServoArc::new(resolved)),
+            ]
+        );
+    }
+
+    #[test]
     fn local_only_declarations_do_not_require_a_network_url() {
         let resources = stylesheet_load_blocking_font_resources(
             r#"@font-face { font-family: LocalOnly; src: local("First"), local("Second"); }"#,
@@ -383,8 +391,8 @@ mod tests {
         assert_eq!(
             font.sources(),
             [
-                moli_css_parse::CssFontSource::Local("First".into()),
-                moli_css_parse::CssFontSource::Local("Second".into()),
+                CssFontSource::Local("First".into()),
+                CssFontSource::Local("Second".into()),
             ]
         );
     }
@@ -501,8 +509,8 @@ mod tests {
         let native_projection = stylesheet_web_font_resource_with_resolved_sources(
             &native_descriptors(css_text),
             vec![
-                moli_css_parse::CssFontSource::Local("Imported".to_owned()),
-                moli_css_parse::CssFontSource::Url(resolved.to_string()),
+                CssFontSource::Local("Imported".to_owned()),
+                CssFontSource::Url(ServoArc::new(resolved.clone())),
             ],
         )
         .expect("the retained native rule should project its resolved font");
@@ -536,12 +544,12 @@ mod tests {
         let second_url = Url::parse("https://example.test/second/fonts/shared.woff2").unwrap();
         let first = stylesheet_web_font_resource_with_resolved_sources(
             &native_descriptors(css_text),
-            vec![moli_css_parse::CssFontSource::Url(first_url.to_string())],
+            vec![CssFontSource::Url(ServoArc::new(first_url))],
         )
         .expect("first native resource");
         let second = stylesheet_web_font_resource_with_resolved_sources(
             &native_descriptors(css_text),
-            vec![moli_css_parse::CssFontSource::Url(second_url.to_string())],
+            vec![CssFontSource::Url(ServoArc::new(second_url))],
         )
         .expect("second native resource");
 
@@ -554,7 +562,7 @@ mod tests {
 
     #[test]
     fn font_slot_includes_every_resolved_fallback_in_source_order() {
-        use moli_css_parse::CssFontSource::{Local, Url as SourceUrl};
+        use CssFontSource::{Local, Url as SourceUrl};
         let css =
             "@font-face{font-family:Fallback;src:url(data:font/woff2;base64,YmFk),url(font.woff2)}";
         let first = stylesheet_web_font_resource(
@@ -581,14 +589,14 @@ mod tests {
                 .resource_key()
                 .to_owned()
         };
-        let url = "https://example.test/font.woff2".to_owned();
-        let other = "https://example.test/other.woff2".to_owned();
+        let url = ServoArc::new(Url::parse("https://example.test/font.woff2").unwrap());
+        let other = ServoArc::new(Url::parse("https://example.test/other.woff2").unwrap());
         assert_ne!(
             slot(vec![SourceUrl(url.clone()), SourceUrl(other.clone())]),
             slot(vec![SourceUrl(other.clone()), SourceUrl(url.clone())]),
         );
         assert_ne!(
-            slot(vec![SourceUrl(url.clone()), Local(other.clone())]),
+            slot(vec![SourceUrl(url.clone()), Local(other.to_string())]),
             slot(vec![SourceUrl(url), SourceUrl(other)]),
         );
     }

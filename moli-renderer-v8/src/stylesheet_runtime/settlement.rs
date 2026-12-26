@@ -373,7 +373,7 @@ impl DocumentRuntime {
         let mut admitted = Vec::with_capacity(resources.len());
         for (binding, resource) in resources {
             match resource {
-                resource @ StylesheetLoadBlockingResource::Font { .. } => {
+                resource @ StylesheetLoadBlockingResource::Font(_) => {
                     let Some(document) = host.stylesheet_web_font_document(binding) else {
                         continue;
                     };

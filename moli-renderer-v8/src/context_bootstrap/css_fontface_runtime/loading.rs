@@ -453,7 +453,7 @@ fn advance_sources<'s>(
             scope,
             face,
             request_context,
-            &url,
+            url,
             stylesheet_url.as_ref(),
         ) {
             Ok(crate::network_host::FontFaceFetchStart::Pending) => return,

@@ -1,34 +1,58 @@
 use cssparser::{Parser, Token};
 use style::{
-    font_face::Source,
+    context::QuirksMode,
+    font_face::{Source, SourceList},
+    moli_declaration_block::author_rule_context,
     moli_font_face::{parse_font_face_source_list, supports_font_source},
+    parser::Parse,
     properties::{CSSWideKeyword, shorthands::font},
-    stylesheets::CssRuleType,
+    servo_arc::Arc,
+    stylesheets::{CssRuleType, UrlExtraData},
     values::{computed::font::SingleFontFamily, specified::font::FontFamily},
 };
+
+use url::Url;
 
 use crate::{FontSelectionCapabilities, stylo_stylesheet::with_descriptor_declaration_context};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CssFontSource {
     Local(String),
-    Url(String),
+    Url(Arc<Url>),
 }
 
-/// Parse font sources in fallback order, leaving URL resolution to the caller.
-pub fn parse_font_face_sources(source: &str) -> Option<Vec<CssFontSource>> {
-    let sources = parse_font_face_source_list(source)?;
-    Some(
+impl CssFontSource {
+    /// Preserve local fallbacks and share the parser's resolved URLs, including
+    /// large data URLs, until a source is selected for a request.
+    pub fn from_source_list(sources: &SourceList, allow_url: impl Fn(&Url) -> bool) -> Vec<Self> {
         sources
             .0
-            .into_iter()
+            .iter()
             .filter_map(|source| match source {
-                Source::Local(name) => Some(CssFontSource::Local(name.name.to_string())),
-                Source::Url(source) => supports_font_source(&source)
-                    .then(|| CssFontSource::Url(source.url.as_specified_str().to_owned())),
+                Source::Local(name) => Some(Self::Local(name.name.to_string())),
+                Source::Url(source) if supports_font_source(source) => {
+                    let url = source.url.url()?;
+                    allow_url(url).then(|| Self::Url(url.clone()))
+                }
+                Source::Url(_) => None,
             })
-            .collect(),
-    )
+            .collect()
+    }
+}
+
+/// Parse a FontFace constructor's sources against its creation-time base.
+/// An invalid URL is an unavailable fallback, not a syntax error.
+pub fn parse_font_face_sources(source: &str, base_url: Option<Url>) -> Option<Vec<CssFontSource>> {
+    let sources = if let Some(base_url) = base_url {
+        let data = UrlExtraData::from(base_url);
+        let context = author_rule_context(&data, QuirksMode::NoQuirks, CssRuleType::FontFace);
+        Parser::new(source)
+            .parse_entirely(|input| SourceList::parse(&context, input))
+            .ok()?
+    } else {
+        parse_font_face_source_list(source)?
+    };
+    Some(CssFontSource::from_source_list(&sources, |_| true))
 }
 
 /// A decoded family name or a generic selected by the CSS parser. Quoting a
@@ -185,24 +209,53 @@ mod tests {
         }
     }
 
+    fn parse_sources(source: &str) -> Option<Vec<super::CssFontSource>> {
+        super::parse_font_face_sources(
+            source,
+            Some(url::Url::parse("https://example.test/css/").unwrap()),
+        )
+    }
+
+    fn font_url(path: &str) -> super::CssFontSource {
+        super::CssFontSource::Url(style::servo_arc::Arc::new(
+            url::Url::parse(&format!("https://example.test/css/{path}")).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn font_sources_resolve_once_and_skip_invalid_urls_without_rejecting_the_list() {
+        use super::*;
+        assert_eq!(
+            parse_sources(r#"url(""), url("http://["), local(First), url("fonts/A B.woff")"#),
+            Some(vec![
+                CssFontSource::Local("First".into()),
+                font_url("fonts/A%20B.woff")
+            ])
+        );
+        assert_eq!(parse_sources(r#"url("http://[")"#), Some(vec![]));
+        assert_eq!(
+            parse_font_face_sources("url(no-base), url(https://example.test/css/absolute)", None),
+            Some(vec![font_url("absolute")])
+        );
+    }
+
     #[test]
     fn font_sources_preserve_local_names_and_supported_url_fallback_order() {
         use super::*;
         assert_eq!(
-            parse_font_face_sources(
+            parse_sources(
                 "local(Missing Font), url(bad) format('unsupported'), url(good.woff2) format('woff2')"
             ),
             Some(vec![
                 CssFontSource::Local("Missing Font".into()),
-                CssFontSource::Url("good.woff2".into())
+                font_url("good.woff2")
             ])
         );
-        assert!(parse_font_face_sources("not a source").is_none());
+        assert!(parse_sources("not a source").is_none());
     }
 
     #[test]
     fn font_sources_accept_legacy_variable_formats_and_keep_unknown_fallbacks() {
-        use super::*;
         for format in [
             "woff-variations",
             "woff2-variations",
@@ -210,23 +263,22 @@ mod tests {
             "opentype-variations",
         ] {
             assert_eq!(
-                parse_font_face_sources(&format!("url(variable) format('{format}')")),
-                Some(vec![CssFontSource::Url("variable".into())]),
+                parse_sources(&format!("url(variable) format('{format}')")),
+                Some(vec![font_url("variable")]),
             );
         }
         assert_eq!(
-            parse_font_face_sources(
+            parse_sources(
                 "url(unknown) format('svg-variations'), url(empty) format(), url(fallback) format('woff2')"
             ),
-            Some(vec![CssFontSource::Url("fallback".into())]),
+            Some(vec![font_url("fallback")]),
         );
     }
 
     #[test]
     fn font_sources_filter_hints_using_renderer_capabilities() {
-        use super::*;
         assert_eq!(
-            parse_font_face_sources(
+            parse_sources(
                 r#"url(legacy) format('embedded-opentype'),
                    url(svg-color) format(woff2) tech(variations, color-svg),
                    url("fonts/Variable Font.woff2") format(WOFF2) tech(variations, features-opentype),
@@ -234,9 +286,9 @@ mod tests {
                    url(fallback) format("OTF")"#
             ),
             Some(vec![
-                CssFontSource::Url("fonts/Variable Font.woff2".into()),
-                CssFontSource::Url("aat.woff2".into()),
-                CssFontSource::Url("fallback".into()),
+                font_url("fonts/Variable Font.woff2"),
+                font_url("aat.woff2"),
+                font_url("fallback"),
             ])
         );
     }
