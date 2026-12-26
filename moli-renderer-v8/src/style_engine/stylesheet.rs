@@ -5,14 +5,15 @@ use std::{
 };
 
 use euclid::{Scale, Size2D};
-use moli_css_parse::parse_stylesheet_without_import_loader as parse_stylesheet;
+use moli_css_parse::{
+    BrowserFontMetrics, parse_stylesheet_without_import_loader as parse_stylesheet,
+};
 use style::{
     context::QuirksMode,
-    device::{Device, servo::FontMetricsProvider},
+    device::Device,
     font_face::{FontFaceRule, Source, SourceList},
-    font_metrics::FontMetrics,
     moli_font_face::supports_font_source,
-    properties::{ComputedValues, PropertyDeclarationId, style_structs::Font},
+    properties::PropertyDeclarationId,
     servo::media_features::PointerCapabilities,
     servo_arc::Arc as ServoArc,
     shared_lock::{Locked, SharedRwLock, ToCssWithGuard},
@@ -21,13 +22,7 @@ use style::{
         scope_rule::ImplicitScopeRoot,
     },
     stylist::Stylist,
-    values::{
-        computed::{
-            CSSPixelLength, Length,
-            font::{GenericFontFamily, SingleFontFamily},
-        },
-        specified::font::QueryFontMetricsFlags,
-    },
+    values::specified::font::FONT_MEDIUM_PX,
 };
 use style_traits::{CSSPixel, DevicePixel};
 
@@ -63,15 +58,6 @@ pub(crate) fn author_source_text_parse_count_for_test() -> usize {
 
 pub(super) fn moli_ua_stylesheet_base_url() -> &'static url::Url {
     &MOLI_UA_STYLESHEET_BASE_URL
-}
-
-/// Chromium's default for the setting `default_fixed_font_size`.
-const MONOSPACE_FONT_SIZE_PX: f32 = 13.0;
-
-#[derive(Debug)]
-struct HeadlessFontMetricsProvider {
-    medium_font_size: f32,
-    monospace_font_size: f32,
 }
 
 pub(super) fn install_active_stylesheets(
@@ -355,12 +341,7 @@ pub(super) fn new_stylist_with_viewport(
 }
 
 pub(crate) fn initial_font_size_px() -> f64 {
-    f64::from(
-        Font::initial_values()
-            .clone_font_size()
-            .computed_size()
-            .px(),
-    )
+    f64::from(FONT_MEDIUM_PX)
 }
 
 pub(super) fn new_style_device_with_viewport(
@@ -376,23 +357,15 @@ pub(super) fn new_style_device_with_viewport(
     let screen_width = viewport.screen_width.unwrap_or(f64::from(width)) as f32;
     let screen_height = viewport.screen_height.unwrap_or(f64::from(height)) as f32;
     let scale = environment.preferred_text_scale();
-    let medium_font_size = (initial_font_size_px() as f32 * scale).round();
-    let mut font = Font::initial_values();
-    let mut font_size = font.clone_font_size();
-    font_size.computed_size.0 = Length::new(medium_font_size);
-    font_size.used_size = font_size.computed_size;
-    font.set_font_size(font_size);
-    let initial_style = ComputedValues::initial_values_with_font_override(font);
+    let metrics = BrowserFontMetrics::for_document(scale);
+    let initial_style = metrics.initial_style();
     let mut device = Device::new(
         environment.stylo_media_type(),
         quirks_mode,
         Size2D::<f32, CSSPixel>::new(width, height),
         Size2D::<f32, DevicePixel>::new(screen_width * ratio, screen_height * ratio),
         Scale::<f32, CSSPixel, DevicePixel>::new(ratio),
-        Box::new(HeadlessFontMetricsProvider {
-            medium_font_size,
-            monospace_font_size: (MONOSPACE_FONT_SIZE_PX * scale).round(),
-        }),
+        Box::new(metrics),
         initial_style,
         environment.stylo_prefers_color_scheme(),
         PointerCapabilities::default(),
@@ -505,40 +478,4 @@ fn author_stylesheet_for_source(
         quirks_mode,
         source.media().clone(),
     ))
-}
-
-impl FontMetricsProvider for HeadlessFontMetricsProvider {
-    fn query_font_metrics(
-        &self,
-        _vertical: bool,
-        font: &Font,
-        base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
-    ) -> FontMetrics {
-        let mut metrics = FontMetrics::default();
-        if font_family_list_starts_with_ahem(font) {
-            metrics.zero_advance_measure = Some(base_size);
-        }
-        metrics
-    }
-
-    fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
-        Length::new(match generic {
-            GenericFontFamily::Monospace => self.monospace_font_size,
-            _ => self.medium_font_size,
-        })
-    }
-}
-
-fn font_family_list_starts_with_ahem(font: &Font) -> bool {
-    font.clone_font_family()
-        .families
-        .iter()
-        .next()
-        .is_some_and(|family| match family {
-            SingleFontFamily::FamilyName(name) => {
-                AsRef::<str>::as_ref(&name.name).eq_ignore_ascii_case("Ahem")
-            }
-            SingleFontFamily::Generic(_) => false,
-        })
 }

@@ -240,6 +240,49 @@ async fn css_media_rule_matches_uses_the_stylesheet_document_after_adoption() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn os_text_scale_rounds_keyword_defaults_but_preserves_numeric_family_ratios() {
+    for policy in [
+        moli_core::LayoutPolicy::Lazy,
+        moli_core::LayoutPolicy::Realtime,
+    ] {
+        let mut ctx = TestContext::new_with_layout_policy(policy);
+        load_session_page_for_pending_emulation_test(&mut ctx).await;
+        evaluate(
+            &mut ctx,
+            r#"
+            document.head.innerHTML = '<meta name="text-scale" content="scale">';
+            document.body.innerHTML = `
+                <code></code>
+                <code style="font-size:1em"></code>
+                <code style="font-size:calc(100%)"></code>
+                <code style="font-size:1rem"></code>
+                <code style="font-size:20px"></code>
+                <code><span style="font-family:serif; font-size:100%"></span></code>
+            `;
+            undefined
+            "#,
+        )
+        .await;
+        let sizes = r#"[...document.querySelectorAll("code, span")].map(node =>
+            Math.round(parseFloat(getComputedStyle(node).fontSize) * 1000) / 1000)"#;
+        for (scale, expected) in [
+            (1.5, json!([20, 19.5, 19.5, 24, 20, 20, 24.615])),
+            (1.0, json!([13, 13, 13, 16, 20, 13, 16])),
+        ] {
+            expect_session_command_result(
+                &mut ctx,
+                88506,
+                "SID-1",
+                "Emulation.setEmulatedOSTextScale",
+                json!({"scale": scale}),
+            )
+            .await;
+            assert_eq!(evaluate(&mut ctx, sizes).await, expected, "{policy:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn initial_page_adopts_os_text_scale_changed_after_build() {
     let mut ctx = TestContext::new();
     let mut bc = BrowserContext::new("BID-1".into());
