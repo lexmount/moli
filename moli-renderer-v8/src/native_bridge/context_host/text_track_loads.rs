@@ -316,23 +316,43 @@ impl PageScriptHost {
         &mut self,
         track_handle: DomHandle,
         sequence: TextTrackLoadSequenceId,
-    ) -> Option<PendingTextTrackLoadTerminal> {
+    ) -> Option<(String, PendingTextTrackLoadTerminal)> {
         let pending =
             self.take_pending_text_track_load_sequence_if_matches(track_handle, sequence)?;
-        match pending.network_state {
+        let terminal = match pending.network_state {
             PendingTextTrackLoadNetworkState::Ready(body) => {
-                Some(PendingTextTrackLoadTerminal::Ready(body))
+                PendingTextTrackLoadTerminal::Ready(body)
             }
             PendingTextTrackLoadNetworkState::FetchFailed => {
-                Some(PendingTextTrackLoadTerminal::FetchFailed)
+                PendingTextTrackLoadTerminal::FetchFailed
             }
             PendingTextTrackLoadNetworkState::Unbound
             | PendingTextTrackLoadNetworkState::Pending(_) => {
                 self.pending_text_track_load_sequences
                     .insert(track_handle, pending);
-                None
+                return None;
             }
-        }
+        };
+        Some((pending.source, terminal))
+    }
+
+    pub(crate) fn abort_pending_text_track_load_for_source_change(
+        &mut self,
+        track_handle: DomHandle,
+        sequence: TextTrackLoadSequenceId,
+    ) -> Option<TextTrackLoadSequenceId> {
+        let mut pending =
+            self.take_pending_text_track_load_sequence_if_matches(track_handle, sequence)?;
+        self.abort_pending_text_track_request(&pending);
+        // A terminal task for the previous request may already be queued.
+        // Give the abort its own identity so that stale task cannot consume it.
+        let failure = self.next_text_track_load_sequence_id();
+        pending.id = failure;
+        pending.network_state = PendingTextTrackLoadNetworkState::FetchFailed;
+        pending.terminal_followup_queued = true;
+        self.pending_text_track_load_sequences
+            .insert(track_handle, pending);
+        Some(failure)
     }
 
     pub(crate) fn cancel_pending_text_track_load_sequence(
