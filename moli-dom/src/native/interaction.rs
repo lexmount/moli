@@ -107,7 +107,7 @@ impl NativeDom {
             .find(|child| self.is_html_element_named(*child, "summary"))
     }
 
-    /// The nearest explicit editable element used by input and selection.
+    /// Input and selection belong to the outermost continuous editable region.
     pub fn contenteditable_editing_host(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         self.editable_ancestor(node_id, false)
     }
@@ -131,14 +131,18 @@ impl NativeDom {
         include_design_mode: bool,
     ) -> Option<NativeNodeId> {
         let mut current = Some(node_id);
+        let mut host = None;
         while let Some(id) = current {
             let node = self.node(id)?;
-            if let Some(editable) = node.specified_editability(include_design_mode) {
-                return editable.then_some(id);
+            match node.specified_editability(include_design_mode) {
+                Some(true) if node.as_document().is_some() => return host.or(Some(id)),
+                Some(true) => host = Some(id),
+                Some(false) => break,
+                None => {}
             }
             current = node.parent_node_id();
         }
-        None
+        host
     }
 
     pub fn is_contenteditable_host(&self, node_id: NativeNodeId) -> bool {

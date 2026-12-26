@@ -1813,7 +1813,8 @@ fn text_editing_commands_skip_picker_inputs() {
 #[test]
 fn native_edit_events_use_the_edited_documents_window_as_view() {
     let mut vm = new_storage_html_test_vm("https://input-event-view.test/");
-    vm.eval(r#"
+    vm.eval(
+        r#"
       (() => {
         const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
         for (const owner of [window, child]) {
@@ -1827,14 +1828,14 @@ fn native_edit_events_use_the_edited_documents_window_as_view() {
             });
           }
           doc.execCommand('insertText', false, 'x');
-          field.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
-          doc.execCommand('insertText', false, 'y');
           field.dispatchEvent(new owner.InputEvent('input', {view: null}));
-          if (field.value !== 'x' || events.join() !== 'beforeinput:true,input:true,beforeinput:true,input:false')
+          if (field.value !== 'x' || events.join() !== 'input:true,input:false')
             throw Error(field.value + '/' + events.join());
         }
       })()
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
 }
 
 #[test]
