@@ -445,6 +445,12 @@ where
         self.context_elem.borrow().is_some()
     }
 
+    // The template mode stack includes both open templates and a template
+    // used as the fragment context, which is outside the open element stack.
+    fn parsing_template_contents(&self) -> bool {
+        !self.template_modes.borrow().is_empty()
+    }
+
     /// https://html.spec.whatwg.org/multipage/#appropriate-place-for-inserting-a-node
     fn appropriate_place_for_insertion(
         &self,
@@ -1535,9 +1541,12 @@ where
 
         // Step 12.
         let qname = QualName::new(None, ns, name);
+        // In fragments the form pointer affects tree construction only.
+        // Insertion into the destination tree determines each control's owner.
         let form_is_associatable = form_associatable(qname.expanded())
+            && !self.is_fragment()
             && self.form_elem.borrow().is_some()
-            && !self.in_html_elem_named(local_name!("template"))
+            && !self.parsing_template_contents()
             && !(listed(qname.expanded())
                 && attrs
                     .iter()
