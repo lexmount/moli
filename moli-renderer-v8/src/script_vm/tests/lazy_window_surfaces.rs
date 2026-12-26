@@ -594,6 +594,18 @@ fn trusted_types_globals_share_one_lazy_native_realm_state() {
 
     assert_eq!(
         vm.eval(
+            "String(typeof Object.getOwnPropertyDescriptor(globalThis, 'trustedTypes').get === 'function')"
+        )
+        .expect("reading the trustedTypes getter descriptor should not invoke it"),
+        "true"
+    );
+    assert!(
+        !default_trusted_types_materialized(&mut vm),
+        "reflecting the accessor must not build Trusted Types prototypes or factory"
+    );
+
+    assert_eq!(
+        vm.eval(
             r#"
             JSON.stringify({
               html: "TrustedHTML" in globalThis,
