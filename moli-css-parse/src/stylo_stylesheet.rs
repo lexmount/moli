@@ -43,9 +43,8 @@ pub fn parse_stylesheet_without_import_loader(
     css_text: &str,
     origin: Origin,
     quirks_mode: QuirksMode,
-    media_text: &str,
+    media: style::media_queries::MediaList,
 ) -> Stylesheet {
-    let media = crate::parse_media_query_list_with_context(media_text, base_url, quirks_mode);
     Stylesheet::from_str(
         css_text,
         UrlExtraData::from(base_url.clone()),

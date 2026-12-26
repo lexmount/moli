@@ -385,7 +385,7 @@ fn device_changes_keep_media_sheets_installed_and_flush_only_affected_tree_scope
             ".document-target { color: rgb(7, 8, 9); }".into(),
             document_url.clone(),
         )
-        .with_owner_media_text("(max-width: 600px)"),
+        .with_owner_media_text("(max-width: 600px)", style::context::QuirksMode::NoQuirks),
     );
     inputs.shadow_stylesheet_sources.push((
         first_root,
@@ -397,7 +397,7 @@ fn device_changes_keep_media_sheets_installed_and_flush_only_affected_tree_scope
             .with_source_id(Some(StyleSourceId::shadow_root_adopted_style_sheet(
                 first_root, 71,
             )))
-            .with_owner_media_text("(max-width: 600px)"),
+            .with_owner_media_text("(max-width: 600px)", style::context::QuirksMode::NoQuirks),
         ],
     ));
     inputs.shadow_stylesheet_sources.push((
@@ -411,7 +411,7 @@ fn device_changes_keep_media_sheets_installed_and_flush_only_affected_tree_scope
                 second_root,
                 72,
             )))
-            .with_owner_media_text("(min-width: 100px)"),
+            .with_owner_media_text("(min-width: 100px)", style::context::QuirksMode::NoQuirks),
         ],
     ));
 
