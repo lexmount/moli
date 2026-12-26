@@ -53,7 +53,6 @@ pub(super) use bridge_callbacks::{
     bridge_resolve_live_collection_callback,
 };
 pub(in crate::native_bridge) use builders::STATIC_COLLECTION_LENGTH_SLOT;
-pub(in crate::native_bridge::collections) use builders::STATIC_HANDLE_COLLECTION_ID_INTERNAL_FIELD;
 pub(super) use builders::{
     build_collection_wrapper, build_live_child_node_list_for_node, build_live_collection_for_node,
     build_live_collection_wrapper, build_live_collection_wrapper_for_receiver,

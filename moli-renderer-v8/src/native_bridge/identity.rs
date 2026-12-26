@@ -303,61 +303,6 @@ impl LiveCollectionStore {
     }
 }
 
-#[derive(Debug)]
-pub(in crate::native_bridge) struct StaticHandleCollectionStore {
-    next_id: u32,
-    handles: HashMap<u32, Rc<[DomHandle]>>,
-}
-
-impl Default for StaticHandleCollectionStore {
-    fn default() -> Self {
-        Self {
-            next_id: 1,
-            handles: HashMap::new(),
-        }
-    }
-}
-
-impl StaticHandleCollectionStore {
-    pub(in crate::native_bridge) fn register(
-        &mut self,
-        handles: impl Into<Rc<[DomHandle]>>,
-    ) -> u32 {
-        let collection_id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .expect("static handle collection id overflow");
-        let replaced = self.handles.insert(collection_id, handles.into());
-        assert!(
-            replaced.is_none(),
-            "static handle collection ids must never be reused"
-        );
-        collection_id
-    }
-
-    pub(in crate::native_bridge) fn remove(&mut self, collection_id: u32) {
-        self.handles.remove(&collection_id);
-    }
-
-    fn len(&self, collection_id: u32) -> Option<usize> {
-        self.handles
-            .get(&collection_id)
-            .map(|handles| handles.len())
-    }
-
-    pub(in crate::native_bridge) fn handles(&self, collection_id: u32) -> Option<Rc<[DomHandle]>> {
-        self.handles.get(&collection_id).cloned()
-    }
-
-    fn handle_at(&self, collection_id: u32, index: usize) -> Option<DomHandle> {
-        self.handles
-            .get(&collection_id)
-            .and_then(|handles| handles.get(index))
-            .copied()
-    }
-}
-
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
@@ -555,7 +500,6 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
 pub(super) struct BridgeIdentityStore {
     reflector_handles: IndexSet<BridgeHandle>,
     live_collections: LiveCollectionStore,
-    static_handle_collections: Rc<RefCell<StaticHandleCollectionStore>>,
     default_world_wrapper_cache: Rc<RefCell<BridgeContextWrapperCache>>,
     // Reflector IDs belong to this bridge. The same isolated world may span
     // several Hosts, but only its Contexts in this Host share this cache.
@@ -734,31 +678,11 @@ impl BridgeIdentityStore {
                 || !entry.wrapper.is_strong()
         });
     }
-
-    pub(super) fn static_handle_collection_store(
-        &self,
-    ) -> Rc<RefCell<StaticHandleCollectionStore>> {
-        self.static_handle_collections.clone()
-    }
-
-    pub(super) fn static_handle_collection_len(&self, collection_id: u32) -> Option<usize> {
-        self.static_handle_collections.borrow().len(collection_id)
-    }
-
-    pub(super) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<DomHandle> {
-        self.static_handle_collections
-            .borrow()
-            .handle_at(collection_id, index)
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, mem::size_of, rc::Rc};
+    use std::mem::size_of;
 
     use super::{BridgeCachedWrapper, BridgeHandle, BridgeIdentityStore, ReflectorId};
 
@@ -788,49 +712,6 @@ mod tests {
         assert_eq!(store.descriptor(first), Some(&group(1, "pair")));
         assert!(store.descriptor(0).is_none());
         assert!(store.descriptor(4).is_none());
-    }
-
-    #[test]
-    fn static_handle_collection_releases_its_snapshot_on_wrapper_gc() {
-        crate::ensure_v8_for_test();
-        let store = Rc::new(RefCell::new(super::StaticHandleCollectionStore::default()));
-        let mut isolate = v8::Isolate::new(Default::default());
-        let (wrapper, finalizer, id) = {
-            let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
-            let scope = &mut scope.init();
-            let context = v8::Context::new(scope, Default::default());
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let wrapper = v8::Object::new(scope);
-            let id = store
-                .borrow_mut()
-                .register(vec![super::DomHandle::new(0), super::DomHandle::new(1)]);
-            let finalizer_store = store.clone();
-            let finalizer = v8::Weak::with_guaranteed_finalizer(
-                scope,
-                wrapper,
-                Box::new(move || finalizer_store.borrow_mut().remove(id)),
-            );
-            (v8::Global::new(scope, wrapper), finalizer, id)
-        };
-        isolate.low_memory_notification();
-        assert_eq!(
-            store.borrow().len(id),
-            Some(2),
-            "live wrapper retains its snapshot"
-        );
-        assert_eq!(
-            store.borrow().handle_at(id, 1),
-            Some(super::DomHandle::new(1))
-        );
-        drop(wrapper);
-        isolate.low_memory_notification();
-        assert_eq!(
-            store.borrow().len(id),
-            None,
-            "GC releases the handle vector"
-        );
-        assert!(store.borrow().handles.is_empty());
-        drop(finalizer);
     }
 
     #[test]

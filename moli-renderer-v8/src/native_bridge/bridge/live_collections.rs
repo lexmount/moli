@@ -1,6 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
-
-use super::super::{LiveCollectionDescriptor, identity::StaticHandleCollectionStore};
+use super::super::LiveCollectionDescriptor;
 use super::NativeDomBridge;
 
 impl NativeDomBridge {
@@ -35,27 +33,5 @@ impl NativeDomBridge {
     ) {
         self.identity
             .cache_live_collection_wrapper(scope, descriptor, wrapper);
-    }
-
-    pub(in crate::native_bridge) fn static_handle_collection_store(
-        &self,
-    ) -> Rc<RefCell<StaticHandleCollectionStore>> {
-        self.identity.static_handle_collection_store()
-    }
-
-    pub(in crate::native_bridge) fn static_handle_collection_len(
-        &self,
-        collection_id: u32,
-    ) -> Option<usize> {
-        self.identity.static_handle_collection_len(collection_id)
-    }
-
-    pub(in crate::native_bridge) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<crate::document_runtime::DomHandle> {
-        self.identity
-            .static_handle_collection_handle_at(collection_id, index)
     }
 }
