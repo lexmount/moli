@@ -70,6 +70,38 @@ impl LiveStylesheet {
         Ok(())
     }
 
+    // A CSSRule wrapper cannot change its WebIDL interface on assignment.
+    // For a leaf with unchanged selectors the smaller mutation also keeps
+    // the existing rule identity and avoids invalidating unrelated selectors.
+    fn apply_declaration_only_replacement(
+        &self,
+        path: &[usize],
+        next: &CssRule,
+    ) -> Result<bool, CssRuleInsertError> {
+        let current = self
+            .native_rule_at_path(path)
+            .ok_or(CssRuleInsertError::IndexSize)?;
+        if current.rule_type() != next.rule_type() {
+            return Err(CssRuleInsertError::HierarchyRequest);
+        }
+        let (NativeStylesheetRule::Css(CssRule::Style(old)), CssRule::Style(new)) =
+            (&current, next)
+        else {
+            return Ok(false);
+        };
+        let declarations = {
+            let guard = self.stylesheet.shared_lock.read();
+            let old = old.read_with(&guard);
+            let new = new.read_with(&guard);
+            if old.rules.is_some() || new.rules.is_some() || old.selectors != new.selectors {
+                return Ok(false);
+            }
+            new.block.read_with(&guard).clone()
+        };
+        self.set_declarations(path, CssRuleType::Style, declarations)?;
+        Ok(true)
+    }
+
     pub(crate) fn replace_rule(
         &self,
         rule_text: &str,
@@ -77,6 +109,9 @@ impl LiveStylesheet {
     ) -> Result<(), CssRuleInsertError> {
         let replaces_namespace = self.top_level_rule_is_namespace(index)?;
         let rule = self.parse_top_level_rule_for_insert(rule_text, index)?;
+        if self.apply_declaration_only_replacement(&[index], &rule)? {
+            return Ok(());
+        }
         let removed = self.rule_mutation_at_path(&[index], RuleChangeKind::Removal);
         let inserted = self.rule_mutation_for_rule(rule.clone(), &[], RuleChangeKind::Insertion);
         let inserts_namespace = matches!(rule, CssRule::Namespace(_));
@@ -216,6 +251,9 @@ impl LiveStylesheet {
         )?;
         let mut replaced_path = parent_path.to_vec();
         replaced_path.push(index);
+        if self.apply_declaration_only_replacement(&replaced_path, &rule)? {
+            return Ok(());
+        }
         let removed = self.rule_mutation_at_path(&replaced_path, RuleChangeKind::Removal);
         let inserted =
             self.rule_mutation_for_rule(rule.clone(), parent_path, RuleChangeKind::Insertion);

@@ -8,9 +8,9 @@ use super::{
     normalize_cssom_font_feature_values_families, normalize_insert_rule_index,
     parse_condition_rule_view_with_stylo,
     parse_css_rule_list_top_level_snapshots_with_selector_context,
-    parse_stylesheet_rule_snapshots_with_stylo, parse_valid_keyframe_rule_text,
-    parse_valid_style_rule_text_with_selector_context, serialize_style_rule_css_text_with_context,
-    serialized_nested_grouping_rule_text, style_rule_text_from_snapshot,
+    parse_stylesheet_rule_snapshots_with_stylo, parse_valid_style_rule_text_with_selector_context,
+    serialize_style_rule_css_text_with_context, serialized_nested_grouping_rule_text,
+    style_rule_text_from_snapshot,
 };
 use style::stylesheets::CssRuleType;
 use style_traits::ToCss;
@@ -254,19 +254,6 @@ fn user_style_rule_text_validation_uses_stylo_snapshot() {
         )
         .is_none(),
         "single-rule user input must not accept multiple rules"
-    );
-}
-
-#[test]
-fn user_keyframe_rule_text_validation_uses_stylo_keyframe_view() {
-    let parsed = parse_valid_keyframe_rule_text("from { opacity: 0; }")
-        .expect("valid keyframe child rule should parse in keyframes context");
-    assert_eq!(parsed.selector_text, "0%");
-    assert_eq!(parsed.style_text, "opacity: 0;");
-    assert_eq!(parsed.css_text, "0% { opacity: 0; }");
-    assert!(
-        parse_valid_keyframe_rule_text("from { opacity: 0; } to { opacity: 1; }").is_none(),
-        "single keyframe rule input must not accept multiple keyframe blocks"
     );
 }
 

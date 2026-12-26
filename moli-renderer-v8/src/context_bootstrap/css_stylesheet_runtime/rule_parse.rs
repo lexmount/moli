@@ -271,6 +271,7 @@ pub(crate) fn canonical_keyframes_rule_text(css_text: &str) -> Option<String> {
     css_keyframes_rule_view_from_css_text(css_text).map(|view| view.css_text)
 }
 
+#[cfg(test)]
 pub(crate) fn css_nested_rule_block_with_selector_context(
     selector_context: &CssomSelectorNamespaceContext,
     block_text: &str,
@@ -303,6 +304,7 @@ pub(crate) fn font_feature_values_map_values_are_supported(slot: &str, values: &
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_valid_style_rule_text_with_selector_context(
     rule_text: &str,
     selector_context: &CssomSelectorNamespaceContext,
@@ -314,6 +316,7 @@ pub(crate) fn parse_valid_style_rule_text_with_selector_context(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn parse_valid_style_rule_text_with_selector_context_and_rule_context(
     rule_text: &str,
     selector_context: &CssomSelectorNamespaceContext,
@@ -325,24 +328,7 @@ pub(crate) fn parse_valid_style_rule_text_with_selector_context_and_rule_context
     Some(canonical_style_rule_text(parsed, selector_context))
 }
 
-pub(crate) fn parse_valid_keyframe_rule_text(rule_text: &str) -> Option<CssStyleRuleTextParts> {
-    let rule_snapshot = css_text_single_keyframe_child_snapshot(rule_text)?;
-    let parsed = keyframe_rule_text_from_snapshot(&rule_snapshot)?;
-    Some(canonical_declaration_style_rule_text(parsed))
-}
-
-pub(crate) fn css_text_single_keyframe_child_snapshot(rule_text: &str) -> Option<CssRuleSnapshot> {
-    let keyframes = css_text_single_rule_snapshot(&format!(
-        "@keyframes moli_keyframes_parse_context {{ {rule_text} }}"
-    ))?;
-    if keyframes.rule_type != CssRuleType::Keyframes {
-        return None;
-    }
-    let mut child_rules = keyframes.child_rules.into_iter();
-    let rule = child_rules.next()?;
-    child_rules.next().is_none().then_some(rule)
-}
-
+#[cfg(test)]
 pub(crate) fn serialize_style_rule_css_text_with_context(
     selector: &str,
     style_text: &str,
@@ -361,6 +347,7 @@ pub(crate) fn serialize_style_rule_css_text_with_context(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn canonical_style_rule_text(
     parsed: CssStyleRuleTextParts,
     selector_context: &CssomSelectorNamespaceContext,
@@ -383,6 +370,7 @@ pub(crate) fn canonical_style_rule_text(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn nested_style_rule_block_with_selector_context(
     style_text: &str,
     selector_context: &CssomSelectorNamespaceContext,
@@ -398,6 +386,7 @@ pub(crate) fn nested_style_rule_block_with_selector_context(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn canonical_declaration_style_rule_text(
     parsed: CssStyleRuleTextParts,
 ) -> CssStyleRuleTextParts {
@@ -412,13 +401,6 @@ pub(crate) fn canonical_declaration_style_rule_text(
         selector_text: parsed.selector_text,
         style_text,
     }
-}
-
-pub(crate) fn css_style_rule_current_selector<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<String> {
-    css_rule_native_style_selector_text(scope, rule)
 }
 
 pub(crate) fn css_rule_css_text_getter_callback<'s>(
@@ -444,72 +426,22 @@ pub(crate) fn css_rule_css_text_setter_callback<'s>(
     let this = instance.target();
     if let Some(binding) = css_rule_isolated_binding(scope, this) {
         let _ = replace_isolated_css_rule_text(scope, this, binding, &css_text);
-    } else if css_rule_current_stylo_rule_type_from_object(scope, this)
-        == Some(CssRuleType::Keyframe)
-    {
-        if let Some(parsed) = parse_valid_keyframe_rule_text(&css_text)
-            && !(css_keyframe_rule_css_text_reset_can_use_live_stylesheet_declaration_mutation(
-                scope, this, &parsed,
-            ) && apply_live_stylesheet_rule_declaration_block_mutation(
-                scope,
-                this,
-                CssRuleType::Keyframe,
-                &parsed.style_text,
-            ))
-        {
-            apply_live_stylesheet_keyframe_rule_replacement_mutation(scope, this, &parsed.css_text);
-        }
-    } else if !apply_live_stylesheet_relative_style_rule_replacement_mutation(
-        scope, this, &css_text,
-    ) {
-        let selector_context = css_style_rule_selector_namespace_context(scope, this);
-        if let Some(parsed) =
-            parse_valid_style_rule_text_with_selector_context(&css_text, &selector_context)
-        {
-            if !(css_style_rule_css_text_reset_can_use_live_stylesheet_declaration_mutation(
-                scope, this, &parsed,
-            ) && apply_live_stylesheet_rule_declaration_block_mutation(
-                scope,
-                this,
-                CssRuleType::Style,
-                &parsed.style_text,
-            )) {
-                apply_live_stylesheet_style_rule_replacement_mutation(
-                    scope,
-                    this,
-                    &parsed.css_text,
-                );
-            }
-        } else {
-            let css_text = canonical_css_at_rule_reset_text(scope, this, &css_text);
-            if css_rule_css_text_reset_matches_current_stylo_rule_type(scope, this, &css_text) {
-                apply_live_stylesheet_css_rule_replacement_mutation(scope, this, &css_text);
-            }
-        }
+    } else if css_rule_native_rule_type(scope, this) == Some(CssRuleType::Keyframe) {
+        apply_live_stylesheet_keyframe_rule_replacement_mutation(scope, this, &css_text);
+    } else {
+        apply_live_stylesheet_css_rule_replacement_mutation(scope, this, &css_text);
     }
     rv.set_undefined();
 }
 
-pub(crate) fn css_rule_css_text_reset_matches_current_stylo_rule_type<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    css_text: &str,
-) -> bool {
-    let Some(expected_rule_type) = css_rule_current_stylo_rule_type_from_object(scope, rule) else {
-        return false;
-    };
-    let Some(reset_rule_type) = css_text_single_stylo_rule_type(css_text) else {
-        return false;
-    };
-    reset_rule_type == expected_rule_type
-}
-
+#[cfg(test)]
 pub(crate) fn css_text_single_rule_snapshot(css_text: &str) -> Option<CssRuleSnapshot> {
     let mut rules = parse_stylesheet_rule_snapshots_with_stylo(css_text).into_iter();
     let rule = rules.next()?;
     rules.next().is_none().then_some(rule)
 }
 
+#[cfg(test)]
 pub(crate) fn css_text_single_rule_snapshot_with_context(
     css_text: &str,
     selector_context: &CssomSelectorNamespaceContext,
@@ -535,6 +467,7 @@ pub(crate) fn css_text_single_rule_snapshot_with_context(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn css_text_single_stylesheet_rule_snapshot_with_selector_context(
     css_text: &str,
     selector_context: &CssomSelectorNamespaceContext,
@@ -549,6 +482,7 @@ pub(crate) fn css_text_single_stylesheet_rule_snapshot_with_selector_context(
     .ok()
 }
 
+#[cfg(test)]
 pub(crate) fn css_text_single_nested_rule_snapshot_with_context(
     css_text: &str,
     selector_context: &CssomSelectorNamespaceContext,
@@ -569,22 +503,9 @@ pub(crate) fn css_text_single_nested_rule_snapshot_with_context(
     rules.next().is_none().then_some(rule)
 }
 
+#[cfg(test)]
 pub(crate) fn css_text_single_stylo_rule_type(css_text: &str) -> Option<CssRuleType> {
     css_text_single_rule_snapshot(css_text).map(|rule| rule.rule_type)
-}
-
-pub(crate) fn canonical_css_at_rule_reset_text<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    css_text: &str,
-) -> String {
-    if !css_rule_is_at_rule_wrapper(scope, rule) {
-        return css_text.trim().to_owned();
-    }
-    if let Some(rule_snapshot) = css_text_single_rule_snapshot(css_text) {
-        return rule_snapshot.css_text;
-    }
-    css_text.trim().to_owned()
 }
 
 pub(crate) struct CssomFontFeatureValuesFamilies {
@@ -717,6 +638,7 @@ pub(crate) fn serialize_keyframes_name(name: &str) -> String {
     identifier
 }
 
+#[cfg(test)]
 pub(crate) fn serialize_css_identifier(value: &str) -> String {
     let mut serialized = String::new();
     serialize_identifier(value, &mut serialized)
@@ -724,6 +646,7 @@ pub(crate) fn serialize_css_identifier(value: &str) -> String {
     serialized
 }
 
+#[cfg(test)]
 pub(crate) fn serialize_css_string(value: &str) -> String {
     let mut serialized = String::new();
     serialize_string(value, &mut serialized).expect("serializing CSS string should not fail");

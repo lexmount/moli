@@ -360,12 +360,13 @@ pub(super) fn with_native_parser_context<R>(
     f(&mut context)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_rule_declarations(
     context: &ParserContext<'_>,
     text: &str,
 ) -> PropertyDeclarationBlock {
     let mut input = Parser::new(text);
-    parse_property_declaration_list(context, &mut input, &[])
+    style::properties::parse_property_declaration_list(context, &mut input, &[])
 }
 
 pub(crate) fn parse_rule_selectors(

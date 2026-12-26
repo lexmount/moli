@@ -61,32 +61,6 @@ pub(crate) fn stylo_containing_rule_type_for_stylo_rule_type(
     .then_some(rule_type)
 }
 
-pub(crate) fn css_nested_rule_block_with_stylo_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
-    parent_rule: v8::Local<'s, v8::Object>,
-    block_text: &str,
-    rule_type: CssRuleType,
-    style_rule_context: StyleRuleSelectorContext,
-    wants_first_declaration_block: bool,
-) -> Option<CssDetachedRuleListMutation> {
-    let containing_rule_type_bits =
-        stylo_containing_rule_type_bits_for_parent_rule(scope, parent_rule)?;
-    let namespace_rule_texts = parent_style_sheet
-        .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
-        .unwrap_or_default()
-        .stylo_parent_rule_texts();
-    parse_nested_rule_block_snapshots_with_stylo(
-        &namespace_rule_texts,
-        block_text,
-        rule_type,
-        containing_rule_type_bits,
-        stylo_parse_relative_rule_type(style_rule_context),
-        wants_first_declaration_block,
-    )
-    .ok()
-}
-
 #[cfg(test)]
 pub(crate) fn css_stylo_rule_type_is_insertable(rule_type: CssRuleType) -> Option<bool> {
     match rule_type {
@@ -195,6 +169,7 @@ pub(crate) fn private_u64<'s>(
         })
 }
 
+#[cfg(test)]
 pub(crate) fn css_rule_snapshots_contain_nested_rules(rule_snapshots: &[CssRuleSnapshot]) -> bool {
     rule_snapshots
         .iter()

@@ -1,4 +1,3 @@
-pub(crate) use self::apply_live_stylesheet_css_rule_replacement_mutation as apply_live_stylesheet_style_rule_replacement_mutation;
 use super::*;
 use crate::live_stylesheet::{NativeStylesheetRule, StylesheetRuleWrapperBinding, rule_operations};
 use style::{
@@ -267,6 +266,7 @@ pub(crate) fn css_style_rule_selector_text_from_live_stylesheet_rule<'s>(
     css_rule_native_style_selector_text(scope, object)
 }
 
+#[cfg(test)]
 pub(crate) fn nested_rule_block_text_from_stylo_mutation(
     mutation: CssDetachedRuleListMutation,
 ) -> String {
@@ -282,66 +282,6 @@ pub(crate) fn nested_rule_block_text_from_stylo_mutation(
         (!css_text.is_empty()).then(|| css_text.to_owned())
     }));
     parts.join("\n")
-}
-
-pub(crate) fn apply_live_stylesheet_rule_declaration_block_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    rule_type: CssRuleType,
-    declaration_text: &str,
-) -> bool {
-    let Some(sheet) = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT) else {
-        return false;
-    };
-    let Some(path) = css_rule_attached_native_path(scope, rule, sheet) else {
-        return false;
-    };
-    let Some(stylesheet) = css_style_sheet_live_stylesheet(scope, sheet) else {
-        return false;
-    };
-    let block = stylesheet.with_parser_context(rule_type, None, |context| {
-        rule_operations::parse_rule_declarations(context, declaration_text)
-    });
-    if stylesheet
-        .set_declarations(&path, rule_type, block)
-        .is_err()
-    {
-        return false;
-    }
-    sync_css_style_sheet_change(scope, sheet);
-    true
-}
-
-pub(crate) fn css_style_rule_css_text_reset_can_use_live_stylesheet_declaration_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    parsed: &CssStyleRuleTextParts,
-) -> bool {
-    if css_rule_current_stylo_rule_type_from_object(scope, rule) != Some(CssRuleType::Style) {
-        return false;
-    }
-    if css_style_rule_current_selector(scope, rule).as_deref() != Some(&parsed.selector_text) {
-        return false;
-    }
-    if css_style_rule_current_has_nested_rules(scope, rule) {
-        return false;
-    }
-    css_style_rule_style_text_has_nested_rules_with_stylo_context(scope, rule, &parsed.style_text)
-        == Some(false)
-}
-
-pub(crate) fn css_keyframe_rule_css_text_reset_can_use_live_stylesheet_declaration_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    parsed: &CssStyleRuleTextParts,
-) -> bool {
-    if css_rule_current_stylo_rule_type_from_object(scope, rule) != Some(CssRuleType::Keyframe) {
-        return false;
-    }
-    let Some(current_key_text) = css_rule_native_keyframe_selector_text(scope, rule) else {
-        return false;
-    };
-    keyframe_selector_texts_match_with_stylo(&current_key_text, &parsed.selector_text)
 }
 
 pub(crate) fn apply_css_keyframe_rule_selector_mutation<'s>(
@@ -496,27 +436,6 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
         _ => {}
     }
     reset_css_rule_children_after_replacement(scope, rule, rule_type);
-}
-
-pub(crate) fn apply_live_stylesheet_relative_style_rule_replacement_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    rule_text: &str,
-) -> bool {
-    if css_rule_current_stylo_rule_type_from_object(scope, rule) != Some(CssRuleType::Style) {
-        return false;
-    }
-    let Some(parent_rule) = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let style_rule_context =
-        css_style_rule_selector_context_for_parent_rule(scope, Some(parent_rule));
-    if style_rule_context == StyleRuleSelectorContext::TopLevel {
-        return false;
-    }
-    apply_live_stylesheet_style_rule_replacement_mutation(scope, rule, rule_text)
 }
 
 pub(crate) fn apply_live_stylesheet_css_rule_replacement_mutation<'s>(

@@ -162,13 +162,6 @@ pub(crate) fn css_rule_native_keyframe_selector_text<'s>(
     with_css_rule_native_binding(scope, rule, |binding| binding.keyframe_selector_text())?
 }
 
-pub(crate) fn css_rule_native_style_has_child_rules<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<bool> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.style_has_child_rules())?
-}
-
 pub(crate) fn css_rule_native_condition_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,

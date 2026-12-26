@@ -74,6 +74,7 @@ pub(crate) fn sync_css_font_feature_values_rule_slots_from_current_rule<'s>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn css_namespace_rule_text_for_stylo_context(prefix: Option<&str>, uri: &str) -> String {
     let uri = serialize_css_string(uri);
     match prefix {
@@ -158,41 +159,6 @@ pub(crate) fn css_namespace_rule_view_from_object<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<CssNamespaceRuleView> {
     css_rule_native_namespace_rule_read(scope, object)
-}
-
-pub(crate) fn css_style_rule_current_has_nested_rules<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    css_rule_native_style_has_child_rules(scope, rule).unwrap_or(false)
-}
-
-pub(crate) fn css_style_rule_style_text_has_nested_rules_with_stylo_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style_text: &str,
-) -> Option<bool> {
-    let rule_snapshots = css_style_rule_block_with_stylo_context(scope, rule, style_text)?.rules;
-    Some(css_rule_snapshots_contain_nested_rules(&rule_snapshots))
-}
-
-pub(crate) fn css_style_rule_block_with_stylo_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style_text: &str,
-) -> Option<CssDetachedRuleListMutation> {
-    let parent_style_sheet = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(rule));
-    css_nested_rule_block_with_stylo_context(
-        scope,
-        parent_style_sheet,
-        rule,
-        style_text,
-        CssRuleType::Style,
-        style_rule_context,
-        true,
-    )
 }
 
 pub(crate) fn set_font_feature_values_map_slot<'s>(
@@ -310,6 +276,7 @@ pub(crate) fn font_feature_values_map_group(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn style_rule_text_from_snapshot(
     snapshot: &CssRuleSnapshot,
     selector_context: &CssomSelectorNamespaceContext,
@@ -337,6 +304,7 @@ pub(crate) fn style_rule_text_from_snapshot(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn style_rule_snapshot_style_text(snapshot: &CssRuleSnapshot) -> Option<String> {
     let declaration_text = snapshot.declaration_text.as_deref()?.trim();
     Some(style_rule_snapshot_style_text_from_parts(
@@ -345,6 +313,7 @@ pub(crate) fn style_rule_snapshot_style_text(snapshot: &CssRuleSnapshot) -> Opti
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn style_rule_snapshot_style_text_from_parts(
     declaration_text: &str,
     child_rules: &[CssRuleSnapshot],
@@ -367,6 +336,7 @@ pub(crate) fn style_rule_snapshot_style_text_from_parts(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn keyframe_rule_text_from_snapshot(
     snapshot: &CssRuleSnapshot,
 ) -> Option<CssStyleRuleTextParts> {
@@ -383,6 +353,7 @@ pub(crate) fn keyframe_rule_text_from_snapshot(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn nested_style_rule_block_text_if_has_rules(
     style_text: &str,
     selector_context: &CssomSelectorNamespaceContext,

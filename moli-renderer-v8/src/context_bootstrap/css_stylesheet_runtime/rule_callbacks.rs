@@ -401,18 +401,6 @@ pub(crate) fn css_rule_type_getter_callback<'s>(
     rv.set(v8::Integer::new_from_unsigned(scope, value).into());
 }
 
-pub(crate) fn css_rule_is_at_rule_wrapper<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    css_rule_native_rule_type(scope, rule).is_some_and(|kind| {
-        !matches!(
-            kind,
-            CssRuleType::Style | CssRuleType::Keyframe | CssRuleType::NestedDeclarations
-        )
-    })
-}
-
 pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,

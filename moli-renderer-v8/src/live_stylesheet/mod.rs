@@ -17,7 +17,7 @@ use style::{
     invalidation::stylesheets::RuleChangeKind,
     media_queries::MediaList,
     parser::{NestingContext, ParserContext},
-    properties::{PropertyDeclarationBlock, parse_property_declaration_list},
+    properties::PropertyDeclarationBlock,
     selector_parser::{SelectorImpl, SelectorParser},
     servo_arc::Arc as ServoArc,
     shared_lock::{DeepCloneWithLock, Locked, SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard},
@@ -352,14 +352,6 @@ impl NativeStylesheetRule {
         Some(rule.read_with(&guard).selector.to_css_string())
     }
 
-    fn style_has_child_rules(&self, shared_lock: &SharedRwLock) -> Option<bool> {
-        let Self::Css(rule @ CssRule::Style(_)) = self else {
-            return None;
-        };
-        let guard = shared_lock.read();
-        Some(!rule.children(&guard).is_empty())
-    }
-
     fn condition_rule_read(
         &self,
         shared_lock: &SharedRwLock,
@@ -633,10 +625,6 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn keyframe_selector_text(&self) -> Option<String> {
         self.rule.keyframe_selector_text(&self.shared_lock)
-    }
-
-    pub(crate) fn style_has_child_rules(&self) -> Option<bool> {
-        self.rule.style_has_child_rules(&self.shared_lock)
     }
 
     pub(crate) fn with_media_list<R>(&self, read: impl FnOnce(&MediaList) -> R) -> Option<R> {

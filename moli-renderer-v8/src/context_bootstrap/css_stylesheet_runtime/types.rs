@@ -118,6 +118,7 @@ pub enum CssAtRuleKind {
     Function,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CssStyleRuleTextParts {
     pub css_text: String,
@@ -671,6 +672,7 @@ impl CssomSelectorNamespaceContext {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn stylo_parent_rule_texts(&self) -> Vec<String> {
         let mut rule_texts = Vec::new();
         if let Some(uri) = &self.default_namespace_uri {

@@ -400,6 +400,7 @@ pub(crate) fn nested_rule_block_containing_type_bits(
     bits
 }
 
+#[cfg(test)]
 pub(crate) fn serialize_nested_style_rule_css_text_from_block(
     selector: &str,
     block: &str,
