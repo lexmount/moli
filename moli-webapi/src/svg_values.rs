@@ -9,15 +9,15 @@ use moli_webapi_declare::WebApiObject;
 
 pub const SVG_ANGLE_READ_ONLY_SLOT: &str = "__moliSvgAngleReadOnly";
 pub const SVG_ANGLE_UNIT_TYPE_SLOT: &str = "__moliSvgAngleUnitType";
-pub const SVG_ANGLE_VALUE_AS_STRING_SLOT: &str = "__moliSvgAngleValueAsString";
 pub const SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT: &str = "__moliSvgAngleValueInSpecifiedUnits";
-pub const SVG_ANGLE_VALUE_SLOT: &str = "__moliSvgAngleValue";
 pub const SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedAngleAnimVal";
 pub const SVG_ANIMATED_ANGLE_BASE_VAL_SLOT: &str = "__moliSvgAnimatedAngleBaseVal";
 pub const SVG_ANIMATED_BOOLEAN_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedBooleanAnimVal";
 pub const SVG_ANIMATED_BOOLEAN_BASE_VAL_SLOT: &str = "__moliSvgAnimatedBooleanBaseVal";
-pub const SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedEnumerationAnimVal";
-pub const SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT: &str = "__moliSvgAnimatedEnumerationBaseVal";
+pub const SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT: &str =
+    "__moliSvgAnimatedEnumerationOwnerElement";
+pub const SVG_ANIMATED_ENUMERATION_PROPERTY_INDEX_SLOT: &str =
+    "__moliSvgAnimatedEnumerationPropertyIndex";
 pub const SVG_ANIMATED_INTEGER_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedIntegerAnimVal";
 pub const SVG_ANIMATED_INTEGER_BASE_VAL_SLOT: &str = "__moliSvgAnimatedIntegerBaseVal";
 pub const SVG_ANIMATED_LENGTH_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedLengthAnimVal";
@@ -111,11 +111,11 @@ struct SvgNumberObjectDeclaration {
     interface = web_api_interfaces::SVGAnimatedEnumeration,
     own_to_string_tag = "SVGAnimatedEnumeration"
 )]
-struct SvgAnimatedEnumerationObjectDeclaration {
-    #[webapi(slot = SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT)]
-    base_val: u32,
-    #[webapi(slot = SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT)]
-    anim_val: u32,
+pub struct SvgAnimatedEnumerationObjectDeclaration<'scope> {
+    #[webapi(slot = SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT)]
+    owner: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = SVG_ANIMATED_ENUMERATION_PROPERTY_INDEX_SLOT)]
+    property_index: u32,
 }
 
 #[derive(WebApiObject)]
@@ -200,12 +200,8 @@ pub struct SvgLengthObjectDeclaration {
 pub struct SvgAngleObjectDeclaration {
     #[webapi(slot = SVG_ANGLE_UNIT_TYPE_SLOT)]
     unit_type: u32,
-    #[webapi(slot = SVG_ANGLE_VALUE_SLOT)]
-    value: f64,
     #[webapi(slot = SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)]
     value_in_specified_units: f64,
-    #[webapi(slot = SVG_ANGLE_VALUE_AS_STRING_SLOT)]
-    value_as_string: String,
     #[webapi(slot = SVG_ANGLE_READ_ONLY_SLOT)]
     read_only: bool,
 }
@@ -302,15 +298,6 @@ pub fn build_svg_number<'s>(
     SvgNumberObjectDeclaration::new(value)
         .bind(scope)
         .expect("SVGNumber declaration should bind")
-}
-
-pub fn build_svg_animated_enumeration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: u32,
-) -> v8::Local<'s, v8::Object> {
-    SvgAnimatedEnumerationObjectDeclaration::new(value, value)
-        .bind(scope)
-        .expect("SVGAnimatedEnumeration declaration should bind")
 }
 
 pub fn new_svg_animated_preserve_aspect_ratio<'s>(

@@ -95,6 +95,90 @@ fn svg_marker_orient_keeps_angle_and_type_live() {
 }
 
 #[test]
+fn svg_marker_angle_reads_preserve_precision_until_attribute_replacement() {
+    let mut vm = new_storage_html_test_vm("https://svg-marker-angle-precision.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+            const { baseVal: angle, animVal: anim } = marker.orientAngle;
+            angle.value = 1234567;
+            const text = marker.getAttribute("orient");
+            if (Number(text) !== 1234570 || angle.valueAsString !== text ||
+                angle.value !== 1234567 || anim.value !== 1234567) return "numeric write";
+            marker.setAttribute("orient", text);
+            if (angle.value !== 1234570 || anim.value !== 1234570) return "same text";
+
+            angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG, 180);
+            angle.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+            if (marker.getAttribute("orient") !== "3.14159rad" ||
+                Math.abs(angle.valueInSpecifiedUnits - Math.PI) > 1e-7 ||
+                angle.value !== 180 || anim.value !== 180) return "converted";
+            angle.valueAsString = "1.23456789rad";
+            if (angle.valueAsString !== "1.23457rad" ||
+                Math.abs(anim.valueInSpecifiedUnits - 1.23456789) > 1e-7) return "parsed";
+            angle.valueInSpecifiedUnits = Math.PI;
+            if (Math.abs(anim.valueInSpecifiedUnits - Math.PI) > 1e-7) return "specified";
+
+            marker.setAttribute("orient", "45deg");
+            if (angle.value !== 45 || anim.valueAsString !== "45deg") return "replaced";
+            marker.removeAttribute("orient");
+            return angle.value === 0 && anim.value === 0 ? "ok" : "removed";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_marker_angles_preserve_turns_only_in_attribute_context() {
+    let mut vm = new_parsed_test_vm("https://svg-marker-angle.test/", "<!doctype html><body>");
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const caught = fn => { try { fn(); } catch (error) { return error.name; } };
+                const marker = svg("marker");
+                const copy = svg("marker");
+                const {baseVal: angle, animVal: anim} = marker.orientAngle;
+                const type = marker.orientType;
+                marker.setAttribute("orient", "0.25turn");
+                check(angle.unitType === SVGAngle.SVG_ANGLETYPE_UNKNOWN && angle.value === 90 &&
+                      angle.valueInSpecifiedUnits === .25 && angle.valueAsString === "0", "turn");
+                copy.setOrientToAngle(angle);
+                check(copy.getAttribute("orient") === "0.25turn", "copy");
+                angle.value = 180;
+                check(marker.getAttribute("orient") === "0.5turn" && anim.value === 180, "degrees");
+                angle.valueInSpecifiedUnits = -.25;
+                check(marker.getAttribute("orient") === "-0.25turn", "specified");
+                angle.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG);
+                check(marker.getAttribute("orient") === "-90deg", "converted");
+                for (const bad of ["0.25turn", "12 deg", "120DEG", "1.deg", "4e38rad"]) {
+                    check(caught(() => angle.valueAsString = bad) === "SyntaxError" &&
+                          angle.value === -90, bad);
+                }
+                check(caught(() => angle.convertToSpecifiedUnits(0)) === "NotSupportedError" &&
+                      caught(() => angle.newValueSpecifiedUnits(0, 1)) === "NotSupportedError", "units");
+                angle.valueAsString = "auto";
+                check(marker.getAttribute("orient") === "auto" && type.animVal === 1, "automatic");
+                angle.valueAsString = "1.000deg";
+                check(angle.valueAsString === "1deg" && type.baseVal === 2, "normalized");
+                const standalone = svg("svg").createSVGAngle();
+                standalone.valueAsString = "2grad";
+                standalone.valueAsString = "auto";
+                check(standalone.valueAsString === "0" && standalone.unitType === 1, "standalone");
+                return "ok";
+            })()
+            "#,
+        ).unwrap(), "ok"
+    );
+}
+
+#[test]
 fn svg_marker_orient_accepts_registered_native_proxies_before_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-marker-proxy.test/");
     vm.eval(
