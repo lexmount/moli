@@ -90,6 +90,33 @@
           }
         for (const name of methods)
           check(`${prefix}/${name}/missing`, () => typeError(() => proto[name].call(root)));
+        const attr = doc.createAttribute('data-x');
+        const revokedAttr = Proxy.revocable(attr, handler);
+        revokedAttr.revoke();
+        const badAttrs = [
+          undefined,
+          null,
+          0,
+          false,
+          '',
+          Symbol(),
+          {},
+          root,
+          doc.createTextNode(''),
+          Object.create(callee.Attr.prototype),
+          Object.create(attr),
+          new Proxy(attr, handler),
+          revokedAttr.proxy,
+        ];
+        for (const name of ['setAttributeNode', 'setAttributeNodeNS', 'removeAttributeNode'])
+          for (const [ai, value] of badAttrs.entries())
+            check(
+              `${prefix}/${name}/argument/${ai}`,
+              () =>
+                typeError(() => proto[name].call(root, value)) &&
+                root.attributes.length === 0 &&
+                traps === 0
+            );
         root.remove();
       }
   globalThis.bindingChecks = rows;
