@@ -5521,8 +5521,9 @@ fn xhr_response_decoding_uses_headers_received_overrides_for_streamed_bytes() {
     }
 }
 
-#[test]
-fn xhr_queued_response_retains_legacy_bytes_and_decodes_json_as_utf8() {
+#[tokio::test(flavor = "current_thread")]
+async fn xhr_queued_response_retains_legacy_bytes_and_decodes_json_as_utf8() {
+    let loader = static_http_loader(std::iter::empty::<String>());
     let mut vm = new_storage_test_vm("https://xhr-queued-decoding.test/");
     vm.eval(r#"
         globalThis.__queuedDecoding = [];
@@ -5543,6 +5544,9 @@ fn xhr_queued_response_retains_legacy_bytes_and_decodes_json_as_utf8() {
             xhr.send();
         }
     "#).unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("queued local XHR networking tasks should complete");
     assert_eq!(
         vm.eval("JSON.stringify(__queuedDecoding)").unwrap(),
         r#"["ÿ","テスト",1,["ÿ","windows-1252"]]"#
