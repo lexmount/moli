@@ -9,7 +9,11 @@ use crate::{
 };
 use moli_animation::SamplingMode;
 use std::{collections::HashSet, rc::Rc, time::Instant};
-use style::{device::Device, properties::ComputedValues, servo_arc::Arc as StyleArc};
+use style::{
+    device::Device,
+    properties::{ComputedValues, PropertyDeclaration, PropertyDeclarationId},
+    servo_arc::Arc as StyleArc,
+};
 
 /// Effect target lookup is independent of its timeline's Document owner. CSS
 /// associations supply declaration order; the weak index supplies script and
@@ -88,7 +92,7 @@ pub(crate) fn sample_animation_properties_through(
     runtime: &PageScriptHost,
     handle: DomHandle,
     animation: &Animation,
-) -> Option<Vec<(String, String)>> {
+) -> Option<Vec<PropertyDeclaration>> {
     let now = runtime.animation_time();
     let _sample = runtime.common.animation_clock.enter_script_time(now);
     // Retargeted effects can still receive timing and removal updates from
@@ -159,34 +163,80 @@ pub(crate) fn sample_animation_properties_through(
             .map(|frame| frame.property.clone())
             .collect::<Vec<_>>()
     };
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     Some(
         properties
             .iter()
-            .filter_map(|property| {
-                use style::properties::{LonghandId, PropertyDeclarationId};
-                let id = match property.as_borrowed() {
-                    PropertyDeclarationId::Longhand(id) => {
-                        PropertyDeclarationId::Longhand(id.to_physical(computed.writing_mode))
-                    }
-                    id => id,
-                };
-                if !seen.insert(id.to_owned()) {
-                    return None;
-                }
-                let property = id.name();
-                let used_transform = (id == PropertyDeclarationId::Longhand(LonghandId::Transform))
-                    .then(|| {
-                        crate::native_bridge::element::resolve_interpolated_transform(
-                            runtime, handle, &computed,
-                        )
-                    })
-                    .flatten();
-                let value = used_transform.or_else(|| projected.property_value(&property))?;
-                Some((property.into_owned(), value))
-            })
+            .map(|property| property.as_borrowed().to_physical(computed.writing_mode))
+            .filter(|id| seen.insert(*id))
+            .filter_map(|id| committed_declaration(runtime, handle, &computed, id))
             .collect(),
     )
+}
+
+fn committed_declaration(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    computed: &ComputedValues,
+    id: PropertyDeclarationId<'_>,
+) -> Option<PropertyDeclaration> {
+    use style::properties::{
+        CustomDeclaration, CustomDeclarationValue, LonghandId, PropertyId,
+        animated_properties::AnimationValue,
+    };
+    use style::values::computed::TransformOperation;
+    use style::values::resolved::{Context, ToResolvedValue};
+
+    match id {
+        PropertyDeclarationId::Longhand(longhand) => {
+            if longhand == LonghandId::Transform {
+                // Internal matrix operations cannot be written as CSS transform functions.
+                let operations = &computed.get_box().transform.0;
+                if operations
+                    .iter()
+                    .any(|op| matches!(op, TransformOperation::AccumulateMatrix { .. }))
+                {
+                    return None;
+                }
+                if operations
+                    .iter()
+                    .any(|op| matches!(op, TransformOperation::InterpolateMatrix { .. }))
+                {
+                    return crate::native_bridge::element::committed_transform(
+                        runtime, handle, computed,
+                    );
+                }
+            }
+            if computed.effective_zoom.is_one() {
+                return Some(computed.computed_or_resolved_declaration(longhand, None));
+            }
+            // The sampled style contains zoomed lengths. Stylo's animation
+            // conversion restores CSS units while preserving computed values
+            // such as a unitless line-height across another cascade.
+            Some(AnimationValue::from_computed_values(id, computed)?.uncompute())
+        }
+        PropertyDeclarationId::Custom(name) => {
+            let value = computed.custom_properties().get_for_cssom(name)?;
+            // Inline custom properties remain token streams for attributeStyleMap
+            // and must be interpreted under the registration active at cascade time.
+            let value = if value.as_universal().is_some() {
+                value.to_declared_value()
+            } else {
+                let resolved = value.clone().to_resolved_value(&Context {
+                    style: computed,
+                    for_property: PropertyId::Custom(name.clone()),
+                    current_longhand: None,
+                });
+                let mut tokens = resolved.to_variable_value();
+                tokens.explicitly_attr_tainted |= resolved.attr_tainted;
+                CustomDeclarationValue::Unparsed(StyleArc::new(tokens))
+            };
+            Some(PropertyDeclaration::Custom(CustomDeclaration {
+                name: name.clone(),
+                value,
+            }))
+        }
+    }
 }
 
 pub(super) fn sample_transition_value(

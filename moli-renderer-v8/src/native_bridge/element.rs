@@ -150,7 +150,7 @@ pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_AC
 pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
-pub(super) use geometry::resolve_interpolated_transform;
+pub(super) use geometry::committed_transform;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
 pub(crate) use geometry::{
