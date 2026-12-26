@@ -67,6 +67,18 @@
           reset(` ${token}  ${token} `);
           return list.toggle(token, true) === true && state(` ${token}  ${token} `, [token]);
         });
+        check(`${name} replace preserves set order`, () => {
+          reset(`first ${token} last`);
+          return list.replace(token, 'replacement') && state('first replacement last', ['first', 'replacement', 'last']);
+        });
+        check(`${name} replace merges existing token`, () => {
+          reset(`first ${token} last`);
+          return list.replace('first', token) && state(`${token} last`, [token, 'last']);
+        });
+        check(`${name} replace same token normalizes once`, () => {
+          reset(` ${token}  ${token} `);
+          return list.replace(token, token) && state(token, [token]);
+        });
       }
     }
   }
