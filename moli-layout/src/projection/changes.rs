@@ -14,6 +14,12 @@ impl Changes {
     pub(super) const STRUCTURE: u8 = 16;
     pub(super) const FRAGMENTS: u8 = 32;
 
+    pub(super) const REGISTRATIONS: u8 = 64;
+
+    pub(super) fn writes_box(self) -> bool {
+        self.has(!Self::FRAGMENTS)
+    }
+
     pub(super) fn add(&mut self, flag: u8) {
         self.0 |= flag;
     }
@@ -34,7 +40,13 @@ impl Changes {
             || old.margin_box != new.margin_box
             || old.effective_zoom != new.effective_zoom
             || old.css_sizing != new.css_sizing
-            || old.resolved_grid_tracks != new.resolved_grid_tracks
+            // Equal tracks can still have different allocation capacities.
+            // Retain the exact Arc charged to the staged memory budget.
+            || match (&old.resolved_grid_tracks, &new.resolved_grid_tracks) {
+                (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+                (None, None) => false,
+                _ => true,
+            }
         {
             delta.add(Self::MODEL);
         }
