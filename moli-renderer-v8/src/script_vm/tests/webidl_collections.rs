@@ -754,6 +754,40 @@ fn registered_snapshot_iterators_advance_the_same_font_cursor() {
 }
 
 #[test]
+fn highlight_priority_is_an_enumerable_signed_long_shared_across_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://highlight-priority-long.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const h = new Highlight();
+  const other = new Highlight();
+  const d = Object.getOwnPropertyDescriptor(Highlight.prototype, 'priority');
+  if (!d || !d.enumerable || Object.hasOwn(h, 'priority') || h.priority !== 0) return 'descriptor';
+  for (const [value, expected] of [[-1.9,-1], [2**32+3,3], [Infinity,0], ['4',4]]) {
+    h.priority = value;
+    if (h.priority !== expected || other.priority !== 0) return 'coercion';
+  }
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const foreign = new child.Highlight();
+  d.set.call(foreign, -8);
+  if (foreign.priority !== -8) return 'borrowed';
+  try { h.priority = Symbol(); return 'symbol'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  let reads = 0;
+  try { d.set.call({}, {valueOf(){ ++reads; return 3; }}); return 'brand'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return !reads && h.priority === 4 ? 'ok' : 'overwritten';
+})()
+"##,
+        )
+        .expect("keep Highlight priority in a signed native slot");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn event_counts_for_each_agrees_with_entries_and_stops_at_the_throwing_key() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm

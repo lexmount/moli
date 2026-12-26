@@ -5,6 +5,52 @@ use anyhow::{Result, anyhow};
 use moli_v8_util::{throw_type_error, v8_string, v8str};
 mod iterators;
 use iterators::highlight_iterator_factory_callback;
+use moli_webapi_declare::WebApiObject;
+
+const HIGHLIGHT_PRIORITY: &str = "__moliHighlightPriority";
+
+#[derive(Default, WebApiObject)]
+#[webapi(plain)]
+struct HighlightPriorityDeclaration {
+    #[webapi(
+        accessor_property,
+        enumerable,
+        receiver = [web_api_interfaces::Highlight],
+        resolved_getter = highlight_priority,
+        resolved_setter = set_highlight_priority
+    )]
+    priority: (),
+}
+
+fn highlight_priority<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let priority = moli_v8_util::get_private_value(scope, instance.target(), HIGHLIGHT_PRIORITY)
+        .and_then(|value| value.int32_value(scope))
+        .unwrap_or(0);
+    rv.set_int32(priority);
+}
+
+fn set_highlight_priority<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(value) = args.get(0).int32_value(scope) else {
+        return;
+    };
+    moli_v8_util::set_private_value(
+        scope,
+        instance.target(),
+        HIGHLIGHT_PRIORITY,
+        v8::Integer::new(scope, value).into(),
+    );
+}
+
 pub struct HighlightRuntimeState<'s> {
     pub registry: v8::Local<'s, v8::Object>,
     pub highlight_constructor: v8::Local<'s, v8::Value>,
@@ -69,6 +115,12 @@ pub fn build_highlight_runtime_state<'s>(
     web_api_interfaces::HighlightRegistry::DESCRIPTOR.initialize(scope, registry)?;
     let highlight_constructor = highlight_constructor(scope, registry)?;
     let registry_constructor = highlight_registry_constructor(scope, registry)?;
+    let prototype = v8::Local::<v8::Object>::try_from(highlight_constructor)
+        .map_err(|_| anyhow!("missing Highlight constructor"))?
+        .get(scope, v8str(scope, "prototype").into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .ok_or_else(|| anyhow!("failed to find Highlight.prototype"))?;
+    HighlightPriorityDeclaration::default().initialize(scope, prototype)?;
     Ok(HighlightRuntimeState {
         registry,
         highlight_constructor,
