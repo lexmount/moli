@@ -664,7 +664,10 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
             );
             page.set_layout_policy(policy);
             page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-            let budget = page._context_host.borrow().image_decode_budget_for_test();
+            let budget = page
+                ._context_host
+                .borrow_mut()
+                .isolate_image_budget_for_test();
             page.eval(&format!(
                 "globalThis.image = new Image(); {setup}; image.src = 'first.gif'; image.decode()"
             ))
@@ -742,7 +745,10 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
         new_storage_page_task_executor_test_vm_with_loader("https://image-fallback.test/", &loader);
     page.set_layout_policy(LayoutPolicy::Realtime);
     page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-    let budget = page._context_host.borrow().image_decode_budget_for_test();
+    let budget = page
+        ._context_host
+        .borrow_mut()
+        .isolate_image_budget_for_test();
     page.eval("globalThis.image = new Image(); image.src = 'first.gif'")
         .unwrap();
     let first = page.take_pending_subresource_fetch_infos();
@@ -909,7 +915,10 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
             );
             page.set_layout_policy(policy);
             page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-            let budget = page._context_host.borrow().image_decode_budget_for_test();
+            let budget = page
+                ._context_host
+                .borrow_mut()
+                .isolate_image_budget_for_test();
             page.eval(&format!(
                 "globalThis.wrapper = document.createElement('div');
                  globalThis.image = new Image(); document.body.append(document.createElement('div'), wrapper);
