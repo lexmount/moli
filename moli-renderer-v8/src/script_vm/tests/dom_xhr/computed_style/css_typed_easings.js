@@ -91,6 +91,19 @@ JSON.stringify((() => {
         }
       }
     }
+    for (const [kind, style, map] of owners) {
+      const label = property + ': ' + kind;
+      try {
+        map.set(property, new CSSKeywordValue('step-start'));
+        const before = style.cssText;
+        throws(() => map.set(property, new CSSKeywordValue('step-middle')), label + ': invalid keyword');
+        check(style.cssText === before, label + ': invalid write atomicity');
+        throws(() => map.set(property, new CSSKeywordValue('steps(1, start)')), label + ': function is not a keyword');
+        check(style.cssText === before, label + ': invalid type atomicity');
+        const other = property === 'animation-timing-function' ? 'transition-timing-function' : 'animation-timing-function';
+        throws(() => map.set(other, CSSStyleValue.parse(property, 'steps(4)')), label + ': opaque association');
+      } catch (e) { failures.push(label + ': ' + e.name + ': ' + e.message); }
+    }
     for (const [source, expected] of syntaxes) {
       element.style.setProperty(property, source);
       const computed = element.computedStyleMap().getAll(property);
