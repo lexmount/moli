@@ -4,7 +4,13 @@ name = "moli-canvas"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+raster = ["dep:moli-paint", "dep:moli-layout", "dep:rayon"]
+
 [dependencies]
+moli-paint = { path = "../moli-paint", default-features = false, optional = true }
+moli-layout = { path = "../moli-layout", optional = true }
+rayon = { version = "1.11", optional = true }
 cssparser = "0.38"
 moli-base64 = { path = "../moli-base64" }
 font8x8 = "0.3"

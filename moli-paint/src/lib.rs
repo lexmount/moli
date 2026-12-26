@@ -6,6 +6,7 @@
 //! AnyRender code is licensed under MIT OR Apache-2.0. No Blitz DOM or retained
 //! layout state is copied into this crate.
 
+pub mod coverage;
 mod error;
 mod geometry;
 #[cfg(feature = "pdf")]

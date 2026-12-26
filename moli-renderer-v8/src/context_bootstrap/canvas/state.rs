@@ -16,6 +16,7 @@ use crate::util::{get_private_object, get_private_value, set_private_value};
 
 const CANVAS_STATE_SLOT: &str = "__moliCanvasState";
 type StateStore = Rc<RefCell<CanvasStates>>;
+pub(super) type Surface = Rc<RefCell<moli_canvas::surface::CanvasSurface>>;
 
 #[derive(Default)]
 struct CanvasStates {
@@ -141,6 +142,7 @@ impl Default for PaintState {
 }
 
 struct DrawingState {
+    surface: Option<Surface>,
     path: Rc<RefCell<Canvas2dPathState>>,
     saved: Vec<SavedDrawingState>,
     // Alternate labels often switch between two fonts. The absolute bitmap
@@ -291,6 +293,7 @@ fn with_canvas_state<'s, T>(
             scope,
             object,
             CanvasResource::Drawing(DrawingState {
+                surface: None,
                 path: Rc::default(),
                 saved: Vec::new(),
                 previous_font: None,
@@ -305,6 +308,23 @@ fn with_canvas_state<'s, T>(
         unreachable!("only contexts and paths have drawing state")
     };
     update(state)
+}
+
+pub(super) fn canvas_surface<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    size: Option<(u32, u32)>,
+) -> Option<Surface> {
+    with_canvas_state(scope, context, |state| {
+        if let Some((width, height)) = size {
+            state.surface.get_or_insert_with(|| {
+                Rc::new(RefCell::new(moli_canvas::surface::CanvasSurface::new(
+                    width, height,
+                )))
+            });
+        }
+        state.surface.clone()
+    })
 }
 
 pub(super) fn canvas_path_state<'s>(
@@ -518,6 +538,7 @@ pub(super) fn reset_canvas_state<'s>(
             set_private_value(scope, context, style.pattern_key(), v8::null(scope).into());
         }
         with_canvas_state(scope, context, |state| {
+            state.surface = None;
             state.saved.clear();
             state.previous_font = None;
             *state.path.borrow_mut() = Canvas2dPathState::default();

@@ -4,6 +4,8 @@ mod encode;
 mod pattern;
 mod pixel;
 mod rect;
+#[cfg(feature = "raster")]
+pub mod surface;
 mod text;
 mod types;
 

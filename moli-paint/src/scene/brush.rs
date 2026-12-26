@@ -28,7 +28,19 @@ pub(super) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, sc
     if width <= 0.0 || stroke.color.alpha <= 0.0 {
         return;
     }
-    let mut backend_stroke = Stroke::new(width);
+    let path = to_backend_path(&stroke.path);
+    scene.stroke(
+        &stroke_style(stroke),
+        device_transform(stroke.transform, scale),
+        to_backend_color(stroke.color),
+        None,
+        &path,
+        anyrender::AntiAliasing::Enabled,
+    );
+}
+
+pub(crate) fn stroke_style(stroke: &PaintStroke) -> Stroke {
+    let mut backend_stroke = Stroke::new(f64::from(finite_nonnegative(stroke.width)));
     backend_stroke.join = match stroke.join {
         PaintLineJoin::Miter => Join::Miter,
         PaintLineJoin::Round => Join::Round,
@@ -43,15 +55,7 @@ pub(super) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, sc
         .map(|value| f64::from(finite_nonnegative(*value)))
         .collect();
     backend_stroke.dash_offset = f64::from(finite_or_zero(stroke.dash_offset));
-    let path = to_backend_path(&stroke.path);
-    scene.stroke(
-        &backend_stroke,
-        device_transform(stroke.transform, scale),
-        to_backend_color(stroke.color),
-        None,
-        &path,
-        anyrender::AntiAliasing::Enabled,
-    );
+    backend_stroke
 }
 
 pub(super) fn paint_fill(

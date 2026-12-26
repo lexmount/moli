@@ -12,6 +12,7 @@
 
 mod border;
 mod brush;
+pub(crate) use brush::stroke_style;
 mod effects;
 mod image;
 mod text;

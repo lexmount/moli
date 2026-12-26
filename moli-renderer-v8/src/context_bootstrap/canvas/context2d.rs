@@ -1585,55 +1585,80 @@ fn rasterize_canvas_fragment<'s>(
     let CanvasPaint {
         pattern, operation, ..
     } = paint;
-    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        let (region, transform) = match &mut fragment {
-            PaintFragment::Fill {
-                shape, transform, ..
-            } => (
-                canvas_raster_region(surface, shape.bounds(), 0.0, *transform),
-                transform,
-            ),
-            PaintFragment::Stroke(stroke) => {
-                (stroke_raster_region(surface, stroke), &mut stroke.transform)
+    let allow_batch = pattern.is_none() && operation == CompositeOperation::SourceOver;
+    let _ =
+        super::backing_store::with_canvas_storage(scope, canvas, true, allow_batch, |storage| {
+            let (width, height) = (storage.width, storage.height);
+            let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+            let (region, transform) = match &mut fragment {
+                PaintFragment::Fill {
+                    shape, transform, ..
+                } => (
+                    canvas_raster_region(surface, shape.bounds(), 0.0, *transform),
+                    transform,
+                ),
+                PaintFragment::Stroke(stroke) => {
+                    (stroke_raster_region(surface, stroke), &mut stroke.transform)
+                }
+                _ => unreachable!("Canvas path drawing only rasterizes fills and strokes"),
+            };
+            let region_width = region.width() as u32;
+            let region_height = region.height() as u32;
+            if region_width == 0 || region_height == 0 {
+                if operation.affects_transparent_source() {
+                    storage.write(|pixels| pixels.fill(0));
+                }
+                return;
             }
-            _ => unreachable!("Canvas path drawing only rasterizes fills and strokes"),
-        };
-        let region_width = region.width() as u32;
-        let region_height = region.height() as u32;
-        if region_width == 0 || region_height == 0 {
-            if operation.affects_transparent_source() {
-                pixels.fill(0);
+            let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
+            *transform = offset.concatenate(*transform);
+            if allow_batch {
+                let bounds = moli_canvas::Rgba8Rect {
+                    x: region.x0 as u32,
+                    y: region.y0 as u32,
+                    width: region_width,
+                    height: region_height,
+                };
+                let Some(immediate) = storage.record(bounds, fragment) else {
+                    return;
+                };
+                fragment = immediate;
             }
-            return;
-        }
-        let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
-        *transform = offset.concatenate(*transform);
-        let mut snapshot = PaintSnapshot::new(
-            PaintViewport::new(region_width, region_height, 1.0),
-            PaintColor::new(0.0, 0.0, 0.0, 0.0),
-        );
-        snapshot.push_fragment(fragment);
-        if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
-            && raster.width == region_width
-            && raster.height == region_height
-        {
-            let mut rows = raster.rgba.chunks_exact(region_width as usize * 4);
-            composite_canvas_region(pixels, width, region, operation, |x, y, destination| {
-                let source = rows.next().expect("one raster row per destination row");
-                if let Some(pattern) = &pattern {
-                    let mask = source.as_chunks::<4>().0;
-                    pattern.composite_row(destination, x, y, operation, |i| mask[i][3]);
-                } else if operation == CompositeOperation::SourceOver {
-                    composite_rgba8_over(destination.as_flattened_mut(), source);
-                } else {
-                    for (dst, src) in destination.iter_mut().zip(source.as_chunks::<4>().0) {
-                        *dst = operation.apply_rgba8(*dst, *src);
-                    }
+            storage.write(|pixels| {
+                let mut snapshot = PaintSnapshot::new(
+                    PaintViewport::new(region_width, region_height, 1.0),
+                    PaintColor::TRANSPARENT,
+                );
+                snapshot.push_fragment(fragment);
+                if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
+                    && raster.width == region_width
+                    && raster.height == region_height
+                {
+                    let mut rows = raster.rgba.chunks_exact(region_width as usize * 4);
+                    composite_canvas_region(
+                        pixels,
+                        width,
+                        region,
+                        operation,
+                        |x, y, destination| {
+                            let source = rows.next().expect("one raster row per destination row");
+                            if let Some(pattern) = &pattern {
+                                let mask = source.as_chunks::<4>().0;
+                                pattern.composite_row(destination, x, y, operation, |i| mask[i][3]);
+                            } else if operation == CompositeOperation::SourceOver {
+                                composite_rgba8_over(destination.as_flattened_mut(), source);
+                            } else {
+                                for (dst, src) in
+                                    destination.iter_mut().zip(source.as_chunks::<4>().0)
+                                {
+                                    *dst = operation.apply_rgba8(*dst, *src);
+                                }
+                            }
+                        },
+                    );
                 }
             });
-        }
-    });
+        });
 }
 
 /// Direct fills and cropped rasters must both apply unbounded operators to
