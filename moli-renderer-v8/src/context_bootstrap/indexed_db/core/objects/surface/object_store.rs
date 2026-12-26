@@ -24,6 +24,16 @@ pub(in crate::context_bootstrap::indexed_db) fn create_object_store_object<'s>(
     info: &ObjectStoreInfo,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let metadata = indexed_db_database_store_metadata(scope, db, &info.name)?;
+    let id = metadata.id().into_raw();
+    let cache = object_store_handle_cache(scope, tx)?;
+    let key = v8::BigInt::new_from_i64(scope, id);
+    if let Some(cached) = cache
+        .get(scope, key.into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        && !crate::context_bootstrap::indexed_db::indexed_db_object_store_is_deleted(scope, cached)
+    {
+        return Some(cached);
+    }
     let store = create_failed_object_store_object(scope, db, tx, info)?;
     let storage_scope = indexed_db_typed_storage_scope(scope, db);
     let owner = indexed_db_typed_execution_owner(scope, tx)
@@ -37,6 +47,7 @@ pub(in crate::context_bootstrap::indexed_db) fn create_object_store_object<'s>(
         storage_scope,
     );
     register_indexed_db_object_store_lifecycle(scope, store, tx, db, metadata);
+    cache.set(scope, key.into(), store.into())?;
     Some(store)
 }
 
