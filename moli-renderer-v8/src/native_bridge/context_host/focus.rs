@@ -20,6 +20,8 @@ pub(super) struct WindowFocusHistory {
 }
 
 mod navigation;
+#[cfg(feature = "devtools")]
+mod select_type_ahead;
 pub(crate) use navigation::SequentialFocusStartingPoint;
 
 #[derive(Default)]
@@ -27,6 +29,8 @@ pub(super) struct DocumentFocusChangeState {
     focused_area: Option<FocusTarget>,
     group_memory: std::collections::HashMap<DomHandle, FocusTarget>,
     sequential_starting_point: Option<SequentialFocusStartingPoint>,
+    #[cfg(feature = "devtools")]
+    select_type_ahead: Option<Box<select_type_ahead::SelectTypeAhead>>,
     epoch: u64,
 }
 
@@ -521,6 +525,10 @@ impl PageScriptHost {
         }
         if state.focused_area != area {
             state.focused_area = area;
+            #[cfg(feature = "devtools")]
+            {
+                state.select_type_ahead = None;
+            }
             state.epoch = state.epoch.wrapping_add(1);
         }
     }

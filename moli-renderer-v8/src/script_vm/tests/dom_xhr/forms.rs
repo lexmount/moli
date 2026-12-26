@@ -1927,6 +1927,44 @@ fn picking_an_option_dirties_only_the_pick_even_on_reselection() {
 }
 
 #[test]
+fn select_type_ahead_uses_enabled_labels_and_respects_keypress_cancellation() {
+    let mut vm = new_parsed_test_vm(
+        "https://select.test/",
+        r#"<!doctype html><select><option>Apple</option><optgroup disabled><option>Berry</option></optgroup>
+           <option value=b label=" Banana">fruit</option><option>Blueberry</option><option>Blackberry</option>
+           <option label="">Éclair</option></select>"#,
+    );
+    vm.eval(
+        r#"
+        const select = document.querySelector("select");
+        const log = [];
+        select.oninput = select.onchange = e => log.push(e.type + ":" + select.value);
+        select.focus();
+        select.addEventListener("keypress", e => e.preventDefault(), { once: true });
+    "#,
+    )
+    .unwrap();
+    for (key, expected) in [
+        ("b", "Apple"),
+        ("b", "b"),
+        ("b", "Blueberry"),
+        ("l", "Blueberry"),
+        ("a", "Blackberry"),
+    ] {
+        vm.dispatch_key_event("keydown", key, "", key, 0, false, true)
+            .unwrap();
+        assert_eq!(vm.eval("select.value").unwrap(), expected);
+    }
+    vm.eval("select.blur(); select.focus();").unwrap();
+    vm.dispatch_key_event("keydown", "e", "KeyE", "e", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("log.join(',')").unwrap(),
+        "input:b,change:b,input:Blueberry,change:Blueberry,input:Blackberry,change:Blackberry,input:Éclair,change:Éclair"
+    );
+}
+
+#[test]
 fn select_arrow_keys_update_selectedcontent_before_events() {
     let mut vm = new_parsed_test_vm(
         "https://select.test/",

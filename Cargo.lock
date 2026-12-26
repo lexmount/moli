@@ -6214,6 +6214,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "typed-num",
+ "unicode-normalization",
  "unicode-segmentation",
  "url",
  "urlpattern 0.6.0 (git+https://github.com/lexmount/rust-urlpattern?rev=0cb2793ad3e6bc809fb3a2ff16075d6393dca056)",
