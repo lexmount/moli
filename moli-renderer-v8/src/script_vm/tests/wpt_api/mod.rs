@@ -20,3 +20,8 @@ fn check_cases(script: &str, expected: usize) {
 fn dom_attribute_and_adjacent_methods() {
     check_cases(include_str!("dom_attribute_and_adjacent_methods.js"), 2208);
 }
+
+#[test]
+fn svg_transform_list_bindings() {
+    check_cases(include_str!("svg_transform_list_bindings.js"), 126);
+}
