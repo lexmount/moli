@@ -1653,10 +1653,10 @@ impl LiveStylesheet {
                 .push(crate::style_engine::StylesheetFontFaceRuleProjection {
                 rule_identity: identity,
                 rule_fingerprint: native_rule.rule_fingerprint.clone(),
-                descriptor: native_rule.descriptor.clone(),
+                descriptors: native_rule.descriptors.clone(),
                 resource:
                     crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
-                        &native_rule.rule_fingerprint,
+                        &native_rule.descriptors,
                         native_rule.sources.clone(),
                     )
                     .map(|resource| {

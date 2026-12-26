@@ -79,7 +79,7 @@ fn construct_font_face_from_parts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     family: &str,
     source: &str,
-    rule_css: Option<&str>,
+    rule: Option<&style::font_face::Descriptors>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let ctor =
         crate::context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_constructor(
@@ -92,27 +92,27 @@ fn construct_font_face_from_parts<'s>(
     descriptors
         .set_prototype(scope, v8::null(scope).into())?
         .then_some(())?;
-    if let Some(rule) = rule_css.and_then(moli_css_parse::parse_font_face_rule_view_with_stylo) {
-        for entry in moli_css_parse::parse_declaration_list(
-            &rule.style_text,
-            moli_css_parse::DeclarationParseOptions {
-                canonicalize_property_name: true,
-                unescape_value_semicolons: false,
-                preserve_empty_values: false,
-            },
-        ) {
-            let name = match entry.name.as_str() {
-                "font-style" => "style",
-                "font-weight" => "weight",
-                "font-stretch" => "stretch",
-                "font-variant" => "variant",
-                "font-feature-settings" => "featureSettings",
-                "font-variation-settings" => "variationSettings",
-                "font-display" => "display",
-                "unicode-range" => "unicodeRange",
+    if let Some(rule) = rule {
+        use style::font_face::DescriptorId;
+        for index in 0..rule.len() {
+            let id = rule.at(index)?;
+            let name = match id {
+                DescriptorId::FontStyle => "style",
+                DescriptorId::FontWeight => "weight",
+                DescriptorId::FontWidth => "stretch",
+                DescriptorId::FontFeatureSettings => "featureSettings",
+                DescriptorId::FontVariationSettings => "variationSettings",
+                DescriptorId::FontDisplay => "display",
+                DescriptorId::UnicodeRange => "unicodeRange",
+                DescriptorId::AscentOverride => "ascentOverride",
+                DescriptorId::DescentOverride => "descentOverride",
+                DescriptorId::LineGapOverride => "lineGapOverride",
+                DescriptorId::SizeAdjust => "sizeAdjust",
                 _ => continue,
             };
-            let value = v8_string(scope, &entry.value)?;
+            let mut text = style_traits::CssStringWriter::new();
+            rule.get(id, &mut text).ok()?;
+            let value = v8_string(scope, &text)?;
             // Define data properties rather than invoking author Object.prototype setters.
             descriptors
                 .create_data_property(scope, crate::util::v8str(scope, name).into(), value.into())?
@@ -313,11 +313,12 @@ fn sync_stylesheet_font_face_wrappers<'s>(
             break;
         }
         let face = face.or_else(|| {
+            use style_traits::ToCss;
             let face = construct_font_face_from_parts(
                 scope,
-                &rule.descriptor.family,
-                &rule.descriptor.source,
-                Some(&rule.rule_fingerprint),
+                &rule.descriptors.font_family.as_ref()?.name,
+                &rule.descriptors.src.as_ref()?.to_css_string(),
+                Some(&rule.descriptors),
             )?;
             let face = v8::Local::<v8::Object>::try_from(face).ok()?;
             set_private_u64(

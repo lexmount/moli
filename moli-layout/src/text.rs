@@ -609,8 +609,32 @@ impl WebFontFace {
     /// Retains full computed CSS capabilities for selection before shaping.
     /// Fontique's scalar overrides describe the physical internal family;
     /// they must not reduce a CSS range to one point for family selection.
-    pub fn with_css_descriptors(mut self, weight: &str, stretch: &str, style: &str) -> Self {
+    pub fn with_css_descriptors(self, weight: &str, stretch: &str, style: &str) -> Self {
         let (capabilities, style) = WebFontCapabilities::parse_descriptors(weight, stretch, style);
+        self.with_selection(capabilities, style)
+    }
+
+    pub fn with_font_face_descriptors(self, descriptors: &style::font_face::Descriptors) -> Self {
+        let (capabilities, style) = WebFontCapabilities::from_ranges(
+            descriptors.font_weight.as_ref(),
+            descriptors.font_width.as_ref(),
+            descriptors.font_style.as_ref(),
+        );
+        self.with_selection(capabilities, style)
+            .with_unicode_ranges(
+                descriptors
+                    .unicode_range
+                    .iter()
+                    .flatten()
+                    .map(|range| WebFontUnicodeRange::new(range.start, range.end)),
+            )
+    }
+
+    fn with_selection(
+        mut self,
+        capabilities: WebFontCapabilities,
+        style: style::values::computed::font::FontStyle,
+    ) -> Self {
         self.weight = Some(capabilities.weight.min);
         self.stretch = Some(capabilities.width.min);
         self.style = Some(match style {

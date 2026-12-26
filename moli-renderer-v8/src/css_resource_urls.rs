@@ -5,10 +5,6 @@ use std::sync::{
 
 use cssparser::{Parser, UnicodeRange};
 use moli_crypto::sha256_hex;
-use moli_css_parse::{
-    DeclarationParseOptions, parse_declaration_list, parse_font_face_rule_view_with_stylo,
-    parse_font_faces, parse_stylesheet_rule_snapshots_with_stylo,
-};
 use moli_layout::{WebFontFace, WebFontUnicodeRange};
 use url::Url;
 
@@ -247,34 +243,18 @@ fn stylesheet_web_font_resources(
     css_text: &str,
     base_url: &Url,
 ) -> Vec<StylesheetLoadBlockingResource> {
-    let rules = parse_stylesheet_rule_snapshots_with_stylo(css_text);
-    let mut font_face_rules = Vec::new();
-    collect_font_face_rule_css(&rules, &mut font_face_rules);
-    font_face_rules
+    let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+        css_text,
+        base_url,
+        style::context::QuirksMode::NoQuirks,
+    );
+    crate::style_engine::native_font_face_rules_for_stylesheet(&stylesheet)
         .into_iter()
-        .filter_map(|css_text| stylesheet_web_font_resource(&css_text, base_url))
-        .collect()
-}
-
-/// Projects one already-parsed and serialized `@font-face` rule into the
-/// declaration metadata retained by the style world.
-pub(crate) fn stylesheet_web_font_resource(
-    css_text: &str,
-    base_url: &Url,
-) -> Option<StylesheetLoadBlockingResource> {
-    let descriptor = parsed_web_font_face(css_text)?;
-    let sources = moli_css_parse::parse_font_face_sources(descriptor.source())?
-        .into_iter()
-        .filter_map(|source| match source {
-            moli_css_parse::CssFontSource::Local(name) => {
-                Some(moli_css_parse::CssFontSource::Local(name))
-            }
-            moli_css_parse::CssFontSource::Url(url) => resolve_font_source_url(&url, base_url)
-                .map(|url| moli_css_parse::CssFontSource::Url(url.to_string())),
+        .filter_map(|rule| {
+            stylesheet_web_font_resource_with_resolved_sources(&rule.descriptors, rule.sources)
+                .map(|resource| resource.with_stylesheet_url(rule.stylesheet_url))
         })
-        .collect();
-    stylesheet_web_font_resource_with_resolved_sources(css_text, sources)
-        .map(|resource| resource.with_stylesheet_url(base_url.clone()))
+        .collect()
 }
 
 /// Projects a native Stylo `@font-face` rule using the URL already resolved
@@ -284,7 +264,7 @@ pub(crate) fn stylesheet_web_font_resource(
 /// `SpecifiedUrl`. Callers must use this entry point instead of resolving the
 /// serialized, relative `src` value against the root stylesheet again.
 pub(crate) fn stylesheet_web_font_resource_with_resolved_sources(
-    css_text: &str,
+    descriptors: &style::font_face::Descriptors,
     sources: Vec<moli_css_parse::CssFontSource>,
 ) -> Option<StylesheetLoadBlockingResource> {
     if sources.is_empty() {
@@ -296,19 +276,8 @@ pub(crate) fn stylesheet_web_font_resource_with_resolved_sources(
         moli_css_parse::CssFontSource::Url(url) => Url::parse(url).ok(),
         moli_css_parse::CssFontSource::Local(_) => None,
     });
-    let descriptor = parsed_web_font_face(css_text)?;
-    Some(stylesheet_web_font_resource_with_descriptor(
-        request_url,
-        descriptor,
-        sources,
-    ))
-}
-
-fn stylesheet_web_font_resource_with_descriptor(
-    request_url: Option<Url>,
-    descriptor: ParsedWebFontFace,
-    sources: Vec<moli_css_parse::CssFontSource>,
-) -> StylesheetLoadBlockingResource {
+    let family = descriptors.font_family.as_ref()?;
+    let face = WebFontFace::new(family.name.to_string()).with_font_face_descriptors(descriptors);
     // Resource identity includes the complete resolved source list, independently
     // of mutable face descriptors and declaration/registration identity.
     // Length-prefix strings so source boundaries cannot collide.
@@ -323,7 +292,7 @@ fn stylesheet_web_font_resource_with_descriptor(
         slot_material.extend_from_slice(value.as_bytes());
     }
     let slot = format!("stylesheet-font:{}", sha256_hex(&slot_material));
-    StylesheetLoadBlockingResource::font(
+    Some(StylesheetLoadBlockingResource::font(
         request_url,
         StylesheetWebFont {
             resource_key: slot,
@@ -331,72 +300,11 @@ fn stylesheet_web_font_resource_with_descriptor(
                 "stylesheet-font-face:anonymous:{}",
                 NEXT_CSS_FONT_FACE.fetch_add(1, Ordering::Relaxed)
             ),
-            face: Arc::new(descriptor.into_face()),
+            face: Arc::new(face),
             sources,
             stylesheet_url: StylesheetReferrer::default(),
         },
-    )
-}
-
-fn collect_font_face_rule_css(rules: &[moli_css_parse::CssRuleSnapshot], output: &mut Vec<String>) {
-    for rule in rules {
-        if rule.rule_type == style::stylesheets::CssRuleType::FontFace {
-            output.push(rule.css_text.clone());
-        }
-        collect_font_face_rule_css(&rule.child_rules, output);
-    }
-}
-
-#[derive(Debug)]
-struct ParsedWebFontFace {
-    family: String,
-    source: String,
-    weight: String,
-    stretch: String,
-    style: String,
-    unicode_ranges: Vec<WebFontUnicodeRange>,
-}
-
-impl ParsedWebFontFace {
-    fn source(&self) -> &str {
-        &self.source
-    }
-
-    fn into_face(self) -> WebFontFace {
-        WebFontFace::new(self.family)
-            .with_css_descriptors(&self.weight, &self.stretch, &self.style)
-            .with_unicode_ranges(self.unicode_ranges)
-    }
-}
-
-fn parsed_web_font_face(css_text: &str) -> Option<ParsedWebFontFace> {
-    let parsed = parse_font_faces(css_text).into_iter().next()?;
-    let view = parse_font_face_rule_view_with_stylo(css_text)?;
-    let declarations = parse_declaration_list(
-        &view.style_text,
-        DeclarationParseOptions {
-            canonicalize_property_name: true,
-            unescape_value_semicolons: false,
-            preserve_empty_values: false,
-        },
-    );
-    let descriptor = |name: &str| {
-        declarations
-            .iter()
-            .rev()
-            .find(|declaration| declaration.name == name)
-            .map(|declaration| declaration.value.as_str())
-    };
-    Some(ParsedWebFontFace {
-        family: parsed.family,
-        source: parsed.source,
-        weight: descriptor("font-weight").unwrap_or("normal").to_owned(),
-        stretch: descriptor("font-stretch").unwrap_or("normal").to_owned(),
-        style: descriptor("font-style").unwrap_or("normal").to_owned(),
-        unicode_ranges: descriptor("unicode-range")
-            .and_then(parse_font_unicode_ranges)
-            .unwrap_or_default(),
-    })
+    ))
 }
 
 pub(crate) fn parse_font_unicode_ranges(value: &str) -> Option<Vec<WebFontUnicodeRange>> {
@@ -410,15 +318,6 @@ pub(crate) fn parse_font_unicode_ranges(value: &str) -> Option<Vec<WebFontUnicod
         .ok()
 }
 
-fn resolve_font_source_url(raw_url: &str, base_url: &Url) -> Option<Url> {
-    let raw_url = raw_url.trim();
-    let url = base_url
-        .join(raw_url)
-        .or_else(|_| Url::parse(raw_url))
-        .ok()?;
-    font_source_url_is_fetchable(&url).then_some(url)
-}
-
 /// The owning document's request client authorizes file access at load time.
 pub(crate) fn font_source_url_is_fetchable(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "data" | "blob" | "file")
@@ -429,8 +328,57 @@ mod tests {
     use super::*;
     use moli_layout::WebFontStyle;
 
+    fn stylesheet_web_font_resource(
+        css: &str,
+        url: &Url,
+    ) -> Option<StylesheetLoadBlockingResource> {
+        stylesheet_web_font_resources(css, url).into_iter().next()
+    }
+
+    fn native_descriptors(css: &str) -> Arc<style::font_face::Descriptors> {
+        let sheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
+            css,
+            &base_url(),
+            style::context::QuirksMode::NoQuirks,
+        );
+        crate::style_engine::native_font_face_rules_for_stylesheet(&sheet)
+            .pop()
+            .unwrap()
+            .descriptors
+    }
+
     fn base_url() -> Url {
         Url::parse("https://example.test/assets/app.css").expect("base URL should parse")
+    }
+
+    #[test]
+    fn native_ranges_keep_descriptor_order_and_ignore_invalid_overrides() {
+        let resource = stylesheet_web_font_resource(
+            r#"@font-face {
+                font-family: "Esc\61 ped";
+                src: local("A;B");
+                font-weight: 200 700;
+                font-weight: bad;
+                font-stretch: expanded semi-condensed;
+                font-style: oblique 20deg -5deg;
+                unicode-range: U+30-39, U+4??;
+            }"#,
+            &base_url(),
+        )
+        .unwrap();
+        let face = resource.web_font().unwrap().face();
+        assert_eq!(face.family_name(), "Escaped");
+        let caps = face.css_capabilities().unwrap();
+        assert_eq!((caps.weight.min, caps.weight.max), (200., 700.));
+        assert_eq!((caps.width.min, caps.width.max), (87.5, 125.));
+        assert_eq!((caps.slope.min, caps.slope.max), (-5., 20.));
+        assert_eq!(
+            face.unicode_ranges(),
+            [
+                WebFontUnicodeRange::new(0x30, 0x39),
+                WebFontUnicodeRange::new(0x400, 0x4ff)
+            ]
+        );
     }
 
     #[test]
@@ -563,7 +511,7 @@ mod tests {
         let response_projection = stylesheet_web_font_resource(css_text, &imported_base)
             .expect("the import response should project its font");
         let native_projection = stylesheet_web_font_resource_with_resolved_sources(
-            css_text,
+            &native_descriptors(css_text),
             vec![
                 moli_css_parse::CssFontSource::Local("Imported".to_owned()),
                 moli_css_parse::CssFontSource::Url(resolved.to_string()),
@@ -599,12 +547,12 @@ mod tests {
         let first_url = Url::parse("https://example.test/first/fonts/shared.woff2").unwrap();
         let second_url = Url::parse("https://example.test/second/fonts/shared.woff2").unwrap();
         let first = stylesheet_web_font_resource_with_resolved_sources(
-            css_text,
+            &native_descriptors(css_text),
             vec![moli_css_parse::CssFontSource::Url(first_url.to_string())],
         )
         .expect("first native resource");
         let second = stylesheet_web_font_resource_with_resolved_sources(
-            css_text,
+            &native_descriptors(css_text),
             vec![moli_css_parse::CssFontSource::Url(second_url.to_string())],
         )
         .expect("second native resource");
@@ -636,8 +584,9 @@ mod tests {
             first.web_font().unwrap().resource_key(),
             second.web_font().unwrap().resource_key()
         );
+        let descriptors = native_descriptors(css);
         let slot = |sources| {
-            stylesheet_web_font_resource_with_resolved_sources(css, sources)
+            stylesheet_web_font_resource_with_resolved_sources(&descriptors, sources)
                 .unwrap()
                 .web_font()
                 .unwrap()
