@@ -5,6 +5,7 @@ mod arena_identity;
 #[cfg(feature = "devtools")]
 mod hover_controls;
 mod inline_compaction;
+mod inline_floats;
 mod subgrid;
 mod svg_contents;
 #[cfg(feature = "devtools")]
