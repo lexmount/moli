@@ -2,9 +2,15 @@ use cssparser::{Parser, Token};
 use style::{
     font_face::Source,
     moli_font_face::{parse_font_face_source_list, supports_font_source},
+    parser::Parse,
+    properties::{CSSWideKeyword, shorthands::font},
+    stylesheets::CssRuleType,
+    values::{computed::font::SingleFontFamily, specified::font::FontFamily},
 };
 
-use crate::unquote_css_string;
+use style_traits::ToCss;
+
+use crate::{FontSelectionCapabilities, stylo_stylesheet::with_descriptor_declaration_context};
 
 pub use style::moli_font_face::{CssFontFace, normalize_font_face_src, parse_font_faces};
 
@@ -68,130 +74,104 @@ pub struct CssFontShorthand {
     pub stretch: String,
 }
 
-/// Shares the CSS font grammar with style declarations, including quoted
-/// multi-word families and fallback lists. No guessed last-whitespace token.
-pub fn parse_font_shorthand(value: &str) -> Option<CssFontShorthand> {
-    use style::{
-        parser::Parse,
-        properties::{PropertyId, parse_property_declaration_list},
-        stylesheets::CssRuleType,
-        values::computed::font::SingleFontFamily,
+pub(crate) fn font_longhands(value: &str) -> Option<font::Longhands> {
+    with_descriptor_declaration_context(CssRuleType::Style, |context| {
+        Parser::new(value)
+            .parse_entirely(|input| font::parse_value(context, input))
+            .ok()
+    })
+}
+
+fn families(family: &FontFamily) -> Vec<CssFontFamily> {
+    let FontFamily::Values(values) = family else {
+        return Vec::new();
     };
-    use style_traits::CssStringWriter;
-    if crate::escape_top_level_semicolons(value) != value
-        || crate::split_important_priority(value).1
-    {
-        return None;
-    }
-    crate::stylo_stylesheet::with_descriptor_declaration_context(CssRuleType::Style, |context| {
-        let text = format!("font: {value}");
-        let block = parse_property_declaration_list(context, &mut Parser::new(&text), &[]);
-        let property = |name: &str| -> Option<String> {
-            let mut out = CssStringWriter::new();
-            block
-                .property_value_to_css(&PropertyId::parse(name, context).ok()?, &mut out)
-                .ok()?;
-            (!out.is_empty()).then(|| out.to_string())
-        };
-        let family_css = property("font-family")?;
-        let size = property("font-size")?;
-        if is_css_wide_keyword(&size) || size.contains("var(") {
-            return None;
-        }
-        let families = Parser::new(&family_css)
-            .parse_comma_separated(|p| {
-                SingleFontFamily::parse(context, p).map(|family| match family {
-                    SingleFontFamily::FamilyName(name) => {
-                        CssFontFamily::Named(name.name.to_string())
-                    }
-                    SingleFontFamily::Generic(generic) => CssFontFamily::Generic(generic),
-                })
-            })
-            .ok()?;
-        Some(CssFontShorthand {
-            family_css,
-            families,
-            size,
-            style: property("font-style")?,
-            weight: property("font-weight")?,
-            stretch: property("font-stretch")?,
+    values
+        .iter()
+        .map(|family| match family {
+            SingleFontFamily::FamilyName(name) => CssFontFamily::Named(name.name.to_string()),
+            SingleFontFamily::Generic(generic) => CssFontFamily::Generic(*generic),
         })
+        .collect()
+}
+
+/// CSS text projection for callers that need the individual longhands.
+pub fn parse_font_shorthand(value: &str) -> Option<CssFontShorthand> {
+    let font = font_longhands(value)?;
+    Some(CssFontShorthand {
+        families: families(&font.font_family),
+        family_css: font.font_family.to_css_string(),
+        size: font.font_size.to_css_string(),
+        style: font.font_style.to_css_string(),
+        weight: font.font_weight.to_css_string(),
+        stretch: font.font_width.to_css_string(),
     })
 }
 
 pub fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
-    let input = query;
-    let mut input = Parser::new(input);
+    let mut input = Parser::new(query);
     while let Ok(token) = input.next() {
-        match token {
-            Token::Ident(value)
-                if is_css_wide_keyword(value.as_ref()) || value.eq_ignore_ascii_case("default") =>
-            {
-                return true;
-            }
-            _ => {}
+        if let Token::Ident(value) = token
+            && (CSSWideKeyword::from_ident(value).is_ok()
+                || value.eq_ignore_ascii_case("revert-rule")
+                || value.eq_ignore_ascii_case("default"))
+        {
+            return true;
         }
     }
     false
 }
 
-fn parse_system_font_shorthand(css_text: &str) -> Option<&'static str> {
-    let mut parser = Parser::new(css_text);
-    let name = parser.expect_ident_cloned().ok()?;
-    if !parser.is_exhausted() {
-        return None;
-    }
-    [
-        "caption",
-        "icon",
-        "menu",
-        "message-box",
-        "small-caption",
-        "status-bar",
-    ]
-    .into_iter()
-    .find(|keyword| name.eq_ignore_ascii_case(keyword))
+#[derive(Debug)]
+pub enum FontLoadQuery {
+    // Servo has no platform family for a system shorthand.
+    System,
+    Authored {
+        families: Vec<CssFontFamily>,
+        selection: FontSelectionCapabilities,
+    },
 }
 
-/// FontFaceSet queries use the font shorthand grammar, without cascade or
-/// custom-property substitution. Keep parsing shared with CSS declarations.
-pub fn font_load_query_is_valid(query: &str) -> bool {
-    if parse_system_font_shorthand(query).is_some() {
-        return true;
+/// Parse the entire shorthand once. FontFaceSet has no cascade for variable
+/// substitution and disallows reserved identifiers even inside family names.
+pub fn parse_font_load_query(query: &str) -> Option<FontLoadQuery> {
+    use style::values::specified::font::SystemFont;
+    if Parser::new(query).parse_entirely(SystemFont::parse).is_ok() {
+        return Some(FontLoadQuery::System);
     }
     if font_load_query_contains_css_wide_keyword(query) {
-        return false;
-    }
-    crate::parse_cssom_property_without_document("font", query, false)
-        .is_some_and(|property| !property.is_removal() && !property.has_unresolved_value())
-}
-
-pub fn font_load_query_family(query: &str) -> Option<String> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
         return None;
     }
-    let mut quote = None;
-    let mut last_ws = None;
-    for (index, ch) in trimmed.char_indices() {
-        match ch {
-            '\'' | '"' if quote == Some(ch) => quote = None,
-            '\'' | '"' if quote.is_none() => quote = Some(ch),
-            _ if quote.is_none() && ch.is_whitespace() => last_ws = Some(index),
-            _ => {}
-        }
-    }
-    let family = last_ws
-        .map(|index| trimmed[index..].trim())
-        .unwrap_or(trimmed);
-    Some(unquote_css_string(family))
+    let font = font_longhands(query)?;
+    Some(FontLoadQuery::Authored {
+        families: families(&font.font_family),
+        selection: FontSelectionCapabilities::from_shorthand(&font),
+    })
 }
 
-fn is_css_wide_keyword(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule"
-    )
+pub fn font_load_query_is_valid(query: &str) -> bool {
+    parse_font_load_query(query).is_some()
+}
+
+/// Return the last fallback family of a shorthand or standalone family list.
+pub fn font_load_query_family(query: &str) -> Option<String> {
+    let FontFamily::Values(values) =
+        font_longhands(query)
+            .map(|font| font.font_family)
+            .or_else(|| {
+                with_descriptor_declaration_context(CssRuleType::Style, |context| {
+                    Parser::new(query)
+                        .parse_entirely(|input| FontFamily::parse(context, input))
+                        .ok()
+                })
+            })?
+    else {
+        return None;
+    };
+    Some(match values.list.last()? {
+        SingleFontFamily::FamilyName(name) => name.name.to_string(),
+        SingleFontFamily::Generic(generic) => generic.to_css_string(),
+    })
 }
 
 #[cfg(test)]
@@ -483,6 +463,45 @@ mod tests {
         ] {
             assert!(!font_load_query_is_valid(invalid), "{invalid}");
         }
+    }
+
+    #[test]
+    fn font_queries_use_decoded_families_and_computed_selection() {
+        use super::{
+            CssFontFamily, FontLoadQuery, FontSelectionCapabilities, parse_font_load_query,
+        };
+        for (query, weight, width, slope) in [
+            (
+                r"oblique .25turn bolder expanded 12px A\20 B",
+                700.,
+                125.,
+                90.,
+            ),
+            ("italic lighter condensed 12px A B", 100., 75., 14.),
+            ("calc(200 + 350) 12px A B", 550., 100., 0.),
+        ] {
+            let Some(FontLoadQuery::Authored {
+                families,
+                selection,
+            }) = parse_font_load_query(query)
+            else {
+                panic!("{query}")
+            };
+            assert_eq!(families, [CssFontFamily::Named("A B".into())]);
+            assert_eq!(
+                selection,
+                FontSelectionCapabilities::single(weight, width, slope)
+            );
+        }
+        assert_eq!(
+            font_load_query_family(r#"12px A, Another\20 Long Family"#).as_deref(),
+            Some("Another Long Family")
+        );
+        assert!(!font_load_query_is_valid("12px A revert-layer"));
+        assert!(matches!(
+            parse_font_load_query("caption"),
+            Some(FontLoadQuery::System)
+        ));
     }
 
     #[test]
