@@ -294,6 +294,12 @@ impl Default for ImageResourceStore {
     }
 }
 
+impl Drop for ImageResourceStore {
+    fn drop(&mut self) {
+        self.decode.budget().close_jobs();
+    }
+}
+
 impl ImageResourceStore {
     pub(in crate::native_bridge::context_host) fn new(
         visual_generation: VisualResourceGeneration,
