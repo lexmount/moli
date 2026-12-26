@@ -195,13 +195,9 @@ impl NativeStylesheetRule {
         lock: &SharedRwLock,
         declarations: PropertyDeclarationBlock,
     ) -> Result<(), CssRuleInsertError> {
-        let block = match self {
-            Self::Css(CssRule::Page(rule)) => rule.read_with(&lock.read()).block.clone(),
-            Self::Css(CssRule::Margin(rule)) => rule.block.clone(),
-            _ => self
-                .declaration_block(lock)
-                .ok_or(CssRuleInsertError::HierarchyRequest)?,
-        };
+        let block = self
+            .declaration_block(lock)
+            .ok_or(CssRuleInsertError::HierarchyRequest)?;
         *block.write_with(&mut lock.write()) = declarations;
         Ok(())
     }
@@ -390,33 +386,6 @@ pub(crate) fn parse_rule_selectors(
             )
         })
         .map_err(|_| CssRuleInsertError::Syntax)
-}
-
-pub(crate) fn parse_margin_declarations(
-    lock: &SharedRwLock,
-    contents: &StylesheetContents,
-    rule_name: &str,
-    descriptors: &str,
-) -> Result<PropertyDeclarationBlock, CssRuleInsertError> {
-    let rule = CssRules(Vec::new()).parse_rule_for_insert(
-        lock,
-        &format!("@page {{ {rule_name} {{ {descriptors} }} }}"),
-        contents,
-        0,
-        CssRuleTypes::default(),
-        None,
-        None,
-        AllowImportRules::No,
-    )?;
-    let CssRule::Page(rule) = rule else {
-        return Err(CssRuleInsertError::Syntax);
-    };
-    let guard = lock.read();
-    let Some(CssRule::Margin(rule)) = rule.read_with(&guard).rules.read_with(&guard).0.first()
-    else {
-        return Err(CssRuleInsertError::Syntax);
-    };
-    Ok(rule.block.read_with(&guard).clone())
 }
 
 pub(crate) enum FontFeatureValuesEntryEdit {

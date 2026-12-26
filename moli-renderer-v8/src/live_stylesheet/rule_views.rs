@@ -1,7 +1,7 @@
 use super::*;
 use moli_css_parse::{
     CssFontFaceRuleView, CssFontFeatureValueEntryView, CssFontFeatureValuesRuleView,
-    CssImportRuleView, CssMarginRuleView, CssNamespaceRuleView, CssPropertyRuleView,
+    CssImportRuleView, CssNamespaceRuleView, CssPropertyRuleView,
 };
 
 impl StylesheetRuleWrapperBinding {
@@ -17,16 +17,11 @@ impl StylesheetRuleWrapperBinding {
         })
     }
 
-    pub(crate) fn margin_view(&self) -> Option<CssMarginRuleView> {
+    pub(crate) fn margin_name(&self) -> Option<String> {
         let NativeStylesheetRule::Css(CssRule::Margin(rule)) = &self.rule else {
             return None;
         };
-        let guard = self.shared_lock.read();
-        Some(CssMarginRuleView {
-            css_text: rule.to_css_string(&guard),
-            name: rule.name().to_owned(),
-            style_text: serialize_declaration_block(&rule.block, &guard),
-        })
+        Some(rule.name().to_owned())
     }
 
     pub(crate) fn namespace_view(&self) -> Option<CssNamespaceRuleView> {

@@ -329,6 +329,8 @@ impl NativeStylesheetRule {
             Self::Css(CssRule::Style(rule)) => rule.read_with(&guard).block.clone(),
             Self::Css(CssRule::NestedDeclarations(rule)) => rule.read_with(&guard).block.clone(),
             Self::Keyframe(rule) => rule.read_with(&guard).block.clone(),
+            Self::Css(CssRule::Page(rule)) => rule.read_with(&guard).block.clone(),
+            Self::Css(CssRule::Margin(rule)) => rule.block.clone(),
             _ => return None,
         })
     }
@@ -433,16 +435,13 @@ impl NativeStylesheetRule {
         Some(rule.read_with(&guard).name.as_atom().to_string())
     }
 
-    fn page_rule_read(&self, shared_lock: &SharedRwLock) -> Option<LiveStylesheetPageRuleRead> {
+    fn page_selector_text(&self, shared_lock: &SharedRwLock) -> Option<String> {
         let Self::Css(CssRule::Page(rule)) = self else {
             return None;
         };
         let guard = shared_lock.read();
         let rule = rule.read_with(&guard);
-        Some(LiveStylesheetPageRuleRead {
-            selector_text: rule.selectors.to_css_string(),
-            declaration_text: serialize_declaration_block(&rule.block, &guard),
-        })
+        Some(rule.selectors.to_css_string())
     }
 
     fn ptr_eq(&self, other: &Self) -> bool {
@@ -687,8 +686,8 @@ impl StylesheetRuleWrapperBinding {
         self.rule.keyframes_name(&self.shared_lock)
     }
 
-    pub(crate) fn page_rule_read(&self) -> Option<LiveStylesheetPageRuleRead> {
-        self.rule.page_rule_read(&self.shared_lock)
+    pub(crate) fn page_selector_text(&self) -> Option<String> {
+        self.rule.page_selector_text(&self.shared_lock)
     }
 
     #[cfg(test)]
@@ -761,12 +760,6 @@ pub(crate) struct LiveStylesheetLayerRuleRead {
     pub(crate) rule_type: CssRuleType,
     pub(crate) name: Option<String>,
     pub(crate) names: Vec<String>,
-}
-
-#[derive(Debug)]
-pub(crate) struct LiveStylesheetPageRuleRead {
-    pub(crate) selector_text: String,
-    pub(crate) declaration_text: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

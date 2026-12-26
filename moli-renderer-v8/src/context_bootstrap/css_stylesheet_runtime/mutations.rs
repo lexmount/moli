@@ -249,17 +249,6 @@ pub(crate) fn css_rule_native_namespace_rule_read<'s>(
     )?
 }
 
-pub(crate) fn css_rule_native_margin_rule_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<CssMarginRuleView> {
-    with_css_rule_native_binding(
-        scope,
-        rule,
-        crate::live_stylesheet::StylesheetRuleWrapperBinding::margin_view,
-    )?
-}
-
 pub(crate) fn css_rule_native_property_rule_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -400,87 +389,6 @@ pub(crate) fn apply_css_font_face_rule_descriptor_block_mutation<'s>(
         return false;
     };
     let Ok(()) = set_css_style_sheet_live_font_face_rule_descriptors(
-        scope,
-        parent_style_sheet,
-        &rule_path,
-        descriptor_text,
-    ) else {
-        return false;
-    };
-    sync_css_style_sheet_change(scope, parent_style_sheet);
-    true
-}
-
-pub(crate) fn apply_css_page_rule_descriptor_block_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    descriptor_text: &str,
-) -> bool {
-    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        let declarations =
-            binding.detached_parser_context(CssRuleType::Page, &Default::default(), |context| {
-                rule_operations::parse_rule_declarations(context, descriptor_text)
-            });
-        return binding
-            .native_rule()
-            .replace_declarations(binding.shared_lock(), declarations)
-            .is_ok();
-    }
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
-    let Ok(()) = set_css_style_sheet_live_page_rule_descriptors(
-        scope,
-        parent_style_sheet,
-        &rule_path,
-        descriptor_text,
-    ) else {
-        return false;
-    };
-    sync_css_style_sheet_change(scope, parent_style_sheet);
-    true
-}
-
-pub(crate) fn apply_css_page_margin_rule_descriptor_block_mutation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    descriptor_text: &str,
-) -> bool {
-    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        let NativeStylesheetRule::Css(CssRule::Margin(margin)) = binding.native_rule() else {
-            return false;
-        };
-        let contents = binding.detached_parse_contents(Default::default());
-        let lock = binding.shared_lock();
-        return rule_operations::parse_margin_declarations(
-            lock,
-            &contents,
-            &format!("@{}", margin.name()),
-            descriptor_text,
-        )
-        .and_then(|declarations| {
-            binding
-                .native_rule()
-                .replace_declarations(lock, declarations)
-        })
-        .is_ok();
-    }
-    let Some(parent_style_sheet) = get_private_value(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return false;
-    };
-    let Some(rule_path) = css_rule_path_in_parent_style_sheet(scope, rule, parent_style_sheet)
-    else {
-        return false;
-    };
-    let Ok(()) = set_css_style_sheet_live_page_margin_rule_descriptors(
         scope,
         parent_style_sheet,
         &rule_path,
@@ -642,17 +550,6 @@ pub(super) fn sync_native_css_rule_wrapper_after_replacement<'s>(
         }
         CssRuleType::FontFeatureValues => {
             sync_css_font_feature_values_rule_slots_from_current_rule(scope, rule)
-        }
-        CssRuleType::Margin => {
-            if let Some(style) = get_private_object(scope, rule, CSS_MARGIN_RULE_STYLE_OBJECT_SLOT)
-            {
-                sync_css_margin_rule_style_wrapper_from_current_rule(scope, rule, style);
-            }
-        }
-        CssRuleType::Page => {
-            if let Some(style) = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT) {
-                sync_css_page_rule_style_wrapper_from_current_rule(scope, rule, style);
-            }
         }
         _ => {}
     }

@@ -209,13 +209,6 @@ pub(crate) fn css_rule_native_keyframes_name<'s>(
     with_css_rule_native_binding(scope, rule, |binding| binding.keyframes_name())?
 }
 
-pub(crate) fn css_rule_native_page_read<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetPageRuleRead> {
-    with_css_rule_native_binding(scope, rule, |binding| binding.page_rule_read())?
-}
-
 pub(crate) fn css_rule_attached_native_path<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
@@ -469,16 +462,6 @@ pub(crate) fn set_css_style_sheet_live_font_face_rule_descriptors<'s>(
         .set_font_face_rule_descriptors(rule_path, descriptor_text)
 }
 
-pub(crate) fn set_css_style_sheet_live_page_rule_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    descriptor_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_page_rule_descriptors(rule_path, descriptor_text)
-}
-
 pub(crate) fn set_css_style_sheet_live_page_rule_selectors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -487,16 +470,6 @@ pub(crate) fn set_css_style_sheet_live_page_rule_selectors<'s>(
 ) -> Result<(), CssRuleInsertError> {
     require_css_style_sheet_live_stylesheet(scope, sheet)
         .set_page_rule_selectors(rule_path, selector_text)
-}
-
-pub(crate) fn set_css_style_sheet_live_page_margin_rule_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    descriptor_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_page_margin_rule_descriptors(rule_path, descriptor_text)
 }
 
 pub(crate) fn set_css_style_sheet_live_keyframe_rule_selector<'s>(

@@ -2808,6 +2808,26 @@ fn css_page_and_margin_style_mutation_preserves_live_stylesheet() {
     );
 }
 #[test]
+fn css_page_and_margin_declarations_follow_detached_rules() {
+    let mut vm = new_storage_test_vm("https://css-page-detached.test/");
+    let result = vm.eval(r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@page { size: A4; @top-left { color: red; } }');
+  const page = sheet.cssRules[0], margin = page.cssRules[0];
+  const p = page.style, m = margin.style;
+  sheet.deleteRule(0);
+  p.setProperty('margin-top', '8px', 'important');
+  m.content = '"abc"';
+  return [p.parentRule === page, m.parentRule === margin, p[0], m.item(0),
+          p.getPropertyPriority('margin-top'), page.cssText.includes('8px'),
+          m.removeProperty('color'), margin.cssText.includes('abc'), sheet.cssRules.length].join('|');
+})()
+"#).unwrap();
+    assert_eq!(result, "true|true|size|color|important|true|red|true|0");
+}
+
+#[test]
 fn css_page_rule_selector_resets_preserve_native_rules_and_wrappers() {
     let mut vm = new_parsed_test_vm(
         "https://css-page-selector-reset.test/",

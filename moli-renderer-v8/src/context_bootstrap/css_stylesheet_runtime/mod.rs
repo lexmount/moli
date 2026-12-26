@@ -47,9 +47,8 @@ use crate::css_custom_function::css_function_rule_text_is_insertable;
 use crate::detached_css_style::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_keyframe_style_declaration,
     build_lightweight_css_page_descriptors, build_lightweight_css_rule_style_declaration,
-    build_lightweight_css_style_declaration, lightweight_css_style_css_text,
-    set_lightweight_css_style_change_callback, set_lightweight_css_style_css_text,
-    set_lightweight_css_style_css_text_without_notify,
+    lightweight_css_style_css_text, set_lightweight_css_style_change_callback,
+    set_lightweight_css_style_css_text, set_lightweight_css_style_css_text_without_notify,
 };
 use crate::webidl;
 use crate::{
@@ -63,12 +62,10 @@ use crate::{
 use cssparser::{serialize_identifier, serialize_string};
 use moli_css_parse::{
     CssDetachedRuleListMutation, CssFontFaceRuleView, CssFontFeatureValueEntryView,
-    CssFontFeatureValuesRuleView, CssImportRuleView, CssMarginRuleView, CssNamespaceRuleView,
-    CssPropertyRuleView, CssRuleInsertError, CssRuleSnapshot,
-    keyframe_selector_texts_match_with_stylo, normalize_keyframe_selector_text_with_stylo,
-    normalize_page_selector_text_with_stylo, parse_font_face_descriptor_block_with_stylo,
-    parse_nested_rule_block_snapshots_with_stylo, parse_page_descriptor_block_with_stylo,
-    parse_page_margin_descriptor_block_with_stylo,
+    CssFontFeatureValuesRuleView, CssImportRuleView, CssNamespaceRuleView, CssPropertyRuleView,
+    CssRuleInsertError, CssRuleSnapshot, keyframe_selector_texts_match_with_stylo,
+    normalize_keyframe_selector_text_with_stylo, normalize_page_selector_text_with_stylo,
+    parse_font_face_descriptor_block_with_stylo, parse_nested_rule_block_snapshots_with_stylo,
     parse_stylesheet_rule_snapshot_for_insert_with_stylo,
     parse_stylesheet_rule_snapshots_with_stylo,
 };
