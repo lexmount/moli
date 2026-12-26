@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+mod temporal_text;
+
 use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range, sync::Arc};
 
 use taffy::Size;
@@ -230,18 +232,18 @@ fn form_control_text_with_selection(
             | LayoutInputControlKind::Image
             | LayoutInputControlKind::Radio
             | LayoutInputControlKind::Range => String::new(),
-            LayoutInputControlKind::Date
-            | LayoutInputControlKind::DateTimeLocal
-            | LayoutInputControlKind::Email
-            | LayoutInputControlKind::Month
+            LayoutInputControlKind::Date => temporal_text::date_text(value),
+            LayoutInputControlKind::DateTimeLocal => temporal_text::date_time_text(value),
+            LayoutInputControlKind::Month => temporal_text::month_text(value),
+            LayoutInputControlKind::Time => temporal_text::time_text(value),
+            LayoutInputControlKind::Week => temporal_text::week_text(value),
+            LayoutInputControlKind::Email
             | LayoutInputControlKind::Number
             | LayoutInputControlKind::Password
             | LayoutInputControlKind::Search
             | LayoutInputControlKind::Telephone
             | LayoutInputControlKind::Text
-            | LayoutInputControlKind::Time
-            | LayoutInputControlKind::Url
-            | LayoutInputControlKind::Week => {
+            | LayoutInputControlKind::Url => {
                 if value.is_empty() {
                     placeholder_text.to_string()
                 } else {
@@ -397,8 +399,11 @@ pub(crate) fn form_control_context(
                 height: 150.0,
             },
             LayoutInputControlKind::Hidden => Size::ZERO,
+            LayoutInputControlKind::DateTimeLocal => Size {
+                width: text_width(data.size.unwrap_or(24) as usize),
+                height: single_line_height,
+            },
             LayoutInputControlKind::Date
-            | LayoutInputControlKind::DateTimeLocal
             | LayoutInputControlKind::Month
             | LayoutInputControlKind::Time
             | LayoutInputControlKind::Week => Size {
