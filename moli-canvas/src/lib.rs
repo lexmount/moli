@@ -1,4 +1,5 @@
 mod blit;
+pub mod color_matrix;
 mod composite;
 mod encode;
 mod pattern;
