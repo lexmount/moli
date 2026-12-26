@@ -234,7 +234,7 @@ fn skip_ascii_whitespace(bytes: &[u8], index: &mut usize) {
     }
 }
 
-fn number_prefix_len(raw: &str) -> Option<usize> {
+pub(crate) fn number_prefix_len(raw: &str) -> Option<usize> {
     let bytes = raw.as_bytes();
     let mut index = 0;
     if matches!(bytes.get(index), Some(b'+' | b'-')) {
