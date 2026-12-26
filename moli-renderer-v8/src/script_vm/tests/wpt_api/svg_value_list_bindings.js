@@ -406,6 +406,34 @@
           };
         }
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
+        for (const [method, length] of Object.entries(methods))
+          check(label + '/descriptor/' + method, () => {
+            const { base, anim } = setup(),
+              d = Object.getOwnPropertyDescriptor(realm[I].prototype, method);
+            return (
+              !Object.hasOwn(base, method) &&
+              !Object.hasOwn(anim, method) &&
+              base[method] === d.value &&
+              d.value.name === method &&
+              d.value.length === length &&
+              d.enumerable &&
+              d.configurable &&
+              d.writable
+            );
+          });
+        for (const callee of [window, child]) {
+          const which = callee === window ? 'main' : 'child';
+          for (const member of ['length', 'numberOfItems'])
+            check(label + '/receiver/' + which + '/' + member, () => {
+              const { base } = setup(),
+                get = Object.getOwnPropertyDescriptor(callee[I].prototype, member).get;
+              return (
+                get.call(base) === 2 &&
+                throws(() => get.call(new Proxy(base, {})), callee.TypeError) &&
+                throws(() => get.call(Object.create(base)), callee.TypeError)
+              );
+            });
+        }
       }
     }
   }
