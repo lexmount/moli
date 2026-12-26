@@ -28,7 +28,7 @@ pub use layout_context::{StyloLayoutThreadGuard, layout_style_context};
 pub use presentation::attribute_affects_presentational_hints;
 use query::{QueryDocument, QueryElement, QueryNode};
 use selector_parse::parse_dom_api_selector_list;
-pub(crate) use selector_parse::{ParsedDomApiSelectorList, parse_dom_api_selector_list_for_url};
+pub(crate) use selector_parse::{DomApiSelectorList, parse_dom_api_selector_list_for_url};
 pub use style_traversal::{
     InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyloDocument, StyloDomHostBinding,
     StyloDomStyleAdapter, StyloElement, StyloElementDataStore, StyloNode, StyloShadowRoot,
@@ -94,9 +94,8 @@ impl StyloDomApiAdapter {
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
         let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(Vec::new()),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(Vec::new());
         };
         let mut results =
             <QueryAll as style::dom_apis::SelectorQuery<QueryElement<'_>>>::Output::default();
@@ -119,9 +118,8 @@ impl StyloDomApiAdapter {
             return Ok(Vec::new());
         }
         let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(Vec::new()),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(Vec::new());
         };
         let Some(root) = self.node(host, root, &atom_cache) else {
             return Ok(Vec::new());
@@ -143,9 +141,8 @@ impl StyloDomApiAdapter {
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
         let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(None),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(None);
         };
         let mut result =
             <QueryFirst as style::dom_apis::SelectorQuery<QueryElement<'_>>>::Output::default();
@@ -168,9 +165,8 @@ impl StyloDomApiAdapter {
             return Ok(None);
         }
         let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(None),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(None);
         };
         let Some(root) = self.node(host, root, &atom_cache) else {
             return Ok(None);
@@ -193,9 +189,8 @@ impl StyloDomApiAdapter {
         selector: &str,
     ) -> Result<bool, SelectorError> {
         let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(false),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(false);
         };
         let Some(element) = self
             .node(host, handle, &atom_cache)
@@ -217,9 +212,8 @@ impl StyloDomApiAdapter {
         selector: &str,
         scope_root: NodeId,
     ) -> Result<bool, SelectorError> {
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(false),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(false);
         };
         let atom_cache = QueryAtomCache::default();
         let Some(element) = self
@@ -259,9 +253,8 @@ impl StyloDomApiAdapter {
         selector: &str,
     ) -> Result<Option<NodeId>, SelectorError> {
         let atom_cache = QueryAtomCache::default();
-        let selector_list = match parse_dom_api_selector_list(host, selector)? {
-            ParsedDomApiSelectorList::EmptyKnownPseudoElement => return Ok(None),
-            ParsedDomApiSelectorList::Parsed(selector_list) => selector_list,
+        let Some(selector_list) = parse_dom_api_selector_list(host, selector)? else {
+            return Ok(None);
         };
         let Some(element) = self
             .node(host, handle, &atom_cache)

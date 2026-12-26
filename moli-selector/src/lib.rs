@@ -9,12 +9,10 @@ mod error;
 mod stylo;
 
 pub use cssom_selector::{
-    GetComputedStylePseudoElement, get_computed_style_pseudo_element,
-    parse_pseudo_element_selector, selector_list_has_invalid_terminal_pseudo_element_chain,
+    GetComputedStylePseudoElement, get_computed_style_pseudo_element, parse_pseudo_element_selector,
 };
 pub use detached_stylo::{
-    DetachedStyloSelectorHost, detached_stylo_selector_matches,
-    detached_stylo_selector_matches_if_uses_defined_pseudo, detached_stylo_selector_query_all,
+    DetachedStyloSelectorHost, detached_stylo_selector_matches, detached_stylo_selector_query_all,
 };
 pub use error::{SelectorError, SelectorErrorKind};
 pub use moli_dom as dom;
@@ -921,59 +919,80 @@ mod tests {
         assert!(host.append_child(body, target));
 
         let engine = QueryEngine;
-        assert_eq!(
-            engine
-                .query_selector_all_host(&host, "#target::before")
-                .unwrap(),
-            Vec::new()
-        );
-        assert_eq!(
-            engine
-                .query_selector_host(&host, "#target:first-line")
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            engine.query_selector_host(&host, "::slotted(foo").unwrap(),
-            None
-        );
-        assert_eq!(
-            engine
-                .query_selector_host(&host, "::part(label):hover")
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            engine
-                .query_selector_host(&host, "::part(label):lang(en)")
-                .unwrap(),
-            None
-        );
-        assert!(
-            engine
-                .query_selector_host(&host, "::part(label):first-child")
-                .is_err()
-        );
-        assert!(
-            engine
-                .query_selector_host(&host, "#target::example")
-                .is_err()
-        );
-        assert!(
-            engine
-                .query_selector_host(&host, "#target::before[")
-                .is_err()
-        );
-        assert!(
-            engine
-                .query_selector_host(&host, "#target::before, [")
-                .is_err()
-        );
-        assert!(
-            engine
-                .query_selector_host(&host, "invalid# ::before")
-                .is_err()
-        );
+        for selector in [
+            "#target::before",
+            "#target:first-line, #other::after",
+            "#target::placeholder",
+            "#target::selection, #other::marker",
+            "#file::file-selector-button",
+            "::slotted(foo)",
+            "::slotted(foo",
+            "::slotted(div)::before",
+            "#target::part(label)",
+            "::part(label):hover",
+            "::part(label):lang(en)",
+            "::part(label)::highlight(foo)",
+            "#target::highlight(foo), #other::after",
+            "::cue",
+            "::cue(.item, b)",
+            "::target-text",
+            "::before::marker",
+            "::after::marker",
+        ] {
+            assert!(
+                engine
+                    .query_selector_all_host(&host, selector)
+                    .unwrap()
+                    .is_empty(),
+                "{selector}"
+            );
+            assert_eq!(
+                engine.query_selector_host(&host, selector).unwrap(),
+                None,
+                "{selector}"
+            );
+            assert!(
+                !engine.matches_host(&host, target, selector).unwrap(),
+                "{selector}"
+            );
+        }
+        for invalid in [
+            "::part(label):first-child",
+            "#target::example",
+            "#target::before[",
+            "#target::before, [",
+            "invalid# ::before",
+            "#target:marker",
+            "#target::highlight(foo bar)",
+            "[=]::before",
+            "div:bad::after",
+            "::part()",
+            "::slotted()",
+            "::slotted(div)::selection",
+            "::cue()",
+            "::cue(.a .b)",
+            "::cue(x,)",
+            "::cue(x::before)",
+            "::cue(:bad)",
+            "::target-text()",
+            "::before::highlight(foo)",
+            "::highlight(foo)::after",
+            "::highlight(foo)::part(label)",
+            "::before::marker::marker",
+        ] {
+            assert!(
+                engine.query_selector_host(&host, invalid).is_err(),
+                "{invalid}"
+            );
+            assert!(
+                engine.query_selector_all_host(&host, invalid).is_err(),
+                "{invalid}"
+            );
+            assert!(
+                engine.matches_host(&host, target, invalid).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
@@ -990,6 +1009,12 @@ mod tests {
         let engine = QueryEngine;
         for selector in [
             "::first-letter, #target",
+            "::cue, #target",
+            "::target-text, #target",
+            r"::cu\65(.item, b), #target",
+            "::slotted(div)::before, #target",
+            "::before::marker, #target",
+            "::cue(div), :is(#target, ::target-text)",
             "#target, div::after",
             "::part(label):hover, #target, ::slotted(div)",
             "::before, :is(#target, .other), div::after",
@@ -1019,6 +1044,8 @@ mod tests {
             "#target, ::unknown",
             "::before, #target, :unsupported-pseudo-class",
             "#target, ::before::after",
+            "#target, ::cue(div > b)",
+            "#target, ::cue, [=]::before",
         ] {
             assert!(
                 engine.query_selector_host(&host, invalid).is_err(),

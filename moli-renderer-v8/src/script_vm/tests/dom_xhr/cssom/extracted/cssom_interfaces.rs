@@ -1258,11 +1258,14 @@ fn cssom_rejects_terminal_pseudo_element_chains() {
   sheet.insertRule("::part(label)::highlight(foo) { color: green; }", 0);
   const rule = sheet.cssRules[0];
   rule.selectorText = "::highlight(foo)::after";
+  sheet.insertRule("::before::marker { color: red; }", 1);
+  sheet.cssRules[1].selectorText = "::slotted(div)::before";
   return [
     beforeHighlight,
     highlightAfter,
     sheet.cssRules.length,
-    rule.selectorText
+    rule.selectorText,
+    sheet.cssRules[1].selectorText
   ].join("|");
 })()
 "#,
@@ -1271,7 +1274,7 @@ fn cssom_rejects_terminal_pseudo_element_chains() {
 
     assert_eq!(
         result,
-        "SyntaxError|SyntaxError|1|::part(label)::highlight(foo)"
+        "SyntaxError|SyntaxError|2|::part(label)::highlight(foo)|::slotted(div)::before"
     );
 }
 #[test]
