@@ -45,6 +45,49 @@ fn detached_document_clones_keep_url_and_document_uri_in_sync_with_native_metada
 }
 
 #[test]
+fn document_recloning_keeps_native_metadata_without_getter_reads() {
+    let mut vm = new_storage_html_test_vm(
+        "https://document-recloning-keeps-native-metadata-without-getter-reads.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const parser = new DOMParser();
+          for (const [markup, type] of [
+            ['<!doctype html><base href="https://example.test/a/"><p>text</p>', 'text/html'],
+            ['<root/>', 'application/xml'],
+            ['<svg xmlns="http://www.w3.org/2000/svg"/>', 'image/svg+xml']
+          ]) {
+            const source = parser.parseFromString(markup, type);
+            const keys = ['URL', 'documentURI', 'characterSet', 'charset', 'inputEncoding', 'contentType', 'baseURI'];
+            const expected = keys.map(k => source[k]);
+            let reads = 0;
+            for (const key of keys) {
+              Object.defineProperty(source, key, {
+                configurable: true, get() { ++reads; throw new Error('unexpected read of ' + key); }
+              });
+            }
+            for (const deep of [false, true]) {
+              const first = source.cloneNode(deep);
+              const second = first.cloneNode(deep);
+              if (first === source || first === second) throw new Error(type + " identities");
+              for (const copy of [first, second]) {
+                if (copy.defaultView !== null || copy.ownerDocument !== null ||
+                    !!copy.documentElement !== deep ||
+                    keys.some((key, i) => copy[key] !== expected[i])) throw new Error(type + " metadata " + deep);
+                const link = copy.createElementNS('http://www.w3.org/1999/xhtml', 'a');
+                link.setAttribute('href', 'item');
+                if (type === 'text/html' && link.href !== 'https://example.test/a/item') throw new Error(type + " base URL " + deep);
+              }
+            }
+            if (reads !== 0) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn document_clone_base_uri_retains_source_override_after_base_removal() {
     let mut vm = new_storage_test_vm("https://document-clone-base.test/path/page.html");
     let result = vm
