@@ -18,5 +18,5 @@ fn check_cases(script: &str, expected: usize) {
 
 #[test]
 fn dom_attribute_and_adjacent_methods() {
-    check_cases(include_str!("dom_attribute_and_adjacent_methods.js"), 1800);
+    check_cases(include_str!("dom_attribute_and_adjacent_methods.js"), 2184);
 }
