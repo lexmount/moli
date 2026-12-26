@@ -469,8 +469,8 @@ pub(super) fn reset_canvas_state<'s>(
         StyleSlot::Fill.set_color(scope, context, AbsoluteColor::BLACK);
         StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
         with_canvas_state(scope, context, |state| {
-            state.saved.clear();
             state.strokes = None;
+            state.saved.clear();
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.text_baseline = TextBaseline::default();
             state.hints = TextRenderingHints::default();
