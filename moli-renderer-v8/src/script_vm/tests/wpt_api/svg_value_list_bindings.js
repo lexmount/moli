@@ -170,6 +170,59 @@
             copy.clear();
             return base.length === 2 && copy.length === 0;
           },
+          'mutation/attached-copy': () => {
+            const a = setup(),
+              b = setup(),
+              item = a.base[0],
+              copy = b.base.appendItem(item);
+            write(item, 9);
+            return (
+              copy !== item &&
+              a.base.length === 2 &&
+              b.base.length === 3 &&
+              value(copy) === 10 &&
+              value(item) === 9
+            );
+          },
+          'mutation/readonly-copy': () => {
+            const a = setup(),
+              b = setup(),
+              item = a.anim[0],
+              copy = b.base.appendItem(item);
+            write(copy, 9);
+            return copy !== item && value(item) === 10 && value(b.base[2]) === 9;
+          },
+          'mutation/self-append-copy': () => {
+            const { base } = setup(),
+              a = base[0],
+              copy = base.appendItem(a);
+            write(a, 9);
+            return copy !== a && base.length === 3 && base[0] === a && value(base[2]) === 10;
+          },
+          'mutation/remove-detaches': () => {
+            const { base } = setup(),
+              a = base[0];
+            return (
+              base.removeItem(0) === a &&
+              base.length === 1 &&
+              (write(a, 9), value(base[0]) === (type === 'Point' ? 30 : 20))
+            );
+          },
+          'cross-realm/attached-producer': () => {
+            const { base } = setup(),
+              item = base[0],
+              other = (realm === window ? child : window).document,
+              owner = other.createElementNS(ns, tag);
+            owner.setAttribute(attr, raw);
+            const dest = type === 'Point' ? owner.points : owner[attr].baseVal;
+            const copy = dest.appendItem(item),
+              otherRealm = realm === window ? child : window;
+            return (
+              copy !== item &&
+              Object.getPrototypeOf(copy) === otherRealm[V].prototype &&
+              value(copy) === 10
+            );
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
