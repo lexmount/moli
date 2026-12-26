@@ -2476,6 +2476,52 @@ fn repeated_text_shadows_preserve_alpha_clipping_and_device_phase() {
 
 #[cfg(feature = "molio")]
 #[test]
+fn text_shadow_reuses_ink_across_foreground_edits_and_font_table_reordering() {
+    let mut frame = blurred_letters(84, 60, 1.25);
+    let mut cache = RasterCache::default();
+    // Reorder real, distinct faces while keeping the shadow on the same one.
+    let other = peniko::FontData::new(
+        Blob::from(include_bytes!("../../tests/fixtures/moli-text-stroke.ttf").to_vec()),
+        0,
+    );
+    frame.intern_font(&other);
+    for step in 0..8 {
+        let PaintFragment::TextShadow(shadow) = &mut frame.fragments[0] else {
+            unreachable!()
+        };
+        shadow.run.color = PaintColor::new(step as f32 / 8., 0.2, 0.1, 1.);
+        if step > 0 {
+            frame.fonts.swap(0, 1);
+            shadow.run.font = moli_layout::PaintFontId::from_index(step % 2);
+        }
+        let foreground = PaintFragment::GlyphRun(shadow.run.clone());
+        frame.fragments.truncate(1);
+        frame.push_fragment(foreground);
+        assert_viewport_shadow_matches(&mut cache, &frame);
+        if step >= 3 {
+            assert!(cache.text_shadows.used_bitmap(), "step {step}");
+        }
+    }
+
+    // The local ID stays fixed while the resolved face changes.
+    frame.fonts.swap(0, 1);
+    assert_viewport_shadow_matches(&mut cache, &frame);
+    assert!(!cache.text_shadows.used_bitmap());
+    frame.fonts.swap(0, 1);
+    for _ in 0..5 {
+        assert_viewport_shadow_matches(&mut cache, &frame);
+    }
+    assert!(cache.text_shadows.used_bitmap());
+    let PaintFragment::TextShadow(shadow) = &mut frame.fragments[0] else {
+        unreachable!()
+    };
+    shadow.color = RED;
+    assert_viewport_shadow_matches(&mut cache, &frame);
+    assert!(!cache.text_shadows.used_bitmap());
+}
+
+#[cfg(feature = "molio")]
+#[test]
 fn repeated_text_shadows_track_glyphs_font_and_viewport_size() {
     let mut cache = RasterCache::default();
     let mut frame = blurred_letters(84, 60, 1.);
