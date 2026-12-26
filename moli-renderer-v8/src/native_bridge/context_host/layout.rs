@@ -247,6 +247,17 @@ impl PageScriptHost {
         }
     }
 
+    /// Whether the last layout had a box for an element. Layout can hold its
+    /// state while it reads styles, so this never waits for it.
+    pub(in crate::native_bridge) fn has_published_box(&self, handle: DomHandle) -> bool {
+        self.document_layout_state.try_borrow().is_ok_and(|state| {
+            self.dom_host()
+                .owner_document_handle(handle)
+                .and_then(|document| state.latest_layout(document))
+                .is_some_and(|tree| tree.principal_box_for_source(handle).is_some())
+        })
+    }
+
     pub(crate) fn invalidate_layout_projection(&self) {
         self.clear_layout_rect_cache();
         self.document_layout_state

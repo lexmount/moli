@@ -9,7 +9,9 @@ use crate::{
         PageScriptHost, WindowDocumentOwner,
         element::{ComputedStyleRead, StyleObservation},
     },
-    style_engine::{AncestorQueries, AnimationRestyleScope, StyloComputedStyleSnapshot},
+    style_engine::{
+        AncestorQueries, AnimationRestyleScope, AnimationStyleContext, StyloComputedStyleSnapshot,
+    },
 };
 use moli_animation::{AdvanceMode, AnimationPhase, FillMode};
 use std::{collections::HashSet, time::Instant};
@@ -628,6 +630,21 @@ fn scan_element_animations(
     updates
 }
 
+/// Before the first scan of a document, a box can be on the screen without a
+/// baseline. A stylesheet that arrives then must not treat it as new.
+fn had_box_without_baseline(
+    runtime: &PageScriptHost,
+    owner: WindowDocumentOwner,
+    handle: DomHandle,
+) -> bool {
+    let is_scanned = runtime
+        .animation_service()
+        .css(owner)
+        .is_some_and(|css| css.has_scanned_document);
+
+    !is_scanned && runtime.has_published_box(handle)
+}
+
 fn scan_element_transitions(
     runtime: &PageScriptHost,
     target: &CssTarget<'_>,
@@ -681,9 +698,25 @@ fn scan_element_transitions(
             .style_snapshot()
             .filter(|_| pseudo != AnimationPseudo::Element),
     );
-    let before_style = target.previous.map(|before| {
-        style.project_animation_samples_from(before, before_samples, before_parent.context())
-    });
+    let before_style = match target.previous {
+        Some(before) => Some(style.project_animation_samples_from(
+            before,
+            before_samples,
+            before_parent.context(),
+        )),
+        // A new box has no such style. It starts from its `@starting-style`.
+        None if crate::style_engine::has_starting_style(values)
+            && !had_box_without_baseline(runtime, owner, handle) =>
+        {
+            let context = AnimationStyleContext {
+                is_starting_style: true,
+                ..after_parent.context()
+            };
+            Some(style.project_animation_samples_from(values, before_samples, context))
+                .filter(|start| !start.computed_values().clone_display().is_none())
+        }
+        None => None,
+    };
     let current_style =
         style.project_animation_samples_from(values, before_samples, after_parent.context());
     let current_values = current_style.computed_values();
