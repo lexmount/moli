@@ -16,9 +16,7 @@ use super::{
     },
     webidl,
 };
-pub(crate) use moli_webapi::css_declarations::{
-    build_lightweight_css_font_face_descriptors, build_lightweight_css_page_descriptors,
-};
+pub(crate) use moli_webapi::css_declarations::build_lightweight_css_font_face_descriptors;
 use moli_webapi::css_declarations::{
     initialize_lightweight_css_style_declaration, is_lightweight_style_object, set_style_interface,
     store_style_names, style_interface, style_names,
@@ -572,17 +570,23 @@ use moli_css_parse::decapitalize_ascii_head as lowercase_ascii_head;
 
 use crate::css_style::css_wide_keyword;
 
-pub(crate) fn build_lightweight_css_style_declaration<'s>(
+pub(crate) fn build_lightweight_css_page_descriptors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let style = v8::Object::new(scope);
-    initialize_lightweight_css_style_declaration(scope, style);
+    let style = new_rule_declaration_object(scope);
+    moli_webapi::css_declarations::initialize_lightweight_css_page_descriptors(scope, style);
     style
 }
 
 pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
+    let style = new_rule_declaration_object(scope);
+    initialize_lightweight_css_style_declaration(scope, style);
+    style
+}
+
+fn new_rule_declaration_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
     let template = v8::ObjectTemplate::new(scope);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
@@ -590,11 +594,9 @@ pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
             .query(rule_style_indexed_query)
             .enumerator(rule_style_indexed_enumerator),
     );
-    let style = template
+    template
         .new_instance(scope)
-        .expect("rule style declaration object");
-    initialize_lightweight_css_style_declaration(scope, style);
-    style
+        .expect("rule style declaration object")
 }
 
 pub(crate) fn build_lightweight_css_keyframe_style_declaration<'s>(
@@ -1170,10 +1172,6 @@ fn set_style_entry<'s>(
         set_font_face_descriptor_style_entry(scope, style, &name, value, priority);
         return;
     }
-    if style_interface(scope, style) == "CSSPageDescriptors" {
-        set_page_descriptor_style_entry(scope, style, &name, value, priority);
-        return;
-    }
     let mut names = style_names(scope, style);
     if value.is_empty() {
         if let Some(longhands) = box_shorthand_longhands(&name) {
@@ -1260,58 +1258,6 @@ fn normalize_style_entry_value<'s>(
         return Some(value.to_owned());
     }
     None
-}
-
-fn set_page_descriptor_style_entry<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: &str,
-    priority: bool,
-) {
-    if value.is_empty() {
-        let affected_names = if name == "margin" {
-            ["margin-top", "margin-right", "margin-bottom", "margin-left"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        } else {
-            vec![name.to_owned()]
-        };
-        let mut names = style_names(scope, style);
-        clear_style_property_names(scope, style, &mut names, name, &affected_names);
-        set_style_names(scope, style, &names);
-        return;
-    }
-    let Some(entries) = moli_css_parse::parse_page_descriptor_entries_with_stylo(name, value)
-    else {
-        return;
-    };
-    set_page_descriptor_entries(scope, style, entries, priority);
-}
-
-fn set_page_descriptor_entries<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    entries: Vec<moli_css_parse::CssPageDescriptorEntryView>,
-    priority: bool,
-) {
-    let affected_names = entries
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect::<Vec<_>>();
-    let mut names = style_names(scope, style);
-    for name in &affected_names {
-        set_style_property_value(scope, style, name, "");
-        set_style_property_priority(scope, style, name, false);
-    }
-    names.retain(|name| !affected_names.contains(name));
-    for entry in entries {
-        set_style_property_value(scope, style, &entry.name, &entry.value);
-        set_style_property_priority(scope, style, &entry.name, priority);
-        names.push(entry.name);
-    }
-    set_style_names(scope, style, &names);
 }
 
 fn style_entries<'s>(

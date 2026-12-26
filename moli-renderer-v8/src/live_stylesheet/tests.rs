@@ -1387,15 +1387,23 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
             "font-family: After; src: url(after.woff2) !important;",
         )
         .unwrap();
-    first
-        .set_page_rule_descriptors(&[3], "size: A4; margin-left: 5px; color: red;")
-        .unwrap();
-    first
-        .set_page_margin_rule_descriptors(
-            &[3, 0],
+    for (path, kind, text) in [
+        (
+            &[3][..],
+            CssRuleType::Page,
+            "size: A4; margin-left: 5px; color: red;",
+        ),
+        (
+            &[3, 0][..],
+            CssRuleType::Margin,
             "content: \"after\"; margin-top: 4px; bad-descriptor: 1;",
-        )
-        .unwrap();
+        ),
+    ] {
+        let block = first.with_parser_context(kind, None, |context| {
+            rule_operations::parse_rule_declarations(context, text)
+        });
+        first.set_declarations(path, kind, block).unwrap();
+    }
     first
         .set_keyframe_rule_declarations(&[4], 1, "opacity: 0.5; transform: translateX(1px);")
         .unwrap();

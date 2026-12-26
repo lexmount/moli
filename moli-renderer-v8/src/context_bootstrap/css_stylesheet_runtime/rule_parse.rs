@@ -679,9 +679,11 @@ pub(crate) fn css_page_rule_selector_text_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let selector = css_page_rule_read_from_object(scope, instance.target())
-        .map(|read| read.selector_text)
-        .unwrap_or_default();
+    let selector = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.page_selector_text()
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &selector));
 }
 

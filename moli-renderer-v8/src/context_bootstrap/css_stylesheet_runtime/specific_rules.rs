@@ -32,20 +32,6 @@ pub(crate) fn css_page_rule_view_from_css_text(css_text: &str) -> Option<CssPage
     parse_page_rule_view_with_stylo(css_text)
 }
 
-pub(crate) fn css_page_rule_read_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetPageRuleRead> {
-    css_rule_native_page_read(scope, object)
-}
-
-pub(crate) fn css_page_margin_rule_view_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<CssMarginRuleView> {
-    css_rule_native_margin_rule_read(scope, object)
-}
-
 pub(crate) fn css_font_feature_values_rule_view_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -1058,16 +1044,7 @@ pub(crate) fn css_page_rule_style_object<'s>(
         .expect("CSSPageRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_page_descriptors(scope);
-    let style_text = css_page_rule_read_from_object(scope, rule)
-        .map(|read| read.declaration_text)
-        .unwrap_or_default();
-    set_style_object_css_text(scope, style, &style_text);
-    if let Some(callback) = v8::Function::builder(css_page_rule_style_changed_callback)
-        .data(rule.into())
-        .build(scope)
-    {
-        set_lightweight_css_style_change_callback(scope, style, callback);
-    }
+    crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -1078,9 +1055,10 @@ pub(crate) fn css_margin_rule_name_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_page_margin_rule_view_from_object(scope, instance.target())
-        .map(|view| view.name)
-        .unwrap_or_default();
+    let name =
+        with_css_rule_native_binding(scope, instance.target(), |binding| binding.margin_name())
+            .flatten()
+            .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
 }
 
@@ -1095,53 +1073,10 @@ pub(crate) fn css_margin_rule_style_object<'s>(
         .get_creation_context(scope)
         .expect("CSSMarginRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let style = build_lightweight_css_style_declaration(scope);
-    let style_text = css_page_margin_rule_view_from_object(scope, rule)
-        .map(|view| view.style_text)
-        .unwrap_or_default();
-    set_style_object_css_text(scope, style, &style_text);
-    if let Some(callback) = v8::Function::builder(css_margin_rule_style_changed_callback)
-        .data(rule.into())
-        .build(scope)
-    {
-        set_lightweight_css_style_change_callback(scope, style, callback);
-    }
+    let style = build_lightweight_css_rule_style_declaration(scope);
+    crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(scope, rule, CSS_MARGIN_RULE_STYLE_OBJECT_SLOT, style.into());
     style
-}
-
-pub(crate) fn css_margin_rule_style_changed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(rule) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    let style_text = lightweight_css_style_object_css_text(scope, args.this());
-    let margin_name = css_page_margin_rule_view_from_object(scope, rule)
-        .map(|view| view.name)
-        .unwrap_or_default();
-    let Some(style_text) = parse_page_margin_descriptor_block_with_stylo(&margin_name, &style_text)
-    else {
-        sync_css_margin_rule_style_wrapper_from_current_rule(scope, rule, args.this());
-        return;
-    };
-    set_style_object_css_text_without_notify(scope, args.this(), &style_text);
-    if apply_css_page_margin_rule_descriptor_block_mutation(scope, rule, &style_text) {
-        return;
-    }
-    sync_css_margin_rule_style_wrapper_from_current_rule(scope, rule, args.this());
-}
-
-pub(crate) fn sync_css_margin_rule_style_wrapper_from_current_rule<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    if let Some(view) = css_page_margin_rule_view_from_object(scope, rule) {
-        set_style_object_css_text_without_notify(scope, style, &view.style_text);
-    }
 }
 
 pub(crate) fn css_font_face_rule_style_changed_callback<'s>(
@@ -1170,35 +1105,6 @@ pub(crate) fn sync_css_font_face_rule_style_wrapper_from_current_rule<'s>(
 ) {
     if let Some(style_text) = css_font_face_rule_style_text_from_object(scope, rule) {
         set_style_object_css_text_without_notify(scope, style, &style_text);
-    }
-}
-
-pub(crate) fn css_page_rule_style_changed_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Ok(rule) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    let style_text = lightweight_css_style_object_css_text(scope, args.this());
-    let Some(style_text) = parse_page_descriptor_block_with_stylo(&style_text) else {
-        sync_css_page_rule_style_wrapper_from_current_rule(scope, rule, args.this());
-        return;
-    };
-    if apply_css_page_rule_descriptor_block_mutation(scope, rule, &style_text) {
-        return;
-    }
-    sync_css_page_rule_style_wrapper_from_current_rule(scope, rule, args.this());
-}
-
-pub(crate) fn sync_css_page_rule_style_wrapper_from_current_rule<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    if let Some(read) = css_page_rule_read_from_object(scope, rule) {
-        set_style_object_css_text_without_notify(scope, style, &read.declaration_text);
     }
 }
 

@@ -12,7 +12,8 @@ pub(crate) fn with_rule_style_declarations<'s, R>(
 
 fn rule_declaration_parse_type(rule_type: CssRuleType) -> CssRuleType {
     match rule_type {
-        CssRuleType::NestedDeclarations => CssRuleType::Style,
+        // CSSMarginRule.style exposes regular properties, including box margins.
+        CssRuleType::NestedDeclarations | CssRuleType::Margin => CssRuleType::Style,
         rule_type => rule_type,
     }
 }

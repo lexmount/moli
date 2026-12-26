@@ -68,15 +68,16 @@ pub fn build_lightweight_css_font_face_descriptors<'s>(
     .expect("CSSFontFaceDescriptors declaration should bind")
 }
 
-pub fn build_lightweight_css_page_descriptors<'s>(
+pub fn initialize_lightweight_css_page_descriptors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
+    style: v8::Local<'s, v8::Object>,
+) {
     LightweightCssPageDescriptorsDeclaration {
         interface: "CSSPageDescriptors",
         names: v8::Array::new(scope, 0),
     }
-    .bind(scope)
-    .expect("CSSPageDescriptors declaration should bind")
+    .bind_into(scope, style)
+    .expect("CSSPageDescriptors declaration should bind");
 }
 
 pub fn set_style_interface(

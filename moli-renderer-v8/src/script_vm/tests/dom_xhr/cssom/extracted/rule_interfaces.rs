@@ -396,7 +396,7 @@ fn css_page_descriptor_setters_use_stylo_descriptor_entries() {
 
     assert_eq!(
         result,
-        "5,size,margin-top,margin-right,margin-bottom,margin-left,2px 4px,2px,4px,2px,4px,important,important,true,true|landscape,rotate-left,,true,true,true,true|2px 4px,2,,,,,,,false"
+        "5,margin-top,size,margin-right,margin-bottom,margin-left,2px 4px,2px,4px,2px,4px,important,important,true,true|landscape,rotate-left,,true,true,true,true|2px 4px,2,,,,,,,false"
     );
 }
 #[test]
