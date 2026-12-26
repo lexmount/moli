@@ -104,6 +104,36 @@ function probe(owner, callee, kind, label) {
     tileCtx.fillRect(0, 0, 2, 2);
     return pixel(0, 0) === '255,0,0,255';
   });
+  check('live pattern transform', () => {
+    const p = pattern();
+    paint(p);
+    set.call(p, { e: 2 });
+    ctx.clearRect(0, 0, 8, 8);
+    ctx.fillRect(0, 0, 8, 8);
+    return pixel(0, 0) === '0,0,0,0' && pixel(2, 0) === '255,0,0,255';
+  });
+  check('drawing CTM', () => {
+    const p = pattern();
+    paint(p);
+    ctx.clearRect(0, 0, 8, 8);
+    ctx.translate(2, 0);
+    ctx.fillRect(-2, 0, 8, 8);
+    return pixel(0, 0) === '0,0,0,0' && pixel(2, 0) === '255,0,0,255';
+  });
+  check('creation CTM ignored', () => {
+    ctx.reset();
+    ctx.translate(5, 0);
+    const p = pattern();
+    paint(p);
+    return pixel(0, 0) === '255,0,0,255' && pixel(5, 0) === '0,0,0,0';
+  });
+  check('reset transform default', () => {
+    const p = pattern();
+    set.call(p, { e: 4 });
+    set.call(p);
+    paint(p);
+    return pixel(0, 0) === '255,0,0,255';
+  });
   check('global alpha', () => {
     const p = pattern();
     ctx.reset();
