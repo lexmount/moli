@@ -736,3 +736,34 @@ fn media_list_indexes_read_the_current_native_list_and_do_not_accept_overrides()
         "screen|false|true|0,1,2|screen, print, screen|print, speech|speech|true|screen|screen|true"
     );
 }
+
+#[test]
+fn media_list_serialized_outputs_follow_mutations_and_owner_changes() {
+    let mut vm = new_storage_html_test_vm("https://media-output-invalidation.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.createElement('style');
+        style.media = 'print';
+        style.textContent = '@media screen, print { div {} }';
+        document.head.append(style);
+        const sheet = style.sheet, rule = sheet.cssRules[0];
+        const outer = sheet.media, inner = rule.media;
+        const sample = list => [list.mediaText, list.item(0), list[1]].join('/');
+        const log = [sample(outer), sample(inner)];
+        style.media = 'screen';
+        log.push(sample(outer));
+        inner.deleteMedium('screen');
+        log.push(sample(inner));
+        sheet.deleteRule(0);
+        inner.mediaText = 'speech, screen';
+        log.push(sample(inner));
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "print/print/|screen, print/screen/print|screen/screen/|print/print/|speech, screen/speech/screen"
+    );
+}

@@ -294,6 +294,7 @@ impl NativeStylesheetRule {
             .media_list(lock)
             .ok_or(CssRuleInsertError::HierarchyRequest)?;
         *list.write_with(&mut media_lock.write()) = media;
+        super::invalidate_media_outputs();
         Ok(())
     }
 

@@ -1501,6 +1501,7 @@ impl LiveStylesheet {
             return LiveStylesheetRuntimeStateChange::Unchanged;
         }
         *current = media;
+        invalidate_media_outputs();
         drop(guard);
         match self.cssom_runtime_state {
             LiveStylesheetCssomRuntimeState::Cascade => {
@@ -1878,6 +1879,21 @@ impl LiveStylesheet {
             }
         }
     }
+}
+
+// A sheet and its @import rule can expose the same list through different
+// wrappers. Invalidate serialized outputs together on this renderer thread,
+// including mutations coming from the DOM without a V8 scope.
+thread_local! {
+    static MEDIA_OUTPUT_REVISION: Cell<u64> = const { Cell::new(1) };
+}
+
+pub(crate) fn media_output_revision() -> u64 {
+    MEDIA_OUTPUT_REVISION.get()
+}
+
+pub(crate) fn invalidate_media_outputs() {
+    MEDIA_OUTPUT_REVISION.set(media_output_revision().wrapping_add(1));
 }
 
 mod import_graph;

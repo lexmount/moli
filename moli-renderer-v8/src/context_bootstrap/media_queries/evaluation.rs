@@ -85,13 +85,27 @@ fn media_query_list_attribute_getter_callback<'s>(
         }
         return;
     }
+    // A MediaQueryList's query is immutable. Only the match result varies.
+    if let Some(text) = get_private_value(scope, instance.target(), MEDIA_QUERY_TEXT_SLOT)
+        && text.is_string()
+    {
+        rv.set(text);
+        return;
+    }
     if let Some(media) = parsed_query(scope, instance.target())
         && let Some(value) = crate::util::v8_string(scope, &media.to_css_string())
     {
+        set_private_value(
+            scope,
+            instance.target(),
+            MEDIA_QUERY_TEXT_SLOT,
+            value.into(),
+        );
         rv.set(value.into());
     }
 }
 
+const MEDIA_QUERY_TEXT_SLOT: &str = "__moliMediaQueryText";
 const MEDIA_QUERY_ID_SLOT: &str = "__moliMediaQueryId";
 const MEDIA_QUERY_ROOTS_SLOT: &str = "__moliMediaQueryRoots";
 

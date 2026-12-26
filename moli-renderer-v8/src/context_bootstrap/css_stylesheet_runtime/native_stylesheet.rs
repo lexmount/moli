@@ -18,6 +18,7 @@ fn set_css_style_sheet_live_stylesheet<'s>(
         .and_then(crate::live_stylesheet::StylesheetWrapperLeaseId::from_raw)
         && host.replace_live_stylesheet_wrapper_lease(lease_id, Some(stylesheet.clone()))
     {
+        crate::live_stylesheet::invalidate_media_outputs();
         set_private_u64(scope, sheet, CSS_STYLE_SHEET_ID_SLOT, stylesheet.id().get());
         return;
     }
