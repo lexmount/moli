@@ -12,6 +12,47 @@ use crate::{
     TextTransformState, replaced::ReplacedContext,
 };
 
+/// What a range input, a `<progress>` or a `<meter>` shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LayoutGauge {
+    /// Where the value lies between the smallest and the largest one. A
+    /// progress bar without a value has none.
+    pub position: Option<LayoutGaugePosition>,
+    pub region: LayoutGaugeRegion,
+}
+
+impl LayoutGauge {
+    pub(crate) fn fraction(self) -> f32 {
+        self.position
+            .map_or(0.0, |LayoutGaugePosition(bits)| f32::from_bits(bits))
+    }
+}
+
+/// How good the value of a `<meter>` is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LayoutGaugeRegion {
+    #[default]
+    Optimum,
+    Suboptimum,
+    EvenLessGood,
+}
+
+/// A fraction between 0 and 1 that can be compared to find changed controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayoutGaugePosition(u32);
+
+impl LayoutGaugePosition {
+    pub fn new(fraction: f64) -> Self {
+        // Limits that are too far apart can give a value that is not a number.
+        let fraction = if fraction.is_nan() {
+            0.0
+        } else {
+            fraction.clamp(0.0, 1.0)
+        };
+        Self((fraction as f32).to_bits())
+    }
+}
+
 pub(crate) fn prepare_form_controls<N, R>(
     world: &mut LayoutWorld<N>,
     styles: &mut R,
@@ -330,7 +371,7 @@ pub(crate) fn form_control_context(
             },
             LayoutInputControlKind::Range => Size {
                 width: 129.0,
-                height: 20.0,
+                height: 16.0,
             },
             LayoutInputControlKind::Button
             | LayoutInputControlKind::Reset

@@ -276,6 +276,21 @@ pub(super) fn range_maximum(minimum: f64, max: Option<&str>) -> f64 {
         .max(minimum)
 }
 
+/// Where the sanitized value of a range input lies between its limits.
+pub fn range_input_position(value: &str, min: Option<&str>, max: Option<&str>) -> f64 {
+    let minimum = min.and_then(parse_number_input_value).unwrap_or(0.0);
+    let maximum = range_maximum(minimum, max);
+    let value = parse_number_input_value(value).unwrap_or(minimum);
+    if maximum <= minimum {
+        return 0.0;
+    }
+
+    // The halves cannot overflow.
+    let distance = value / 2.0 - minimum / 2.0;
+    let length = maximum / 2.0 - minimum / 2.0;
+    (distance / length).clamp(0.0, 1.0)
+}
+
 pub fn input_range_overflow(
     input_type: InputType,
     value: f64,

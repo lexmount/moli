@@ -19,6 +19,7 @@ mod document_encodings;
 mod document_location_activity;
 #[cfg(feature = "devtools")]
 mod drag_drop_outcomes;
+mod gauge_controls;
 mod idb_transaction_gc;
 mod idb_transaction_scope;
 mod message_port_transfer;
