@@ -1104,6 +1104,7 @@ pub(crate) struct PageScriptHost {
     next_text_track_load_sequence_id: u64,
     pending_media_text_track_gates: HashMap<DomHandle, PendingMediaTextTrackGate>,
     pointers: HashMap<i32, pointer_capture::PointerState>,
+    pub(super) executing_editing_commands: HashSet<DomHandle>,
     pub(super) synthetic_clicks_in_progress: HashSet<DomHandle>,
     #[cfg(feature = "devtools")]
     mouse_input: mouse_click::MouseInputState,

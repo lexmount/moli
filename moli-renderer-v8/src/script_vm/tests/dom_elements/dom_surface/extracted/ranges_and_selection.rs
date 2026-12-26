@@ -733,6 +733,31 @@ fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     );
 }
 #[test]
+fn exec_command_rejects_recursive_input_listeners_and_allows_later_edits() {
+    let mut vm = new_storage_html_test_vm(
+        "https://exec-command-rejects-recursive-input-listeners-and-allows-later-edits.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const field = document.body.appendChild(document.createElement('input'));
+          field.focus();
+          let nested;
+          field.addEventListener('input', () => {
+            nested = document.execCommand('insertText', false, 'inner');
+          }, {once:true});
+          const outer = document.execCommand('insertText', false, 'first');
+          const after = document.execCommand('insertText', false, 'second');
+          return outer && !nested && after && field.value === 'firstsecond';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-text.test/");
 

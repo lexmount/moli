@@ -504,6 +504,27 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
+    if !unsafe { &mut *runtime_ptr }
+        .executing_editing_commands
+        .insert(document_handle)
+    {
+        rv.set_bool(false);
+        return;
+    }
+    execute_document_editing_command(scope, runtime_ptr, document_handle, args, command, rv);
+    unsafe { &mut *runtime_ptr }
+        .executing_editing_commands
+        .remove(&document_handle);
+}
+
+fn execute_document_editing_command<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document_handle: DomHandle,
+    args: v8::FunctionCallbackArguments<'s>,
+    command: EditingCommand,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
     match command {
         EditingCommand::SelectAll => {
             let selected =
