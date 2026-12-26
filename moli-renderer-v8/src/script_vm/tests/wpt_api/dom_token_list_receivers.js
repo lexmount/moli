@@ -85,7 +85,63 @@
           return error instanceof realm.TypeError && conversions === 0 && traps === 0;
         });
       }
+      for (const [name, getter] of [
+        ['length', length.get],
+        ['value', value.get],
+      ])
+        check(`${realmName} ${name} rejects ${kind}`, () => {
+          let error;
+          try {
+            getter.call(receiver);
+          } catch (caught) {
+            error = caught;
+          }
+          return error instanceof realm.TypeError && traps === 0;
+        });
+      check(`${realmName} value setter rejects ${kind} before conversion`, () => {
+        let error,
+          conversions = 0;
+        try {
+          value.set.call(receiver, {
+            toString() {
+              conversions++;
+              return 'bad';
+            },
+          });
+        } catch (caught) {
+          error = caught;
+        }
+        return error instanceof realm.TypeError && conversions === 0 && traps === 0;
+      });
     }
+    check(
+      `${realmName} array intrinsic identity retained`,
+      () =>
+        ['entries', 'keys', 'values', 'forEach'].every(
+          (name) => proto[name] === realm.Array.prototype[name]
+        ) && proto[realm.Symbol.iterator] === realm.Array.prototype.values
+    );
+  }
+  for (const [calleeName, callee, owner] of [
+    ['top', globalThis, child],
+    ['child', child, globalThis],
+  ]) {
+    const el = owner.document.createElement('div'),
+      list = el.classList,
+      proto = callee.DOMTokenList.prototype;
+    check(`${calleeName} invalid token DOMException belongs to callee`, () => {
+      let error;
+      try {
+        proto.add.call(list, 'has space');
+      } catch (caught) {
+        error = caught;
+      }
+      return (
+        error instanceof callee.DOMException &&
+        !(error instanceof owner.DOMException) &&
+        error.name === 'InvalidCharacterError'
+      );
+    });
   }
   globalThis.bindingChecks = checks;
 })();
