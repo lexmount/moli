@@ -61,3 +61,8 @@ fn draw_image_overloads_sample_cropped_sources_in_the_drawing_transform() {
 fn gradient_factories_and_stops_check_conversions_in_the_callee_realm() {
     check_canvas_operations(include_str!("canvas_gradients.js"), "", 192);
 }
+
+#[test]
+fn clipping_checks_path_and_context_brands_before_conversion() {
+    check_canvas_operations(include_str!("canvas_clipping.js"), "", 176);
+}
