@@ -8028,17 +8028,43 @@ fn picking_an_option_dirties_only_the_pick_even_on_reselection() {
         const untouched = select.value;
         first.defaultSelected = false;
         first.defaultSelected = true;
-        select.focus();
         JSON.stringify([picked, reset, untouched, select.value, events])
         "#,
         )
         .unwrap();
     assert_eq!(result, r#"["two",-1,"three","one",["input","change"]]"#);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn arrow_down_dirties_only_the_newly_selected_option() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-keyboard.test/",
+        "<!doctype html><select size=3><option selected>one</option><option>two</option><option>three</option></select>",
+    );
+    vm.eval(
+        r#"
+        const select = document.querySelector('select');
+        const [first, second, third] = select.options;
+        select.focus();
+        "#,
+    )
+    .unwrap();
     vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
         .unwrap();
     assert_eq!(vm.eval("select.value").unwrap(), "two");
     assert_eq!(
-        vm.eval("third.defaultSelected = false; third.defaultSelected = true; select.value")
+        vm.eval("second.defaultSelected = true; second.defaultSelected = false; select.value")
+            .unwrap(),
+        "two"
+    );
+    assert_eq!(
+        vm.eval("first.defaultSelected = false; first.defaultSelected = true; select.value")
+            .unwrap(),
+        "one"
+    );
+    assert_eq!(
+        vm.eval("third.defaultSelected = true; select.value")
             .unwrap(),
         "three"
     );
