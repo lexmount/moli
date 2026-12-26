@@ -436,6 +436,39 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.cross_origin_isolated()
     }
 
+    pub(crate) fn local_worker_script_csp(
+        &self,
+        owner: OwnerDispatchScope,
+    ) -> crate::worker::WorkerScriptCsp {
+        // SAFETY: the owning ScriptVm keeps the DocumentRuntime alive.
+        let runtime = unsafe { &*self.document_runtime };
+        if runtime.bypass_content_security_policy() {
+            return Default::default();
+        }
+        let Some(document) = self.owner_document_policy_snapshot(owner) else {
+            return Default::default();
+        };
+        let policy = document.policy_container;
+        let mut enforce = policy.response_content_security_policies;
+        if let Some(handle) = document.document_handle {
+            let origin = self
+                .window_document_origin(owner)
+                .and_then(|origin| url::Url::parse(&origin).ok())
+                .unwrap_or(document.document_url);
+            enforce.extend(
+                runtime
+                    .meta_content_security_policies_for_document(handle)
+                    .into_iter()
+                    .map(|policy| policy.with_self_origin(&origin)),
+            );
+        }
+        crate::worker::WorkerScriptCsp {
+            enforce,
+            report_only: policy.response_content_security_report_only_policies,
+            endpoints: policy.content_security_reporting_endpoints,
+        }
+    }
+
     pub(crate) fn check_worker_script_csp_for_owner(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

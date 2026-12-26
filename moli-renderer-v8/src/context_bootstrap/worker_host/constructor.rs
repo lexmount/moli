@@ -9,7 +9,7 @@ use crate::document_runtime::DomHandle;
 use crate::service_worker_runtime::{ServiceWorkerClientId, ServiceWorkerClientType};
 use crate::types::DedicatedWorkerId;
 use crate::webidl;
-use crate::worker::{NestedWorkerContext, WorkerScriptKind};
+use crate::worker::{NestedWorkerContext, WorkerScriptCsp, WorkerScriptKind};
 use moli_encoding::{encode_url_query_for_legacy_web, form_output_encoding_for_label};
 use moli_webapi_declare::WebApiObject;
 use url::Url;
@@ -313,6 +313,7 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             if resolved_url.scheme() == "data" {
                 worker_policy_context.cross_origin_isolated = false;
             }
+            let policy = host.local_worker_script_csp(dispatch_scope);
             let mut options = WorkerSpawnOptions::new_with_request_client(
                 script_source,
                 resolved_url.to_string(),
@@ -322,6 +323,9 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
             .with_module_credentials_mode(worker_options.credentials_mode.0)
             .with_module_static_import_initiator_url(base_url.clone())
             .with_module_static_import_content_security_policies(document_content_security_policies)
+            .with_content_security_policies(policy.enforce)
+            .with_content_security_report_only_policies(policy.report_only)
+            .with_content_security_reporting_endpoints(policy.endpoints)
             .with_network_policy(network_policy)
             .with_policy_context(worker_policy_context)
             .with_worker_context_runtime(host.browser_context_runtime().worker_context_runtime())
@@ -481,7 +485,8 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
                     return;
                 }
             };
-        let (script_url, script_source) = match materialize_nested_worker_script_source(
+        let (script_url, script_source, policy) = match materialize_nested_worker_script_source(
+            scope,
             &resolved_url,
             &nested_context,
             worker_options.worker_type,
@@ -551,9 +556,10 @@ pub(in crate::context_bootstrap) fn worker_constructor_callback<'s>(
         .with_script_kind(worker_options.worker_type)
         .with_module_credentials_mode(worker_options.credentials_mode.0)
         .with_module_static_import_initiator_url(nested_context.base_url.clone())
-        .with_module_static_import_content_security_policies(
-            nested_context.module_static_import_content_security_policies,
-        )
+        .with_module_static_import_content_security_policies(nested_context.creator_csp.enforce)
+        .with_content_security_policies(policy.enforce)
+        .with_content_security_report_only_policies(policy.report_only)
+        .with_content_security_reporting_endpoints(policy.endpoints)
         .with_network_policy(network_policy)
         .with_policy_context(worker_policy_context)
         .with_worker_context_runtime(nested_context.worker_context_runtime.clone())
@@ -879,13 +885,15 @@ fn child_context_handle_from_global<'s>(
 }
 
 fn materialize_nested_worker_script_source(
+    scope: &mut v8::PinScope<'_, '_>,
     script_url: &Url,
     context: &NestedWorkerContext,
     script_kind: WorkerScriptKind,
     module_credentials_mode: moli_fetch::RequestCredentialsMode,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, WorkerScriptCsp), String> {
+    context.check_script_csp(scope, script_url)?;
     if let Some(source) = materialize_worker_script_source(script_url)? {
-        return Ok((script_url.to_string(), source));
+        return Ok((script_url.to_string(), source, context.creator_csp.clone()));
     }
     let loader = context.loader.clone();
     let resource_url = worker_script_resource_url(script_url);
@@ -928,7 +936,8 @@ fn materialize_nested_worker_script_source(
     let (head, body) = response.into_text_parts();
     let mut final_url = head.final_url;
     final_url.set_fragment(script_url.fragment());
-    Ok((final_url.to_string(), body))
+    let policy = WorkerScriptCsp::from_response(&head.headers, &final_url);
+    Ok((final_url.to_string(), body, policy))
 }
 
 fn worker_script_inherits_parent_service_worker_controller(script_url: &Url) -> bool {
