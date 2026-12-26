@@ -628,9 +628,28 @@ async fn websocket_bidi_subscribe_reconciles_live_realms_with_snapshot() {
             || (message["goog:channel"] == "replay" && message["params"]["text"] == "live message")
     })
     .await;
+    socket
+        .send(WsMessage::Text(
+            json!({"id": 11, "method": "session.status", "params": {}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let independent = recv_until_match(&mut socket, |message| {
+        message["id"] == 11 || message["id"] == 10
+    })
+    .await;
     release_evaluation.notify_one();
     assert_eq!(overlap.last().unwrap()["params"]["text"], "live message");
+    assert_eq!(
+        independent.last().unwrap()["id"],
+        11,
+        "subscribe still owns a blocked listener"
+    );
+    assert_eq!(independent.last().unwrap()["type"], "success");
     during_subscribe.extend(overlap);
+    during_subscribe.extend(independent);
     during_subscribe.extend(recv_until_id(&mut socket, 10).await);
     assert_eq!(during_subscribe.last().unwrap()["type"], "success");
     let realms = during_subscribe
@@ -666,25 +685,53 @@ type SubscriptionTestSocket =
 struct SubscriptionTestPage {
     socket: SubscriptionTestSocket,
     context: String,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
     _origin: DedicatedFixtureServer,
     protocol_server: tokio::task::JoinHandle<()>,
 }
 
 impl SubscriptionTestPage {
     async fn new() -> Self {
-        let fixture = Router::new().route(
-            "/",
-            get(|| async { axum::response::Html("<p>Subscription fixture") }),
-        );
-        let (origin_addr, origin) = spawn_dedicated_fixture_server(fixture, "bidi-realm-coverage");
+        Self::with_classic_attachment(false).await
+    }
+
+    async fn with_classic_attachment(attached: bool) -> Self {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let fixture = Router::new()
+            .route(
+                "/",
+                get(|| async { axum::response::Html("<p>Subscription fixture") }),
+            )
+            .route(
+                "/hold",
+                get({
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    move || async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        "released"
+                    }
+                }),
+            );
+        let (origin_addr, origin) =
+            spawn_dedicated_fixture_server(fixture, "bidi-cancel-subscription");
         let (server_addr, protocol_server) = spawn_test_protocol_server().await;
-        let (mut socket, _) = connect_async(format!("ws://{server_addr}/session"))
-            .await
-            .expect("connect to BiDi websocket");
-        assert_eq!(
-            send_bidi_command(&mut socket, 1, "session.new", json!({})).await["type"],
-            "success"
-        );
+        let mut socket = if attached {
+            let session_id = classic_new_session_on_server(server_addr).await;
+            connect_classic_session_bidi_socket(server_addr, &session_id).await
+        } else {
+            let (mut socket, _) = connect_async(format!("ws://{server_addr}/session"))
+                .await
+                .expect("connect to BiDi websocket");
+            assert_eq!(
+                send_bidi_command(&mut socket, 1, "session.new", json!({})).await["type"],
+                "success"
+            );
+            socket
+        };
         let context = send_bidi_command(
             &mut socket,
             2,
@@ -710,14 +757,44 @@ impl SubscriptionTestPage {
         Self {
             socket,
             context,
+            entered,
+            release,
             _origin: origin,
             protocol_server,
         }
+    }
+
+    async fn start_blocked_realm_subscription(&mut self) {
+        queue_subscription_test_commands(&mut self.socket, [json!({
+            "id": 20, "method": "script.evaluate", "params": {
+                "target": {"context": self.context}, "awaitPromise": false,
+                "expression": "const xhr = new XMLHttpRequest(); xhr.open('GET', '/hold', false); xhr.send(); 'released'",
+            },
+        })]).await;
+        timeout(Duration::from_secs(10), self.entered.notified())
+            .await
+            .expect("the Page is executing a blocked Native operation");
+        queue_subscription_test_commands(
+            &mut self.socket,
+            [
+                json!({"id": 21, "method": "session.subscribe", "goog:channel": "audit",
+                "params": {"events": ["script.realmCreated"]}}),
+                json!({"id": 22, "method": "session.status", "params": {}}),
+            ],
+        )
+        .await;
+        let messages = recv_until_id(&mut self.socket, 22).await;
+        assert_eq!(messages.last().unwrap()["type"], "success");
+        assert!(
+            messages.iter().all(|message| message["id"] != 21),
+            "the first subscription still owns Native work: {messages:?}"
+        );
     }
 }
 
 impl Drop for SubscriptionTestPage {
     fn drop(&mut self) {
+        self.release.notify_one();
         self.protocol_server.abort();
     }
 }
@@ -753,6 +830,194 @@ async fn receive_subscription_test_responses(
         expected.is_empty()
     })
     .await
+}
+
+#[tokio::test]
+async fn websocket_bidi_replays_realms_before_draining_socket_backlog() {
+    const SUBSCRIBE_ID: u64 = 6;
+    const STATUS_COUNT: u64 = 256;
+    const STATUS_IDS: std::ops::Range<u64> = 100..100 + STATUS_COUNT;
+    for (attached, listener_installed) in [(false, true), (true, true), (false, false)] {
+        let mut page = SubscriptionTestPage::with_classic_attachment(attached).await;
+        if listener_installed {
+            assert_eq!(
+                send_bidi_command_with_channel(
+                    &mut page.socket,
+                    4,
+                    "session.subscribe",
+                    json!({"contexts": [page.context], "events": ["log.entryAdded"]}),
+                    "logs",
+                )
+                .await["type"],
+                "success",
+            );
+        }
+        let realms = send_bidi_command(
+            &mut page.socket,
+            5,
+            "script.getRealms",
+            json!({"context": page.context}),
+        )
+        .await;
+        let realm = realms["result"]["realms"][0]["realm"].as_str().unwrap();
+
+        queue_subscription_test_commands(
+            &mut page.socket,
+            std::iter::once(json!({
+                "id": SUBSCRIBE_ID, "method": "session.subscribe", "goog:channel": "audit",
+                "params": {"contexts": [page.context], "events": ["script.realmCreated"]},
+            }))
+            .chain(
+                STATUS_IDS.map(|id| json!({"id": id, "method": "session.status", "params": {}})),
+            ),
+        )
+        .await;
+        let messages = recv_until_id(&mut page.socket, SUBSCRIBE_ID).await;
+        assert_eq!(messages.last().unwrap()["type"], "success");
+        let preceding_status = messages
+            .iter()
+            .filter(|message| {
+                message["id"]
+                    .as_u64()
+                    .is_some_and(|id| STATUS_IDS.contains(&id))
+            })
+            .count();
+        assert!(
+            preceding_status < STATUS_COUNT as usize,
+            "realm subscribe waited behind all {preceding_status} status commands (attached={attached}, listener_installed={listener_installed})"
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| {
+                    message["method"] == "script.realmCreated"
+                        && message["goog:channel"] == "audit"
+                        && message["params"]["realm"] == realm
+                })
+                .count(),
+            1,
+            "the existing realm is delivered once before reply (attached={attached}, listener_installed={listener_installed})",
+        );
+    }
+}
+
+#[tokio::test]
+async fn websocket_bidi_resubscribe_reopens_cancelled_pending_listener() {
+    let mut page = SubscriptionTestPage::new().await;
+    page.start_blocked_realm_subscription().await;
+
+    // Queue both commands before Native can finish either installation.
+    queue_subscription_test_commands(&mut page.socket, [
+        json!({"id": 23, "method": "session.unsubscribe", "goog:channel": "audit",
+            "params": {"events": ["script.realmCreated"]}}),
+        json!({"id": 24, "method": "session.subscribe", "goog:channel": "audit",
+            "params": {"contexts": [page.context], "events": ["log.entryAdded", "script.realmCreated"]}}),
+    ]).await;
+    page.release.notify_one();
+    receive_subscription_test_responses(&mut page.socket, &[20, 21, 23, 24]).await;
+
+    queue_subscription_test_commands(
+        &mut page.socket,
+        [json!({
+            "id": 25, "method": "script.evaluate", "params": {
+                "target": {"context": page.context, "sandbox": "after-resubscribe"},
+                "awaitPromise": false, "expression": "console.log('after-resubscribe'); 'done'",
+            },
+        })],
+    )
+    .await;
+    let mut messages = receive_subscription_test_responses(&mut page.socket, &[25]).await;
+    queue_subscription_test_commands(
+        &mut page.socket,
+        [json!({
+            "id": 26, "method": "script.getRealms", "params": {"context": page.context},
+        })],
+    )
+    .await;
+    messages.extend(receive_subscription_test_responses(&mut page.socket, &[26]).await);
+    for (method, field) in [
+        ("script.realmCreated", "sandbox"),
+        ("log.entryAdded", "text"),
+    ] {
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| {
+                    message["method"] == method
+                        && message["goog:channel"] == "audit"
+                        && message["params"][field] == "after-resubscribe"
+                })
+                .count(),
+            1,
+            "{method} must reach the replacement subscription once: {messages:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn websocket_bidi_scoped_subscription_replays_after_cancelling_pending_global_replay() {
+    let mut page = SubscriptionTestPage::new().await;
+    assert_eq!(
+        send_bidi_command_with_channel(
+            &mut page.socket,
+            4,
+            "session.subscribe",
+            json!({"contexts": [page.context], "events": ["log.entryAdded"]}),
+            "logs"
+        )
+        .await["type"],
+        "success",
+    );
+    let realms = send_bidi_command(
+        &mut page.socket,
+        5,
+        "script.getRealms",
+        json!({"context": page.context}),
+    )
+    .await;
+    let realm = realms["result"]["realms"][0]["realm"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    page.start_blocked_realm_subscription().await;
+
+    queue_subscription_test_commands(
+        &mut page.socket,
+        [
+            json!({"id": 23, "method": "session.subscribe", "goog:channel": "audit",
+            "params": {"contexts": [page.context], "events": ["script.realmCreated"]}}),
+            json!({"id": 24, "method": "session.unsubscribe", "goog:channel": "audit",
+            "params": {"events": ["script.realmCreated"]}}),
+        ],
+    )
+    .await;
+    let mut messages = receive_subscription_test_responses(&mut page.socket, &[24]).await;
+    assert!(messages.iter().all(|message| message["id"] != 21));
+    page.release.notify_one();
+    let remaining = [20, 21, 23]
+        .into_iter()
+        .filter(|id| messages.iter().all(|message| message["id"] != *id))
+        .collect::<Vec<_>>();
+    messages.extend(receive_subscription_test_responses(&mut page.socket, &remaining).await);
+
+    let replay = |message: &serde_json::Value| {
+        message["method"] == "script.realmCreated"
+            && message["goog:channel"] == "audit"
+            && message["params"]["realm"] == realm
+    };
+    let scoped_reply = messages
+        .iter()
+        .position(|message| message["id"] == 23)
+        .unwrap();
+    assert_eq!(
+        messages.iter().filter(|message| replay(message)).count(),
+        1,
+        "{messages:#?}"
+    );
+    assert!(
+        messages[..scoped_reply].iter().any(replay),
+        "the surviving subscription replies after its initial realm: {messages:#?}"
+    );
 }
 
 #[tokio::test]

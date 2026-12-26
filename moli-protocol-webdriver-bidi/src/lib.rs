@@ -21,8 +21,9 @@ pub use events::{
 };
 pub use protocol::{
     BidiCommand, BidiCommandOutcome, BidiConnectionState, BidiDevToolsCommandContext,
-    BidiDevToolsCommandDispatch, BidiError, BidiErrorCode, BidiEventSourceHookPlan,
-    BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry, parse_bidi_command,
+    BidiDevToolsCommandDispatch, BidiError, BidiErrorCode, BidiEventSource,
+    BidiEventSourceHookPlan, BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry,
+    parse_bidi_command,
 };
 pub use responses::{
     bidi_response_from_devtools_error, bidi_response_from_devtools_result, error_response,
