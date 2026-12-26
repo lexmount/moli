@@ -1,0 +1,86 @@
+(() => {
+  const checks = [];
+  const check = (name, run) => {
+    try {
+      checks.push({ name, passed: run() === true });
+    } catch (error) {
+      checks.push({ name, passed: false, error: String(error) });
+    }
+  };
+  const SVG = 'http://www.w3.org/2000/svg';
+  const child = document.querySelector('iframe').contentWindow;
+  const strings = ['download', 'rel', 'hreflang', 'type', 'referrerPolicy', 'ping'];
+  for (const [realmName, realm] of [
+    ['top', globalThis],
+    ['child', child],
+  ]) {
+    const proto = realm.SVGAElement.prototype;
+    for (const property of ['target', ...strings]) {
+      check(`${realmName} descriptor ${property}`, () => {
+        const d = Object.getOwnPropertyDescriptor(proto, property);
+        return (
+          d.enumerable &&
+          d.configurable &&
+          typeof d.get === 'function' &&
+          (property === 'target' ? d.set === undefined : typeof d.set === 'function')
+        );
+      });
+      const wrong = realm.document.createElement('a');
+      const genuine = realm.document.createElementNS(SVG, 'a');
+      const revoked = realm.Proxy.revocable(genuine, {});
+      revoked.revoke();
+      let traps = 0;
+      const proxy = new realm.Proxy(genuine, {
+        get() {
+          traps++;
+          throw Error('trap');
+        },
+      });
+      for (const [kind, receiver] of [
+        ['null', null],
+        ['undefined', undefined],
+        ['plain', {}],
+        ['forged', Object.create(proto)],
+        ['inherited', Object.create(genuine)],
+        ['HTML', wrong],
+        ['other SVG', realm.document.createElementNS(SVG, 'rect')],
+        ['proxy', proxy],
+        ['revoked', revoked.proxy],
+      ]) {
+        check(`${realmName} ${property} rejects ${kind} getter`, () => {
+          const d = Object.getOwnPropertyDescriptor(proto, property);
+          let error;
+          try {
+            d.get.call(receiver);
+          } catch (e) {
+            error = e;
+          }
+          return error instanceof realm.TypeError && traps === 0;
+        });
+        if (property !== 'target')
+          check(`${realmName} ${property} rejects ${kind} before conversion`, () => {
+            let converted = 0,
+              error;
+            const d = Object.getOwnPropertyDescriptor(proto, property);
+            try {
+              d.set.call(receiver, {
+                toString() {
+                  converted++;
+                  return 'changed';
+                },
+              });
+            } catch (e) {
+              error = e;
+            }
+            return error instanceof realm.TypeError && converted === 0 && traps === 0;
+          });
+      }
+    }
+  }
+  globalThis.__uiEventResults = {
+    checks,
+    complete: true,
+    total: checks.length,
+    passed: checks.filter(c => c.passed).length,
+  };
+})();
