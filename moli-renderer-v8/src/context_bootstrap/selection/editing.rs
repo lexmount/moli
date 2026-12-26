@@ -1,5 +1,7 @@
 use super::super::range::{self, RangeBoundarySide};
-use super::super::range_algorithms::{range_delete_contents, range_insert_node_at_boundary};
+use super::super::range_algorithms::{
+    range_delete_contents, range_extract_contents, range_insert_node_at_boundary,
+};
 use super::{selection_dispatch_change, selection_set_collapsed};
 use crate::context_bootstrap::{live_ranges_character_data_edit, selection_value_for_window};
 use crate::document_runtime::DomHandle;
@@ -9,8 +11,10 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 use crate::util::node_wrapper_from_handle;
 
 mod line_break;
+mod paragraph_break;
 mod paragraphs;
 pub(crate) use line_break::replace_editable_selection_line_break;
+pub(crate) use paragraph_break::replace_editable_selection_paragraph;
 use paragraphs::normalize_fragment_for_fixed_paragraph;
 
 pub(crate) fn replace_editable_selection_text(

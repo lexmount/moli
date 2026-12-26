@@ -87,6 +87,7 @@ struct DocumentMetadata {
 struct DocumentArenaState {
     source_response_status: Option<u16>,
     css_styling_enabled: bool,
+    paragraph_separator: ParagraphSeparator,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
@@ -98,6 +99,22 @@ struct DocumentArenaState {
 pub(super) struct SvgUseResourceDocument {
     pub(super) allocations_end: usize,
     pub(super) targets_by_id: HashMap<String, NativeNodeId>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum ParagraphSeparator {
+    #[default]
+    Div,
+    P,
+}
+
+impl ParagraphSeparator {
+    pub fn tag_name(self) -> &'static str {
+        match self {
+            Self::Div => "div",
+            Self::P => "p",
+        }
+    }
 }
 
 impl Document {
@@ -278,6 +295,10 @@ impl Document {
         self.arena_state.css_styling_enabled
     }
 
+    pub fn paragraph_separator(&self) -> ParagraphSeparator {
+        self.arena_state.paragraph_separator
+    }
+
     pub fn fallback_base_url(&self) -> &Url {
         self.metadata.base_url_state.fallback_base_url()
     }
@@ -319,6 +340,10 @@ impl Document {
 
     pub fn set_css_styling_enabled(&mut self, enabled: bool) {
         self.arena_state.css_styling_enabled = enabled;
+    }
+
+    pub fn set_paragraph_separator(&mut self, separator: ParagraphSeparator) {
+        self.arena_state.paragraph_separator = separator;
     }
 
     pub fn set_css_target(&mut self, target: Option<NativeNodeId>) -> bool {
