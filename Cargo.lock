@@ -6092,7 +6092,6 @@ dependencies = [
  "cssparser",
  "euclid",
  "indexmap",
- "moli-css-parse",
  "moli-dom",
  "moli-svg",
  "parking_lot 0.13.0",

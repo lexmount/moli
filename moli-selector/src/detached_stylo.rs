@@ -15,8 +15,8 @@ use style::{
 use url::Url;
 
 use crate::{
+    SelectorError,
     cssom_selector::dom_api_selector_list_uses_defined_pseudo_class,
-    selector::SelectorError,
     stylo::{ParsedDomApiSelectorList, parse_dom_api_selector_list_for_url},
 };
 

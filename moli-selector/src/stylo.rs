@@ -8,8 +8,8 @@ use style::{
 };
 
 use crate::{
+    SelectorError,
     dom::{NodeId, native::DomHost},
-    selector::SelectorError,
 };
 
 mod atoms;
@@ -27,16 +27,8 @@ pub use invalidation::{
 pub use layout_context::{StyloLayoutThreadGuard, layout_style_context};
 pub use presentation::attribute_affects_presentational_hints;
 use query::{QueryDocument, QueryElement, QueryNode};
-#[cfg(test)]
-pub(crate) use selector_parse::validate_supports_selector_list;
-pub(crate) use selector_parse::{
-    ParsedDomApiSelectorList, normalize_nested_style_rule_selector_list_with_namespaces,
-    normalize_scope_end_selector_list, normalize_scope_selector_list,
-    normalize_scope_style_rule_selector_list_with_namespaces, parse_dom_api_selector_list,
-    parse_dom_api_selector_list_for_url, validate_style_rule_selector_list,
-    validate_style_rule_selector_list_with_namespaces,
-    validate_supports_selector_condition_argument,
-};
+use selector_parse::parse_dom_api_selector_list;
+pub(crate) use selector_parse::{ParsedDomApiSelectorList, parse_dom_api_selector_list_for_url};
 pub use style_traversal::{
     InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyloDocument, StyloDomHostBinding,
     StyloDomStyleAdapter, StyloElement, StyloElementDataStore, StyloNode, StyloShadowRoot,

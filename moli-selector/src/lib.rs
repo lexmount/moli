@@ -34,20 +34,8 @@ use moli_dom::native::DomHost;
 use moli_dom::{NodeId, native::NativeDom};
 use std::sync::OnceLock;
 
-// Temporary self-alias so the extracted module tree can keep compiling while
-// `moli` keeps its historical `crate::selector::*` references.
-mod selector {
-    pub(crate) use crate::SelectorError;
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct QueryEngine;
-
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
-pub struct StyleRuleNamespaceContext {
-    pub default_namespace_uri: Option<String>,
-    pub namespace_prefixes: Vec<(String, String)>,
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum StyleRuleSelectorContext {
@@ -55,29 +43,6 @@ pub enum StyleRuleSelectorContext {
     TopLevel,
     Nested,
     Scope,
-}
-
-impl StyleRuleNamespaceContext {
-    fn has_default_namespace(&self) -> bool {
-        self.default_namespace_uri.is_some()
-    }
-
-    fn prefixes_matching_default_namespace(&self) -> Vec<String> {
-        let Some(default_namespace_uri) = self.default_namespace_uri.as_deref() else {
-            return Vec::new();
-        };
-        self.namespace_prefixes
-            .iter()
-            .filter(|(_, namespace_uri)| namespace_uri == default_namespace_uri)
-            .map(|(prefix, _)| prefix.clone())
-            .collect()
-    }
-
-    fn has_namespace_prefix(&self, prefix: &str) -> bool {
-        self.namespace_prefixes
-            .iter()
-            .any(|(existing, _)| existing == prefix)
-    }
 }
 
 impl QueryEngine {
@@ -227,109 +192,10 @@ pub fn html_directionality(host: &DomHost, handle: NodeId) -> CssDirection {
     host.html_directionality(handle)
 }
 
-pub fn validate_supports_selector_condition_argument(selector: &str) -> Result<(), SelectorError> {
-    stylo::validate_supports_selector_condition_argument(selector)
-}
-
-pub fn normalize_scope_selector_list(selector: &str) -> Result<String, SelectorError> {
-    stylo::normalize_scope_selector_list(selector)
-}
-
-pub fn normalize_scope_end_selector_list(selector: &str) -> Result<String, SelectorError> {
-    stylo::normalize_scope_end_selector_list(selector)
-}
-
-pub fn canonicalize_cssom_style_rule_selector_text(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-    rule_context: StyleRuleSelectorContext,
-) -> Result<String, SelectorError> {
-    if cssom_selector::selector_list_has_invalid_terminal_pseudo_element_chain(selector) {
-        return Err(SelectorError::syntax(
-            "terminal pseudo-elements cannot be chained",
-        ));
-    }
-    match rule_context {
-        StyleRuleSelectorContext::Nested => {
-            let selector = stylo::normalize_nested_style_rule_selector_list_with_namespaces(
-                selector,
-                namespace_context,
-            )?;
-            return Ok(serialize_cssom_style_rule_selector_text(
-                &selector,
-                namespace_context,
-            ));
-        }
-        StyleRuleSelectorContext::Scope => {
-            let selector = stylo::normalize_scope_style_rule_selector_list_with_namespaces(
-                selector,
-                namespace_context,
-            )?;
-            return Ok(serialize_cssom_style_rule_selector_text(
-                &selector,
-                namespace_context,
-            ));
-        }
-        StyleRuleSelectorContext::TopLevel => {}
-    };
-    let validation = if cssom_selector::selector_list_has_namespace_separator(selector) {
-        if let Some(prefix) =
-            style_rule_selector_undeclared_namespace_prefix(selector, namespace_context)
-        {
-            return Err(SelectorError::syntax(format!(
-                "undeclared namespace prefix `{prefix}`"
-            )));
-        }
-        stylo::validate_style_rule_selector_list_with_namespaces(selector, namespace_context)
-    } else {
-        stylo::validate_style_rule_selector_list(selector)
-    };
-    if let Err(error) = validation
-        && !cssom_selector::dom_api_selector_list_has_only_known_pseudo_elements(selector)
-    {
-        return Err(error);
-    }
-    Ok(serialize_cssom_style_rule_selector_text(
-        selector,
-        namespace_context,
-    ))
-}
-
-fn style_rule_selector_undeclared_namespace_prefix(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-) -> Option<String> {
-    cssom_selector::selector_list_namespace_prefixes(selector)
-        .into_iter()
-        .find(|prefix| !namespace_context.has_namespace_prefix(prefix))
-}
-
-fn serialize_cssom_style_rule_selector_text(
-    selector: &str,
-    namespace_context: &StyleRuleNamespaceContext,
-) -> String {
-    let prefixes_matching_default_namespace =
-        namespace_context.prefixes_matching_default_namespace();
-    cssom_selector::serialize_cssom_selector_text(
-        selector,
-        namespace_context.has_default_namespace(),
-        &prefixes_matching_default_namespace,
-    )
-    .unwrap_or_else(|| selector.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        QueryEngine, StyleRuleNamespaceContext, StyleRuleSelectorContext, StyloDomStyleAdapter,
-        canonicalize_cssom_style_rule_selector_text, normalize_scope_end_selector_list,
-        normalize_scope_selector_list, validate_supports_selector_condition_argument,
-    };
+    use super::{QueryEngine, StyloDomStyleAdapter};
     use crate::dom::native::{DomHost, NativeDom};
-    use crate::stylo::{
-        validate_style_rule_selector_list, validate_style_rule_selector_list_with_namespaces,
-        validate_supports_selector_list,
-    };
     use dom::ElementState;
     use selectors::{
         matching::{MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags},
@@ -341,126 +207,6 @@ mod tests {
         selector_parser::SelectorParser,
         stylesheets::{Namespaces, Origin, UrlExtraData},
     };
-
-    #[test]
-    fn style_rule_selector_validation_uses_css_rule_semantics() {
-        assert!(validate_style_rule_selector_list("article > .card::before").is_ok());
-        assert!(validate_style_rule_selector_list("#a#b").is_ok());
-        assert!(validate_style_rule_selector_list(".one, main > .two").is_ok());
-        assert!(validate_style_rule_selector_list("::part(mypart):lang(en)").is_ok());
-        assert!(validate_style_rule_selector_list("::part(mypart):dir(ltr)").is_ok());
-        assert!(validate_style_rule_selector_list("").is_err());
-        assert!(validate_style_rule_selector_list("div[").is_err());
-        assert!(validate_style_rule_selector_list(".one,").is_err());
-    }
-
-    #[test]
-    fn supports_selector_validation_disables_forgiving_selector_lists() {
-        assert!(validate_supports_selector_list("::part(mypart):hover").is_ok());
-        assert!(validate_supports_selector_list("::part(mypart):lang(en)").is_ok());
-        assert!(validate_supports_selector_list("::part(mypart):dir(ltr)").is_ok());
-        assert!(validate_supports_selector_list("::part(mypart):is(:hover)").is_ok());
-        assert!(validate_supports_selector_list("::part(mypart):is(:first-child)").is_err());
-        assert!(validate_supports_selector_list("::part(mypart):where(:first-child)").is_err());
-    }
-
-    #[test]
-    fn supports_selector_condition_argument_requires_single_selector() {
-        assert!(validate_supports_selector_condition_argument("::part(mypart):hover").is_ok());
-        assert!(
-            validate_supports_selector_condition_argument("div:is(.primary, .secondary)").is_ok()
-        );
-        assert!(validate_supports_selector_condition_argument("").is_err());
-        assert!(validate_supports_selector_condition_argument("div, div").is_err());
-        assert!(validate_supports_selector_condition_argument("div[attr=',']").is_ok());
-        assert!(validate_supports_selector_condition_argument("div:is(.a, .b), span").is_err());
-    }
-
-    #[test]
-    fn cssom_style_rule_selector_canonicalization_owns_namespace_validation() {
-        let namespace_context = StyleRuleNamespaceContext {
-            default_namespace_uri: Some("http://www.w3.org/1999/xhtml".to_owned()),
-            namespace_prefixes: vec![
-                ("html".to_owned(), "http://www.w3.org/1999/xhtml".to_owned()),
-                ("svg".to_owned(), "http://www.w3.org/2000/svg".to_owned()),
-            ],
-        };
-
-        assert_eq!(
-            canonicalize_cssom_style_rule_selector_text(
-                "html|div:is(.a, .b)",
-                &namespace_context,
-                StyleRuleSelectorContext::TopLevel,
-            )
-            .unwrap(),
-            "div:is(.a, .b)"
-        );
-        assert!(
-            canonicalize_cssom_style_rule_selector_text(
-                "math|mi",
-                &namespace_context,
-                StyleRuleSelectorContext::TopLevel,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn cssom_style_rule_selector_canonicalization_uses_rule_context() {
-        assert_eq!(
-            canonicalize_cssom_style_rule_selector_text(
-                "> .child",
-                &StyleRuleNamespaceContext::default(),
-                StyleRuleSelectorContext::Nested,
-            )
-            .unwrap(),
-            "& > .child"
-        );
-        assert_eq!(
-            canonicalize_cssom_style_rule_selector_text(
-                "> .child",
-                &StyleRuleNamespaceContext::default(),
-                StyleRuleSelectorContext::Scope,
-            )
-            .unwrap(),
-            "> .child"
-        );
-        assert!(
-            canonicalize_cssom_style_rule_selector_text(
-                "> .child",
-                &StyleRuleNamespaceContext::default(),
-                StyleRuleSelectorContext::TopLevel,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn scope_selector_normalization_uses_stylesheet_selector_parser() {
-        assert_eq!(
-            normalize_scope_selector_list(".a:hover, #b, div").unwrap(),
-            ".a:hover, #b, div"
-        );
-        assert_eq!(normalize_scope_end_selector_list("> .b").unwrap(), "> .b");
-        assert_eq!(normalize_scope_end_selector_list("& > &").unwrap(), "& > &");
-
-        assert!(normalize_scope_selector_list("div::before").is_err());
-        assert!(normalize_scope_end_selector_list(">>").is_err());
-    }
-
-    #[test]
-    fn style_rule_selector_validation_uses_stylesheet_namespaces() {
-        let context = StyleRuleNamespaceContext {
-            default_namespace_uri: Some("http://www.w3.org/1999/xhtml".to_owned()),
-            namespace_prefixes: vec![("svg".to_owned(), "http://www.w3.org/2000/svg".to_owned())],
-        };
-        assert!(validate_style_rule_selector_list_with_namespaces("svg|*.card", &context).is_ok());
-        assert!(validate_style_rule_selector_list_with_namespaces("*|*.card", &context).is_ok());
-        assert!(
-            validate_style_rule_selector_list_with_namespaces("missing|*.card", &context).is_err()
-        );
-        assert!(validate_style_rule_selector_list_with_namespaces("svg|[", &context).is_err());
-    }
 
     #[test]
     fn dom_api_selector_validation_rejects_digit_starting_class_names() {
