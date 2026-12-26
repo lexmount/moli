@@ -667,15 +667,15 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                     child_hint |= data.hint.propagate(&context.shared.traversal_flags);
                     child_hint
                 });
-                let child_hint = if previous.get_primary().is_some() {
-                    child_restyle_scope(child_hint)
-                } else {
-                    RestyleHint::recascade_subtree()
+                let styles = previous.get_primary().zip(data.styles.get_primary());
+                let child_hint = match styles {
+                    Some((old, new)) if element.unmeasured_container_size_changed(old, new) => {
+                        RestyleHint::restyle_subtree()
+                    }
+                    Some(_) => child_restyle_scope(child_hint),
+                    None => RestyleHint::recascade_subtree(),
                 };
-                let displays = previous
-                    .get_primary()
-                    .zip(data.styles.get_primary())
-                    .map(|(old, new)| (old.clone_display(), new.clone_display()));
+                let displays = styles.map(|(old, new)| (old.clone_display(), new.clone_display()));
                 let descendants =
                     std::cell::LazyCell::new(|| self.restyles_children(handle, child_hint));
                 world
