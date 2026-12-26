@@ -7472,7 +7472,10 @@ html/browsers/browsing-the-web/history-traversal/hashchange-same-fragment-does-n
 html/browsers/browsing-the-web/history-traversal/hashchange_event.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigate-parent-while-child-loading.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigates-multiple-frames.html
+html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation-iframe.html
+html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-navigation.html
+html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-with-redirect.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-reload-navigation.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-replace-navigation.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/resume-timer-on-history-back.html
