@@ -103,7 +103,7 @@ impl SvgPaintCommand {
                         markers
                             .definitions
                             .iter()
-                            .any(|marker| marker.scene.requires_raster_tiles())
+                            .any(|marker| marker.content.scene.requires_raster_tiles())
                     })
             }
             Self::Text { brushes, .. } => brushes.iter().any(SvgBrush::requires_raster_tiles),
@@ -196,9 +196,36 @@ pub struct SvgShapeInput {
     pub markers: Option<Arc<SvgShapeMarkers>>,
 }
 
+/// Paint in the resource's own viewport. Each consumer supplies its placements.
+#[derive(Debug)]
+struct SvgResourceScene {
+    scene: SvgPaintScene,
+    retained_bytes: usize,
+    fragments: usize,
+}
+
+impl SvgResourceScene {
+    fn project(input: SvgSceneInput, size: LayoutSize) -> Option<Arc<Self>> {
+        let retained_bytes = size_of::<Self>().saturating_add(input.estimated_bytes());
+        let paint = input.project(Some(size), false).0?;
+        let fragments = paint.expanded_fragment_count();
+        Some(Arc::new(Self {
+            scene: paint,
+            retained_bytes,
+            fragments,
+        }))
+    }
+
+    fn fragments_for(&self, placements: usize) -> Option<usize> {
+        let count = placements.saturating_mul(self.fragments);
+        (count.saturating_mul(size_of::<PaintFragment>()) <= MAX_EXPANDED_FRAGMENT_BYTES)
+            .then_some(count)
+    }
+}
+
 #[derive(Debug)]
 pub struct SvgMarker {
-    scene: SvgPaintScene,
+    content: Arc<SvgResourceScene>,
     placements: Vec<LayoutTransform2D>,
     retained_bytes: usize,
     fragment_count: usize,
@@ -210,18 +237,19 @@ impl SvgMarker {
         size: LayoutSize,
         placements: Vec<LayoutTransform2D>,
     ) -> Option<Self> {
+        Self::from_scene(SvgResourceScene::project(scene, size)?, placements)
+    }
+
+    fn from_scene(
+        scene: Arc<SvgResourceScene>,
+        placements: Vec<LayoutTransform2D>,
+    ) -> Option<Self> {
         let retained_bytes = scene
-            .estimated_bytes()
+            .retained_bytes
             .saturating_add(size_of_val(placements.as_slice()));
-        let scene = scene.project(Some(size), false).0?;
-        let fragment_count = placements
-            .len()
-            .saturating_mul(scene.expanded_fragment_count());
-        if fragment_count.saturating_mul(size_of::<PaintFragment>()) > MAX_EXPANDED_FRAGMENT_BYTES {
-            return None;
-        }
+        let fragment_count = scene.fragments_for(placements.len())?;
         Some(Self {
-            scene,
+            content: scene,
             placements,
             retained_bytes,
             fragment_count,
@@ -254,6 +282,7 @@ impl SvgShapeMarkers {
         for marker in &self.definitions {
             for placement in &marker.placements {
                 marker
+                    .content
                     .scene
                     .paint(snapshot, transform.concatenate(*placement));
             }
@@ -263,7 +292,7 @@ impl SvgShapeMarkers {
 
 #[derive(Clone, Default)]
 pub struct SvgEffects {
-    pub clip: Option<SvgClip>,
+    pub clip: Option<Arc<SvgClip>>,
     pub filter: Option<SvgFilter>,
     pub mask: Option<SvgMask>,
 }
@@ -271,7 +300,10 @@ pub struct SvgEffects {
 impl SvgEffects {
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>()
-            + self.clip.as_ref().map_or(0, SvgClip::retained_bytes)
+            + self
+                .clip
+                .as_deref()
+                .map_or(0, |clip| size_of::<SvgClip>() + clip.retained_bytes())
             + self.mask.as_ref().map_or(0, SvgMask::retained_bytes)
             + self.filter.as_ref().map_or(0, |filter| {
                 size_of_val(filter.effects.as_ref())
@@ -616,7 +648,7 @@ pub enum SvgBrush {
 
 impl SvgBrush {
     fn requires_raster_tiles(&self) -> bool {
-        matches!(self, Self::Pattern(pattern) if pattern.tile.requires_raster_tiles())
+        matches!(self, Self::Pattern(pattern) if pattern.tile.scene.requires_raster_tiles())
     }
 
     pub fn from_gradient(brush: PaintBrush) -> Self {
@@ -666,7 +698,7 @@ impl SvgBrush {
 
 #[derive(Debug)]
 pub struct SvgPattern {
-    tile: SvgPaintScene,
+    tile: Arc<SvgResourceScene>,
     transform: LayoutTransform2D,
     start: [f64; 2],
     counts: [u32; 2],
@@ -684,17 +716,26 @@ impl SvgPattern {
         counts: [u32; 2],
         opacity: f32,
     ) -> Option<Self> {
-        let retained_bytes = size_of::<Self>().saturating_add(tile.estimated_bytes());
-        let (tile, _) = tile.project(Some(size), false);
-        let tile = tile?;
+        Self::from_tile(
+            SvgResourceScene::project(tile, size)?,
+            transform,
+            start,
+            counts,
+            opacity,
+        )
+    }
+
+    fn from_tile(
+        tile: Arc<SvgResourceScene>,
+        transform: LayoutTransform2D,
+        start: [f64; 2],
+        counts: [u32; 2],
+        opacity: f32,
+    ) -> Option<Self> {
+        let retained_bytes = size_of::<Self>().saturating_add(tile.retained_bytes);
         let [columns, rows] = counts;
         let placements = (columns as usize).saturating_mul(rows as usize);
-        // Include paint emitted by any resource nested in this tile before
-        // admitting a repeated vector scene.
-        let fragment_count = placements.saturating_mul(tile.expanded_fragment_count());
-        if fragment_count.saturating_mul(size_of::<PaintFragment>()) > MAX_EXPANDED_FRAGMENT_BYTES {
-            return None;
-        }
+        let fragment_count = tile.fragments_for(placements)?;
         Some(Self {
             tile,
             transform,
@@ -736,14 +777,16 @@ impl SvgPattern {
             });
         }
         let grid = transform.concatenate(self.transform);
-        let size = self.tile.size();
+        let size = self.tile.scene.size();
         let [columns, rows] = self.counts;
         for row in 0..rows {
             let y = self.start[1] + f64::from(row) * f64::from(size.height);
             for column in 0..columns {
                 let x = self.start[0] + f64::from(column) * f64::from(size.width);
                 let translation = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
-                self.tile.paint(snapshot, grid.concatenate(translation));
+                self.tile
+                    .scene
+                    .paint(snapshot, grid.concatenate(translation));
             }
         }
         if even_odd {
@@ -907,7 +950,7 @@ impl SvgSceneNode {
         SvgNodeClips {
             viewport,
             path: effects
-                .and_then(|effects| effects.clip.as_ref())
+                .and_then(|effects| effects.clip.as_deref())
                 .map(|clip| SvgClipPlacement { clip, to_viewport }),
         }
     }
@@ -959,7 +1002,7 @@ pub struct SvgEmbeddedContent {
 
 /// A clip resolved in SVG user units and placed in embedded CSS coordinates.
 pub struct SvgEmbeddedClip {
-    pub clip: SvgClip,
+    pub clip: Arc<SvgClip>,
     pub to_content: LayoutTransform2D,
 }
 
@@ -974,7 +1017,7 @@ impl SvgEmbeddedContent {
                     + snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
             })
             + self.clip.as_deref().map_or(0, |clip| {
-                size_of::<SvgEmbeddedClip>() + clip.clip.retained_bytes()
+                size_of::<SvgEmbeddedClip>() + size_of::<SvgClip>() + clip.clip.retained_bytes()
             })
     }
 }
@@ -1547,7 +1590,7 @@ impl SvgPaintScene {
             }
             if let Some(markers) = &input.markers {
                 for marker in &markers.definitions {
-                    let size = marker.scene.size();
+                    let size = marker.content.scene.size();
                     let bounds = LayoutRect::new(0.0, 0.0, size.width, size.height);
                     for placement in &marker.placements {
                         self.note_paint_bounds(bounds, transform.concatenate(*placement));
@@ -2175,7 +2218,7 @@ fn layout_rect(bounds: moli_svg::SvgGeometryBox) -> LayoutRect {
 }
 
 /// Dimensions of the current SVG viewport in user units.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvgViewport {
     pub width: f64,
     pub height: f64,

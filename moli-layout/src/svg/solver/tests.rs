@@ -32,6 +32,7 @@ struct TestNode {
     children: Vec<TestId>,
     text: Option<&'static str>,
     style: Arc<ComputedValues>,
+    style_reads: Cell<usize>,
     instance: Option<(TestId, TestId)>,
     hit_target: Option<TestId>,
     image: Option<LayoutImageResource>,
@@ -54,6 +55,7 @@ impl TestSource {
             parent,
             children: Vec::new(),
             text: None,
+            style_reads: Cell::new(0),
             style: ComputedValues::initial_values_with_font_override(Font::initial_values()),
             instance: None,
             hit_target: None,
@@ -108,6 +110,8 @@ impl SvgLayoutSource for TestSource {
     fn svg_computed_values(&self, node: TestId) -> Option<Arc<ComputedValues>> {
         assert_ne!(self.1.get(), Some(node), "clean subtree style read");
         self.descriptor(node)?;
+        let reads = &self.0[node.0].style_reads;
+        reads.set(reads.get() + 1);
         Some(self.0[node.0].style.clone())
     }
 
@@ -132,6 +136,67 @@ impl SvgLayoutSource for TestSource {
 
     fn image(&self, node: TestId) -> Option<LayoutImageResource> {
         self.0[node.0].image.clone()
+    }
+}
+
+#[test]
+fn svg_solver_builds_each_shared_resource_once_per_scene() {
+    use style::{
+        url::CssUrl,
+        values::{
+            computed::{Image, SVGPaint, SVGPaintKind, basic_shape::ClipPath, url::ComputedUrl},
+            generics::url::UrlOrNone,
+        },
+    };
+
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[]);
+    let clip = source.element(None, "clipPath", &[("id", "clip")]);
+    let mask = source.element(None, "mask", &[("id", "mask")]);
+    let marker = source.element(None, "marker", &[("id", "marker")]);
+    let pattern = source.element(
+        None,
+        "pattern",
+        &[
+            ("id", "tile"),
+            ("width", "8"),
+            ("height", "8"),
+            ("patternUnits", "userSpaceOnUse"),
+        ],
+    );
+    let points = &[("points", "0,0 8,0 8,8 0,8")];
+    let contents =
+        [clip, mask, marker, pattern].map(|parent| source.element(Some(parent), "polygon", points));
+    let url = |id: &str| {
+        let url = CssUrl::new_for_testing(&format!("https://example.test/#{id}"));
+        ComputedUrl::Valid(url.url().unwrap().clone())
+    };
+    for _ in 0..16 {
+        let shape = source.element(Some(root), "polygon", points);
+        let style = Arc::make_mut(&mut source.0[shape.0].style);
+        style.mutate_svg().set_clip_path(ClipPath::Url(url("clip")));
+        style.mutate_svg().mask_image.0[0] = Image::Url(url("mask"));
+        style
+            .mutate_inherited_svg()
+            .set_marker_start(UrlOrNone::Url(url("marker")));
+        style.mutate_inherited_svg().set_fill(SVGPaint {
+            kind: SVGPaintKind::PaintServer(url("tile")),
+            ..Default::default()
+        });
+    }
+    for pass in 1..=2 {
+        let input = collect_svg_input(
+            &source,
+            root,
+            &source.0[root.0].style,
+            LayoutSize::new(20., 20.),
+            None,
+        )
+        .unwrap();
+        assert_eq!(input.scene.children.len(), 16);
+        for content in contents {
+            assert_eq!(source.0[content.0].style_reads.get(), pass, "{content:?}");
+        }
     }
 }
 

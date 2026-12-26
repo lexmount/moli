@@ -1035,6 +1035,40 @@ mod tests {
     }
 
     #[test]
+    fn shared_svg_resources_respect_each_consumers_mapping_and_context_paint() {
+        let parsed = image(br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
+            <clipPath id="left" clipPathUnits="objectBoundingBox">
+                <rect width="0.5" height="1"/>
+            </clipPath>
+            <mask id="top" maskContentUnits="objectBoundingBox">
+                <rect width="1" height="0.5" fill="white"/>
+            </mask>
+            <pattern id="tile" width="0.5" height="1" patternContentUnits="objectBoundingBox">
+                <rect width="0.25" height="1" fill="lime"/>
+            </pattern>
+            <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="6" markerHeight="6">
+                <rect width="6" height="6" fill="context-stroke"/>
+            </marker>
+            <rect width="16" height="16" fill="url(#tile)" clip-path="url(#left)" mask="url(#top)"/>
+            <rect x="20" width="24" height="20" fill="url(#tile)" clip-path="url(#left)" mask="url(#top)"/>
+            <g marker-start="url(#dot)">
+                <path d="M0 24h12" stroke="red"/>
+                <path d="M20 24h12" stroke="blue"/>
+            </g>
+        </svg>"##);
+        let rendered = pixels(&parsed.layout(LayoutSize::new(48., 32.)).unwrap());
+        for y in 0..20 {
+            for x in 0..48 {
+                let painted = (x < 4 && y < 8) || ((20..26).contains(&x) && y < 10);
+                let expected = if painted { [0, 255, 0, 255] } else { [0; 4] };
+                assert_eq!(at(&rendered, x, y), expected, "pixel ({x}, {y})");
+            }
+        }
+        assert_eq!(at(&rendered, 3, 27), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 23, 27), [0, 0, 255, 255]);
+    }
+
+    #[test]
     fn image_document_layers_masks_on_mask_contents() {
         let parsed = image(br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12">
             <mask id="inner" mask-type="alpha"><rect x="8" width="8" height="12" fill="black"/></mask>
