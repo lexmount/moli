@@ -11,7 +11,7 @@ fn attribute_and_adjacent_methods_check_receivers_and_arguments_across_realms() 
             "../../../../tests/fixtures/attribute-node-arguments.js"
         ))
         .expect("Element argument matrix should complete");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1824");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "2208");
     assert_eq!(
         result,
         "true",
