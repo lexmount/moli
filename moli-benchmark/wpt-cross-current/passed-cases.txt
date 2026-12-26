@@ -10347,7 +10347,10 @@ old-tests/submission/Microsoft/selection/getRangeAt.htm
 old-tests/submission/Microsoft/selection/insertNodeIntoSelection.htm
 old-tests/submission/Microsoft/selection/removeAllRanges.htm
 old-tests/submission/Microsoft/selection/removeRange.htm
+old-tests/submission/Microsoft/selection/select.htm
 old-tests/submission/Microsoft/selection/selectAllChildren.htm
+old-tests/submission/Microsoft/selection/selectionStartEnd.htm
+old-tests/submission/Microsoft/selection/setSelectionRange.htm
 orientation-sensor/OrientationSensor_insecure_context.html
 page-lifecycle/idlharness.html
 page-visibility/iframe-session-history.html

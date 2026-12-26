@@ -1569,9 +1569,6 @@ navigation-api/scroll-behavior/manual-scroll-reload.html
 navigation-timing/nested-unload-timing.html
 netinfo/netinfo-basics.html
 old-tests/submission/Microsoft/foreigncontent/foreign_content_015.html
-old-tests/submission/Microsoft/selection/select.htm
-old-tests/submission/Microsoft/selection/selectionStartEnd.htm
-old-tests/submission/Microsoft/selection/setSelectionRange.htm
 permissions-policy/experimental-features/focus-without-user-activation-disabled.html
 permissions-policy/experimental-features/focus-without-user-activation-focused-frame-descendant.html
 permissions-policy/experimental-features/focus-without-user-activation-setter-policy.html
