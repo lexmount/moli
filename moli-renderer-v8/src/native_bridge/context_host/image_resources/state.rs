@@ -643,11 +643,22 @@ impl ImageResourceStore {
             return None;
         };
         let url = url::Url::parse(slot.identity.request_key.url()).ok()?;
-        let local_data = url.scheme() == "data";
-        let readable = local_data || resource.descriptor.readable_from_request_origin;
-        if !local_data && url.scheme() != "file" && (!readable || !origin.same_origin_url(&url)) {
-            return None;
-        }
+        let descriptor = &resource.descriptor;
+        let readable = match url.scheme() {
+            "data" => true,
+            // All opaque origins serialize to `null`, so equal text alone does not
+            // suffice.
+            "blob" => {
+                descriptor.readable_from_request_origin
+                    && moli_url::WebOrigin::from_url(&url).ascii_serialization()
+                        == origin.ascii_serialization()
+            }
+            "file" => descriptor.readable_from_request_origin,
+            _ => {
+                descriptor.passed_cors
+                    || (descriptor.readable_from_request_origin && origin.same_origin_url(&url))
+            }
+        };
         let density = slot.density;
         let density = if density > 0.0 { density } else { 1.0 };
         Some(CanvasImageSource {
