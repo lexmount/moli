@@ -1,0 +1,56 @@
+(() => {
+  const checks = [];
+  const check = (name, callback) => {
+    try { checks.push({name, passed: callback() === true}); }
+    catch (error) { checks.push({name, passed: false, error: String(error)}); }
+  };
+  const ns = 'http://www.w3.org/2000/svg';
+  const realms = [window, document.querySelector('iframe').contentWindow];
+  const values = ['', 'auto', 'auto-start-reverse', '90deg', '200grad', '12rad',
+    'invalid angle', ' 90deg ', null, undefined, true, 23];
+  const raises = (realm, callback) => {
+    try { callback(); }
+    catch (error) { return Object.getPrototypeOf(error) === realm.TypeError.prototype; }
+    return false;
+  };
+  for (const [calleeIndex, callee] of realms.entries()) {
+    const descriptor = Object.getOwnPropertyDescriptor(callee.SVGMarkerElement.prototype, 'orient');
+    const get = receiver => {
+      if (typeof descriptor?.get !== 'function') throw Error('Missing orient getter');
+      return Reflect.apply(descriptor.get, receiver, []);
+    };
+    const set = (receiver, value) => {
+      if (typeof descriptor?.set !== 'function') throw Error('Missing orient setter');
+      return Reflect.apply(descriptor.set, receiver, [value]);
+    };
+    check(`${calleeIndex}/orient/descriptor`, () => descriptor.enumerable && descriptor.configurable &&
+      descriptor.get.name === 'get orient' && descriptor.get.length === 0 &&
+      descriptor.set.name === 'set orient' && descriptor.set.length === 1);
+    check(`${calleeIndex}/orient/function-realm`, () =>
+      Object.getPrototypeOf(descriptor.get) === callee.Function.prototype &&
+      Object.getPrototypeOf(descriptor.set) === callee.Function.prototype);
+    for (const [ownerIndex, owner] of realms.entries()) {
+      const documents = [owner.document, owner.document.implementation.createHTMLDocument(''),
+        new owner.DOMParser().parseFromString('<svg xmlns="' + ns + '"/>', 'image/svg+xml')];
+      for (const [documentIndex, doc] of documents.entries()) {
+        const prefix = `${calleeIndex}/${ownerIndex}/${documentIndex}/orient/`;
+        const make = () => doc.createElementNS(ns, 'marker');
+        check(prefix + 'missing-and-removal', () => {
+          const marker = make();
+          if (get(marker) !== '' || marker.hasAttribute('orient')) return false;
+          set(marker, 'auto'); marker.removeAttribute('orient');
+          return get(marker) === '' && !marker.hasAttribute('orient');
+        });
+        for (const [index, value] of values.entries()) {
+          check(prefix + 'DOMString-' + index, () => {
+            const marker = make();
+            return set(marker, value) === undefined && get(marker) === String(value) &&
+              marker.getAttribute('orient') === String(value) && !Object.hasOwn(marker, 'orient');
+          });
+        }
+      }
+    }
+  }
+  globalThis.__uiEventResults = {complete: true, total: checks.length, passed: checks.filter(row => row.passed).length, checks};
+  return checks.every(row => row.passed);
+})();
