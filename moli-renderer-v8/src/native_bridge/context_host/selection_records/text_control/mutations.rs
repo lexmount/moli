@@ -1,4 +1,4 @@
-use super::{PageScriptHost, TextControlSelection};
+use super::{InputType, PageScriptHost, TextControlSelection};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::DomMutationEffects;
 
@@ -7,14 +7,23 @@ impl PageScriptHost {
         &mut self,
         effects: &DomMutationEffects,
     ) -> Vec<(DomHandle, bool)> {
+        let mut changed = Vec::new();
         for mutation in effects.style().attribute_mutations() {
             if mutation.namespace().is_none() && matches!(mutation.local_name(), "type" | "value") {
                 self.clear_text_control_history(mutation.target());
                 self.reconcile_value_ranges(mutation.target(), None);
             }
             self.reconcile_text_control_selection_value(mutation.target());
+            if mutation.namespace().is_none()
+                && mutation.local_name() == "type"
+                && self
+                    .focused_input_needs_selection_restore(mutation.target(), mutation.old_value())
+            {
+                // The input acquired an editor or a different caret without a
+                // focus event. Project its cached selection after the mutation.
+                changed.push((mutation.target(), false));
+            }
         }
-        let mut changed = Vec::new();
         for change in effects.textarea_values() {
             let control = change.target();
             self.clear_text_control_history(control);
@@ -69,5 +78,34 @@ impl PageScriptHost {
             }
         }
         changed
+    }
+
+    fn focused_input_needs_selection_restore(
+        &self,
+        control: DomHandle,
+        old_type: Option<&str>,
+    ) -> bool {
+        if self.active_element_handle() != Some(control)
+            || !self.text_control_has_selection_editor(control)
+        {
+            return false;
+        }
+        let dom = self.dom_host();
+        let Some(input) = dom
+            .element(control)
+            .filter(|element| element.is_html_input())
+        else {
+            return false;
+        };
+        if input.input_type() == InputType::from(old_type) {
+            return false;
+        }
+        // A transition between compatible input types can keep the live Range.
+        dom.owner_document_handle(control)
+            .and_then(|document| self.selected_text_control(document))
+            .is_none_or(|selected| {
+                selected.control != control
+                    || selected.selection != TextControlSelection::cached(input)
+            })
     }
 }

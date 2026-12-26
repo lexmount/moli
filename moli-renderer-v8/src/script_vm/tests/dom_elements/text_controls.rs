@@ -691,6 +691,66 @@ fn range_value_resanitizes_ties_and_impossible_bounds() {
 }
 
 #[test]
+fn focused_input_type_changes_restore_the_editor_without_refocusing() {
+    let mut vm = new_storage_html_test_vm("https://input-selection-type.test/");
+    let result = vm.eval(r#"
+    (() => {
+      const box = document.body.appendChild(document.createElement("div"));
+      const selection = getSelection();
+      for (const kind of ["text", "password", "remove", "invalid"]) {
+        box.innerHTML = '<input type="button" value="xy" contenteditable>';
+        const input = box.firstChild;
+        const events = [];
+        input.onfocus = input.oninput = e => events.push(e.inputType || e.type);
+        input.focus();
+        if (kind === "remove") input.removeAttribute("type");
+        else input.type = kind;
+        if (document.activeElement !== input || selection.anchorNode !== box || selection.anchorOffset !== 0 ||
+            input.selectionStart !== 0 || input.selectionEnd !== 0 ||
+            !document.queryCommandEnabled("insertText") || !document.execCommand("insertText", false, "abc") ||
+            input.value !== "abcxy" || input.textContent !== "" || input.selectionStart !== 3 ||
+            events.join() !== "focus,insertText") {
+          return JSON.stringify([kind, input.value, input.textContent, events]);
+        }
+      }
+      return "ok";
+    })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn input_type_changes_preserve_unaffected_selections() {
+    let mut vm = new_storage_html_test_vm("https://input-selection-retain.test/");
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      document.body.innerHTML = '<input value="abcd"><input type="button">';
+      const [input, other] = document.querySelectorAll("input");
+      const selection = getSelection();
+      input.focus();
+      input.setSelectionRange(1, 3, "backward");
+      const range = selection.getRangeAt(0);
+      other.type = "text";
+      input.type = "search";
+      const retained = selection.getRangeAt(0) === range && input.selectionDirection === "backward"
+        && document.execCommand("insertText", false, "X") && input.value === "aXd";
+      selection.removeAllRanges();
+      input.setAttribute("type", "SEARCH");
+      const cleared = selection.rangeCount === 0 && !document.queryCommandEnabled("insertText");
+      input.type = "button";
+      input.type = "text";
+      const restored = document.execCommand("insertText", false, "Y") && input.value === "YaXd";
+      return JSON.stringify([retained, cleared, restored]);
+    })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true]");
+}
+
+#[test]
 fn text_control_default_value_type_and_reset_paths_clamp_selection() {
     let mut vm = new_storage_test_vm("https://forms-selection-clamp-reset.test/");
 
