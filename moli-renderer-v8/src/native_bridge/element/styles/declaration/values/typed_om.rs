@@ -33,9 +33,7 @@ impl ComputedStyleRead<'_> {
                 PropertyId::Custom(name) => style.custom_properties().get_for_cssom(name).is_some(),
                 PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
                     Ok(_) => true,
-                    Err(shorthand) => {
-                        super::computed_properties::has_computed_shorthand(style, shorthand)
-                    }
+                    Err(shorthand) => style.has_computed_map_shorthand(shorthand),
                 },
             }
         })
@@ -100,7 +98,8 @@ impl ComputedStyleRead<'_> {
                 return items;
             }
             if let Ok(shorthand) = id.as_shorthand() {
-                return super::computed_properties::computed_map_shorthand(values, shorthand)
+                return values
+                    .computed_map_shorthand(shorthand)
                     .into_iter()
                     .collect();
             }

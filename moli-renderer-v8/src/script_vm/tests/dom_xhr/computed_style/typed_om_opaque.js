@@ -113,6 +113,47 @@
     dest.set('font-variant', system.get('font-variant'));
     equal(target.style.fontVariantCaps, 'normal');
     equal(String(computed.get('transform-origin')), '50% 50% 0px');
+    source.style.cssText = 'zoom: 1.3; border: 2px solid; color: rebeccapurple; outline: 2px dotted; column-rule: 2px solid; border-image: url(old) 13 / 19px; background-image: none, none; background-size: 10px auto; background-repeat: repeat-x; background-origin: content-box; background-clip: padding-box';
+    const projected = ['border', 'outline', 'column-rule', 'background'].map(name => {
+        const value = computed.get(name);
+        equal(String(value), getComputedStyle(source).getPropertyValue(name));
+        value.toString = () => { throw new Error('used author conversion'); };
+        return [name, value];
+    });
+    source.style.cssText = '';
+    target.style.borderImage = 'url(another) 10 / 2';
+    for (const [name, value] of projected) dest.set(name, value);
+    equal(target.style.borderTopWidth, '1.53846px');
+    equal(target.style.outlineWidth, '1.53846px');
+    equal(target.style.columnRuleWidth, '1.53846px');
+    equal(target.style.borderImageSource, 'none');
+    equal(target.style.borderImageSlice, '100%');
+    equal(target.style.backgroundSize, '10px auto, 10px auto');
+    equal(target.style.backgroundOrigin, 'content-box, content-box');
+    equal(target.style.backgroundClip, 'padding-box, padding-box');
+    equal(target.style.backgroundRepeat, 'repeat-x, repeat-x');
+    source.style.cssText = 'border-image: none 3; -webkit-mask-box-image: none 10';
+    for (const name of ['border-image', '-webkit-mask-box-image']) {
+        const value = computed.get(name);
+        equal(String(value), 'none');
+        dest.set(name, value);
+    }
+    equal(target.style.borderImageSlice, '100%');
+    equal(target.style.getPropertyValue('-webkit-mask-box-image-slice'), 'initial');
+    // The computed number must still be representable outside calc().
+    for (const input of ['calc(infinity * 1%)', '1e55%']) {
+        source.style.cssText = 'background-position-x:' + input + '; flex-basis:' + input;
+        equal(String(computed.get('flex')), '0 1 3.40282e38%');
+        equal(getComputedStyle(source).flex, '0 1 3.40282e38%');
+        dest.set('background', computed.get('background'));
+        equal(target.style.backgroundPositionX, '3.40282e38%');
+    }
+    source.style.cssText = 'zoom:.5; background-position-x:calc(infinity * 1px); background-image:image-set(url(test) 1e55x)';
+    const huge = computed.get('background');
+    equal(String(huge), getComputedStyle(source).background);
+    dest.set('background', huge);
+    equal(target.style.backgroundPositionX, '3.40282e38px');
+    check(target.style.backgroundImage.includes('3.40282e38dppx'), 'unbounded resolution');
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
     const bg = frame.contentWindow.CSSStyleValue.parse('background', 'url(a.png) no-repeat');
