@@ -2541,6 +2541,7 @@ fn repeated_text_shadows_never_hold_paragraph_strings_or_promote_within_a_frame(
         text: text.clone(),
         clusters: std::iter::once(0..4).collect(),
     });
+    s.run.stroke = Some(moli_layout::PaintTextStroke::css(2., RED, false));
     frame.fragments.resize(6, frame.fragments[0].clone());
     assert_viewport_shadow_matches(&mut cache, &frame);
     assert!(!cache.text_shadows.used_bitmap());
@@ -2548,8 +2549,16 @@ fn repeated_text_shadows_never_hold_paragraph_strings_or_promote_within_a_frame(
         assert_viewport_shadow_matches(&mut cache, &frame);
     }
     assert!(cache.text_shadows.used_bitmap());
-    drop(frame);
+    // Removing both kinds of metadata must reuse the same warmed bitmap.
+    frame.fragments.truncate(1);
+    let PaintFragment::TextShadow(s) = &mut frame.fragments[0] else {
+        unreachable!()
+    };
+    s.run.text = None;
+    s.run.stroke = None;
     assert_eq!(Arc::strong_count(&text), 1);
+    assert_viewport_shadow_matches(&mut cache, &frame);
+    assert!(cache.text_shadows.used_bitmap());
 }
 
 #[cfg(feature = "molio")]
