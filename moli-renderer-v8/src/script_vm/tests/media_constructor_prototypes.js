@@ -13,74 +13,92 @@
     ['RTCIceCandidate', () => [{ candidate: '', sdpMid: '0' }], 'RTCIceCandidate'],
     ['RTCSessionDescription', () => [{ type: 'offer', sdp: '' }], 'RTCSessionDescription'],
     ['RTCError', () => [{ errorDetail: 'sdp-syntax-error' }, 'reason'], 'RTCError'],
+    ['RTCDataChannelEvent', w => ['x', { channel: channels.get(w) }], 'RTCDataChannelEvent'],
+    ['RTCErrorEvent', w => ['x', { error: new w.RTCError({ errorDetail: 'sdp-syntax-error' }) }], 'RTCErrorEvent'],
+    ['RTCPeerConnectionIceEvent', () => ['x', { candidate: null }], 'RTCPeerConnectionIceEvent'],
+    ['RTCPeerConnectionIceErrorEvent', () => ['x', { errorCode: 701 }], 'RTCPeerConnectionIceErrorEvent'],
   ];
-  for (const w of [window, other]) {
-    const realm = w === window ? 'main' : 'child';
-    for (const [name, args, defaultName] of definitions) {
-      try {
-        const C = w[name],
-          defaults = w[defaultName].prototype;
-        check(`${realm}/${name}/metadata`, typeof C === 'function' && C.name === name && C.prototype === defaults);
-        check(
-          `${realm}/${name}/native-source`,
-          Function.prototype.toString.call(C) === `function ${name}() { [native code] }`
-        );
-        class Derived extends C {}
-        const derived = new Derived(...args(w));
-        check(
-          `${realm}/${name}/subclass`,
-          Object.getPrototypeOf(derived) === Derived.prototype &&
-            derived instanceof Derived &&
-            derived instanceof C
-        );
-        const explicit = [Object.create(null), new Proxy({}, {})];
-        for (const [i, prototype] of explicit.entries()) {
+  const connections = [];
+  const channels = new Map();
+  try {
+    for (const w of [window, other]) {
+      const realm = w === window ? 'main' : 'child';
+      const peer = new w.RTCPeerConnection();
+      connections.push(peer);
+      channels.set(w, peer.createDataChannel('constructor-test'));
+      for (const [name, args, defaultName] of definitions) {
+        try {
+          const C = w[name],
+            defaults = w[defaultName].prototype;
+          check(
+            `${realm}/${name}/metadata`,
+            typeof C === 'function' && C.name === name && C.prototype === defaults
+          );
+          check(
+            `${realm}/${name}/native-source`,
+            Function.prototype.toString.call(C) === `function ${name}() { [native code] }`
+          );
+          class Derived extends C {}
+          const derived = new Derived(...args(w));
+          check(
+            `${realm}/${name}/subclass`,
+            Object.getPrototypeOf(derived) === Derived.prototype &&
+              derived instanceof Derived &&
+              derived instanceof C
+          );
+          const explicit = [Object.create(null), new Proxy({}, {})];
+          for (const [i, prototype] of explicit.entries()) {
+            const N = new Proxy(w.Function(), {
+              get(target, key, receiver) {
+                if (key === 'prototype') return prototype;
+                return Reflect.get(target, key, receiver);
+              },
+            });
+            const value = Reflect.construct(C, args(w), N);
+            check(`${realm}/${name}/explicit-${i}`, Object.getPrototypeOf(value) === prototype);
+          }
+          const prototype = Object.create(null);
+          let reads = 0,
+            nested = null;
           const N = new Proxy(w.Function(), {
             get(target, key, receiver) {
-              if (key === 'prototype') return prototype;
+              if (key === 'prototype') {
+                reads++;
+                if (reads === 1) nested = Reflect.construct(C, args(w), N);
+                return prototype;
+              }
               return Reflect.get(target, key, receiver);
             },
           });
-          const value = Reflect.construct(C, args(w), N);
-          check(`${realm}/${name}/explicit-${i}`, Object.getPrototypeOf(value) === prototype);
-        }
-        const prototype = Object.create(null);
-        let reads = 0,
-          nested = null;
-        const N = new Proxy(w.Function(), {
-          get(target, key, receiver) {
-            if (key === 'prototype') {
-              reads++;
-              if (reads === 1) nested = Reflect.construct(C, args(w), N);
-              return prototype;
-            }
-            return Reflect.get(target, key, receiver);
-          },
-        });
-        const outer = Reflect.construct(C, args(w), N);
-        check(
-          `${realm}/${name}/reentry`,
-          reads === 2 && Object.getPrototypeOf(outer) === prototype && Object.getPrototypeOf(nested) === prototype,
-          { reads }
-        );
-        const sentinel = {};
-        const throwing = new Proxy(w.Function(), {
-          get(target, key, receiver) {
-            if (key === 'prototype') throw sentinel;
-            return Reflect.get(target, key, receiver);
-          },
-        });
-        let thrown;
-        try {
-          Reflect.construct(C, args(w), throwing);
+          const outer = Reflect.construct(C, args(w), N);
+          check(
+            `${realm}/${name}/reentry`,
+            reads === 2 &&
+              Object.getPrototypeOf(outer) === prototype &&
+              Object.getPrototypeOf(nested) === prototype,
+            { reads }
+          );
+          const sentinel = {};
+          const throwing = new Proxy(w.Function(), {
+            get(target, key, receiver) {
+              if (key === 'prototype') throw sentinel;
+              return Reflect.get(target, key, receiver);
+            },
+          });
+          let thrown;
+          try {
+            Reflect.construct(C, args(w), throwing);
+          } catch (error) {
+            thrown = error;
+          }
+          check(`${realm}/${name}/prototype-exception`, thrown === sentinel);
         } catch (error) {
-          thrown = error;
+          check(`${realm}/${name}/setup`, false, String(error));
         }
-        check(`${realm}/${name}/prototype-exception`, thrown === sentinel);
-      } catch (error) {
-        check(`${realm}/${name}/setup`, false, String(error));
       }
     }
+  } finally {
+    for (const connection of connections) connection.close();
   }
   globalThis.__uiEventResults = {
     rows,
