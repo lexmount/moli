@@ -1,0 +1,90 @@
+function probe(owner, callee, kind, label) {
+  const rows = [];
+  const check = (name, f) => {
+    try {
+      if (f() === false) throw Error('false result');
+      rows.push({ name: label + '/' + name, passed: true });
+    } catch (e) {
+      rows.push({ name: label + '/' + name, passed: false, message: String(e) });
+    }
+  };
+  const canvas = kind === 'element' ? owner.document.createElement('canvas') : new owner.OffscreenCanvas(8, 8);
+  canvas.width = canvas.height = 8;
+  const ctx = canvas.getContext('2d');
+  const prototype =
+    callee[kind === 'element' ? 'CanvasRenderingContext2D' : 'OffscreenCanvasRenderingContext2D'].prototype;
+  const create = prototype.createPattern;
+  const set = callee.CanvasPattern.prototype.setTransform;
+  const tile = new owner.OffscreenCanvas(2, 2),
+    tileCtx = tile.getContext('2d');
+  tileCtx.fillStyle = 'red';
+  tileCtx.fillRect(0, 0, 2, 2);
+  const pattern = () => create.call(ctx, tile, 'no-repeat');
+  const bitmapSource = () => {
+    const source = new owner.OffscreenCanvas(1, 1);
+    source.getContext('2d');
+    return source.transferToImageBitmap();
+  };
+  const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join();
+  const paint = p => {
+    ctx.reset();
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = p;
+    ctx.fillRect(0, 0, 8, 8);
+  };
+  const throws = (ctor, f) => {
+    try {
+      f();
+    } catch (e) {
+      if (e instanceof ctor) return true;
+      throw e;
+    }
+    throw Error('no exception');
+  };
+  check(
+    'factory descriptors',
+    () => create.name === 'createPattern' && create.length === 2 && set.name === 'setTransform' && set.length === 0
+  );
+  check('owner realm', () => Object.getPrototypeOf(pattern()) === owner.CanvasPattern.prototype);
+  check('constructor illegal', () => throws(callee.TypeError, () => new callee.CanvasPattern()));
+  check('arity', () => throws(callee.TypeError, () => create.call(ctx, tile)));
+  check('null repetition', () => {
+    paint(create.call(ctx, tile, null));
+    return pixel(7, 7) === '255,0,0,255';
+  });
+  check('empty repetition', () => {
+    paint(create.call(ctx, tile, ''));
+    return pixel(7, 7) === '255,0,0,255';
+  });
+  for (const [mode, horizontal, vertical] of [
+    ['repeat', true, true],
+    ['repeat-x', true, false],
+    ['repeat-y', false, true],
+    ['no-repeat', false, false],
+  ]) {
+    check(mode, () => {
+      paint(create.call(ctx, tile, mode));
+      return (
+        pixel(4, 0) === (horizontal ? '255,0,0,255' : '0,0,0,0') &&
+        pixel(0, 4) === (vertical ? '255,0,0,255' : '0,0,0,0')
+      );
+    });
+  }
+  check('syntax error callee realm', () => {
+    try {
+      create.call(ctx, tile, 'Repeat');
+    } catch (e) {
+      return e instanceof callee.DOMException && e.name === 'SyntaxError';
+    }
+    return false;
+  });
+  check('undefined repetition', () => {
+    try {
+      create.call(ctx, tile, undefined);
+    } catch (e) {
+      return e.name === 'SyntaxError';
+    }
+    return false;
+  });
+  return rows;
+}
