@@ -1,14 +1,23 @@
 use super::*;
 use crate::native_bridge::element::StyleMapValue;
+use crate::native_value_slot::NativeValueSlot;
 use crate::web_api_interfaces;
 use style::moli_declaration_block::SpecifiedInput;
-use style::typed_om::{NumericValue, TypedValue};
+use style::servo_arc::Arc;
+use style::typed_om::{ImageValue, NumericValue, TypedValue};
 use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
     css_unit_value_number, css_unit_value_unit, new_keyword_value as keyword_value,
     new_unit_value as unit_value, normalize_unit_name,
 };
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::CSSImageValue)]
+struct CssImageValueObjectDeclaration {}
+
+pub(super) const IMAGE: NativeValueSlot<Arc<ImageValue>> =
+    NativeValueSlot::new("__moliCssImageValue");
 
 const ASSOCIATED_PROPERTY: &str = "__moliOpaqueStyleValueProperty";
 
@@ -66,7 +75,9 @@ pub(super) fn bind<'s>(
         TypedValue::Unparsed(segments) => unparsed::from_native(scope, segments),
         TypedValue::Transform(value) => transforms::from_native(scope, &value)?,
         TypedValue::Image(image) => {
-            moli_webapi::css_values::new_image_value(scope, image.to_css_string())
+            let object = CssImageValueObjectDeclaration::new().bind(scope).ok()?;
+            IMAGE.set(scope, object, Arc::new(image));
+            object
         }
     })
 }
@@ -119,6 +130,9 @@ pub(super) fn serialize<'s>(
     }
     if web_api_interfaces::CSSTransformValue::is_instance(scope, object) {
         return transforms::serialize(scope, object);
+    }
+    if web_api_interfaces::CSSImageValue::is_instance(scope, object) {
+        return Some(IMAGE.get(scope, object)?.to_css_string());
     }
     moli_webapi::css_values::serialize_style_value(scope, object)
 }

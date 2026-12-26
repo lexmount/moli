@@ -45,6 +45,98 @@ fn css_style_value_parse_preserves_mixed_items_and_relative_transform_units() {
 }
 
 #[test]
+fn css_image_values_survive_frame_removal_and_write_as_native_layers() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-images.test/",
+        "<!doctype html><body><iframe></iframe><div id=target></div></body>",
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const [image, gradient] = frames[0].CSSStyleValue.parseAll(
+            'background-image', 'url("a,b.png"), linear-gradient(red, blue)');
+        if (!(image instanceof frames[0].CSSImageValue)) return 'realm';
+        document.querySelector('iframe').remove();
+        if (String(image) !== 'url("a,b.png")') return 'detached image';
+        image[Symbol.toPrimitive] = gradient.toString = () => { throw new Error('coerced'); };
+        const map = target.attributeStyleMap;
+        map.set('background-image', image);
+        map.append('background-image', gradient);
+        const layers = map.getAll('background-image');
+        if (layers.length !== 2 || String(layers[0]) !== 'url("a,b.png")' ||
+            !String(layers[1]).startsWith('linear-gradient(')) return 'layers ' + layers;
+        const computed = target.computedStyleMap().get('background-image');
+        if (!(computed instanceof CSSImageValue)) return 'computed image';
+        map.set('list-style-image', computed);
+        if (String(map.get('list-style-image')) !== String(computed)) return 'computed URL';
+        for (const name of ['width', 'background', '--image']) {
+            try { map.set(name, image); return 'accepted ' + name; }
+            catch (error) { if (!(error instanceof TypeError)) throw error; }
+        }
+        try { map.set('background-image', image, CSS.px(1)); return 'accepted invalid layer'; }
+        catch (error) { if (!(error instanceof TypeError)) throw error; }
+        if (map.getAll('background-image').length !== 2) return 'partial write';
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_image_values_rebase_specified_urls_and_snapshot_computed_images() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-images.test/",
+        "<!doctype html><base href='https://assets.test/one/'><body><div id=target></div>",
+    );
+    let result = vm.eval(r#"(() => {
+        const name = 'background-image';
+        const inline = target.attributeStyleMap;
+        const computed = target.computedStyleMap();
+        const base = document.querySelector('base');
+        const parsed = CSSStyleValue.parse(name, 'image-set("a b.png" 1x, url(../hi.png) 2x)');
+        inline.set(name, parsed);
+        const specified = inline.get(name);
+        const resolved = computed.get(name);
+        const first = String(resolved);
+        if (!first.includes('https://assets.test/one/a%20b.png') ||
+            !first.includes('https://assets.test/hi.png')) return 'first ' + first;
+        base.href = 'https://assets.test/two/';
+        inline.set(name, specified);
+        if (!String(computed.get(name)).includes('https://assets.test/two/a%20b.png'))
+            return 'relative ' + computed.get(name);
+        inline.set(name, resolved);
+        if (String(computed.get(name)) !== first) return 'absolute ' + computed.get(name);
+
+        CSS.registerProperty({name:'--icon', syntax:'<image>', inherits:false, initialValue:'url(https://assets.test/i)'});
+        target.style.setProperty('--icon', 'url("icon.svg#badge")');
+        const icon = computed.get('--icon');
+        if (!(icon instanceof CSSImageValue)) return 'registered image';
+        base.href = 'https://assets.test/three/';
+        inline.set(name, icon);
+        if (String(computed.get(name)) !== 'url("https://assets.test/two/icon.svg#badge")')
+            return 'registered URL ' + computed.get(name);
+
+        target.style.fontSize = '10px';
+        target.style.setProperty('--stop', '1.25em');
+        const unparsed = CSSStyleValue.parse(name,
+            'linear-gradient(.25turn, red var(--stop), blue calc(100% - 2px))');
+        if (!(unparsed instanceof CSSUnparsedValue)) return 'variable';
+        inline.set(name, unparsed);
+        const gradient = computed.get(name);
+        if (!(gradient instanceof CSSImageValue) || !String(gradient).includes('12.5px') ||
+            !String(gradient).includes('calc(100% - 2px)')) return 'gradient ' + gradient;
+        target.style.fontSize = '20px';
+        if (!String(computed.get(name)).includes('25px')) return 'live variable';
+        inline.set(name, gradient);
+        target.style.setProperty('--stop', '4px');
+        if (String(computed.get(name)) !== String(gradient)) return 'snapshot ' + computed.get(name);
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_numeric_parse_uses_stylo_dimension_algebra_and_the_callee_realm() {
     let mut vm = new_parsed_test_vm(
         "https://typed-numeric-parse.test/",
