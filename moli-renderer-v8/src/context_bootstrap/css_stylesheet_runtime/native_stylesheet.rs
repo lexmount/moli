@@ -453,16 +453,6 @@ pub(crate) fn set_css_style_sheet_live_style_rule_selector<'s>(
     )
 }
 
-pub(crate) fn set_css_style_sheet_live_font_face_rule_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    rule_path: &[usize],
-    descriptor_text: &str,
-) -> Result<(), CssRuleInsertError> {
-    require_css_style_sheet_live_stylesheet(scope, sheet)
-        .set_font_face_rule_descriptors(rule_path, descriptor_text)
-}
-
 pub(crate) fn set_css_style_sheet_live_page_rule_selectors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,

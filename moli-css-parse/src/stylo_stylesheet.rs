@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, sync::Once};
 
-use cssparser::{Parser, ToCss, Token, TokenSerializationType};
+use cssparser::Parser;
 pub use style::moli_rule_tree::{
     CssConditionRuleView, CssFontFaceRuleView, CssFontFeatureValueEntryView,
     CssFontFeatureValuesRuleView, CssImportRuleView, CssKeyframesRuleView, CssLayerRuleView,
@@ -100,18 +100,10 @@ pub fn parse_font_face_descriptor_entry_with_stylo(
 ) -> Option<CssFontFaceDescriptorEntryView> {
     let name = crate::canonical_style_property_name(name);
     let id = DescriptorId::from_ident(&name).ok()?;
-    let mut descriptors = Descriptors::default();
-    set_font_face_descriptor_with_stylo(&mut descriptors, id, value)?;
-    let mut css = style_traits::CssStringWriter::new();
-    descriptors.get(id, &mut css).ok()?;
+    let entry = style::moli_rule_tree::parse_font_face_cssom_descriptor_entry(id.name(), value)?;
     Some(CssFontFaceDescriptorEntryView {
-        name: if id == DescriptorId::FontWidth {
-            "font-stretch"
-        } else {
-            id.name()
-        }
-        .to_owned(),
-        value: css.trim().to_owned(),
+        name: entry.name,
+        value: entry.value,
     })
 }
 
@@ -121,75 +113,9 @@ pub fn set_font_face_descriptor_with_stylo(
     id: DescriptorId,
     value: &str,
 ) -> Option<bool> {
-    let normalized = (id == DescriptorId::UnicodeRange)
-        .then(|| remove_css_comments_without_retokenizing(value))
-        .flatten();
-    let value = normalized.as_deref().unwrap_or(value);
     with_descriptor_declaration_context(CssRuleType::FontFace, |context| {
         descriptors.set(id, context, &mut Parser::new(value)).ok()
     })
-}
-
-/// Work around cssparser's raw-slice `<urange>` parser, which cannot parse
-/// comments between otherwise adjacent range tokens. Refuse the rewrite when
-/// removing a comment would merge two tokens, so invalid input stays invalid.
-fn remove_css_comments_without_retokenizing(value: &str) -> Option<String> {
-    let input = value;
-    let mut input = Parser::new(input);
-    let mut output = String::with_capacity(value.len());
-    let mut original_tokens = Vec::new();
-    let mut removed_comment = false;
-
-    loop {
-        let token_start = input.position();
-        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else {
-            break;
-        };
-        match token {
-            Token::Comment(_) => {
-                removed_comment = true;
-            }
-            Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock => return None,
-            token => {
-                original_tokens.push(css_token_fingerprint(&token)?);
-                output.push_str(input.slice_from(token_start));
-            }
-        }
-    }
-
-    if !removed_comment || original_tokens != css_token_fingerprints(&output)? {
-        return None;
-    }
-    Some(output)
-}
-
-fn css_token_fingerprints(value: &str) -> Option<Vec<(TokenSerializationType, String)>> {
-    let input = value;
-    let mut input = Parser::new(input);
-    let mut tokens = Vec::new();
-    loop {
-        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else {
-            break;
-        };
-        match token {
-            Token::Comment(_) => {}
-            Token::Function(_)
-            | Token::ParenthesisBlock
-            | Token::SquareBracketBlock
-            | Token::CurlyBracketBlock => return None,
-            token => tokens.push(css_token_fingerprint(&token)?),
-        }
-    }
-    Some(tokens)
-}
-
-fn css_token_fingerprint(token: &Token<'_>) -> Option<(TokenSerializationType, String)> {
-    let mut serialized = String::new();
-    token.to_css(&mut serialized).ok()?;
-    Some((token.serialization_type(), serialized))
 }
 
 /// Parse and serialize a CSSOM `@font-face` descriptor block through Stylo.
@@ -604,7 +530,6 @@ mod tests {
         parse_page_margin_rule_view_with_stylo, parse_page_rule_view_with_stylo,
         parse_property_rule_view_with_stylo, parse_stylesheet_rule_snapshot_for_insert_with_stylo,
         parse_stylesheet_rule_snapshots_with_stylo, parse_stylesheet_rule_texts_with_stylo,
-        remove_css_comments_without_retokenizing,
     };
     use crate::CssCounterStyleProperty;
     use style::{
@@ -927,18 +852,14 @@ mod tests {
 
     #[test]
     fn font_face_unicode_range_descriptor_accepts_comments_between_tokens() {
-        for (value, compacted, expected) in [
-            ("u/**/+/**/a/**/?", "u+a?", "U+A0-AF"),
-            ("u/**/+0a/**/?", "u+0a?", "U+A0-AF"),
-            ("u/**/+0/**/?", "u+0?", "U+0-F"),
-            ("u/**/+0/**/-0a", "u+0-0a", "U+0-A"),
-            ("u/**/+0/**/-1", "u+0-1", "U+0-1"),
-            ("u/**/+/**/?", "u+?", "U+0-F"),
+        for (value, expected) in [
+            ("u/**/+/**/a/**/?", "U+A0-AF"),
+            ("u/**/+0a/**/?", "U+A0-AF"),
+            ("u/**/+0/**/?", "U+0-F"),
+            ("u/**/+0/**/-0a", "U+0-A"),
+            ("u/**/+0/**/-1", "U+0-1"),
+            ("u/**/+/**/?", "U+0-F"),
         ] {
-            assert_eq!(
-                remove_css_comments_without_retokenizing(value).as_deref(),
-                Some(compacted)
-            );
             let entry = parse_font_face_descriptor_entry_with_stylo("unicode-range", value)
                 .unwrap_or_else(|| panic!("comments may occur between tokens in {value}"));
 

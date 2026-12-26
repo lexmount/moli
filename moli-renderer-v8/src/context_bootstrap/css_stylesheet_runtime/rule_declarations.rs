@@ -10,6 +10,75 @@ pub(crate) fn with_rule_style_declarations<'s, R>(
     css_rule_native_declarations(scope, rule).as_ref().map(read)
 }
 
+use style::font_face::{DescriptorId, FontFaceRule};
+use style_traits::CssStringWriter;
+
+// Reads borrow the native rule for the duration of the projection. Edits
+// take a private copy and publish it through the same stylesheet transaction.
+pub(crate) enum RuleDeclarations<F> {
+    Properties(CssDeclarationBlock),
+    FontFace(F),
+}
+
+fn descriptor_value(face: &FontFaceRule, name: &str) -> Option<String> {
+    let id = DescriptorId::from_ident(name).ok()?;
+    let mut css = CssStringWriter::new();
+    face.descriptors.get(id, &mut css).ok()?;
+    Some(css.trim().to_owned())
+}
+
+impl RuleDeclarations<&FontFaceRule> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Properties(block) => block.len(),
+            Self::FontFace(face) => face.descriptors.len(),
+        }
+    }
+
+    pub(crate) fn item(&self, index: usize) -> Option<String> {
+        match self {
+            Self::Properties(block) => block.item(index),
+            Self::FontFace(face) => Some(face.descriptors.at(index)?.cssom_name().to_owned()),
+        }
+    }
+
+    pub(crate) fn css_text(&self) -> String {
+        match self {
+            Self::Properties(block) => block.css_text(),
+            Self::FontFace(face) => face.style_css_text(),
+        }
+    }
+
+    pub(crate) fn property_value(&self, name: &str) -> Option<String> {
+        match self {
+            Self::Properties(block) => block.property_value(name),
+            Self::FontFace(face) => descriptor_value(face, name),
+        }
+    }
+
+    pub(crate) fn property_priority(&self, name: &str) -> bool {
+        match self {
+            Self::Properties(block) => block.property_priority(name),
+            Self::FontFace(face) => {
+                DescriptorId::from_ident(name).is_ok_and(|id| face.descriptor_is_important(id))
+            }
+        }
+    }
+}
+
+pub(crate) fn with_cssom_declarations<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    read: impl FnOnce(RuleDeclarations<&FontFaceRule>) -> R,
+) -> Option<R> {
+    with_css_rule_native_binding(scope, rule, |binding| {
+        if binding.rule_type() == CssRuleType::FontFace {
+            return binding.with_font_face(|face| read(RuleDeclarations::FontFace(face)));
+        }
+        Some(read(RuleDeclarations::Properties(binding.declarations()?)))
+    })?
+}
+
 fn rule_declaration_parse_type(rule_type: CssRuleType) -> CssRuleType {
     match rule_type {
         // CSSMarginRule.style exposes regular properties, including box margins.
@@ -21,9 +90,15 @@ fn rule_declaration_parse_type(rule_type: CssRuleType) -> CssRuleType {
 fn edit_rule_style_declarations<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
-    edit: impl FnOnce(&mut CssDeclarationBlock, &ParserContext<'_>) -> (R, bool),
+    edit: impl FnOnce(&mut RuleDeclarations<Box<FontFaceRule>>, &ParserContext<'_>) -> (R, bool),
 ) -> Option<R> {
-    let rule_type = css_rule_current_stylo_rule_type_from_object(scope, rule)?;
+    let binding = css_rule_native_binding(scope, rule)?;
+    let rule_type = binding.rule_type();
+    let mut block = if rule_type == CssRuleType::FontFace {
+        RuleDeclarations::FontFace(binding.with_font_face(|face| Box::new(face.clone()))?)
+    } else {
+        RuleDeclarations::Properties(binding.declarations()?)
+    };
     let entry = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT).and_then(
         |sheet_object| {
             Some((
@@ -34,31 +109,40 @@ fn edit_rule_style_declarations<'s, R>(
         },
     );
     if let Some((sheet_object, sheet, path)) = entry {
-        let mut block = css_rule_native_declarations(scope, rule)?;
         let (result, changed) =
             sheet.with_parser_context(rule_declaration_parse_type(rule_type), None, |context| {
                 edit(&mut block, context)
             });
         if changed {
-            sheet
-                .set_declarations(&path, rule_type, block.into_inner())
-                .ok()?;
+            match block {
+                RuleDeclarations::Properties(block) => {
+                    sheet.set_declarations(&path, rule_type, block.into_inner())
+                }
+                RuleDeclarations::FontFace(face) => {
+                    sheet.set_font_face_rule_descriptors(&path, *face)
+                }
+            }
+            .ok()?;
             sync_css_style_sheet_change(scope, sheet_object);
         }
         return Some(result);
     }
-    if let Some(binding) = css_rule_isolated_binding(scope, rule) {
-        let mut block = binding.declarations()?;
+    if binding.is_isolated() {
         let (result, changed) = binding.detached_parser_context(
             rule_declaration_parse_type(rule_type),
             &Default::default(),
             |context| edit(&mut block, context),
         );
         if changed {
-            binding
-                .native_rule()
-                .replace_declarations(binding.shared_lock(), block.into_inner())
-                .ok()?;
+            match block {
+                RuleDeclarations::Properties(block) => binding
+                    .native_rule()
+                    .replace_declarations(binding.shared_lock(), block.into_inner()),
+                RuleDeclarations::FontFace(face) => binding
+                    .native_rule()
+                    .replace_font_face_descriptors(binding.shared_lock(), *face),
+            }
+            .ok()?;
         }
         return Some(result);
     }
@@ -71,6 +155,16 @@ pub(crate) fn replace_rule_style_css_text<'s>(
     text: &str,
 ) {
     edit_rule_style_declarations(scope, rule, |block, context| {
+        let block = match block {
+            RuleDeclarations::Properties(block) => block,
+            RuleDeclarations::FontFace(face) => {
+                let replacement = style::moli_rule_tree::parse_font_face_cssom_style(context, text);
+                let changed = face.descriptors != replacement.descriptors
+                    || face.descriptor_importance != replacement.descriptor_importance;
+                **face = replacement;
+                return ((), changed);
+            }
+        };
         let replacement = CssDeclarationBlock::parse_css_text(text, context);
         let changed = *block != replacement;
         *block = replacement;
@@ -84,6 +178,33 @@ pub(crate) fn set_rule_style_property<'s>(
     input: crate::css_style::CssPropertyInput<'_>,
 ) {
     let valid = edit_rule_style_declarations(scope, rule, |block, context| {
+        let block = match block {
+            RuleDeclarations::Properties(block) => block,
+            RuleDeclarations::FontFace(face) => {
+                let crate::css_style::CssPropertyInput::Cssom {
+                    name,
+                    value,
+                    priority,
+                } = input
+                else {
+                    return (false, false);
+                };
+                let Ok(id) = DescriptorId::from_ident(name) else {
+                    return (false, false);
+                };
+                if value.is_empty() {
+                    return (true, face.remove_descriptor(id));
+                }
+                let Ok(changed) =
+                    face.descriptors
+                        .set(id, context, &mut cssparser::Parser::new(value))
+                else {
+                    return (false, false);
+                };
+                let priority_changed = face.set_descriptor_importance(id, priority);
+                return (true, changed || priority_changed);
+            }
+        };
         let Some(parsed) = input.parse(context, Some(block)) else {
             return (false, false);
         };
@@ -105,6 +226,16 @@ pub(crate) fn remove_rule_style_property<'s>(
     name: &str,
 ) -> String {
     edit_rule_style_declarations(scope, rule, |block, _| {
+        let block = match block {
+            RuleDeclarations::Properties(block) => block,
+            RuleDeclarations::FontFace(face) => {
+                let Ok(id) = DescriptorId::from_ident(name) else {
+                    return (String::new(), false);
+                };
+                let old = descriptor_value(face, name).unwrap_or_default();
+                return (old, face.remove_descriptor(id));
+            }
+        };
         let removed = block.remove_property(name);
         (removed.old_value.unwrap_or_default(), removed.changed)
     })

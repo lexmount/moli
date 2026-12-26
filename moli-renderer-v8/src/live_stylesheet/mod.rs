@@ -36,8 +36,7 @@ use style_traits::{CssStringWriter, ParsingMode, ToCss};
 use moli_crypto::Sha256Context;
 use moli_css_parse::{
     CssContainerConditionView, CssCounterStyleProperty, CssRuleInsertError,
-    StylesheetImportPlaceholderLoader, parse_font_face_cssom_rule_with_stylo_context,
-    parse_page_selectors_with_stylo_context,
+    StylesheetImportPlaceholderLoader, parse_page_selectors_with_stylo_context,
     refresh_native_stylesheet_namespaces_after_cssom_mutation,
 };
 #[cfg(test)]

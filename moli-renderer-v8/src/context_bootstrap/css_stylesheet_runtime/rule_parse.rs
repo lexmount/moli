@@ -771,11 +771,3 @@ pub(crate) fn css_style_rule_selector_text_setter_callback<'s>(
     apply_css_style_rule_selector_mutation(scope, instance.target(), &selector);
     rv.set_undefined();
 }
-
-pub(crate) fn set_style_object_css_text_without_notify<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    css_text: &str,
-) {
-    let _ = set_lightweight_css_style_css_text_without_notify(scope, style, css_text);
-}
