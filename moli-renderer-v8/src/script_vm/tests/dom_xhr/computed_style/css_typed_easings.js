@@ -41,6 +41,8 @@ JSON.stringify((() => {
     ['step-end', [['keyword', 'step-end']]],
     ['STEP-START', [['keyword', 'step-start']]],
     ['\\73 tep-end', [['keyword', 'step-end']]],
+    ['steps(1, start)', [['function', 'steps(1, start)']]],
+    ['steps(1, end)', [['function', 'steps(1)']]],
   ];
   for (const property of ['animation-timing-function', 'transition-timing-function']) {
     for (const [source, expected] of syntaxes) {
