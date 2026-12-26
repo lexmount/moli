@@ -151,6 +151,7 @@ impl SvgBaseValueWrite<'_> {
                 | SvgValue::Orient(_)
                 | SvgValue::NumberList(_)
                 | SvgValue::Points(_)
+                | SvgValue::TransformList(_)
         ) {
             let _ = host.retain_svg_base_value(
                 self.handle,

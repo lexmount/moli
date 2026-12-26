@@ -125,11 +125,7 @@ const SVG_TEXT_PATH_METHOD_SLOT: &str = "__moliSvgTextPathMethod";
 const SVG_TEXT_PATH_SPACING_SLOT: &str = "__moliSvgTextPathSpacing";
 const SVG_TEXT_PATH_SIDE_SLOT: &str = "__moliSvgTextPathSide";
 const SVG_TRANSFORM_LIST_ITEMS_SLOT: &str = "__moliSvgTransformListItems";
-const SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT: &str = "__moliSvgTransformListOwnerElement";
-const SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgTransformListOwnerAttribute";
 const SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT: &str = "__moliSvgTransformListItemOwnerList";
-const SVG_TRANSFORM_LIST_SYNCED_ATTRIBUTE_VALUE_SLOT: &str =
-    "__moliSvgTransformListSyncedAttributeValue";
 const SVG_TRANSFORM_TYPE_SLOT: &str = "__moliSvgTransformType";
 const SVG_TRANSFORM_CENTER_X_SLOT: &str = "__moliSvgTransformCenterX";
 const SVG_TRANSFORM_CENTER_Y_SLOT: &str = "__moliSvgTransformCenterY";

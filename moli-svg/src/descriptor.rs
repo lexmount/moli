@@ -110,7 +110,7 @@ svg_elements! {
     AnimateMotion => ("animateMotion", "SVGAnimateMotionElement", ANIMATION, &[]),
     AnimateTransform => ("animateTransform", "SVGAnimateTransformElement", ANIMATION, &[]),
     Circle => ("circle", "SVGCircleElement", GEOMETRY, CIRCLE),
-    ClipPath => ("clipPath", "SVGClipPathElement", RESOURCE, &[]),
+    ClipPath => ("clipPath", "SVGClipPathElement", RESOURCE.union(SvgCapabilities::TRANSFORM), &[]),
     Defs => ("defs", "SVGDefsElement", GRAPHICS, &[]),
     Desc => ("desc", "SVGDescElement", NONE, &[]),
     Ellipse => ("ellipse", "SVGEllipseElement", GEOMETRY, ELLIPSE),

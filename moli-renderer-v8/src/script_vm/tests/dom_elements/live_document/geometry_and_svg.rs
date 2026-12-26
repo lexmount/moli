@@ -314,6 +314,41 @@ fn retained_svg_lengths_do_not_undo_list_attribute_replacement() {
 }
 
 #[test]
+fn retained_svg_transform_lists_follow_attribute_replacements() {
+    let mut vm = new_storage_html_test_vm("https://svg-transform-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const [tag, attr] of [['g', 'transform'], ['clipPath', 'transform'], ['linearGradient', 'gradientTransform'],
+                                      ['pattern', 'patternTransform']]) {
+            const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            const {baseVal: list, animVal: anim} = node[attr];
+            for (const next of ['translate(1 2)', 'translate(4 5) scale(2 2)']) {
+              node.setAttribute(attr, 'translate(1 2)');
+              const old = list.getItem(0);
+              node.setAttribute(attr, next);
+              old.setScale(7, 8);
+              if (node.getAttribute(attr) !== next) return 'stale ' + attr;
+              const count = next.includes('scale') ? 2 : 1;
+              if (list.length !== count || anim.length !== count) return 'length ' + attr;
+              const current = list.getItem(0);
+              current.setTranslate(9, 10);
+              if (anim.getItem(0).matrix.e !== 9) return 'animation ' + attr;
+              current.matrix.e = {valueOf() { node.setAttribute(attr, 'scale(3 3)'); return 22; }};
+              if (node.getAttribute(attr) !== 'scale(3 3)' || list.getItem(0).matrix.a !== 3)
+                return 'reentry ' + attr;
+            }
+          }
+          return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn retained_svg_numbers_do_not_undo_list_attribute_replacement() {
     let mut vm = new_storage_html_test_vm("https://svg-number-list-replacement.test/");
     let result = vm
@@ -692,7 +727,7 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
-fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
+fn borrowed_svg_list_getters_keep_items_in_the_owner_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-point-list-getters-keep-items-in-the-owner-realm.test/",
     );
@@ -700,6 +735,14 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
         (() => {
           document.body.innerHTML = '<iframe></iframe>';
           const w = document.querySelector('iframe').contentWindow;
+          const text = w.document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          for (const [key, proto, ctor] of [['x', SVGLengthList.prototype, w.SVGLength],
+                                           ['rotate', SVGNumberList.prototype, w.SVGNumber]]) {
+            const list = text[key].baseVal;
+            text.setAttribute(key, '3 7');
+            const item = proto.getItem.call(list, 1);
+            if (!(item instanceof ctor) || item.value !== 7 || item !== list.getItem(1)) return false;
+          }
           for (const [tag, iface] of [['polygon', SVGPolygonElement], ['polyline', SVGPolylineElement]]) {
             for (const key of ['points', 'animatedPoints']) {
               const shape = w.document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -709,8 +752,9 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
               if (shape[key] !== list || !(list instanceof w.SVGPointList) ||
                   !(list.getItem(0) instanceof w.DOMPoint)) return false;
               shape.setAttribute('points', '5,6 7,8');
-              if (list !== get.call(shape) || !(list.getItem(1) instanceof w.DOMPoint) ||
-                  list.getItem(1).x !== 7) return false;
+              const second = SVGPointList.prototype.getItem.call(list, 1);
+              if (!(second instanceof w.DOMPoint) || second.x !== 7 ||
+                  list !== get.call(shape) || list.getItem(1) !== second) return false;
             }
           }
           return true;
@@ -1056,6 +1100,9 @@ fn borrowed_transform_list_methods_create_values_in_the_list_realm() {
             g.setAttribute('transform', 'translate(3 5) scale(2)');
             const list = g.transform.baseVal;
             const proto = caller.SVGTransformList.prototype;
+            const first = proto.getItem.call(list, 0);
+            if (!(first instanceof owner.SVGTransform) || !(first.matrix instanceof owner.SVGMatrix) ||
+                first.matrix.e !== 3 || first !== list.getItem(0)) return false;
             const svg = caller.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             const matrix = svg.createSVGMatrix();
             matrix.e = 7;
