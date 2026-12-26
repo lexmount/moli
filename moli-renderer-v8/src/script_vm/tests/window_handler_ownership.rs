@@ -7,7 +7,7 @@ fn borrowed_window_handlers_use_the_target_window_and_its_realm() {
         .unwrap();
     vm.eval(include_str!("window_handler_ownership.js"))
         .unwrap();
-    assert_eq!(vm.eval("__uiEventResults.rows.length").unwrap(), "192");
+    assert_eq!(vm.eval("__uiEventResults.rows.length").unwrap(), "208");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.pass).slice(0, 10))")
             .unwrap(),
