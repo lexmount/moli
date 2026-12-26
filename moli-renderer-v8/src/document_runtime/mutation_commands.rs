@@ -2217,7 +2217,17 @@ fn start_connected_child_document_script(
             }
         }
         RuntimeScriptStartDecision::RejectExternalImportMap
-        | RuntimeScriptStartDecision::QueueFailed { .. } => {}
+        | RuntimeScriptStartDecision::QueueFailed { .. } => {
+            // Preparation is terminal even if src is changed again before the
+            // queued error event runs.
+            let _ = runtime.dom_host.set_script_already_started(node, true);
+            let host = unsafe { &mut *host_ptr };
+            if let Some(child) =
+                host.child_browsing_context_handle_by_document_handle(scope, owner_document_handle)
+            {
+                host.queue_child_script_preparation_error(child, node);
+            }
+        }
         RuntimeScriptStartDecision::RegisterImportMap { source } => {
             PageScriptHost::register_child_dynamic_document_import_map(
                 scope,

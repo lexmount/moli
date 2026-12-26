@@ -35,6 +35,52 @@ async fn evaluate_child_markup_probe(body: &str) -> Result<serde_json::Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rejected_child_scripts_queue_one_error_and_cannot_restart() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        const doc = frame.contentDocument, events = [];
+        const errors = [];
+        for (const [type, src] of [
+          ['text/javascript', ''], ['module', 'http://['], ['importmap', 'data:application/json,%7B%7D']
+        ]) {
+          const script = doc.createElement('script');
+          script.type = type;
+          script.src = src;
+          errors.push(new Promise(resolve => {
+            script.onerror = script.onload = event => {
+              events.push([type, event.type, event.target === script]);
+              resolve();
+            };
+          }));
+          doc.head.append(script);
+          script.src = 'data:text/javascript,window.unexpected%20%3D%20true';
+          script.remove();
+          doc.head.append(script);
+        }
+        events.push('appended');
+        await Promise.all(errors);
+        return [events, !!frame.contentWindow.unexpected, doc.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [
+                "appended",
+                ["text/javascript", "error", true],
+                ["module", "error", true],
+                ["importmap", "error", true]
+            ],
+            false,
+            "complete"
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_throw_without_side_effects() -> Result<()> {
     let result = evaluate_child_markup_probe(
         r#"const results = [];
