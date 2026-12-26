@@ -188,6 +188,11 @@ popups and navigation free to make progress. Moli layout testharness cases
 start with the profile's 800x600 viewport. Chrome uses the upstream Chrome
 product and requires ChromeDriver on `PATH` or supplied with `--chromedriver-bin`.
 
+On Linux the runner adds the checkout's `fonts/Ahem.ttf` to a temporary
+Fontconfig configuration for both browsers. Synchronous measurements can use
+Ahem while the web font is loading. The runner includes the existing font
+configuration and removes the temporary files when the suite exits.
+
 Generate `MANIFEST.json` with `./wpt manifest` in the WPT checkout and prepare a
 Python environment with its runner requirements (`tools/wptrunner/requirements.txt`).
 By default the benchmark uses the checkout's `_venv3` or `.venv-moli` Python
