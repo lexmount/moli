@@ -463,3 +463,37 @@ fn attr_numeric_units_fall_back_for_non_numeric_values() {
     assert_eq!(result["checks"], 32, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn attr_number_z_index_preserves_the_integer_token_flag() {
+    let mut vm = new_storage_html_test_vm("https://attr-number-units.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property).trim();
+  for (const number of ['23', '23.0', '2.3e1']) {
+    const element = document.createElement('div'), reference = document.createElement('div');
+    document.body.append(element, reference);
+    element.setAttribute('data-num', number + ' /**/');
+    element.style.zIndex = 'attr(data-num number, 7)';
+    reference.style.zIndex = number;
+    equal(value(element, 'z-index'), value(reference, 'z-index'), 'integer token flag: ' + number);
+    element.remove(); reference.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("attr numeric unit probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 3, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
