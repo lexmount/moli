@@ -75,5 +75,39 @@
     }
     return false;
   });
+  check('factory nonfinite rejection precedes later conversion', () => {
+    let count = 0;
+    return (
+      throws(
+        () =>
+          linear(
+            Infinity,
+            0,
+            {
+              valueOf() {
+                count++;
+                return 4;
+              },
+            },
+            0
+          ),
+        'TypeError'
+      ) && count === 0
+    );
+  });
+  check('negative radius uses IndexSizeError', () => throws(() => radial(0, 0, -1, 0, 0, 1), 'IndexSizeError'));
+  check('radius validation follows all argument conversion', () => {
+    const marker = {};
+    try {
+      radial(0, 0, -1, 0, 0, {
+        valueOf() {
+          throw marker;
+        },
+      });
+    } catch (error) {
+      return error === marker;
+    }
+    return false;
+  });
   return rows;
 }
