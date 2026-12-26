@@ -38,6 +38,7 @@ pub(super) enum Preparation {
     // Insertion and deletion rebalance only the affected text after the
     // edit. Beforehand, remove just the spaces that already collapse.
     Trim,
+    ForwardDelete,
     // Normalize collapsed tabs and segment breaks at a void element.
     BeforeVoid { trailing_marker: bool },
     // At a visible BR the preceding word separator can stay on the
@@ -60,11 +61,13 @@ pub(super) fn range_including_trimmed_spaces(
         && super::deletion::joins_at_inline_break(runtime, [start, end], is_editable)
     {
         Preparation::JoinAtBreak
+    } else if matches!(caret_input, Some(TextEditInputType::DeleteContentForward)) {
+        Preparation::ForwardDelete
     } else {
         Preparation::Trim
     };
     if let Some(input) = caret_input
-        && preparation == Preparation::Trim
+        && preparation != Preparation::JoinAtBreak
     {
         // Across paragraphs a padding break can face text that loses
         // invisible spaces. Keep other object boundaries unchanged.
@@ -97,8 +100,11 @@ pub(super) fn range_including_trimmed_spaces(
             return [start, end];
         }
     }
-    for point in [start, end] {
-        for edit in edits_at(runtime, host, point, preparation, is_editable) {
+    for edits in [
+        edits_at(runtime, host, start, preparation, is_editable),
+        edits_at_end(runtime, host, [start, end], preparation, is_editable),
+    ] {
+        for edit in edits {
             let removed = |offset: usize| Boundary {
                 container: edit.original.node,
                 offset: (edit.original.start + offset) as u32,
@@ -131,38 +137,32 @@ pub(super) fn prepare_boundaries(
 ) -> Option<([Boundary; 2], bool)> {
     let runtime = unsafe { &*runtime_ptr };
     let start_edits = edits_at(runtime, host, start, preparation, is_editable);
-    let mut end_edits = if start != end {
-        edits_at(runtime, host, end, preparation, is_editable)
-    } else {
-        Vec::new()
-    };
+    let mut end_edits = edits_at_end(runtime, host, [start, end], preparation, is_editable);
     if start_edits.is_empty() && end_edits.is_empty() {
         return Some(([start, end], false));
     }
 
     let tracked = new_editing_range(scope, document, start, end)?;
+    let boundaries = |points: range::RangeBoundaryHandles| {
+        [points.start, points.end].map(|point| Boundary {
+            container: point.container,
+            offset: point.offset,
+        })
+    };
     let mut changed = apply_edits(scope, runtime_ptr, start_edits, is_editable);
     if changed && start != end {
-        let end = range::native_range_boundary_handles(scope, tracked)?.end;
-        let end = Boundary {
-            container: end.container,
-            offset: end.offset,
-        };
-        end_edits = edits_at(
+        let bounds = boundaries(range::native_range_boundary_handles(scope, tracked)?);
+        end_edits = edits_at_end(
             unsafe { &*runtime_ptr },
             host,
-            end,
+            bounds,
             preparation,
             is_editable,
         );
     }
     changed |= apply_edits(scope, runtime_ptr, end_edits, is_editable);
     let points = range::native_range_boundary_handles(scope, tracked)?;
-    let boundaries = [points.start, points.end].map(|point| Boundary {
-        container: point.container,
-        offset: point.offset,
-    });
-    Some((boundaries, changed))
+    Some((boundaries(points), changed))
 }
 
 pub(super) fn preserve_at_caret(
@@ -618,6 +618,49 @@ fn visible_spaces(spans: &[SpaceSpan], at_start: bool, at_end: bool) -> Vec<Opti
     }
 
     units
+}
+
+fn edits_at_end(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [start, end]: [Boundary; 2],
+    preparation: Preparation,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Vec<SpaceEdit> {
+    if start == end {
+        return Vec::new();
+    }
+    // Deleting the first character can expose a collapsed segment break.
+    // Trim its entire run, including spaces in adjacent inline nodes, without
+    // deleting the wrappers between them. Plain spaces still get rebalanced.
+    if preparation == Preparation::ForwardDelete
+        && start.container == end.container
+        && is_text(runtime, start.container)
+        && is_editable(runtime, start.container)
+    {
+        let scan = |point, forward, spans: &mut Vec<_>| {
+            scan_spaces(
+                runtime,
+                host,
+                point,
+                forward,
+                is_editable,
+                collapses_white_space,
+                spans,
+            )
+        };
+        let mut spans = Vec::new();
+        if scan(end, true, &mut spans).is_some()
+            && spans
+                .iter()
+                .flat_map(|span| &span.units)
+                .any(|unit| matches!(unit, 0x0a | 0x0d))
+            && scan(start, false, &mut Vec::new()) == Some(true)
+        {
+            return space_edits(spans, std::iter::repeat(None));
+        }
+    }
+    edits_at(runtime, host, end, preparation, is_editable)
 }
 
 fn edits_at(

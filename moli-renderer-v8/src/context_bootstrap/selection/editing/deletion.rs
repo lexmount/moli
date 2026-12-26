@@ -288,6 +288,8 @@ pub(crate) fn delete_editable_selection(
             && joins_at_inline_break(runtime, *bounds, &is_editable)
         {
             preparation = whitespace::Preparation::JoinAtBreak;
+        } else if matches!(input_type, TextEditInputType::DeleteContentForward) {
+            preparation = whitespace::Preparation::ForwardDelete;
         }
         let ([normalized_start, _], changed) = whitespace::prepare_boundaries(
             scope,
