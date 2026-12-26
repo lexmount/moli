@@ -31,6 +31,28 @@ pub(super) fn canvas_pixels(script: &str, points: &[(u32, u32)], expected: &[u8]
 }
 
 #[test]
+fn draw_image_reflects_cropped_sampling_on_both_axes() {
+    let mut vm = new_storage_html_test_vm("https://draw-image-reflections.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const make=()=>{const canvas=document.createElement('canvas');canvas.width=4;canvas.height=2;return canvas.getContext('2d');};
+            const src=make(),dst=make();
+            for (const [x,y,color] of [[1,0,'red'],[2,0,'blue'],[1,1,'lime'],[2,1,'white']]){
+                src.fillStyle=color;
+                src.fillRect(x,y,1,1);
+            }
+            dst.imageSmoothingEnabled=false;
+            dst.setTransform(-1,0,0,-1,4,2);
+            dst.drawImage(src.canvas,1,0,2,2,0,0,2,2);
+            const data=dst.getImageData(2,0,2,2).data;
+            if (String(data)!=='255,255,255,255,0,255,0,255,0,0,255,255,255,0,0,255') return String(data);
+            return dst.getImageData(0,0,1,1).data[3]===0 ? 'ok' : 'outside';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_round_rect_preserves_corner_order_winding_and_radius_validation() {
     let mut vm = new_storage_html_test_vm("https://canvas-rounded-paths.test/");
     let result = vm.eval(r##"

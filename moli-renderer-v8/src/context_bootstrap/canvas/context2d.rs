@@ -1978,7 +1978,8 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
         return;
     };
     // Resolve the transform after argument conversion, which can run script.
-    // Axis-aligned positive scales can reuse the regular image blitter.
+    // Keep destination extents positive for clipping and reverse the sampling
+    // direction when the transform reflects an axis.
     {
         let path = canvas_path_state(scope, instance.target());
         let state = path.borrow();
@@ -1986,10 +1987,22 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
             return;
         }
         let [a, b, c, d, _, _] = state.transform().coefficients;
-        if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
+        if b == 0.0 && c == 0.0 {
             (blit.dest_x, blit.dest_y) = state.map_point(blit.dest_x, blit.dest_y);
             blit.dest_width *= a;
             blit.dest_height *= d;
+            if a < 0.0 {
+                blit.dest_x += blit.dest_width;
+                blit.dest_width = -blit.dest_width;
+                blit.source_x += blit.source_width;
+                blit.source_width = -blit.source_width;
+            }
+            if d < 0.0 {
+                blit.dest_y += blit.dest_height;
+                blit.dest_height = -blit.dest_height;
+                blit.source_y += blit.source_height;
+                blit.source_height = -blit.source_height;
+            }
             if ![blit.dest_x, blit.dest_y, blit.dest_width, blit.dest_height]
                 .into_iter()
                 .all(f64::is_finite)
