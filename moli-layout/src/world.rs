@@ -277,8 +277,9 @@ pub struct LayoutBox<N> {
     /// CSS containing block selected from the construction tree.
     ///
     /// This can differ from `layout_parent` when an absolutely positioned box
-    /// is contained by a flattened inline box. `layout_parent` remains a real
-    /// numeric-tree node; this field retains the semantic containing block.
+    /// is contained by a flattened inline box, or by a row or row group of a
+    /// table. `layout_parent` remains a real numeric-tree node; this field
+    /// retains the semantic containing block.
     pub(crate) positioned_containing_block: Option<LayoutBoxId>,
     pub(crate) style: ResolvedLayoutStyle,
     pub(crate) text: Option<Arc<str>>,

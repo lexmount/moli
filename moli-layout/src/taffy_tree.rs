@@ -918,13 +918,16 @@ where
                 Some(producer)
             }
         });
-        let layout_parent = numeric_parent(
-            world,
-            tree,
-            id,
-            original_parent,
-            inline_containing_owner.or(positioned_containing_block),
-        );
+        // The table lays out the boxes that a row or a row group contains.
+        let positioning_owner = inline_containing_owner.or_else(|| {
+            let containing_block = positioned_containing_block?;
+            if accepts_numeric_children(world, containing_block) {
+                Some(containing_block)
+            } else {
+                world.boxes[containing_block].layout_parent
+            }
+        });
+        let layout_parent = numeric_parent(world, tree, id, original_parent, positioning_owner);
         let parent_kind = world.boxes[original_parent].kind;
         let needs_static_position = is_positioned
             && !layout_box.style.is_in_top_layer()

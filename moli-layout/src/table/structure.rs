@@ -17,7 +17,7 @@ pub(super) struct TableCell {
 pub(super) struct TableRow {
     pub(super) id: LayoutBoxId,
     pub(super) group: Option<LayoutBoxId>,
-    cells: Range<usize>,
+    pub(super) cells: Range<usize>,
 }
 
 #[derive(Debug)]

@@ -117,6 +117,19 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                             .iter()
                             .map(|&id| world.boxes.index_of(id)),
                     );
+                    // The positioned boxes of the table come before its parts.
+                    let part = world.boxes.id_at(i);
+                    let table = world.boxes[part].layout_parent;
+                    descendants.extend(
+                        table
+                            .into_iter()
+                            .flat_map(|table| &world.boxes[table].layout_children)
+                            .take_while(|&&id| world.boxes[id].style.is_out_of_flow())
+                            .filter(|&&id| {
+                                world.boxes[id].positioned_containing_block == Some(part)
+                            })
+                            .map(|&id| world.boxes.index_of(id)),
+                    );
                 }
                 // A fixed descendant of a transformed containing block
                 // moves with it, even though it contributes no overflow.

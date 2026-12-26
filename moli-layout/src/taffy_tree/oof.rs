@@ -14,6 +14,7 @@ use crate::{
     inline::{InlineFragments, InlineLinePlacement},
     positioned::{LogicalStaticEdge, StaticSelfAlignment, flex_main_axis_static_edge},
     style::resolve_stylo_calc_value,
+    table::is_table_structural,
 };
 
 use super::PositionedStaticSource;
@@ -218,17 +219,24 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
     ) -> Result<OofLayoutInput, NodeId> {
         let id = LayoutBoxId::from_taffy(candidate.node);
         let child = &self.boxes[id];
-        if let Some(cb) = child.positioned_containing_block
-            && self.boxes[cb].inline_flattened
-        {
+        if let Some(cb) = child.positioned_containing_block {
             let cb_box = &self.boxes[cb];
-            containing_block = OofContainingBlock {
-                area: self.inline_containing_area(owner, cb, pending)?,
-                direction: cb_box.style.numeric().direction(),
-                writing_mode: cb_box.style.writing_mode(),
-                overflow: cb_box.style.numeric().overflow(),
-                grid_owner: None,
-            };
+            if cb_box.inline_flattened {
+                containing_block = OofContainingBlock {
+                    area: self.inline_containing_area(owner, cb, pending)?,
+                    direction: cb_box.style.numeric().direction(),
+                    writing_mode: cb_box.style.writing_mode(),
+                    overflow: cb_box.style.numeric().overflow(),
+                    grid_owner: None,
+                };
+            } else if is_table_structural(cb_box.kind) && cb.to_taffy() != owner {
+                // A table resolves the boxes of its rows and row groups in its
+                // own writing direction.
+                containing_block.area = OofPositioningArea {
+                    offset: self.origin_for_oof(owner, cb, pending)?,
+                    size: cb_box.unrounded_layout.size,
+                };
+            }
         }
         let static_position = if child.style.is_in_top_layer() {
             flow_start(containing_block)

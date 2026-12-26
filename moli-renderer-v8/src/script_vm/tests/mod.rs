@@ -2468,6 +2468,7 @@ mod svg_value_factories;
 
 mod idb_cursor_native_receivers;
 
+mod table_rows;
 mod text_encoder_utf16_progress;
 mod time_ranges;
 mod touch_event_webidl;
