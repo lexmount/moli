@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn attribute_node_methods_check_receivers_and_attr_arguments_across_realms() {
+fn attribute_and_adjacent_methods_check_receivers_and_arguments_across_realms() {
     let mut vm = new_parsed_test_vm(
         "https://element-extended-bindings.test/",
         "<!doctype html><iframe id=child></iframe>",
@@ -10,8 +10,8 @@ fn attribute_node_methods_check_receivers_and_attr_arguments_across_realms() {
         .eval(include_str!(
             "../../../../tests/fixtures/attribute-node-arguments.js"
         ))
-        .expect("Attr argument matrix should complete");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1092");
+        .expect("Element argument matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1452");
     assert_eq!(
         result,
         "true",
