@@ -2,7 +2,7 @@ use moli_webapi_declare::WebApiInstance;
 use std::{cell::Cell, ptr::NonNull};
 
 use super::super::image_data::new_uint8_clamped_array_from_bytes;
-use super::{OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT};
+use super::{OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT, batch::PendingStrokes};
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::webidl;
 use crate::{
@@ -259,13 +259,22 @@ pub(super) fn with_canvas_like_pixels_mut<'s, F>(
 where
     F: FnOnce(&mut [u8], u32, u32),
 {
-    let Some(storage) = canvas_like_pixels(scope, canvas) else {
+    with_canvas_storage(scope, canvas, origin_clean, false, |storage| {
+        storage.write(|pixels| mutate(pixels, storage.width, storage.height));
+    })
+}
+
+pub(super) fn with_canvas_storage<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    origin_clean: bool,
+    allow_batch: bool,
+    mutate: impl FnOnce(&CanvasPixels),
+) -> bool {
+    let Some(storage) = canvas_storage(scope, canvas, allow_batch) else {
         return false;
     };
-    // The backing store is private to the canvas and belongs to this isolate.
-    // The pixel operation runs on the owner thread without calling JavaScript.
-    let pixels = unsafe { std::slice::from_raw_parts_mut(storage.data().as_ptr(), storage.len()) };
-    mutate(pixels, storage.width, storage.height);
+    mutate(&storage);
     if !origin_clean {
         set_canvas_like_origin_clean(scope, canvas, false);
     }
@@ -285,6 +294,7 @@ where
 /// renderer thread. Multiple views in this thread may own the same backing.
 #[derive(Clone)]
 pub(crate) struct CanvasPixels {
+    strokes: Option<PendingStrokes>,
     backing: v8::SharedRef<v8::BackingStore>,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -307,6 +317,7 @@ impl CanvasPixels {
             return None;
         }
         Some(Self {
+            strokes: None,
             backing,
             width,
             height,
@@ -328,9 +339,49 @@ impl CanvasPixels {
         std::ptr::eq(&*self.backing, &*other.backing)
             && self.width == other.width
             && self.height == other.height
+            && match (&self.strokes, &other.strokes) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+
+    fn with_bytes_mut(&self, f: impl FnOnce(&mut [u8])) {
+        // The backing store is private to the canvas and belongs to this
+        // isolate. No script runs or other view is used during the callback.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(self.data().as_ptr(), self.len()) };
+        f(pixels);
+    }
+
+    fn flush(&self) {
+        if let Some(batch) = &self.strokes {
+            let mut batch = batch.borrow_mut();
+            if !batch.is_empty() {
+                self.with_bytes_mut(|p| batch.flush(p, self.width));
+            }
+        }
+    }
+
+    pub(super) fn write(&self, f: impl FnOnce(&mut [u8])) {
+        self.flush();
+        self.with_bytes_mut(f);
+    }
+
+    pub(super) fn can_queue(&self, bounds: kurbo::Rect) -> bool {
+        self.strokes.is_some()
+            && bounds.width() <= 1024.
+            && bounds.height() <= 1024.
+            && bounds.width() * bounds.height() <= 65536.
+    }
+
+    pub(super) fn queue(&self, bounds: kurbo::Rect, stroke: moli_layout::PaintStroke) {
+        let batch = self.strokes.as_ref().expect("batchable canvas");
+        self.with_bytes_mut(|p| batch.borrow_mut().push(p, self.width, bounds, stroke));
     }
 
     pub(crate) fn pixels_copy(&self) -> Vec<u8> {
+        // The viewport and capture paths can read without a V8 context.
+        self.flush();
         self.backing.iter().map(Cell::get).collect()
     }
 
@@ -355,6 +406,7 @@ impl CanvasPixels {
     pub(crate) fn from_owned(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         assert_eq!(Some(rgba.len()), canvas_byte_len(width, height));
         Self {
+            strokes: None,
             backing: v8::ArrayBuffer::new_backing_store_from_vec(rgba).make_shared(),
             width,
             height,
@@ -374,6 +426,17 @@ pub(super) fn canvas_like_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<CanvasPixels> {
+    let storage = canvas_storage(scope, canvas, false)?;
+    // Finish any source draws before drawImage borrows the destination.
+    storage.flush();
+    Some(storage)
+}
+
+fn canvas_storage<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+    allow_batch: bool,
+) -> Option<CanvasPixels> {
     let (width, height) = canvas_like_dimensions(scope, canvas)?;
     #[cfg(feature = "webgl")]
     if let Some(gl) = super::webgl::for_canvas(scope, canvas) {
@@ -390,7 +453,14 @@ pub(super) fn canvas_like_pixels<'s>(
         return super::super::webgpu::canvas::pixels(scope, canvas);
     }
     let view = ensure_canvas_like_backing_store(scope, canvas)?;
-    CanvasPixels::from_view(scope, view, width, height)
+    let mut storage = CanvasPixels::from_view(scope, view, width, height)?;
+    // Only keep a command queue for bitmaps large enough to amortize it.
+    if storage.len() >= 256 * 1024
+        && let Some(context) = canvas_2d_context(scope, canvas)
+    {
+        storage.strokes = super::state::pending_strokes(scope, context, allow_batch);
+    }
+    Some(storage)
 }
 
 fn ensure_canvas_like_backing_store<'s>(
