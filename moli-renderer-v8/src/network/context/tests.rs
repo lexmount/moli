@@ -368,6 +368,7 @@ async fn registry_replaces_future_transport_without_rebinding_existing_loads() {
             authority.fetch_context().document_url(),
             None,
         ),
+        None,
     );
     authority.bind_object_url_access_key(key);
     let existing_load = authority

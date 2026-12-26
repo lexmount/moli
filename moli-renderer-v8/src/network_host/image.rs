@@ -236,7 +236,7 @@ pub(crate) fn start_image_element_resource_fetch(
         let mut response: crate::protocol_types::NavigationResponse = response.into();
         let manager = loader.parkable_image_manager(&resource_loader.task_runner());
         let encoded = manager.from_frozen_bytes(response.take_body_bytes());
-        let descriptor = image_response_descriptor_from_parkable(&response, &encoded);
+        let descriptor = local_image_response_descriptor(&request_url, &response, &encoded);
         let result = Ok(response);
         host.record_get_subresource_network_result_with_body_and_initiator(
             frame_id,
@@ -442,6 +442,18 @@ pub(crate) fn start_image_element_resource_fetch(
         None,
     );
     Ok(ImageElementResourceFetchStart::Pending)
+}
+
+/// Describes the image of a `blob:` or `data:` URL. The elements and stylesheets of
+/// a Document share its decoded images, so both loaders have to record that a blob
+/// is readable. The request client only resolves it for the origin of its creator.
+pub(super) fn local_image_response_descriptor(
+    request_url: &url::Url,
+    response: &crate::protocol_types::NavigationResponse,
+    encoded: &moli_parkable_image::ParkableImage,
+) -> Option<crate::native_bridge::ImageResponseDescriptor> {
+    image_response_descriptor_from_parkable(response, encoded)
+        .map(|descriptor| descriptor.with_blob_readback(request_url.scheme() == "blob"))
 }
 
 pub(crate) fn image_response_descriptor_from_parkable(

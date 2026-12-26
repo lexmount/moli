@@ -855,6 +855,8 @@ impl ScriptVm {
                                         && (pending.request_origin.same_origin_url(&pending.info.url)
                                             || (pending.info.url.scheme() == "file"
                                                 && pending.load.request_client().web_security_disabled())),
+                                    passed_cors: metadata.response_type
+                                        == crate::types::FetchResponseType::Cors,
                                 },
                             )
                         }

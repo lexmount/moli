@@ -2273,6 +2273,10 @@ impl ScriptVmPageRealmBootstrap {
                 promise_reject_dispatch.clone(),
                 page_inspector.child_context_registrar(),
             );
+        // An opaque origin is identified by the resource owner installed above.
+        context_host
+            .borrow_mut()
+            .refresh_main_document_object_url_access();
 
         let initialize_main_world = renderer_page_script_environment.is_none()
             || reuse_main_window_proxy
