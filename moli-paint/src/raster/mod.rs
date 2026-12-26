@@ -38,7 +38,7 @@ use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,
 };
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "molio"))]
 pub(crate) use shadows::box_shadow_bounds;
 pub(crate) use shadows::paint_box_shadow;
 use std::ops::Range;

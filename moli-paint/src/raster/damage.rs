@@ -153,6 +153,8 @@ fn draw_count(fragments: &[PaintFragment]) -> usize {
                     ..
                 } | PaintFragment::Border { .. }
                     | PaintFragment::Image(_)
+                    | PaintFragment::BoxShadow(_)
+                    | PaintFragment::TextDecoration(_)
             )
         })
         .count()
@@ -185,12 +187,24 @@ impl Damage {
                 rect, transform, ..
             } => (grid.snap_rect(*rect)?, *transform),
             PaintFragment::Image(image) => (grid.snap_rect(image.destination)?, image.transform),
+            PaintFragment::BoxShadow(shadow) => {
+                // The mask extent already includes the device transform and blur.
+                let bounds = super::box_shadow_bounds(shadow, self.scale);
+                if bounds == Rect::ZERO {
+                    return Some(());
+                }
+                return self.add_device(bounds);
+            }
+            PaintFragment::TextDecoration(line) => {
+                let Some(bounds) = crate::scene::text_decoration_bounds(line) else {
+                    return Some(());
+                };
+                return self.add(bounds, line.transform);
+            }
             PaintFragment::GlyphRun(_)
-            | PaintFragment::TextDecoration(_)
             | PaintFragment::TextShadow(_)
             | PaintFragment::Stroke(_)
-            | PaintFragment::Fill { .. }
-            | PaintFragment::BoxShadow(_) => clip?,
+            | PaintFragment::Fill { .. } => clip?,
             _ => return None,
         };
         self.add(to_backend_rect(rect)?, transform)
@@ -236,8 +250,14 @@ impl Damage {
     }
 
     fn add(&mut self, rect: Rect, transform: PaintTransform2D) -> Option<()> {
-        let bounds = device_transform(transform, self.scale).transform_rect_bbox(rect);
-        if !transform.is_finite() || !bounds.is_finite() {
+        if !transform.is_finite() {
+            return None;
+        }
+        self.add_device(device_transform(transform, self.scale).transform_rect_bbox(rect))
+    }
+
+    fn add_device(&mut self, bounds: Rect) -> Option<()> {
+        if !bounds.is_finite() {
             return None;
         }
         // Widen to include the antialiasing fringe at transformed edges.

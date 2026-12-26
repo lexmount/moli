@@ -3,8 +3,9 @@ use crate::{
     RasterPixelFormat, raster_buffer_layout, raster_snapshot_into, raster_snapshot_rows_into,
 };
 use moli_layout::{
-    PaintBlendMode, PaintBrush, PaintColor, PaintCompositeMode, PaintCornerRadii,
-    PaintCornerRadius, PaintFilter, PaintImage, PaintImageSampling, PaintRect, PaintViewport,
+    PaintBlendMode, PaintBoxShadow, PaintBrush, PaintColor, PaintCompositeMode, PaintCornerRadii,
+    PaintCornerRadius, PaintFilter, PaintImage, PaintImageSampling, PaintPoint, PaintRect,
+    PaintTextDecoration, PaintTextDecorationStyle, PaintViewport,
 };
 use std::sync::Arc;
 
@@ -70,6 +71,69 @@ fn moving_a_transformed_fill_repaints_both_extents_under_clips_and_occlusion() {
     new.fragments[1] = PaintFragment::solid_rect(PaintRect::new(4., 200., 26., 14.), BLUE);
     assert_eq!(assert_repaint(&old, &new), [16..46, 298..323]);
     assert_eq!(assert_repaint(&new, &old), [16..46, 298..323]);
+}
+
+#[test]
+fn moving_shadows_repaint_the_old_and_new_masks() {
+    for (inset, blur, spread) in [(false, 5.5, 2.), (true, 4., 3.), (false, 0., -1.)] {
+        let mut old = PaintSnapshot::new(PaintViewport::new(64, 256, 1.25), PaintColor::WHITE);
+        let shadow = |y| {
+            PaintFragment::BoxShadow(PaintBoxShadow {
+                rect: PaintRect::new(6., 2., 35., 17.),
+                radii: PaintCornerRadii::all(PaintCornerRadius::new(5., 5.)),
+                color: RED,
+                offset: PaintPoint::new(3.5, -4.25),
+                blur_radius: blur,
+                spread_radius: spread,
+                inset,
+                transform: PaintTransform2D::new([1., 0.3, -0.1, 1., 5., y]),
+            })
+        };
+        old.push_fragment(shadow(23.25));
+        old.push_fragment(fill(121., BLUE));
+        let mut new = old.clone();
+        new.fragments[0] = shadow(201.75);
+        let rows = assert_repaint(&old, &new);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].end < 120 && rows[1].start > 200);
+        assert_eq!(assert_repaint(&new, &old), rows);
+        new.fragments.remove(0);
+        assert_eq!(assert_repaint(&old, &new), rows[..1]);
+        assert_eq!(assert_repaint(&new, &old), rows[..1]);
+    }
+}
+
+#[test]
+fn decoration_damage_includes_caps_and_thin_waves_after_scaling() {
+    use PaintTextDecorationStyle::*;
+    for (style, thickness) in [
+        (Solid, 2.),
+        (Double, 3.),
+        (Dotted, 3.),
+        (Dashed, 2.),
+        (Wavy, 0.2),
+        (Wavy, 4.),
+    ] {
+        let mut old = PaintSnapshot::new(PaintViewport::new(64, 256, 2.), PaintColor::WHITE);
+        old.push_fragment(fill(150., BLUE));
+        let mut new = old.clone();
+        new.fragments.insert(
+            0,
+            PaintFragment::TextDecoration(PaintTextDecoration {
+                x: 6.,
+                y: 0.,
+                width: 40.5,
+                thickness,
+                color: RED,
+                style,
+                transform: PaintTransform2D::new([1., -0.25, 0., 2., 0., 70.25]),
+            }),
+        );
+        let rows = assert_repaint(&old, &new);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].start > 0 && rows[0].end < 220);
+        assert_eq!(assert_repaint(&new, &old), rows);
+    }
 }
 
 #[test]
