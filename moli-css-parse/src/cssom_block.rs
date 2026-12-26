@@ -136,7 +136,8 @@ impl CssDeclarationBlock {
 
     pub fn set_parsed_property(&mut self, mut parsed: ParsedCssomProperty) -> CssSetResult {
         if parsed.is_removal() {
-            return if self.remove_property_by_id(parsed.property()).changed {
+            // Empty CSSOM assignments and Typed OM delete only need the change flag.
+            return if self.remove_property_by_id(parsed.property(), false).changed {
                 CssSetResult::ChangedPropertySet
             } else {
                 CssSetResult::Unchanged
@@ -165,20 +166,25 @@ impl CssDeclarationBlock {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return CssRemoveResult::default();
         };
-        self.remove_property_by_id(&property)
+        self.remove_property_by_id(&property, true)
     }
 
-    fn remove_property_by_id(&mut self, property: &PropertyId) -> CssRemoveResult {
+    fn remove_property_by_id(
+        &mut self,
+        property: &PropertyId,
+        return_old_value: bool,
+    ) -> CssRemoveResult {
         let Some(first) =
             self.with_declarations(|block| block.first_declaration_to_remove(property))
         else {
             return CssRemoveResult::default();
         };
-        let old_value = self.with_declarations(|block| property_value_by_id(block, property));
+        let old_value = return_old_value
+            .then(|| self.with_declarations(|block| property_value_by_id(block, property)));
         self.mutate(|block| block.remove_property(property, first));
         CssRemoveResult {
             changed: true,
-            old_value: Some(old_value),
+            old_value,
         }
     }
 }
@@ -495,6 +501,36 @@ mod tests {
         assert_eq!(copy.property_value("color").as_deref(), Some("blue"));
         assert_eq!(source.css_text(), "width: 10px; height: 20px;");
         assert!(Arc::ptr_eq(&published, &source.publish()));
+    }
+
+    #[test]
+    fn empty_assignment_removes_the_same_entries_without_requesting_old_css() {
+        for (text, name, expected) in [
+            ("margin: 1px 2px !important", "margin", "1px 2px"),
+            ("margin: var(--gap)", "margin", "var(--gap)"),
+            ("margin-top: 2px", "margin", ""),
+            ("--theme: tomato", "--theme", "tomato"),
+            ("width: 8px", "width", "8px"),
+        ] {
+            let mut explicit = parse_declaration_block(text);
+            explicit.publish();
+            let mut assigned = explicit.clone();
+            assert_eq!(
+                explicit.remove_property(name).old_value.as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                assigned.set_parsed_property(parse_property(name, "", false)),
+                CssSetResult::ChangedPropertySet
+            );
+            assert_eq!(assigned, explicit);
+            let published = assigned.publish();
+            assert_eq!(
+                assigned.set_parsed_property(parse_property(name, "", false)),
+                CssSetResult::Unchanged
+            );
+            assert!(Arc::ptr_eq(&published, &assigned.publish()));
+        }
     }
 
     #[test]
