@@ -324,6 +324,8 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         .native_bridge_mut()
         .static_handle_node_list_wrapper_template();
     let wrapper = crate::native_value::new_node_list_snapshot(scope, template, snapshot);
+    #[cfg(test)]
+    unsafe { &mut *runtime_ptr }.observe_static_snapshot(scope, wrapper, nodes);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(wrapper.set_internal_field(0, runtime_external.into()));
     assert!(wrapper.set_internal_field(COLLECTION_KIND_FIELD, state.into()));

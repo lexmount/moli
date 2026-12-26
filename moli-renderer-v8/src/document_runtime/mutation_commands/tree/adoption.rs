@@ -71,6 +71,15 @@ impl TreeAdoptionPlan {
         } else {
             Vec::new()
         };
+        #[cfg(test)]
+        if !targets.is_empty() {
+            unsafe { &mut *host_ptr }.observe_adoption(
+                targets
+                    .iter()
+                    .filter(|target| target.old_document != target.new_document)
+                    .map(|target| target.handle),
+            );
+        }
         let shadow_roots = targets
             .iter()
             .filter(|target| {

@@ -19,6 +19,8 @@ use super::{PageScriptHost, RuntimeObservableContextToken};
 use dense_reflector_map::DenseReflectorMap;
 
 mod dense_reflector_map;
+#[cfg(test)]
+pub(crate) mod detached;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
@@ -500,6 +502,8 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
 pub(super) struct BridgeIdentityStore {
     reflector_handles: IndexSet<BridgeHandle>,
     live_collections: LiveCollectionStore,
+    #[cfg(test)]
+    audit: Option<detached::SnapshotAudit>,
     default_world_wrapper_cache: Rc<RefCell<BridgeContextWrapperCache>>,
     // Reflector IDs belong to this bridge. The same isolated world may span
     // several Hosts, but only its Contexts in this Host share this cache.
