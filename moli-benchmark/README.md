@@ -512,6 +512,53 @@ Run the command with `--help` to see fixture, public-site, sampling, and output
 options. The pull-request workflows under `.github/workflows/` are the source
 of truth for CI execution and permissions.
 
+## Static NodeList snapshots
+
+Use `scripts/benchmark-static-nodelists.py` on Linux to compare release binaries.
+Build each revision with `cargo build --locked --release -p moli` in its own
+worktree. From `moli-benchmark/`, choose CPUs available to your process and
+give the same candidate a second label to measure run-to-run variation.
+
+```bash
+probe=(uv run python scripts/benchmark-static-nodelists.py --cpus 20,21
+  --binary base=/path/to/base/moli --binary pr=/path/to/candidate/moli
+  --binary aa=/path/to/candidate/moli)
+
+"${probe[@]}" --suite time --rounds 18 --output time.jsonl
+"${probe[@]}" --suite fetch --rounds 18 --output cold.jsonl
+"${probe[@]}" --suite soak --rounds 3 --batches 1600 --output pairs.jsonl
+"${probe[@]}" --suite soak --rounds 3 --cases query-8192 --scale 1 --batches 200 --passive --output queries.jsonl
+"${probe[@]}" --suite memory --rounds 3 --output held.jsonl
+"${probe[@]}" --suite natural --rounds 3 --output released.jsonl
+"${probe[@]}" --suite churn --rounds 3 --output pages.jsonl
+```
+
+The first JSONL line records the configuration and hashes. Remaining lines
+pair results by round and case. Compare the median of per-round fractional
+savings `1 - pr / base` with the median absolute variation `abs(1 - pr / aa)`.
+The CDP timer includes the evaluation round trip. The local catalogue in
+`fetch` includes process startup, layout and exit. Use `--mode lazy` to repeat
+the default Realtime workloads with on-demand layout.
+
+The default soak moves two nodes between fragments and checks 1,000 mutation
+records per batch. It samples process memory and isolate heaps every ten
+batches. With `--passive` only Linux process counters are sampled during the
+run. Idle and forced-GC measurements follow the last batch. The `memory`
+probe retains and then releases snapshots across forced collections. The
+`natural` probe checks sampled weak references after idle and JS allocations
+before forcing GC. The `churn` probe closes fresh targets with live snapshots.
+Anonymous PSS includes allocator retention. The embedder heap alone cannot
+account for the backing slices allocated by Rust.
+
+For an ownership comparison, apply `scripts/benchmark-static-nodelists-table.patch`
+from the repository root in a disposable candidate worktree, using
+`git apply --exclude=moli-v8-util/src/finalizers.rs moli-benchmark/scripts/benchmark-static-nodelists-table.patch`.
+This benchmark-only variant keeps inline singletons and shared slices, and
+registers multi-node snapshots with weak finalizers. Applying the entire patch
+in a second worktree also raises the global finalizer scan interval from 64
+to 4,096. Include those binaries with two more `--binary` arguments and
+choose a multiple of five rounds to balance the run order.
+
 ## Memory after closing pages
 
 Build each revision with `cargo build -p moli --locked --release`, then run both
