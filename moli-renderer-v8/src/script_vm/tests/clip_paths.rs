@@ -52,35 +52,29 @@ fn insets_that_meet_hide_the_box() {
     assert_box_clipped("clip-path:inset(0 60%)", &[], &[(90, 50), (110, 50)]);
 }
 
-/// Hit testing still takes the whole rectangle of a rounded inset.
 #[test]
-fn an_inset_paints_rounded_corners() {
-    let mut vm = new_rendered_test_vm(
-        "https://clip-paths.test/",
-        "<!doctype html><body style='margin:0'><div style='width:200px;height:100px;
-         background:lime;clip-path:inset(10px round 30px)'></div>",
+fn a_rounded_inset_cuts_its_corners_off() {
+    assert_box_clipped(
+        "clip-path:inset(10px round 30px)",
+        &[(100, 50), (40, 12), (12, 40)],
+        &[(100, 5), (12, 12), (187, 87)],
     );
-    let snapshot = vm
-        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(200, 100, 1.0))
-        .unwrap()
-        .unwrap();
-    let pixels = moli_paint::raster_snapshot(&snapshot).unwrap().rgba;
-
-    for (x, y, is_visible) in [
-        (100, 50, true),
-        (40, 12, true),
-        (12, 40, true),
-        (100, 5, false),
-        (12, 12, false),
-        (187, 87, false),
-    ] {
-        let offset = (y * 200 + x) * 4;
-        assert_eq!(
-            pixels[offset..offset + 4] == LIME,
-            is_visible,
-            "paint at {x}, {y}"
-        );
-    }
+    assert_box_clipped(
+        "clip-path:inset(0 round 50%)",
+        &[(100, 2), (2, 50), (40, 20)],
+        &[(10, 10), (190, 10), (190, 90), (10, 90)],
+    );
+    assert_box_clipped(
+        "clip-path:inset(0 round 0 60px)",
+        &[(2, 2), (197, 97)],
+        &[(197, 2), (2, 97)],
+    );
+    // Radii that do not fit shrink to 50 pixels.
+    assert_box_clipped(
+        "clip-path:inset(0 round 200px)",
+        &[(20, 20), (180, 80), (55, 2)],
+        &[(5, 5), (194, 94)],
+    );
 }
 
 #[test]
