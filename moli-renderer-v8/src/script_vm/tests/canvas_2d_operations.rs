@@ -37,3 +37,17 @@ globalThis.canvasChecks = (() => {{
 fn canvas_patterns_preserve_source_snapshots_and_apply_pattern_transforms() {
     check_canvas_operations(include_str!("canvas_patterns.js"), "", 288);
 }
+
+#[test]
+fn compositing_operators_agree_across_drawing_apis_and_realms() {
+    let vectors = serde_json::to_string(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-canvas/src/composite_chromium_145.tsv"
+    )))
+    .unwrap();
+    check_canvas_operations(
+        include_str!("canvas_compositing.js"),
+        &format!(", {vectors}"),
+        4320,
+    );
+}
