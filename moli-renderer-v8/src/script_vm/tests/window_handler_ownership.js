@@ -17,6 +17,7 @@
       const source = owners[s];
       for (const name of names) {
         const descriptor = Object.getOwnPropertyDescriptor(source, name);
+        const CalleeTypeError = descriptor.get.constructor('return TypeError')();
         for (let t = 0; t < owners.length; ++t) {
           const target = owners[t];
           const prefix = `${s}->${t}:${name}`;
@@ -33,6 +34,26 @@
             return target[name] === null && descriptor.get.call(target) === null;
           });
           owners.forEach(owner => { owner[name] = null; });
+        }
+
+        let traps = 0;
+        const trap = () => { ++traps; throw new Error('author Proxy trap'); };
+        const revoked = Proxy.revocable(source, {});
+        revoked.revoke();
+        const invalid = [{}, Object.create(source), new Proxy(source, {}),
+          new Proxy(source, {get: trap, getPrototypeOf: trap, has: trap}), revoked.proxy];
+        for (let i = 0; i < invalid.length; ++i) {
+          for (const operation of ['get', 'set']) {
+            check(`${s}:${name}:${operation}:invalid-${i}`, [true, 0], () => {
+              traps = 0;
+              try {
+                descriptor[operation].call(invalid[i], () => {});
+                return [false, traps];
+              } catch (error) {
+                return [error instanceof CalleeTypeError, traps];
+              }
+            });
+          }
         }
       }
     }
