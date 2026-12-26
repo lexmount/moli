@@ -739,7 +739,7 @@ fn media_list_indexes_read_the_current_native_list_and_do_not_accept_overrides()
 
 #[test]
 fn media_list_serialized_outputs_follow_mutations_and_owner_changes() {
-    let mut vm = new_storage_html_test_vm("https://media-output-invalidation.test/");
+    let mut vm = new_storage_html_test_vm("https://live-media-list.test/");
     let result = vm
         .eval(
             r#"
@@ -754,6 +754,8 @@ fn media_list_serialized_outputs_follow_mutations_and_owner_changes() {
         style.media = 'screen';
         log.push(sample(outer));
         inner.deleteMedium('screen');
+        log.push(sample(inner), inner.item(1) === null, inner[1] === undefined);
+        rule.cssText = '@media screen, speech { div {} }';
         log.push(sample(inner));
         sheet.deleteRule(0);
         inner.mediaText = 'speech, screen';
@@ -764,6 +766,9 @@ fn media_list_serialized_outputs_follow_mutations_and_owner_changes() {
         .unwrap();
     assert_eq!(
         result,
-        "print/print/|screen, print/screen/print|screen/screen/|print/print/|speech, screen/speech/screen"
+        concat!(
+            "print/print/|screen, print/screen/print|screen/screen/|print/print/|true|true|",
+            "screen, speech/screen/speech|speech, screen/speech/screen"
+        )
     );
 }
