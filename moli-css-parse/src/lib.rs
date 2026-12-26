@@ -35,7 +35,7 @@ pub use font_face::{
 };
 pub use font_palette::CssFontPaletteValuesProperty;
 pub use font_selection::{FontSelectionCapabilities, FontSelectionRange};
-pub use math::{balanced_function_len, format_css_numeric_literal, number_len};
+pub use math::format_css_numeric_literal;
 pub use media::{
     MediaQueryNotFound, ParsedSourceSizes, append_media_query_list_medium,
     delete_media_query_list_medium, evaluate_media_query_list, parse_media_query_list,
@@ -45,7 +45,7 @@ pub use root_margin::ObserverMargin;
 pub use style::moli_declaration_block::{CssRemoveResult, CssSetResult, ParsedCssomProperty};
 pub use style::moli_numeric::{
     CssNumericContext, UnitlessAngle, UnitlessLength, parse_angle_degrees, parse_number,
-    parse_px_length, starts_with_supported_math_function,
+    parse_px_length,
 };
 pub use style::moli_rule_tree::{
     CssRuleInsertError, CssStylesheetRuleTree as CssNativeStylesheet,

@@ -6197,6 +6197,7 @@ dependencies = [
 name = "moli-svg"
 version = "0.1.0"
 dependencies = [
+ "cssparser",
  "kurbo",
  "moli-css-parse",
  "svgtypes",
