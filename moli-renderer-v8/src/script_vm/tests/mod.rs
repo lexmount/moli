@@ -2334,6 +2334,7 @@ mod dom_exception_proxy_identity;
 mod dom_token_list_values;
 mod encrypted_media_handlers;
 mod input_value_modes;
+mod media_constructor_prototypes;
 mod option_select_values;
 mod svg_href_reflection;
 mod svg_marker_orient;
