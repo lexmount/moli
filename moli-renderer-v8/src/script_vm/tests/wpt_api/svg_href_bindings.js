@@ -94,6 +94,16 @@
           });
           return invoke(getter, element) === original && reads === 0;
         });
+        check(prefix + '/borrowed-foreign-getter', () => invoke(foreign, real) === value);
+        check(prefix + '/borrowed-foreign-getter-cold', () => {
+          const element = make(),
+            first = invoke(foreign, element);
+          return (
+            first === element.href &&
+            Object.getPrototypeOf(first) === realm.SVGAnimatedString.prototype
+          );
+        });
+        check(prefix + '/foreign-error-realm', () => typeError(foreign, {}, other));
       }
     }
   }
