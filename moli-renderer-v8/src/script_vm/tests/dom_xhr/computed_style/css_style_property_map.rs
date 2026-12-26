@@ -235,3 +235,17 @@ fn css_style_property_maps_reify_scoped_names_without_splitting_lists() {
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
     assert_eq!(result["cases"].as_array().map(Vec::len), Some(600));
 }
+
+#[test]
+fn typed_default_keywords_and_compound_values_retain_their_category() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-typed-default-keywords.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm
+        .eval(include_str!("css_typed_default_keywords.js"))
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]));
+    assert_eq!(result["checks"], 1672);
+}
