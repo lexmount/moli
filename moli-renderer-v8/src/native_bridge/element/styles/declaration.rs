@@ -10,11 +10,10 @@ pub(crate) use identity::StyleMode;
 pub(super) use identity::style_runtime_and_handle_from_object;
 pub(super) use observation::StyleComputationContext;
 pub(crate) use observation::{ComputedStyleRead, StyleObservation};
-use parse::style_entries;
 pub(super) use parse::{
     replace_inline_style_block, set_inline_style_css_text, set_inline_style_property,
 };
-pub(super) use properties::{all_shorthand_applies_to, style_property_exists};
+pub(super) use properties::style_property_exists;
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 #[cfg(any(feature = "devtools", test))]
 pub(super) use values::SnapshotProperties;

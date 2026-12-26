@@ -206,8 +206,16 @@ fn computed_style_property_value_from_moli(
         "print-color-adjust" => (true, "economy"),
         "scrollbar-width" => (false, "auto"),
         "transition-property" | "transition-behavior" => {
-            return inline_style_entry_for_inline_style(runtime, handle, property)
-                .map(|entry| entry.value);
+            let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+            return runtime
+                .element_inline_style_declaration_state(handle)?
+                .block
+                .with_declarations(|block| {
+                    let (declaration, _) = block.get(id.as_shorthand().err()?)?;
+                    let mut text = String::new();
+                    declaration.to_css(&mut text).ok()?;
+                    Some(text)
+                });
         }
         _ => return None,
     };
