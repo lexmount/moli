@@ -1181,3 +1181,79 @@ fn cssom_reads_expanded_longhands_from_the_inline_declarations() {
         r#"["calc(15px)/auto","calc(50% + 2px)/4px","4px/calc(50% + 2px)","opacity","allow-discrete","important","3",""]"#
     );
 }
+
+#[test]
+fn cssom_animation_names_follow_the_shorthand_grammar() {
+    let mut vm = realtime_vm("<!doctype html><div id=target></div>");
+    let names = vm.eval(r#"
+        ["1s linear infinite alternate anim", "spin 1s ease, 200ms fade-in forwards", "none", '1s "linear"']
+          .map(value => { target.style.animation = value; return target.style.animationName; })
+          .join("|")
+    "#).unwrap();
+    assert_eq!(names, "anim|spin, fade-in|none|linear");
+}
+
+#[test]
+fn cssom_keyframes_survive_deeply_nested_media_rules() {
+    for depth in [32, 33] {
+        let mut vm = realtime_vm(&format!(
+            "<!doctype html><style>{}@keyframes anim {{ from {{ left: 0px }} to {{ left: 10px }} }}{}</style>\
+             <div id=target style='animation: anim 10s paused'></div>",
+            "@media all {".repeat(depth),
+            "}".repeat(depth),
+        ));
+        assert_eq!(
+            vm.eval("target.getAnimations()[0].animationName").unwrap(),
+            "anim"
+        );
+    }
+}
+
+#[test]
+fn cssom_keyframe_endpoints_use_the_nested_live_rules() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          @media all {
+            @supports (display: block) {
+              @keyframes move { from { left: 0px; } to { left: 20px; } }
+            }
+          }
+        </style><div id=target style="animation: move 10s paused"></div>"#,
+    );
+    let values = vm
+        .eval(
+            r#"
+        const keys = document.styleSheets[0].cssRules[0].cssRules[0].cssRules[0];
+        [target.getAnimations()[0].animationName, keys.findRule("from").style.left,
+         keys.findRule("to").style.left].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(values, "move|0px|20px");
+}
+
+#[test]
+fn cssom_keyframes_recover_declarations_independently_at_each_offset() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          @keyframes fade {
+            from { background-color: rgb(0 128 0 / 50%); width: calc(7px * up); }
+            to { background-color: rgb(0 128 0 / 50%); width: calc(10px + 1vmin + 10%); }
+          }
+        </style><div id=target style="animation: fade 10s paused"></div>"#,
+    );
+    let values = vm
+        .eval(
+            r#"
+        const keys = document.styleSheets[0].cssRules[0];
+        const start = keys.findRule("0%").style, end = keys.findRule("100%").style;
+        [target.getAnimations()[0].animationName, start.backgroundColor, end.backgroundColor,
+         start.width, end.width].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        values,
+        "fade|rgba(0, 128, 0, 0.5)|rgba(0, 128, 0, 0.5)||calc(10% + 10px + 1vmin)"
+    );
+}
