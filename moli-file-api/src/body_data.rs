@@ -250,11 +250,28 @@ impl BodyDataWriter {
         read_pooled_range(&self.disk_chunks, &self.memory, offset, count)
     }
 
+    /// Bytes held in the exceptional in-memory tail, excluding disk extents.
+    pub fn fallback_memory_bytes(&self) -> usize {
+        if self.disk_write_failed {
+            self.memory.len()
+        } else {
+            0
+        }
+    }
+
+    /// The primary response must remain readable. Disk exhaustion turns the
+    /// spill threshold into a soft limit for this writer. Report the first
+    /// transition only, without recording request or response content.
     pub fn append_or_buffer(&mut self, mut bytes: &[u8]) {
+        if self.disk_write_failed {
+            self.memory.extend_from_slice(bytes);
+            self.len += bytes.len();
+            return;
+        }
         if self.try_append(bytes).is_ok() {
             return;
         }
-        // Capture is best-effort. Keep every extent that still fits before
+        // Keep every extent that still fits before
         // retaining the unwritten remainder in memory.
         self.len = self.len.saturating_add(bytes.len());
         let chunk_size = self.memory_limit.max(1);
@@ -265,11 +282,18 @@ impl BodyDataWriter {
             if self.memory.len() == chunk_size && !self.flush_memory_to_disk() {
                 self.disk_write_failed = true;
                 self.memory.extend_from_slice(bytes);
+                tracing::warn!(
+                    pool_available = self.disk_pool.is_some(),
+                    memory_bytes = self.memory.len(),
+                    "response body spill unavailable, retaining the remaining bytes in memory",
+                );
                 break;
             }
         }
     }
 
+    /// Strict capture/replay path. Keep the existing prefix on failure and
+    /// never silently promote an optional copy to unbounded memory.
     pub fn try_append(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
@@ -278,6 +302,9 @@ impl BodyDataWriter {
             .len
             .checked_add(bytes.len())
             .ok_or_else(|| io::Error::other("body length overflow"))?;
+        if length > self.memory_limit && (self.disk_pool.is_none() || self.disk_write_failed) {
+            return Err(io::Error::other("body disk storage unavailable"));
+        }
         if !self.will_use_disk(bytes.len()) {
             self.memory.extend_from_slice(bytes);
             self.len = length;
@@ -393,4 +420,29 @@ fn read_pooled_range(
         })?;
     buffer.copy_from_slice(remaining);
     Ok(bytes)
+}
+
+#[test]
+fn unavailable_disk_limits_optional_copies_without_truncating_the_primary_body() {
+    for pool in [None, Some(DiskPool::new(Some(0)).unwrap())] {
+        let mut writer = BodyDataWriter::new(4, pool);
+        writer.try_append(b"abcd").unwrap();
+        assert!(writer.try_append(b"e").is_err());
+        assert_eq!(writer.read_range(0, 5).unwrap(), b"abcd");
+        assert_eq!(writer.fallback_memory_bytes(), 0);
+        writer.append_or_buffer(b"ef");
+        writer.append_or_buffer(b"gh");
+        assert_eq!(writer.fallback_memory_bytes(), 8);
+        assert_eq!(writer.read_range(0, 8).unwrap(), b"abcdefgh");
+    }
+}
+
+#[test]
+fn pool_exhaustion_preserves_extents_and_counts_only_the_fallback_tail() {
+    let mut writer = BodyDataWriter::new(4, Some(DiskPool::new(Some(4)).unwrap()));
+    writer.append_or_buffer(b"abcdefghij");
+    assert_eq!(writer.fallback_memory_bytes(), 6);
+    writer.append_or_buffer(b"kl");
+    assert_eq!(writer.fallback_memory_bytes(), 8);
+    assert_eq!(writer.read_range(0, 12).unwrap(), b"abcdefghijkl");
 }
