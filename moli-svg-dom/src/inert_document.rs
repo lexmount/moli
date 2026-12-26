@@ -488,6 +488,21 @@ mod tests {
     }
 
     #[test]
+    fn image_document_uses_generic_family_defaults_for_em_lengths() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="8">
+                <rect width="1em" height="4" style="font-family:monospace"/>
+                <rect width="1em" height="4" y="4" style="font-family:serif"/>
+            </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(20.0, 8.0)).unwrap());
+        for (y, width) in [(2, 13), (6, 16)] {
+            assert_eq!(at(&rendered, width - 1, y)[3], 255);
+            assert_eq!(at(&rendered, width, y)[3], 0);
+        }
+    }
+
+    #[test]
     fn image_document_paints_use_effects_in_instance_coordinates() {
         let parsed = image(
             br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32">
