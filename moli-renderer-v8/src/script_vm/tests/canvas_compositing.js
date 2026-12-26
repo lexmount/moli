@@ -31,6 +31,14 @@
     for (let i = 0; i < 64; i += 4) data.set(rgba, i);
     call(context, 'putImageData', new owner.ImageData(data, 4, 4), 0, 0);
   };
+  const greenStyle = (context, style) => {
+    if (style === 'solid') return '#00ff00';
+    const source = new owner.OffscreenCanvas(1, 1),
+      sourceContext = source.getContext('2d');
+    sourceContext.fillStyle = '#00ff00';
+    sourceContext.fillRect(0, 0, 1, 1);
+    return call(context, 'createPattern', source, 'repeat');
+  };
   const golden = references
     .split('\n')
     .filter(row => row.trim() && !row.startsWith('#'))
@@ -71,6 +79,47 @@
         }
         near(pixel(context), ref.expected);
       });
+    }
+  }
+  const expected = (operation, alpha) => {
+    let color;
+    switch (operation) {
+      case 'copy':
+        color = [0, 255, 0, 255 * alpha];
+        break;
+      case 'destination-in':
+        color = [255, 0, 0, 255 * alpha];
+        break;
+      case 'destination-out':
+      case 'xor':
+        color = [255, 0, 0, 255 * (1 - alpha)];
+        break;
+      case 'multiply':
+        color = [255 * (1 - alpha), 0, 0, 255];
+        break;
+      case 'screen':
+        color = [255, 255 * alpha, 0, 255];
+        break;
+    }
+    return color[3] === 0 ? [0, 0, 0, 0] : color;
+  };
+  for (const style of ['solid', 'pattern']) {
+    for (const operation of ['copy', 'destination-in', 'destination-out', 'xor', 'multiply', 'screen']) {
+      for (const alpha of [0, 0.5, 1]) {
+        check(`${style} ${operation} globalAlpha=${alpha}`, () => {
+          const [, context] = make();
+          upload(context, [255, 0, 0, 255]);
+          context.fillStyle = greenStyle(context, style);
+          context.globalCompositeOperation = operation;
+          context.globalAlpha = alpha;
+          call(context, 'fillRect', 0, 0, 2, 2);
+          near(pixel(context), expected(operation, alpha));
+          near(
+            pixel(context, 3, 3),
+            ['copy', 'destination-in'].includes(operation) ? [0, 0, 0, 0] : [255, 0, 0, 255]
+          );
+        });
+      }
     }
   }
   return rows;
