@@ -3050,6 +3050,87 @@ fn cli_networkidle_timeout_logs_warning_and_returns_best_effort_output() -> Resu
     Ok(())
 }
 
+struct EndlessRequestFixtureServer {
+    base_url: String,
+    task: JoinHandle<()>,
+}
+
+impl EndlessRequestFixtureServer {
+    async fn spawn() -> Result<Self> {
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    Html(
+                        r#"<!doctype html><meta charset="utf-8"><body>busy<script>
+  fetch('/never').then(() => {});
+</script>"#,
+                    )
+                }),
+            )
+            .route("/never", get(std::future::pending::<&'static str>));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("endless request fixture should serve");
+        });
+        Ok(Self {
+            base_url: format!("http://{addr}"),
+            task,
+        })
+    }
+
+    fn url(&self) -> String {
+        format!("{}/", self.base_url)
+    }
+
+    async fn shutdown(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
+}
+
+#[test]
+fn cli_endless_request_reports_wait_timeout_and_captures_screenshot() -> Result<()> {
+    let runtime = fixture_runtime()?;
+    let server = runtime.block_on(EndlessRequestFixtureServer::spawn())?;
+    let url = server.url();
+    let output = Command::new(env!("CARGO_BIN_EXE_moli"))
+        .args([
+            "fetch",
+            "--http-no-proxy",
+            "*",
+            "--realtime",
+            "--resource",
+            "--wait-until",
+            "networkidle",
+            "--timeout-ms",
+            "5000",
+            "--dump",
+            "screenshot",
+            &url,
+        ])
+        .output()?;
+    runtime.block_on(server.shutdown());
+
+    let stderr = clean_output(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr}");
+    assert!(
+        output.stdout.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "screenshot capture must still produce PNG output: stdout_bytes={} stderr={stderr}",
+        output.stdout.len()
+    );
+    assert!(
+        stderr.contains("fetch readiness wait timed out; returning best-effort page"),
+        "stderr={stderr}"
+    );
+    assert!(stderr.contains("wait_until=NetworkIdle"), "stderr={stderr}");
+    assert!(stderr.contains("timeout_ms=5000"), "stderr={stderr}");
+    Ok(())
+}
+
 fn assert_cli_best_effort_stage_uses_remaining_deadline(
     wait_until: &str,
     path: &str,

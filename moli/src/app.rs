@@ -21,8 +21,8 @@ use anyhow::Result;
 use anyhow::{Context, anyhow};
 use clap::Parser;
 use moli_core::runtime::{
-    Browser, FetchReadinessTimeout, FetchedDocument, NavigationRuntimeConfig,
-    RawDocumentFetchPolicy, storage_partition::StoragePartitionState,
+    Browser, FetchBestEffortTimeout, FetchReadinessTimeout, FetchedDocument,
+    NavigationRuntimeConfig, RawDocumentFetchPolicy, storage_partition::StoragePartitionState,
 };
 use moli_fetch::{CookieHeaderPolicy, NetworkFetchFailureContext, Request};
 use moli_protocol_server::ProtocolServer;
@@ -163,8 +163,8 @@ async fn run_cli_with_transport<W: Write>(
                 let fetch_result = readiness
                     .fetch_document(&browser, request, raw_document_fetch_policy)
                     .await;
-                let fetched_document = match fetch_result {
-                    Ok(document) => document,
+                let (fetched_document, best_effort_timeout) = match fetch_result {
+                    Ok(result) => result,
                     Err(error) => {
                         return Err(with_fetch_context(
                             raw_document_output.map_fetch_error(error),
@@ -174,7 +174,12 @@ async fn run_cli_with_transport<W: Write>(
                 };
 
                 let mut page = match fetched_document {
-                    FetchedDocument::Page(page) => page,
+                    FetchedDocument::Page(page) => {
+                        if let Some(timeout) = best_effort_timeout.as_ref() {
+                            report_best_effort_timeout(&config, &page, timeout);
+                        }
+                        page
+                    }
                     FetchedDocument::Raw(raw_document) => {
                         let http_failure = http_status_failure(
                             &args,
@@ -501,6 +506,32 @@ impl fmt::Debug for CliFetchFailureContext {
             .field("has_reason", &!self.reason.is_empty())
             .finish()
     }
+}
+
+/// Reports a best-effort readiness timeout when the active log filter hides the
+/// warning emitted by the runtime layer. Normal fetch output remains quiet, but
+/// the timeout path is always visible to the caller.
+fn report_best_effort_timeout(
+    config: &AppConfig,
+    page: &moli_core::page::Page,
+    timeout: &FetchBestEffortTimeout,
+) {
+    if crate::telemetry::warn_enabled(&config.log_filter) {
+        return;
+    }
+    let stderr = std::io::stderr();
+    let mut stderr = stderr.lock();
+    let _ = writeln!(
+        stderr,
+        "fetch readiness wait timed out; returning best-effort page page_id={} url={} final_url={} wait_until={:?} timeout_ms={} remaining_ms={} error={}",
+        page.page_id(),
+        page.requested_url(),
+        page.final_url(),
+        timeout.wait_until(),
+        timeout.timeout().as_millis(),
+        timeout.remaining().as_millis(),
+        timeout.error(),
+    );
 }
 
 fn with_fetch_context(error: anyhow::Error, url: &str) -> anyhow::Error {

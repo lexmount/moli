@@ -217,7 +217,7 @@ impl Options {
             .fetch_mut()
             .set_tls_credentials(self.ca_bundle, None, None, None);
         let browser = Browser::new(config).map_err(Failure::engine)?;
-        let document = browser
+        let (document, _) = browser
             .fetch_request_document_allow_http_error_with_wait_until_deadline(
                 self.request,
                 RenderedDomWaitUntil::Load,
