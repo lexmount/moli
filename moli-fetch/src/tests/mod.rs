@@ -5855,6 +5855,54 @@ fn fetch_client_respects_host_transfer_cap_for_parallel_same_host_requests() {
 }
 
 #[test]
+fn http1_socket_wait_counts_only_against_the_request_deadline() -> Result<()> {
+    fn check(url: &str, other: Option<&str>) -> Result<()> {
+        let mut config = FetchConfig::default();
+        if other.is_some() {
+            config.set_transport_connection_limits(None, Some(1), None);
+        } else {
+            config.set_transport_connection_limits(Some(1), None, None);
+        }
+        config.set_connect_timeout_ms(Some(200));
+        config.set_request_timeout_ms(300);
+        config.set_tls_verify_host(false);
+        let runtime = FetchRuntimeOwner::new(&config, new_shared_browser_cookie_store());
+        let request = Request::get(url)?;
+        let first = runtime.submit(request.without_request_timeout())?;
+        let request = Request::get(other.unwrap_or(url))?;
+        let expires = runtime.submit(request.clone())?;
+        let queued = runtime.submit(request.without_request_timeout())?;
+        let error = expires
+            .blocking_recv()?
+            .expect_err("the total deadline must still apply");
+        assert!(
+            format!("{error:#}").contains("timed out while waiting in the scheduler"),
+            "{error:#}"
+        );
+        assert_eq!(first.blocking_recv()??.body_text(), "held");
+        assert_eq!(queued.blocking_recv()??.body_text(), "queued");
+        Ok(())
+    }
+
+    let responses = vec![
+        ScriptedResponse::ok("held").with_delay_ms(550),
+        ScriptedResponse::ok("queued"),
+    ];
+    let http = ScriptedHttpServer::spawn(responses.clone());
+    check(&http.url(), None)?;
+    http.shutdown();
+    let https = ScriptedHttps11Server::spawn(responses);
+    check(&https.url(), None)?;
+    https.shutdown();
+    let first = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("held").with_delay_ms(550)]);
+    let second = ScriptedHttpServer::spawn(vec![ScriptedResponse::ok("queued")]);
+    check(&first.url(), Some(&second.url()))?;
+    first.shutdown();
+    second.shutdown();
+    Ok(())
+}
+
+#[test]
 fn fetch_runtime_starts_queued_high_priority_request_before_low_priority_request() -> Result<()> {
     let server = ScriptedHttpServer::spawn(vec![
         ScriptedResponse::ok("first").with_delay_ms(250),

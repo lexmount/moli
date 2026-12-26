@@ -22,4 +22,4 @@ pub use proxy::{
 pub use runtime::{CurlMultiRuntime, CurlMultiRuntimeConfig, CurlTransferId};
 #[cfg(feature = "tls-certificate-exceptions")]
 pub use tls::CurlTlsCertificateExceptions;
-pub use tls::CurlTlsConfig;
+pub use tls::{CurlTlsConfig, active_tls_session};

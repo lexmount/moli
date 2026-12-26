@@ -1,15 +1,15 @@
 //! Priority ordering, per-origin admission and ordered HTTP completions.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     hash::Hash,
-    num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
 use curl::{easy::Handler, multi::Easy2Handle};
 
 use super::{CurlMultiJob, CurlOriginKey, CurlTransferId};
+use crate::CurlMultiRuntimeConfig;
 
 pub(super) struct CurlActiveTransfer<H: Handler, C> {
     pub(super) handle: Easy2Handle<H>,
@@ -80,14 +80,59 @@ pub(super) fn enqueue_existing_pending_job<H: Handler, C>(
 }
 
 pub(super) fn job_is_eligible<H: Handler, C>(
-    origin: Option<&CurlOriginKey>,
+    origin: &CurlOriginKey,
     active: &HashMap<CurlTransferId, CurlActiveTransfer<H, C>>,
-    max_active_per_host: Option<NonZeroUsize>,
+    config: &CurlMultiRuntimeConfig,
 ) -> bool {
-    match (origin, max_active_per_host) {
-        (Some(origin), Some(limit)) => active_origin_count(active, origin) < limit.get(),
-        _ => true,
+    let host_limit = config.max_host_connections.map_or(usize::MAX, |n| n.get());
+    let total_limit = config.max_total_connections.map_or(usize::MAX, |n| n.get());
+    let active_limit = config.max_host_active.map_or(usize::MAX, |n| n.get());
+    if active.len() < host_limit.min(total_limit).min(active_limit) {
+        return true;
     }
+    let count = active_origin_count(active, origin);
+    if count >= active_limit {
+        return false;
+    }
+    if count < host_limit && active.len() < total_limit {
+        return true;
+    }
+
+    // libcurl charges its internal queue to CONNECTTIMEOUT. Keep HTTP/1
+    // waiters in the scheduler, where only the whole-request deadline runs.
+    // Count streams on one connection just once when the pool looks full.
+    let mut sockets = HashSet::new();
+    let mut total = 0;
+    let mut here = 0;
+    let mut multiplexed = false;
+    for transfer in active.values() {
+        let same_origin = transfer.origin.as_ref() == Some(origin);
+        if same_origin && config.multiplex && origin.scheme == "https" && !multiplexed {
+            multiplexed = crate::tls::negotiated_h2(&transfer.handle);
+        }
+        if let Some(id) = connection_id(&transfer.handle)
+            && !sockets.insert(id)
+        {
+            continue;
+        }
+        total += 1;
+        here += usize::from(same_origin);
+    }
+    (total < total_limit && here < host_limit)
+        || (multiplexed
+            && config
+                .max_concurrent_streams
+                .is_none_or(|streams| count < here.saturating_mul(streams.get())))
+}
+
+fn connection_id<H: Handler>(handle: &Easy2Handle<H>) -> Option<curl_sys::curl_off_t> {
+    // CURLINFO_CONN_ID (curl 8.2) is not exposed by curl-sys. A transfer
+    // without an assigned connection reserves a socket of its own.
+    const CURLINFO_CONN_ID: curl_sys::CURLINFO = 0x600000 + 64;
+    let mut id: curl_sys::curl_off_t = -1;
+    // SAFETY: the multi owner holds a live handle and the option writes a curl_off_t.
+    let code = unsafe { curl_sys::curl_easy_getinfo(handle.raw(), CURLINFO_CONN_ID, &mut id) };
+    (code == curl_sys::CURLE_OK && id >= 0).then_some(id)
 }
 
 pub(super) fn active_origin_count<H: Handler, C>(
@@ -133,6 +178,7 @@ where
 #[cfg(test)]
 mod tests {
     use curl::{easy::Easy2, multi::Multi};
+    use std::num::NonZeroUsize;
 
     use crate::dns_adapter::CurlDnsResolution;
 
@@ -305,9 +351,11 @@ mod tests {
             queued_for: Duration::ZERO,
         };
         let active = HashMap::from([(test_transfer_id(1), active)]);
-        let cap = NonZeroUsize::new(1);
-
-        assert!(!job_is_eligible(Some(&capped_origin), &active, cap));
-        assert!(job_is_eligible(Some(&other_origin), &active, cap));
+        let config = CurlMultiRuntimeConfig {
+            max_host_active: NonZeroUsize::new(1),
+            ..Default::default()
+        };
+        assert!(!job_is_eligible(&capped_origin, &active, &config));
+        assert!(job_is_eligible(&other_origin, &active, &config));
     }
 }
