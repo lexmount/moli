@@ -5685,3 +5685,37 @@ fn text_track_metadata_distinguishes_removed_attributes_from_private_slots() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn media_play_rejects_invalid_receivers_in_the_method_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-play-receiver.test/",
+        "<!doctype html><body><iframe></iframe><video></video>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const video = document.querySelector('video');
+  globalThis.playRejections = 0;
+  for (const realm of [window, document.querySelector('iframe').contentWindow]) {
+    const {play, pause} = realm.HTMLMediaElement.prototype;
+    for (const receiver of [null, {}, document.body, Object.create(realm.HTMLVideoElement.prototype),
+                            new Proxy(video, {})]) {
+      const promise = play.call(receiver);
+      if (Object.getPrototypeOf(promise) !== realm.Promise.prototype) return 'wrong Promise realm';
+      promise.catch(error => {
+        if (error instanceof realm.TypeError) ++playRejections;
+      });
+    }
+    try { pause.call(document.body); return 'pause accepted a non-media element'; }
+    catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+  }
+  return video.paused && playRejections === 0 ? 'ok' : 'unexpected synchronous effect';
+})()
+"#,
+        )
+        .expect("play must return a promise even when the receiver is invalid");
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("playRejections").unwrap(), "10");
+}
