@@ -181,200 +181,73 @@ pub(crate) fn adopted_style_sheet_installations_from_value<'s>(
     installations
 }
 
-pub(crate) fn sync_css_style_sheet_document_adopted_owner_tracking<'s>(
+fn css_style_sheet_adopted_owners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    document: DomHandle,
-) {
-    sync_css_style_sheet_adopted_owner_tracking(
-        scope,
-        array,
-        CssStyleSheetAdoptedOwnerKey::Document(document),
-    );
-}
-
-pub(crate) fn sync_css_style_sheet_shadow_root_adopted_owner_tracking<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    root: DomHandle,
-) {
-    sync_css_style_sheet_adopted_owner_tracking(
-        scope,
-        array,
-        CssStyleSheetAdoptedOwnerKey::ShadowRoot(root),
-    );
+    sheet: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Map>> {
+    get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT)?
+        .try_cast()
+        .ok()
 }
 
 pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
+    owner: DomHandle,
 ) {
-    let previous_sheets = tracked_adopted_style_sheet_objects_for_array(scope, array);
-    let current_sheets = adopted_style_sheet_objects_from_array_object(scope, array);
-    for previous in previous_sheets {
-        if !object_list_contains(&current_sheets, previous) {
-            remove_css_style_sheet_adopted_owner_key(scope, previous, owner);
+    let Ok(sheets) = v8::Local::<v8::Array>::try_from(array) else {
+        return;
+    };
+    // Documents and shadow roots share the native DOM's node ID space. Keep
+    // the actual array for cascade order and duplicates, but one link per owner.
+    let key = v8::Integer::new_from_unsigned(scope, owner.index_u32()).into();
+    let current = v8::Set::new(scope);
+    for index in 0..sheets.length() {
+        let Some(sheet) = sheets
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        else {
+            continue;
+        };
+        if !web_api_interfaces::CSSStyleSheet::is_instance(scope, sheet)
+            || current.has(scope, sheet.into()) == Some(true)
+        {
+            continue;
+        }
+        current.add(scope, sheet.into());
+        let owners = css_style_sheet_adopted_owners(scope, sheet).unwrap_or_else(|| {
+            let owners = v8::Map::new(scope);
+            set_private_value(
+                scope,
+                sheet,
+                CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT,
+                owners.into(),
+            );
+            owners
+        });
+        owners.set(scope, key, array.into());
+    }
+    if let Some(previous) =
+        get_private_value(scope, array, ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT)
+            .and_then(|value| v8::Local::<v8::Set>::try_from(value).ok())
+    {
+        let previous = previous.as_array(scope);
+        for index in 0..previous.length() {
+            if let Some(sheet) = previous.get_index(scope, index)
+                && current.has(scope, sheet) == Some(false)
+                && let Ok(sheet) = v8::Local::<v8::Object>::try_from(sheet)
+                && let Some(owners) = css_style_sheet_adopted_owners(scope, sheet)
+            {
+                owners.delete(scope, key);
+            }
         }
     }
-    for &current in &current_sheets {
-        add_css_style_sheet_adopted_owner(scope, current, owner, array);
-    }
-    set_tracked_adopted_style_sheet_objects_for_array(scope, array, &current_sheets);
-}
-
-pub(crate) fn adopted_style_sheet_objects_from_array_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    let length = array
-        .get(scope, v8str(scope, "length").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    (0..length)
-        .filter_map(|index| {
-            let object = array.get_index(scope, index)?.try_into().ok()?;
-            web_api_interfaces::CSSStyleSheet::is_instance(scope, object).then_some(object)
-        })
-        .collect()
-}
-
-pub(crate) fn tracked_adopted_style_sheet_objects_for_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    get_private_value(scope, array, ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|snapshot| adopted_style_sheet_objects_from_array_object(scope, snapshot))
-        .unwrap_or_default()
-}
-
-pub(crate) fn set_tracked_adopted_style_sheet_objects_for_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    sheets: &[v8::Local<'s, v8::Object>],
-) {
-    let snapshot = serialize_v8_array(scope, sheets).unwrap_or_else(|| v8::Array::new(scope, 0));
     set_private_value(
         scope,
         array,
         ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT,
-        snapshot.into(),
+        current.into(),
     );
-}
-
-pub(crate) fn add_css_style_sheet_adopted_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
-    owner_array: v8::Local<'s, v8::Object>,
-) {
-    let mut owners = css_style_sheet_adopted_owners(scope, sheet);
-    if let Some(existing) = owners.iter_mut().find(|candidate| candidate.key == owner) {
-        if !existing.array.strict_equals(owner_array.into()) {
-            existing.array = owner_array;
-            set_css_style_sheet_adopted_owners(scope, sheet, &owners);
-        }
-        return;
-    }
-    owners.push(CssStyleSheetAdoptedOwner {
-        key: owner,
-        array: owner_array,
-    });
-    set_css_style_sheet_adopted_owners(scope, sheet, &owners);
-}
-
-pub(crate) fn remove_css_style_sheet_adopted_owner_key<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
-) {
-    let mut owners = css_style_sheet_adopted_owners(scope, sheet);
-    let before = owners.len();
-    owners.retain(|candidate| candidate.key != owner);
-    if owners.len() != before {
-        set_css_style_sheet_adopted_owners(scope, sheet, &owners);
-    }
-}
-
-pub(crate) fn css_style_sheet_adopted_owners<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-) -> Vec<CssStyleSheetAdoptedOwner<'s>> {
-    let Some(keys) = get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNER_KEYS_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return Vec::new();
-    };
-    let Some(arrays) = get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNER_ARRAYS_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return Vec::new();
-    };
-    let length = keys
-        .get(scope, v8str(scope, "length").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    (0..length)
-        .filter_map(|index| {
-            let key_value = keys.get_index(scope, index)?;
-            let text = key_value.to_string(scope)?.to_rust_string_lossy(scope);
-            let key = css_style_sheet_adopted_owner_key_from_text(&text)?;
-            let array = arrays
-                .get_index(scope, index)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-            Some(CssStyleSheetAdoptedOwner { key, array })
-        })
-        .collect()
-}
-
-pub(crate) fn set_css_style_sheet_adopted_owners<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    owners: &[CssStyleSheetAdoptedOwner<'s>],
-) {
-    let keys = owners
-        .iter()
-        .map(|owner| css_style_sheet_adopted_owner_key_text(owner.key))
-        .collect::<Vec<_>>();
-    let arrays = owners.iter().map(|owner| owner.array).collect::<Vec<_>>();
-    let keys =
-        serialize_v8_array(scope, keys.as_slice()).unwrap_or_else(|| v8::Array::new(scope, 0));
-    let arrays =
-        serialize_v8_array(scope, arrays.as_slice()).unwrap_or_else(|| v8::Array::new(scope, 0));
-    set_private_value(
-        scope,
-        sheet,
-        CSS_STYLE_SHEET_ADOPTED_OWNER_KEYS_SLOT,
-        keys.into(),
-    );
-    set_private_value(
-        scope,
-        sheet,
-        CSS_STYLE_SHEET_ADOPTED_OWNER_ARRAYS_SLOT,
-        arrays.into(),
-    );
-}
-
-pub(crate) fn css_style_sheet_adopted_owner_key_text(
-    owner: CssStyleSheetAdoptedOwnerKey,
-) -> String {
-    match owner {
-        CssStyleSheetAdoptedOwnerKey::Document(document) => format!("d:{}", document.index()),
-        CssStyleSheetAdoptedOwnerKey::ShadowRoot(root) => format!("s:{}", root.index()),
-    }
-}
-
-pub(crate) fn css_style_sheet_adopted_owner_key_from_text(
-    text: &str,
-) -> Option<CssStyleSheetAdoptedOwnerKey> {
-    let (kind, index) = text.split_once(':')?;
-    let handle = index.parse::<usize>().ok().map(DomHandle::new)?;
-    match kind {
-        "d" => Some(CssStyleSheetAdoptedOwnerKey::Document(handle)),
-        "s" => Some(CssStyleSheetAdoptedOwnerKey::ShadowRoot(handle)),
-        _ => None,
-    }
 }
 
 pub(crate) fn set_css_style_sheet_constructor_document_handle(
@@ -729,43 +602,6 @@ pub(crate) fn css_style_sheet_selector_namespace_context<'s>(
     }
 }
 
-pub(crate) fn sync_document_adopted_style_sheet_installations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut crate::native_bridge::PageScriptHost,
-    style_document: crate::document_runtime::DomHandle,
-    sheets: v8::Local<'s, v8::Object>,
-) {
-    if unsafe { &*host_ptr }
-        .dom_host()
-        .node(style_document)
-        .is_none()
-    {
-        return;
-    }
-    let installations = adopted_style_sheet_installations_from_value(scope, sheets.into());
-    unsafe { &mut *host_ptr }
-        .set_document_adopted_style_sheet_installations(style_document, installations);
-    crate::native_bridge::document::sync_document_fonts_for_handle(
-        scope,
-        unsafe { &*host_ptr },
-        style_document,
-    );
-}
-
-pub(crate) fn sync_shadow_root_adopted_style_sheet_installations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut crate::native_bridge::PageScriptHost,
-    root: crate::document_runtime::DomHandle,
-    sheets: v8::Local<'s, v8::Object>,
-) {
-    if unsafe { &*host_ptr }.dom_host().node(root).is_none() {
-        return;
-    }
-    let installations = adopted_style_sheet_installations_from_value(scope, sheets.into());
-    unsafe { &mut *host_ptr }
-        .set_shadow_root_adopted_style_sheet_installations(root, installations);
-}
-
 pub(crate) fn sync_css_style_sheet_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -805,31 +641,36 @@ fn notify_live_css_style_sheet_change<'s>(
     unsafe { &mut *host_ptr }.note_owner_live_stylesheet_mutation(owner, stylesheet.id());
 }
 
-pub(crate) fn sync_adopted_style_sheet_installations_for_sheet<'s>(
+fn sync_adopted_style_sheet_installations_for_sheet<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
 ) {
+    let Some(owners) = css_style_sheet_adopted_owners(scope, sheet) else {
+        return;
+    };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    for owner in css_style_sheet_adopted_owners(scope, sheet) {
-        match owner.key {
-            CssStyleSheetAdoptedOwnerKey::Document(document) => {
-                sync_document_adopted_style_sheet_installations(
-                    scope,
-                    host_ptr,
-                    document,
-                    owner.array,
-                );
-            }
-            CssStyleSheetAdoptedOwnerKey::ShadowRoot(root) => {
-                sync_shadow_root_adopted_style_sheet_installations(
-                    scope,
-                    host_ptr,
-                    root,
-                    owner.array,
-                );
-            }
+    // Only sheet mutations need a snapshot of all adopters.
+    let pairs = owners.as_array(scope);
+    for index in (0..pairs.length()).step_by(2) {
+        let Some(handle) = pairs
+            .get_index(scope, index)
+            .and_then(|key| key.uint32_value(scope))
+            .map(|index| DomHandle::new(index as usize))
+        else {
+            continue;
+        };
+        let Some(array) = pairs.get_index(scope, index + 1) else {
+            continue;
+        };
+        let installations = adopted_style_sheet_installations_from_value(scope, array);
+        let host = unsafe { &mut *host_ptr };
+        if host.dom_host().node(handle).is_some_and(Node::is_document) {
+            host.set_document_adopted_style_sheet_installations(handle, installations);
+            crate::native_bridge::document::sync_document_fonts_for_handle(scope, host, handle);
+        } else if host.dom_host().is_shadow_root(handle) {
+            host.set_shadow_root_adopted_style_sheet_installations(handle, installations);
         }
     }
 }
