@@ -633,6 +633,11 @@ impl StylesheetRuleWrapperBinding {
         Some(read(media.read_with(&guard)))
     }
 
+    pub(crate) fn supports_rule_matches(&self) -> bool {
+        // Stylo evaluated the condition with the sheet's namespaces at parse time.
+        matches!(&self.rule, NativeStylesheetRule::Css(CssRule::Supports(rule)) if rule.enabled)
+    }
+
     pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
         self.rule.condition_rule_read(&self.shared_lock)
     }

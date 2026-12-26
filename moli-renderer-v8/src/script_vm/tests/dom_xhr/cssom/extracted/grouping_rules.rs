@@ -682,6 +682,58 @@ fn css_grouping_rule_insert_rule_rejects_invalid_or_disallowed_rules() {
 }
 
 #[test]
+fn supports_matches_keeps_the_stylesheet_namespace_after_detachment() {
+    let mut vm = new_storage_html_test_vm("https://supports-namespace.test/");
+    let result = vm
+        .eval(
+            r#"
+        const style = document.createElement('style');
+        style.textContent = `
+            @namespace svg url(http://www.w3.org/2000/svg);
+            @supports selector(svg|a) { body { --hit: yes; } }
+        `;
+        document.head.append(style);
+        const sheet = style.sheet;
+        const rule = sheet.cssRules[1];
+        const hit = () => getComputedStyle(document.body).getPropertyValue('--hit');
+        const reads = [CSS.supports(rule.conditionText), rule.matches, hit()];
+        sheet.deleteRule(1);
+        reads.push(rule.parentStyleSheet === null, rule.matches, hit());
+        reads.join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "false,true,yes,true,true,");
+}
+
+#[test]
+fn supports_at_rule_queries_agree_with_the_rule_and_its_cascade() {
+    let mut vm = new_storage_html_test_vm("https://supports-at-rule.test/");
+    let result = vm
+        .eval(
+            r#"
+        const names = ['layer', 'swash', 'scope', 'unknown'];
+        const style = document.createElement('style');
+        style.textContent = names.map(name =>
+            `@supports at-rule(@${name}) { body { --${name}: yes; } }`
+        ).join('');
+        document.head.append(style);
+        const computed = getComputedStyle(document.body);
+        names.map((name, index) => [
+            CSS.supports(`at-rule(@${name})`),
+            style.sheet.cssRules[index].matches,
+            computed.getPropertyValue('--' + name) === 'yes',
+        ].join()).join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "true,true,true|true,true,true|true,true,true|false,false,false"
+    );
+}
+
+#[test]
 fn media_query_matches_use_native_values_after_mutation_and_detachment() {
     let mut vm = new_storage_html_test_vm("https://media-native-values.test/");
     let result = vm
