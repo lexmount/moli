@@ -78,7 +78,7 @@ fn map_getter<'s>(
 }
 
 enum StyleValueOrString<'s> {
-    Value(v8::Local<'s, v8::Object>),
+    Value(moli_webapi_declare::WebApiInstance<'s>),
     String(String),
 }
 
@@ -100,9 +100,10 @@ fn values_arg<'s>(
         .map(|index| {
             let value = args.get(index);
             if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-                && web_api_interfaces::CSSStyleValue::is_instance(scope, object)
+                && let Some(instance) =
+                    web_api_interfaces::CSSStyleValue::DESCRIPTOR.resolve_instance(scope, object)
             {
-                return Ok(StyleValueOrString::Value(object));
+                return Ok(StyleValueOrString::Value(instance));
             }
             // WebIDL's string arm applies to objects which do not implement the
             // interface, including author Proxies. Preserve conversion exceptions.
@@ -199,17 +200,19 @@ fn native_input<'s>(
     name: &str,
     input: StyleValueOrString<'s>,
 ) -> Option<TypedInput> {
-    let object = match input {
+    let instance = match input {
         StyleValueOrString::String(text) => return Some(TypedInput::Text(text)),
-        StyleValueOrString::Value(object) => object,
+        StyleValueOrString::Value(instance) => instance,
     };
-    if let Some((associated, value)) = values::OPAQUE.get(scope, object) {
-        if &*associated != name {
+    if let Some(value) = opaque::with_snapshot(scope, instance, |snapshot| {
+        (&*snapshot.property == name).then(|| snapshot.value.clone())
+    }) {
+        if value.is_none() {
             throw_type_error(scope, "CSSStyleValue belongs to another property");
-            return None;
         }
-        return Some(TypedInput::Opaque(value));
+        return value.map(TypedInput::Opaque);
     }
+    let object = instance.target();
     if web_api_interfaces::CSSUnitValue::is_instance(scope, object) {
         let value = values::css_unit_value_number(scope, object)?;
         if !value.is_finite() {
