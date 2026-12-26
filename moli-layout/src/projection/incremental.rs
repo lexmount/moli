@@ -825,6 +825,9 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         }
         scroll.splice_local_spaces(patch.boxes);
         tree.scroll_projection = Some(scroll);
+        let hits = previous
+            .boxes
+            .take_hit_index(&patch.geometry.translations, tree.boxes.local());
         tree.clip_chain = std::mem::take(&mut previous.clip_chain);
         for (id, rect) in patch.clip_rects {
             tree.clip_chain[id.index()].rect = rect;
@@ -845,7 +848,8 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             patch.boxes,
             tree.boxes.local_mut(),
         );
-        tree.boxes.commit_translations(patch.geometry.translations);
+        tree.boxes
+            .commit_translations(patch.geometry.translations, hits);
         tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments

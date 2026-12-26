@@ -2,8 +2,7 @@
 //! transfers each coordinate owner's complete result to independent storage.
 //! Layout order and fragment identity are deliberately separate.
 use super::{
-    LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentId, LayoutPoint, LayoutRect,
-    MAX_RETAINED_LAYOUT_FRAGMENTS,
+    LayoutFragment, LayoutFragmentId, LayoutPoint, LayoutRect, MAX_RETAINED_LAYOUT_FRAGMENTS,
 };
 use std::ops::{Index, Range};
 
@@ -25,7 +24,7 @@ struct Owners {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Run {
     base: usize,
-    bounds: LocalBounds,
+    pub(super) bounds: LocalBounds,
     pub(crate) items: Box<[LayoutFragment]>,
 }
 
@@ -33,21 +32,34 @@ pub(crate) struct Run {
 /// otherwise exclude an edge point accepted by an individual fragment.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LocalBounds {
-    min: LayoutPoint,
-    max: LayoutPoint,
+    pub(super) min: LayoutPoint,
+    pub(super) max: LayoutPoint,
 }
 
 impl LocalBounds {
-    fn new(items: &[LayoutFragment]) -> Self {
-        let mut min = LayoutPoint::new(f32::INFINITY, f32::INFINITY);
-        let mut max = LayoutPoint::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for f in items {
-            min.x = min.x.min(f.rect.x);
-            min.y = min.y.min(f.rect.y);
-            max.x = max.x.max(f.rect.right());
-            max.y = max.y.max(f.rect.bottom());
+    pub(super) fn empty() -> Self {
+        Self {
+            min: LayoutPoint::new(f32::INFINITY, f32::INFINITY),
+            max: LayoutPoint::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
         }
-        Self { min, max }
+    }
+
+    pub(super) fn include(&mut self, low: LayoutPoint, high: LayoutPoint) {
+        self.min.x = self.min.x.min(low.x);
+        self.min.y = self.min.y.min(low.y);
+        self.max.x = self.max.x.max(high.x);
+        self.max.y = self.max.y.max(high.y);
+    }
+
+    fn new(items: &[LayoutFragment]) -> Self {
+        let mut bounds = Self::empty();
+        for f in items {
+            bounds.include(
+                LayoutPoint::new(f.rect.x, f.rect.y),
+                LayoutPoint::new(f.rect.right(), f.rect.bottom()),
+            );
+        }
+        bounds
     }
 
     pub(crate) fn contains(&self, p: LayoutPoint) -> bool {
@@ -56,7 +68,7 @@ impl LocalBounds {
 }
 
 impl Run {
-    fn owner(&self) -> usize {
+    pub(super) fn owner(&self) -> usize {
         self.items[0].coordinate_space.index() - 1
     }
 
@@ -208,22 +220,30 @@ impl LayoutFragments {
     }
 
     pub(crate) fn runs(&self) -> impl Iterator<Item = &[LayoutFragment]> {
-        self.filtered_runs(|_, _| true)
+        self.filtered_runs(|_| 0)
     }
 
+    /// A zero skip visits the first run. A positive skip advances past
+    /// that many rejected owners without changing the surviving order.
     pub(super) fn filtered_runs(
         &self,
-        mut keep: impl FnMut(LayoutCoordinateSpaceId, &LocalBounds) -> bool,
+        mut skip: impl FnMut(&[Run]) -> usize,
     ) -> impl Iterator<Item = &[LayoutFragment]> {
+        let runs = self.owners.as_ref().map_or(&[][..], |o| &o.runs);
+        let mut i = 0;
         std::iter::once(self.dense.as_slice())
             .filter(|s| !s.is_empty())
-            .chain(
-                self.owners
-                    .iter()
-                    .flat_map(|o| &o.runs)
-                    .filter(move |r| keep(r.items[0].coordinate_space, &r.bounds))
-                    .map(|r| r.items.as_ref()),
-            )
+            .chain(std::iter::from_fn(move || {
+                while let Some(run) = runs.get(i) {
+                    let count = skip(&runs[i..]);
+                    if count == 0 {
+                        i += 1;
+                        return Some(run.items.as_ref());
+                    }
+                    i += count;
+                }
+                None
+            }))
     }
 
     /// The ordinal in layout order. Resolve stable IDs with FrozenLayoutTree::fragment.

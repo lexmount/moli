@@ -6,6 +6,7 @@
 
 mod boxes;
 mod fragments;
+mod hit_index;
 mod hit_test;
 mod model;
 mod pass_result;

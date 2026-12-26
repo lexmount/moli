@@ -483,3 +483,155 @@ fn returning_to_the_initial_position_and_retiring_a_group_marks_its_leaves() {
     compare_panels(&result, &exact);
     assert_eq!(result.boxes, exact.boxes);
 }
+
+#[test]
+fn translated_hit_runs_match_cold_layout_on_both_sides_of_fractional_edges() {
+    let before = panel(155.125);
+    let mut after = panel(213.375);
+    let mut pass = moved(&mut cold(&before), &before, &after);
+    for scroll in [0., 17.375, 21.3125, 0.125] {
+        after.scroll.insert(0, LayoutPoint::new(0., scroll));
+        pass.tree
+            .refresh_scroll_projection(|node| after.scroll_offset(node))
+            .unwrap();
+        let exact = cold(&after);
+        assert!(!pass.boxes.translations().is_empty());
+        for row in [0u8, 6, 12, 30, 65] {
+            let id = exact.source_output(row + 3).unwrap().principal_box.unwrap();
+            let item = &exact.boxes[id.index()];
+            let transform = exact
+                .coordinate_space(item.geometry.coordinate_space)
+                .unwrap()
+                .local_to_viewport;
+            let origin = transform.map_point(LayoutPoint::ZERO);
+            for edge_x in [origin.x, origin.x + item.border_box.width] {
+                for edge_y in [origin.y, origin.y + item.border_box.height] {
+                    for x in [edge_x.next_down(), edge_x, edge_x.next_up()] {
+                        for y in [edge_y.next_down(), edge_y, edge_y.next_up()] {
+                            let point = LayoutPoint::new(x, y);
+                            assert_eq!(
+                                pass.hit_test(point, true),
+                                exact.hit_test(point, true),
+                                "row {row}, scroll {scroll}, point {point:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(pass.boxes.cached_bytes(), 0);
+    }
+}
+
+#[test]
+fn translated_hits_include_overflow_outside_the_parent() {
+    let narrow = |width| {
+        let mut f = panel(width);
+        for leaf in 3..103 {
+            f.set_size(leaf, 1.1, 3.125);
+        }
+        f
+    };
+    let before = narrow(155.);
+    let after = narrow(80.);
+    let result = moved(&mut cold(&before), &before, &after);
+    let exact = cold(&after);
+    // The leaf starts at y=100, below its 72px-tall parent.
+    let edge = exact.client_rects_for_source(35)[0].points[1].x;
+    let p = LayoutPoint::new(edge.next_down(), 101.);
+    assert!(exact.hit_test_all(p, true).iter().any(|h| h.source == 35));
+    for x in [edge.next_down(), edge, edge.next_up()] {
+        let point = LayoutPoint::new(x, p.y);
+        assert_eq!(
+            result.hit_test_all(point, true),
+            exact.hit_test_all(point, true)
+        );
+        assert_eq!(result.hit_test(point, true), exact.hit_test(point, true));
+    }
+}
+
+#[test]
+fn a_leaf_resize_invalidates_hits_built_before_or_during_staging() {
+    for warm in [false, true] {
+        let before = panels([150., 150., 150.]);
+        let current = panels([180., 180., 180.]);
+        let mut pass = cold(&before);
+        let Err(update) = stage(&mut pass, &before, &current, &[1, 3, 5]).into_update() else {
+            panic!("expected three groups")
+        };
+        pass = update.commit(&mut pass.tree).unwrap();
+        let mut after = panels([180., 180., 180.]);
+        after.set_size(74, 66.25, 2.125);
+        let point = LayoutPoint::new(165., 63.5);
+        if warm {
+            assert!(
+                !pass
+                    .hit_test_all(point, true)
+                    .iter()
+                    .any(|h| h.source == 74)
+            );
+        }
+        let Err(resize) = stage(&mut pass, &current, &after, &[74]).into_update() else {
+            panic!("expected a local resize")
+        };
+        assert!(
+            !pass
+                .hit_test_all(point, true)
+                .iter()
+                .any(|h| h.source == 74)
+        );
+        let result = resize.commit(&mut pass.tree).unwrap();
+        let exact = cold(&after);
+        let expected = exact.hit_test_all(point, true);
+        assert!(expected.iter().any(|h| h.source == 74));
+        assert_eq!(result.hit_test_all(point, true), expected);
+        assert_eq!(
+            result.painted_surface_hits(point, true),
+            exact.painted_surface_hits(point, true)
+        );
+    }
+}
+
+#[test]
+fn editing_the_last_leaf_of_a_stationary_block_invalidates_its_bounds() {
+    let before = panels([150., 150., 150.]);
+    let mut current = panels([180., 150., 150.]);
+    let mut pass = cold(&before);
+    let Err(update) = stage(&mut pass, &before, &current, &[1]).into_update() else {
+        panic!("expected shared first group")
+    };
+    pass = update.commit(&mut pass.tree).unwrap();
+    let parent = pass.source_output(4).unwrap().principal_box.unwrap();
+    assert!(pass.boxes.translations().get(parent).is_none());
+    let point = LayoutPoint::new(130., 129.5);
+    assert!(
+        !pass
+            .hit_test_all(point, true)
+            .iter()
+            .any(|h| h.source == 105)
+    );
+    current.scroll.insert(0, LayoutPoint::new(0., 17.25));
+    pass.tree
+        .refresh_scroll_projection(|id| current.scroll_offset(id))
+        .unwrap();
+    let point = LayoutPoint::new(point.x, point.y - 17.25);
+    assert_eq!(
+        pass.hit_test_all(point, true),
+        cold(&current).hit_test_all(point, true)
+    );
+    let mut after = panels([180., 150., 150.]);
+    after.scroll.clone_from(&current.scroll);
+    after.set_size(105, 66.25, 2.125);
+    let Err(resize) = stage(&mut pass, &current, &after, &[105]).into_update() else {
+        panic!("expected local resize")
+    };
+    let result = resize.commit(&mut pass.tree).unwrap();
+    let exact = cold(&after);
+    let expected = exact.hit_test_all(point, true);
+    assert!(expected.iter().any(|h| h.source == 105));
+    assert_eq!(result.hit_test_all(point, true), expected);
+    assert_eq!(
+        result.painted_surface_hits(point, true),
+        exact.painted_surface_hits(point, true)
+    );
+}
