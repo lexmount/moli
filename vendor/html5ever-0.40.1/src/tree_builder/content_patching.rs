@@ -89,33 +89,34 @@ impl<Handle: Clone, Sink: TreeSink<Handle = Handle>> TreeBuilder<Handle, Sink> {
         }
     }
 
-    pub(super) fn insert_template_with_optional_patch(&self, tag: Tag) -> Namespace {
-        let Some(hooks) = &self.content_patching else {
-            self.insert_element_for(tag);
-            return ns!(html);
-        };
-        let Some(name) = tag.attrs.iter().find_map(|attribute| {
-            (attribute.name.expanded() == expanded_name!("", "for") && !attribute.value.is_empty())
-                .then(|| attribute.value.clone())
-        }) else {
-            self.insert_element_for(tag);
-            return ns!(html);
-        };
-
+    pub(super) fn insert_template(&self, tag: Tag) -> Namespace {
         let location = self.appropriate_place_for_insertion(None);
-        let (scope, reference_child) = match &location {
-            InsertionPoint::LastChild(scope) => (scope.clone(), None),
-            InsertionPoint::BeforeSibling { parent, sibling } => {
-                (parent.clone(), Some(sibling.clone()))
-            }
-            InsertionPoint::TableFosterParenting {
-                element,
-                prev_element,
-            } => match (hooks.parent_node)(&self.sink, element) {
-                Some(parent) => (parent, Some(element.clone())),
-                None => (prev_element.clone(), None),
-            },
-        };
+        let shadow = self
+            .declarative_shadow_host(&tag, &location)
+            .map(|host| (host, tag.attrs.clone()));
+        // Capture the insertion point before creating the template can run script.
+        let patch = self.content_patching.as_ref().and_then(|hooks| {
+            let name = tag.attrs.iter().find_map(|attribute| {
+                (attribute.name.expanded() == expanded_name!("", "for")
+                    && !attribute.value.is_empty())
+                .then(|| attribute.value.clone())
+            })?;
+            let (scope, reference) = match &location {
+                InsertionPoint::LastChild(scope) => (scope.clone(), None),
+                InsertionPoint::BeforeSibling { parent, sibling } => {
+                    (parent.clone(), Some(sibling.clone()))
+                }
+                InsertionPoint::TableFosterParenting {
+                    element,
+                    prev_element,
+                } => match (hooks.parent_node)(&self.sink, element) {
+                    Some(parent) => (parent, Some(element.clone())),
+                    None => (prev_element.clone(), None),
+                },
+            };
+            Some((hooks, name, scope, reference))
+        });
+
         self.prepare_element_insertion(&location);
         let template = create_element_with_flags(
             &self.sink,
@@ -123,29 +124,40 @@ impl<Handle: Clone, Sink: TreeSink<Handle = Handle>> TreeBuilder<Handle, Sink> {
             tag.attrs,
             tag.had_duplicate_attributes,
         );
-        if reference_child
-            .as_ref()
-            .is_some_and(|child| !self.sibling_still_under_parent(child, &scope))
-        {
-            self.push(&template);
+        self.push(&template);
+
+        // Only an attached shadow root takes precedence over a content patch.
+        // Reuse this template on failure so its constructor runs just once.
+        // https://github.com/whatwg/html/issues/13075
+        if shadow.is_some_and(|(host, attrs)| {
+            self.sink
+                .attach_declarative_shadow(&host, &template, &attrs)
+        }) {
             return ns!(html);
         }
-        let scope_is_open = self
-            .open_elems
-            .borrow()
-            .iter()
-            .any(|open| self.sink.same_node(open, &scope));
-        self.push(&template);
-        let context = self.context_elem.borrow().clone();
-        if let Some(namespace) = (hooks.prepare)(
-            &self.sink,
-            &template,
-            &scope,
-            scope_is_open,
-            &name,
-            context.as_ref(),
-        ) {
-            return namespace;
+        if let Some((hooks, name, scope, reference)) = patch {
+            if reference
+                .as_ref()
+                .is_some_and(|child| !self.sibling_still_under_parent(child, &scope))
+            {
+                return ns!(html);
+            }
+            let scope_is_open = self
+                .open_elems
+                .borrow()
+                .iter()
+                .any(|open| self.sink.same_node(open, &scope));
+            let context = self.context_elem.borrow().clone();
+            if let Some(namespace) = (hooks.prepare)(
+                &self.sink,
+                &template,
+                &scope,
+                scope_is_open,
+                &name,
+                context.as_ref(),
+            ) {
+                return namespace;
+            }
         }
         self.insert_at(location, AppendNode(template));
         ns!(html)

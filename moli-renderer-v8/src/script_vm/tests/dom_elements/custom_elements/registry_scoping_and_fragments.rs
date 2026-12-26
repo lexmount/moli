@@ -2023,27 +2023,32 @@ fn document_write_preserves_the_constructed_template_and_the_target_range() {
           (document.body || document.documentElement || document).appendChild(frame);
           const win = frame.contentWindow;
           const doc = frame.contentDocument;
-          let constructed;
+          const constructed = [];
           class PreservedTemplate extends win.HTMLTemplateElement {
             constructor() {
               super();
-              constructed = this;
+              constructed.push(this);
             }
           }
           win.customElements.define('preserved-template', PreservedTemplate, { extends: 'template' });
           doc.open();
           doc.write('<!doctype html><body><svg><?start name="items"><g/><?end></svg>');
           doc.write('<template is="preserved-template" for="items"><circle/></template>');
+          doc.write('<a><?marker name="other"><template is="preserved-template" ' +
+                    'shadowrootmode="open" for="other">kept</template></a>');
           doc.close();
           return JSON.stringify([
-            constructed === doc.querySelector('template'),
+            constructed[0] === doc.querySelector('template'),
             doc.querySelector('svg').firstElementChild.localName,
-            constructed.content.firstElementChild.namespaceURI === 'http://www.w3.org/1999/xhtml'
+            constructed[0].content.firstElementChild.namespaceURI === 'http://www.w3.org/1999/xhtml',
+            constructed.length,
+            constructed[1] === doc.querySelector('a template'),
+            constructed[1].content.textContent
           ]);
         })()
         "#,
     ).expect("parse a customized template through document.write");
-    assert_eq!(result, r#"[true,"g",true]"#);
+    assert_eq!(result, r#"[true,"g",true,2,true,"kept"]"#);
 }
 
 #[test]
