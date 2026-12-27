@@ -1388,6 +1388,34 @@ fn inline_stylesheet_font_faces_follow_native_rule_and_sheet_identity() {
     );
 }
 #[test]
+fn identical_font_face_rules_keep_distinct_wrappers_across_insert_and_delete() {
+    let mut vm = new_storage_test_vm("https://font-face-rule-order.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const sheet = new CSSStyleSheet();
+          const rule = '@font-face { font-family: Same; src: local("Arial"); }';
+          sheet.replaceSync(rule.repeat(3));
+          document.adoptedStyleSheets = [sheet];
+          const original = [...document.fonts];
+          sheet.insertRule(rule, 0);
+          const inserted = [...document.fonts];
+          sheet.deleteRule(2);
+          const remaining = [...document.fonts];
+          return JSON.stringify([
+            new Set(original).size,
+            inserted.map(face => original.indexOf(face)),
+            remaining.map(face => inserted.indexOf(face)),
+          ]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[3,[-1,0,1,2],[0,1,3]]");
+}
+
+#[test]
 fn inline_stylesheet_copy_on_write_preserves_unmodified_font_face_wrappers() {
     let mut vm = new_storage_test_vm("https://inline-font-face-copy-on-write.test/");
 
