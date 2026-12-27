@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn input_event_filters_each_live_range_against_the_current_listener() {
+    let mut vm = new_storage_html_test_vm("https://input-range-visibility.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const outer = host.attachShadow({mode: 'open'});
+  const middle = outer.appendChild(document.createElement('div'));
+  const inner = middle.attachShadow({mode: 'closed'});
+  const text = inner.appendChild(document.createTextNode('ab'));
+  const other = document.implementation.createHTMLDocument('');
+  const otherRoot = other.body.attachShadow({mode: 'open'});
+  const otherText = otherRoot.appendChild(other.createTextNode('other'));
+  const nodes = [host, outer, middle, inner, text, otherRoot, otherText, other.body];
+  const event = new InputEvent('beforeinput', {
+    bubbles: true, composed: true,
+    targetRanges: nodes.map(node => new StaticRange({
+      startContainer: node, startOffset: 0, endContainer: node, endOffset: 0
+    }))
+  });
+  const seen = [];
+  function record(e) {
+    seen.push(e.getTargetRanges().map(r => nodes.indexOf(r.startContainer)).join(''));
+  }
+  record(event);
+  for (const node of [text, inner, outer, host, document]) {
+    node.addEventListener('beforeinput', record, {once: true});
+  }
+  text.dispatchEvent(event);
+  record(event);
+  return seen.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "07|012347|012347|0127|07|07|");
+}
+
+#[test]
 fn input_event_node_dispatch_releases_ranges_after_all_listeners() {
     let mut vm = new_storage_html_test_vm("https://input-range-dispatch.test/");
     assert_eq!(

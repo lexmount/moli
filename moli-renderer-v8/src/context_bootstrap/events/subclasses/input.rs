@@ -52,7 +52,11 @@ pub(in crate::context_bootstrap) fn input_event_get_target_ranges_callback<'s>(
     let mut snapshots = Vec::new();
     if let Some(ranges) = get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        && ranges.length() != 0
     {
+        let host = crate::util::context_host_ptr_from_global_bridge(scope);
+        let against =
+            host.and_then(|host| super::interaction::current_target_in_dom(scope, event, host));
         snapshots.reserve(ranges.length() as usize);
         for index in 0..ranges.length() {
             let Some(range) = ranges
@@ -61,6 +65,20 @@ pub(in crate::context_bootstrap) fn input_event_get_target_ranges_callback<'s>(
             else {
                 return;
             };
+            // A synthetic event can mix ranges from unrelated trees. Read
+            // the live endpoints again after each listener's DOM mutations.
+            if let Some(host) = host
+                && let Some(bounds) = range::native_range_boundary_handles(scope, range)
+            {
+                let dom = unsafe { &*host }.dom_host();
+                let start = bounds.start.container;
+                let end = bounds.end.container;
+                if dom.retarget(start, against) != start
+                    || (end != start && dom.retarget(end, against) != end)
+                {
+                    continue;
+                }
+            }
             let Some(snapshot) = range::static_range_snapshot(scope, range) else {
                 return;
             };

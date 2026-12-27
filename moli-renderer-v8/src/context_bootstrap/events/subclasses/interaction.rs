@@ -16,6 +16,22 @@ fn native_node_identity<'s>(
     crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, target).ok()
 }
 
+pub(super) fn current_target_in_dom<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+    source_host: *mut PageScriptHost,
+) -> Option<DomHandle> {
+    let current_target = event_attribute(scope, event, "currentTarget")?;
+    native_node_identity(scope, current_target).and_then(|(host, node)| {
+        // Child realms can have different hosts over the same DOM arena.
+        std::ptr::eq(
+            unsafe { &*host }.dom_host(),
+            unsafe { &*source_host }.dom_host(),
+        )
+        .then_some(node)
+    })
+}
+
 fn retargeted_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
@@ -24,15 +40,7 @@ fn retargeted_source<'s>(
     let Some((source_host, source_node)) = native_node_identity(scope, source) else {
         return Some(source);
     };
-    let current_target = event_attribute(scope, event, "currentTarget")?;
-    let against = native_node_identity(scope, current_target).and_then(|(host, node)| {
-        // Child realms can have different hosts over the same DOM arena.
-        std::ptr::eq(
-            unsafe { &*host }.dom_host(),
-            unsafe { &*source_host }.dom_host(),
-        )
-        .then_some(node)
-    });
+    let against = current_target_in_dom(scope, event, source_host);
     let retargeted = unsafe { &*source_host }
         .dom_host()
         .retarget(source_node, against);
