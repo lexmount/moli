@@ -12,6 +12,9 @@ use std::collections::HashMap;
 
 use fontique::{Collection, CollectionOptions};
 
+mod metrics;
+pub use metrics::FaceMetrics;
+
 #[cfg(any(
     test,
     all(target_os = "linux", not(target_env = "ohos")),
