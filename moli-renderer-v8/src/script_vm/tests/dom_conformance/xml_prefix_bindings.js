@@ -131,6 +131,22 @@
         ];
       },
     ],
+    [
+      'reserved-xml',
+      (doc, v, e) => {
+        const root = doc.createElementNS(null, 'root');
+        root.setAttributeNS(xml, 'p:lang', v);
+        return [root, '<root xml:lang="' + e + '"/>'];
+      },
+    ],
+    [
+      'xlink-element-conflict',
+      (doc, v, e) => {
+        const root = doc.createElementNS('urn:element', 'p:root');
+        root.setAttributeNS(xlink, 'p:href', v);
+        return [root, '<p:root xmlns:p="urn:element" xmlns:ns1="' + xlink + '" ns1:href="' + e + '"/>'];
+      },
+    ],
   ];
   const frame = document.getElementById('child');
   const realms = [
