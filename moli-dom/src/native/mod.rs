@@ -221,6 +221,9 @@ pub struct NativeDom {
     nodes: NativeNodeStorage,
     document_node_id: NativeNodeId,
     stylesheet_candidate_registries: StylesheetCandidateRegistries,
+    // A fragment can gain a host after creation, even through mutable node
+    // access. Only rule out host edges before the first fragment allocation.
+    has_allocated_fragment: bool,
     parse_errors: Vec<String>,
 }
 
@@ -232,6 +235,7 @@ impl Clone for NativeDom {
             nodes: self.nodes.clone(),
             document_node_id: self.document_node_id,
             stylesheet_candidate_registries: self.stylesheet_candidate_registries.clone(),
+            has_allocated_fragment: self.has_allocated_fragment,
             parse_errors: self.parse_errors.clone(),
         }
     }
@@ -267,6 +271,7 @@ impl NativeDom {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
+            has_allocated_fragment: false,
             parse_errors: Vec::new(),
         }
     }
@@ -284,6 +289,7 @@ impl NativeDom {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
+            has_allocated_fragment: false,
             parse_errors: Vec::new(),
         }
     }
@@ -448,6 +454,7 @@ impl NativeDom {
         owner_document: Option<NativeNodeId>,
         flags: NodeFlags,
     ) -> NativeNodeId {
+        self.has_allocated_fragment |= data.is_document_fragment();
         let node_id = NativeNodeId::new(self.nodes.len());
         self.nodes
             .push(Node::new(node_id, None, owner_document, flags, data));
@@ -732,6 +739,25 @@ impl NativeDom {
         candidate_ancestor: NativeNodeId,
         node_id: NativeNodeId,
     ) -> bool {
+        if candidate_ancestor == node_id {
+            return true;
+        }
+        // For an empty node or a node with just one leaf, the whole subtree
+        // is known without climbing from the destination, unless a fragment
+        // could supply an extra edge to its host.
+        if !self.has_allocated_fragment
+            && let Some(candidate) = self.node(candidate_ancestor)
+        {
+            let Some(first) = candidate.first_child() else {
+                return false;
+            };
+            if first == node_id {
+                return true;
+            }
+            if candidate.last_child() == Some(first) && self.first_child(first).is_none() {
+                return false;
+            }
+        }
         let mut current = Some(node_id);
         while let Some(handle) = current {
             if handle == candidate_ancestor {
@@ -3260,6 +3286,205 @@ mod tests {
             dom.node(child).and_then(Node::owner_document),
             Some(dom.document_node_id())
         );
+    }
+
+    #[test]
+    fn same_parent_moves_preserve_every_insertion_gap_and_observer_neighbour() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let parent = host.ensure_html_document_shell().unwrap();
+        let mut rows = Vec::new();
+        for _ in 0..5 {
+            let row = host.create_element("div");
+            let text = host.create_text_node("label");
+            assert!(host.append_child(row, text));
+            assert!(host.append_child(parent, row));
+            assert!(host.is_host_including_inclusive_ancestor(row, text));
+            assert!(!host.is_host_including_inclusive_ancestor(text, row));
+            rows.push(row);
+        }
+        host.set_devtools_mutation_records_enabled(true);
+        for source in 0..rows.len() {
+            for gap in 0..=rows.len() {
+                let original = host.dom().clone();
+                let anchor = rows.get(gap).copied();
+                let child = rows[source];
+                let effects = host.insert_before_effects(parent, child, anchor);
+                let records = effects.observer_records().records();
+                assert_eq!(records.len(), 2);
+                let DomMutationRecordKind::ChildList(removal) = records[0].kind() else {
+                    panic!("expected removal");
+                };
+                let DomMutationRecordKind::ChildList(insertion) = records[1].kind() else {
+                    panic!("expected insertion");
+                };
+                assert_eq!(removal.removed_nodes(), &[child]);
+                assert_eq!(removal.previous_sibling(), rows[..source].last().copied());
+                assert_eq!(removal.next_sibling(), rows.get(source + 1).copied());
+                assert!(original.child_ids(parent).eq(rows.iter().copied()));
+                rows.remove(source);
+                let destination = gap - usize::from(source < gap);
+                assert_eq!(insertion.added_nodes(), &[child]);
+                assert_eq!(
+                    insertion.previous_sibling(),
+                    rows[..destination].last().copied()
+                );
+                assert_eq!(insertion.next_sibling(), rows.get(destination).copied());
+                rows.insert(destination, child);
+                assert!(host.child_ids(parent).eq(rows.iter().copied()));
+                assert!(
+                    host.child_ids_reversed(parent)
+                        .eq(rows.iter().rev().copied())
+                );
+                assert_eq!(host.child_index(parent, child), Some(destination));
+                assert!(host.is_connected(child));
+            }
+        }
+    }
+
+    #[test]
+    fn light_subtree_walk_stops_at_the_requested_root() {
+        let mut dom = NativeDom::new_html(test_url());
+        let parent = dom.create_element("div");
+        let group = dom.create_element("section");
+        let sibling = dom.create_element("aside");
+        let label = dom.create_element("span");
+        let text = dom.create_text_node("label");
+        let last = dom.create_element("b");
+        assert!(dom.append_child(parent, group));
+        assert!(dom.append_child(parent, sibling));
+        assert!(dom.append_child(group, label));
+        assert!(dom.append_child(label, text));
+        assert!(dom.append_child(group, last));
+        assert!(
+            dom.light_subtree_handles(group, true)
+                .eq([group, label, text, last])
+        );
+        assert!(
+            dom.light_subtree_handles(group, false)
+                .eq([label, text, last])
+        );
+        assert!(dom.light_subtree_handles(text, true).eq([text]));
+        assert!(dom.light_subtree_handles(text, false).next().is_none());
+        assert!(!dom.append_child(text, group));
+        assert!(!dom.append_child(label, group));
+    }
+
+    #[test]
+    fn insertion_cycle_check_keeps_container_siblings_and_associated_trees() {
+        let mut dom = NativeDom::new_html(test_url());
+        let container = dom.create_element("section");
+        let text = dom.create_text_node("first");
+        let second = dom.create_element("span");
+        assert!(!dom.append_child(container, container));
+        assert!(dom.append_child(container, text));
+        assert!(dom.append_child(container, second));
+        assert!(!dom.append_child(second, container));
+        assert_eq!(dom.child_nodes(container).unwrap(), [text, second]);
+
+        let fragment = dom.create_document_fragment();
+        let host = dom.create_element("div");
+        assert!(dom.set_document_fragment_host(fragment, host));
+        assert!(dom.append_child(fragment, container));
+        let mut snapshot = dom.clone();
+        assert!(!snapshot.append_child(second, host));
+        assert!(dom.append_child(host, text));
+        assert!(!dom.append_child(container, host));
+        assert_eq!(dom.parent_node(host), None);
+        assert_eq!(dom.parent_node(container), Some(fragment));
+    }
+
+    #[test]
+    fn moving_candidates_resolves_the_old_scope_after_unlink() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let body = host.ensure_html_document_shell().unwrap();
+        let document = host.document_handle();
+        let owner = host.create_element("section");
+        assert!(host.append_child(body, owner));
+        let shadow = host.attach_shadow_root(owner, "open").unwrap();
+        let group = host.create_element("div");
+        let label = host.create_text_node("label");
+        let style = host.create_element("style");
+        let link = host.create_element("link");
+        let base = host.create_element("base");
+        assert!(host.set_attribute(base, "href", "https://base.test/"));
+        for child in [label, style, link, base] {
+            assert!(host.append_child(group, child));
+        }
+        let initial = host.document_base_url().unwrap();
+        for _ in 0..2 {
+            assert!(host.append_child(body, group));
+            assert_eq!(
+                *host.stylesheet_candidate_handles_for_tree_scope(document),
+                [style, link]
+            );
+            assert_eq!(
+                host.document_base_url().unwrap().as_str(),
+                "https://base.test/"
+            );
+            assert!(host.append_child(shadow, group));
+            assert!(
+                host.stylesheet_candidate_handles_for_tree_scope(document)
+                    .is_empty()
+            );
+            assert_eq!(
+                *host.stylesheet_candidate_handles_for_tree_scope(shadow),
+                [style, link]
+            );
+            assert_eq!(host.document_base_url().unwrap(), initial);
+            assert!(!host.append_child(group, owner));
+            assert!(host.remove_child(shadow, group));
+            assert!(
+                host.stylesheet_candidate_handles_for_tree_scope(shadow)
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn same_document_moves_preserve_notifications_and_report_scoped_ids() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let body = host.ensure_html_document_shell().unwrap();
+        let doc = host.document_handle();
+        let left = host.create_element("section");
+        let right = host.create_element("div");
+        let dialog = host.create_element("dialog");
+        let image = host.create_element("img");
+        assert!(host.append_child(body, left));
+        assert!(host.append_child(body, right));
+        assert!(host.append_child(left, dialog));
+        assert!(host.append_child(left, image));
+        assert!(host.set_dialog_modal(dialog, true));
+        assert!(host.set_attribute(image, "alt", "placeholder"));
+        assert!(!host.element(image).unwrap().image_fallback());
+        assert!(host.set_attribute(image, "id", "pic"));
+        host.track_layout_changes(Some(doc));
+        assert!(host.append_child(right, dialog));
+        assert!(host.append_child(dialog, image));
+        assert!(host.is_connected(image));
+        assert!(host.element(image).unwrap().image_fallback());
+        assert!(!host.element(dialog).unwrap().dialog_modal());
+        assert_eq!(
+            host.tracked_svg_id_changes(doc).unwrap(),
+            [(doc, "pic".into())]
+        );
+        assert!(host.set_dialog_modal(dialog, true));
+        assert!(
+            host.insert_before_preserving_state_effects(left, dialog, None)
+                .did_change()
+        );
+        assert!(host.element(dialog).unwrap().dialog_modal());
+
+        // A host without a light ID can still contribute a shadow ID.
+        let shadow = host.attach_shadow_root(right, "open").unwrap();
+        assert!(host.append_child(shadow, image));
+        host.track_layout_changes(Some(doc));
+        assert!(host.append_child(left, right));
+        assert_eq!(
+            host.tracked_svg_id_changes(doc).unwrap(),
+            [(shadow, "pic".into())]
+        );
+        assert!(host.remove_child(left, right));
+        assert!(!host.is_connected(image));
     }
 
     #[test]

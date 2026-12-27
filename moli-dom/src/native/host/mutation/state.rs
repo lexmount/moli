@@ -2,8 +2,16 @@ use super::*;
 use crate::forms::InputType;
 use crate::native::{CustomElementState, DomStringValue, SelectedFile};
 
+pub(super) enum TreeMutation {
+    Insert,
+    Move,
+    Remove,
+}
+
 #[derive(Default)]
-pub(super) struct FormInsertionSnapshot {
+pub(super) struct TreeMutationSnapshot {
+    pub(super) removal: document::SubtreeRemovalContext,
+    pub(super) may_have_id_bindings: bool,
     parser_controls: Vec<DomHandle>,
     external_controls: Vec<DomHandle>,
     checked_radios: Vec<(DomHandle, Option<DomHandle>)>,
@@ -11,25 +19,7 @@ pub(super) struct FormInsertionSnapshot {
 }
 
 impl DomHost {
-    // The HTML parser can associate a control with its form-element pointer
-    // even when that form is not an ancestor. That exception survives moves
-    // which keep the control and form in one subtree, but the reset-the-form-
-    // owner algorithm must discard it as soon as a mutation separates them.
-    pub(super) fn parser_form_owner_resets_for_removed_subtrees(
-        &self,
-        roots: &[DomHandle],
-    ) -> Vec<DomHandle> {
-        let removed_forms = roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |handle| {
-                    self.is_html_element_named(handle, "form")
-                })
-            })
-            .collect::<Vec<_>>();
-        self.external_parser_controls(roots, &removed_forms)
-    }
-
+    // A parser-associated form can have controls outside the moved subtree.
     fn external_parser_controls(
         &self,
         roots: &[DomHandle],
@@ -57,41 +47,39 @@ impl DomHost {
             .collect()
     }
 
-    pub(super) fn reset_parser_form_owners_after_subtree_removal(
-        &mut self,
-        removed_root: DomHandle,
-        controls_outside_removed_subtree: &[DomHandle],
-    ) {
-        let controls_in_removed_subtree =
-            self.parser_associated_form_controls_in_subtrees(&[removed_root]);
-        for &control in controls_outside_removed_subtree {
-            self.clear_parser_associated_form_owner(control);
-        }
-        for control in controls_in_removed_subtree {
-            let Some(owner) = self.parser_associated_form_owner(control) else {
-                continue;
-            };
-            if self.root_node_handle(control) != self.root_node_handle(owner) {
-                self.clear_parser_associated_form_owner(control);
-            }
-        }
-    }
-
-    // No script runs during the splice. Membership and the order of controls
-    // within each inserted root are stable until we apply the owner changes.
-    pub(super) fn form_insertion_snapshot(&self, roots: &[DomHandle]) -> FormInsertionSnapshot {
-        let mut snapshot = FormInsertionSnapshot::default();
+    // No script runs during the splice. Collect the old associations and
+    // removal state together, in light-tree order, while they still exist.
+    pub(super) fn tree_mutation_snapshot(
+        &self,
+        roots: &[DomHandle],
+        mutation: TreeMutation,
+    ) -> TreeMutationSnapshot {
+        let mut snapshot = TreeMutationSnapshot {
+            // Shadow IDs aren't in this walk. Keep the scope-aware traversal
+            // whenever a host could bring a separate tree along with it.
+            may_have_id_bindings: self.has_shadow_roots(),
+            ..Default::default()
+        };
         let mut forms = Vec::new();
         for &root in roots {
-            for handle in self.dom.light_subtree_handles(root, true) {
-                let Some(element) = self.element(handle) else {
+            for node in self.dom.light_subtree_nodes(root, true) {
+                let handle = node.id();
+                let Some(element) = node.as_element() else {
                     continue;
                 };
+                if !matches!(mutation, TreeMutation::Insert) {
+                    self.record_removal_context(&mut snapshot.removal, handle, element);
+                }
+                if !snapshot.may_have_id_bindings && element.id().is_some() {
+                    snapshot.may_have_id_bindings = true;
+                }
                 if element.parser_associated_form_owner().is_some() {
                     snapshot.parser_controls.push(handle);
                 }
                 if element.is_html_form() {
                     forms.push(handle);
+                } else if matches!(mutation, TreeMutation::Remove) {
+                    continue;
                 } else if element.is_html_option() && element.selected() {
                     snapshot
                         .selected_options
@@ -110,24 +98,23 @@ impl DomHost {
         snapshot
     }
 
-    pub(super) fn finish_form_insertion(
+    // A move can put a control and its old parser owner back in the same
+    // tree. Preserve that association only if they also moved together.
+    pub(super) fn finish_form_associations(
         &mut self,
-        inserted_roots: &[DomHandle],
-        had_implicit_removal: bool,
-        snapshot: FormInsertionSnapshot,
+        snapshot: &TreeMutationSnapshot,
+        moved_roots: Option<&[DomHandle]>,
     ) {
-        for control in snapshot.external_controls {
+        for &control in &snapshot.external_controls {
             self.clear_parser_associated_form_owner(control);
         }
 
-        for control in snapshot.parser_controls {
+        for &control in &snapshot.parser_controls {
             let Some(owner) = self.parser_associated_form_owner(control) else {
                 continue;
             };
-            let preserves_parser_owner = if had_implicit_removal {
-                inserted_roots
-                    .iter()
-                    .any(|root| self.contains(*root, owner))
+            let preserves_parser_owner = if let Some(roots) = moved_roots {
+                roots.iter().any(|root| self.contains(*root, owner))
             } else {
                 self.root_node_handle(control) == self.root_node_handle(owner)
             };
@@ -151,17 +138,6 @@ impl DomHost {
             return;
         }
         self.clear_parser_associated_form_owner(handle);
-    }
-
-    fn parser_associated_form_controls_in_subtrees(&self, roots: &[DomHandle]) -> Vec<DomHandle> {
-        roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |handle| {
-                    self.parser_associated_form_owner(handle).is_some()
-                })
-            })
-            .collect()
     }
 
     fn parser_associated_form_owner(&self, handle: DomHandle) -> Option<DomHandle> {

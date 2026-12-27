@@ -1,3 +1,4 @@
+use super::state::TreeMutation;
 use super::*;
 
 impl DomHost {
@@ -96,8 +97,8 @@ impl DomHost {
         let removed_tree_was_connected = self.is_connected(child);
         let mut tool_forms = Default::default();
         self.tool_form_tree_change(parent, &[child], true, &mut tool_forms);
-        let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
-        let removal_context = self.subtree_removal_context(child);
+        let snapshot = self.tree_mutation_snapshot(&[child], TreeMutation::Remove);
+        let removal_context = &snapshot.removal;
         let removed_shadow_slot_assignment_snapshots = self
             .slot_assignment_snapshots_for_removed_shadow_tree_slots(&removal_context.shadow_slots);
         // Only compute the prior slot name when the parent actually has a
@@ -128,7 +129,7 @@ impl DomHost {
         if let Some(candidate_changes) = candidate_changes {
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
             self.prune_disconnected_hovered_elements();
-            self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
+            self.finish_form_associations(&snapshot, None);
             self.forget_removed_tool_forms(&tool_forms);
             let mut effects = DomMutationEffects::changed();
             effects.tool_forms = tool_forms;
@@ -146,7 +147,9 @@ impl DomHost {
                     ),
                 );
             }
-            self.record_svg_id_subtree_change(parent, &[child]);
+            if snapshot.may_have_id_bindings {
+                self.record_svg_id_subtree_change(parent, &[child]);
+            }
             self.record_mutation(MutationScope::QueryState, [parent]);
             if let Some(document) = owner_document {
                 self.update_document_target_from_url(document);
@@ -300,80 +303,54 @@ impl DomHost {
         };
         let old_owner_document = self.owner_document_handle(child);
         let records_enabled = self.mutation_records_enabled();
-        let inserted_fragment_children = self
-            .node(child)
+        let node = self.node(child);
+        let fragment_children = node
             .filter(|node| node.is_document_fragment())
-            .map(|_| self.child_handles(child).collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map(|_| self.child_handles(child).collect::<Vec<_>>());
+        // The removal and insertion have the same roots. Keep one borrowed
+        // slice across the splice, even when a fragment loses its children.
+        let inserted_roots = fragment_children
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&child));
         let single_child_was_connected_before_insert =
-            inserted_fragment_children.is_empty() && self.is_connected(child);
-        let implicit_removal_slot_state = inserted_fragment_children
-            .is_empty()
-            .then(|| {
-                self.node(child)
-                    .and_then(Node::parent_node)
-                    .filter(|old_parent| *old_parent != parent || reference_child != Some(child))
-                    .map(|old_parent| {
-                        let prior_slot_name = if self.shadow_root_handle(old_parent).is_some() {
-                            Some(self.slot_name_for_node(child))
-                        } else {
-                            None
-                        };
-                        let slot_assignment_snapshots = prior_slot_name
-                            .as_deref()
-                            .map(|slot_name| {
-                                self.slot_assignment_snapshots_for_host_child_names(
-                                    old_parent,
-                                    child,
-                                    &[slot_name],
-                                )
-                            })
-                            .unwrap_or_default();
-                        let removal_context = self.subtree_removal_context(child);
-                        let removed_shadow_slot_assignment_snapshots = self
-                            .slot_assignment_snapshots_for_removed_shadow_tree_slots(
-                                &removal_context.shadow_slots,
-                            );
-                        (
-                            old_parent,
-                            slot_assignment_snapshots,
-                            removal_context,
-                            removed_shadow_slot_assignment_snapshots,
-                        )
-                    })
-            })
-            .flatten();
-        let removal_record = if inserted_fragment_children.is_empty() {
-            self.node(child)
-                .and_then(Node::parent_node)
-                .filter(|old_parent| *old_parent != parent || reference_child != Some(child))
-                .map(|old_parent| {
-                    let previous_sibling = self.node(child).and_then(Node::prev_sibling);
-                    let next_sibling = self.node(child).and_then(Node::next_sibling);
-                    (old_parent, vec![child], previous_sibling, next_sibling)
-                })
+            fragment_children.is_none() && node.is_some_and(Node::is_connected);
+        let old_parent = node.and_then(Node::parent_node);
+        let removal_record = if fragment_children.is_some() {
+            // A fragment loses every child and has no remaining neighbors.
+            Some((child, None, None))
         } else {
-            let previous_sibling = inserted_fragment_children
-                .first()
-                .and_then(|handle| self.node(*handle).and_then(Node::prev_sibling));
-            let next_sibling = inserted_fragment_children
-                .last()
-                .and_then(|handle| self.node(*handle).and_then(Node::next_sibling));
-            Some((
-                child,
-                inserted_fragment_children.clone(),
-                previous_sibling,
-                next_sibling,
-            ))
+            old_parent.map(|parent| {
+                (
+                    parent,
+                    self.previous_sibling(child),
+                    self.next_sibling(child),
+                )
+            })
         };
+        let mutation = if old_parent.is_some() {
+            TreeMutation::Move
+        } else {
+            TreeMutation::Insert
+        };
+        let snapshot = self.tree_mutation_snapshot(inserted_roots, mutation);
+        let removal_context = &snapshot.removal;
+        let implicit_removal_slot_state = old_parent.map(|old_parent| {
+            let slot_assignment_snapshots = if self.shadow_root_handle(old_parent).is_some() {
+                let name = self.slot_name_for_node(child);
+                self.slot_assignment_snapshots_for_host_child_names(old_parent, child, &[&name])
+            } else {
+                Vec::new()
+            };
+            let removed_slots = self.slot_assignment_snapshots_for_removed_shadow_tree_slots(
+                &removal_context.shadow_slots,
+            );
+            (old_parent, slot_assignment_snapshots, removed_slots)
+        });
         let insertion_slot_assignment_snapshots = if self.shadow_root_handle(parent).is_none() {
             Vec::new()
-        } else if inserted_fragment_children.is_empty() {
-            let slot_name = self.slot_name_for_node(child);
-            self.slot_assignment_snapshots_for_host_child_names(parent, child, &[&slot_name])
         } else {
             let mut snapshots = Vec::new();
-            for &inserted_child in &inserted_fragment_children {
+            for &inserted_child in inserted_roots {
                 let slot_name = self.slot_name_for_node(inserted_child);
                 snapshots.extend(self.slot_assignment_snapshots_for_host_child_names(
                     parent,
@@ -383,21 +360,14 @@ impl DomHost {
             }
             snapshots
         };
-        let inserted_roots = if inserted_fragment_children.is_empty() {
-            vec![child]
-        } else {
-            inserted_fragment_children.clone()
-        };
-        let had_implicit_removal = removal_record.is_some();
         let mut tool_forms = Default::default();
-        if let Some((old_parent, removed, ..)) = &removal_record {
-            self.tool_form_tree_change(*old_parent, removed, true, &mut tool_forms);
+        if let Some((old_parent, ..)) = removal_record {
+            self.tool_form_tree_change(old_parent, inserted_roots, true, &mut tool_forms);
         }
-        let forms = self.form_insertion_snapshot(&inserted_roots);
         let inserted_shadow_slot_assignment_snapshots =
-            self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
+            self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
-        let focus_before_insert = self.focus_before_tree_change(parent, &inserted_roots);
+        let focus_before_insert = self.focus_before_tree_change(parent, inserted_roots);
         let candidate_changes = if is_atomic_move {
             self.dom
                 .insert_before_preserving_state_with_stylesheet_candidate_changes(
@@ -410,32 +380,25 @@ impl DomHost {
                 .insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
         };
         if let Some(candidate_changes) = candidate_changes {
-            if inserted_fragment_children.is_empty()
-                && self.node(child).is_some_and(Node::is_document_fragment)
-            {
+            if inserted_roots.is_empty() {
                 // The insertion was valid, but an empty fragment has no
                 // mutation payloads or tree invalidations. Keep the success
                 // flag used by appendChild/insertBefore callers.
                 return DomMutationEffects::changed();
             }
-            if !is_atomic_move
-                && single_child_was_connected_before_insert
-                && let Some((_, _, context, _)) = implicit_removal_slot_state.as_ref()
-            {
+            if !is_atomic_move && single_child_was_connected_before_insert {
                 // Shadow descendants are retargeted separately from the light tree.
                 // An ordinary append/insert ends their modal openings as well.
-                self.clear_removed_shadow_modal_dialogs(&context.shadow_hosts);
+                self.clear_removed_shadow_modal_dialogs(&removal_context.shadow_hosts);
             }
             if let Some(shadow_root) = previous_shadow_root {
                 self.invalidate_shadow_slot_name_index(shadow_root);
             }
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
-            self.finish_form_insertion(&inserted_roots, had_implicit_removal, forms);
+            self.finish_form_associations(&snapshot, removal_record.map(|_| inserted_roots));
             let new_owner_document = self.owner_document_handle(parent);
             let removed_connected_shadow_tree = single_child_was_connected_before_insert
-                && implicit_removal_slot_state
-                    .as_ref()
-                    .is_some_and(|(_, _, context, _)| !context.shadow_hosts.is_empty())
+                && !removal_context.shadow_hosts.is_empty()
                 && (!self.is_connected(child) || new_owner_document != old_owner_document);
             let departed_connected_shadow_tree_document = if removed_connected_shadow_tree {
                 old_owner_document
@@ -445,25 +408,24 @@ impl DomHost {
             let mut shadow_stylesheet_owner_changes = Vec::new();
             self.forget_removed_tool_forms(&tool_forms);
             let inserted_shadow_hosts =
-                self.record_inserted_subtree_candidates_in_subtrees(&inserted_roots);
+                self.record_inserted_subtree_candidates_in_subtrees(inserted_roots);
             shadow_stylesheet_owner_changes.extend(
                 self.sync_shadow_tree_scopes_for_inserted_subtrees(
-                    &inserted_roots,
+                    inserted_roots,
                     &inserted_shadow_hosts,
                     departed_connected_shadow_tree_document,
                 ),
             );
-            let previous_parent = removal_record.as_ref().map(|(parent, ..)| *parent);
-            self.record_svg_id_subtree_change(parent, &inserted_roots);
-            if let Some((old_parent, removed, ..)) = &removal_record {
-                self.record_svg_id_subtree_change(*old_parent, removed);
+            let previous_parent = removal_record.map(|(parent, ..)| parent);
+            if snapshot.may_have_id_bindings {
+                self.record_svg_id_subtree_change(parent, inserted_roots);
+                if let Some(old_parent) = previous_parent {
+                    self.record_svg_id_subtree_change(old_parent, inserted_roots);
+                }
             }
-            if removal_record
-                .as_ref()
-                .is_some_and(|(old_parent, _, _, next)| {
-                    *old_parent == parent && *next == reference_child
-                })
-                && self.can_reinsert_plain_child_at(parent, child, reference_child)
+            if removal_record.is_some_and(|(old_parent, _, next)| {
+                old_parent == parent && next == reference_child
+            }) && self.can_reinsert_plain_child_at(parent, child, reference_child)
             {
                 // A same-position insertion still performs DOM removal and
                 // insertion steps. Only the structural layout input is unchanged.
@@ -479,7 +441,7 @@ impl DomHost {
                 );
                 // Insertion can change inherited inputs even when the inserted
                 // node's nearest principal box stays the same.
-                for &root in &inserted_roots {
+                for &root in inserted_roots {
                     self.note_tracked_layout_subtree(root);
                 }
             }
@@ -491,9 +453,8 @@ impl DomHost {
             {
                 self.update_document_target_from_url(document);
             }
-            let mut effects =
-                self.tree_insertion_effects(parent, child, &inserted_fragment_children);
-            self.tool_form_tree_change(parent, &inserted_roots, false, &mut tool_forms);
+            let mut effects = self.tree_insertion_effects(parent, inserted_roots);
+            self.tool_form_tree_change(parent, inserted_roots, false, &mut tool_forms);
             effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
@@ -502,7 +463,6 @@ impl DomHost {
             }
             if single_child_was_connected_before_insert
                 && (!self.is_connected(child) || new_owner_document != old_owner_document)
-                && let Some((_, _, removal_context, _)) = implicit_removal_slot_state.as_ref()
             {
                 self.clear_popover_open_states(
                     old_owner_document,
@@ -510,14 +470,12 @@ impl DomHost {
                     &mut effects,
                 );
             }
-            if let Some((old_parent, removed_nodes, previous_sibling, next_sibling)) =
-                removal_record
-            {
+            if let Some((old_parent, previous_sibling, next_sibling)) = removal_record {
                 if records_enabled {
                     effects.mark_child_list_mutation(
                         old_parent,
                         &[],
-                        &removed_nodes,
+                        inserted_roots,
                         previous_sibling,
                         next_sibling,
                     );
@@ -525,7 +483,7 @@ impl DomHost {
                     effects.mark_style_child_list_mutation(
                         old_parent,
                         &[],
-                        &removed_nodes,
+                        inserted_roots,
                         previous_sibling,
                         next_sibling,
                     );
@@ -535,7 +493,6 @@ impl DomHost {
             if let Some((
                 old_parent,
                 slot_assignment_snapshots,
-                removal_context,
                 removed_shadow_slot_assignment_snapshots,
             )) = implicit_removal_slot_state
             {
@@ -553,50 +510,26 @@ impl DomHost {
                     &removal_context.shadow_slots,
                 );
             }
-            if inserted_fragment_children.is_empty() {
-                let previous_sibling = self.node(child).and_then(Node::prev_sibling);
-                let next_sibling = self.node(child).and_then(Node::next_sibling);
-                if records_enabled {
-                    effects.mark_child_list_mutation(
-                        parent,
-                        std::slice::from_ref(&child),
-                        &[],
-                        previous_sibling,
-                        next_sibling,
-                    );
-                } else {
-                    effects.mark_style_child_list_mutation(
-                        parent,
-                        std::slice::from_ref(&child),
-                        &[],
-                        previous_sibling,
-                        next_sibling,
-                    );
-                }
+            let previous_sibling = inserted_roots
+                .first()
+                .and_then(|&id| self.previous_sibling(id));
+            let next_sibling = inserted_roots.last().and_then(|&id| self.next_sibling(id));
+            if records_enabled {
+                effects.mark_child_list_mutation(
+                    parent,
+                    inserted_roots,
+                    &[],
+                    previous_sibling,
+                    next_sibling,
+                );
             } else {
-                let previous_sibling = inserted_fragment_children
-                    .first()
-                    .and_then(|handle| self.node(*handle).and_then(Node::prev_sibling));
-                let next_sibling = inserted_fragment_children
-                    .last()
-                    .and_then(|handle| self.node(*handle).and_then(Node::next_sibling));
-                if records_enabled {
-                    effects.mark_child_list_mutation(
-                        parent,
-                        &inserted_fragment_children,
-                        &[],
-                        previous_sibling,
-                        next_sibling,
-                    );
-                } else {
-                    effects.mark_style_child_list_mutation(
-                        parent,
-                        &inserted_fragment_children,
-                        &[],
-                        previous_sibling,
-                        next_sibling,
-                    );
-                }
+                effects.mark_style_child_list_mutation(
+                    parent,
+                    inserted_roots,
+                    &[],
+                    previous_sibling,
+                    next_sibling,
+                );
             }
             self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
             self.record_host_child_slot_changes_from_snapshots(
@@ -610,7 +543,7 @@ impl DomHost {
             self.record_slot_fallback_child_change(&mut effects, parent);
             self.record_slot_changes_for_inserted_shadow_tree_slots_in_subtrees(
                 &mut effects,
-                &inserted_roots,
+                inserted_roots,
             );
             self.finish_focus_tree_change(focus_before_insert, is_atomic_move, &mut effects);
             return effects;
@@ -963,18 +896,8 @@ impl DomHost {
         self.dom.clone()
     }
 
-    pub(super) fn tree_insertion_effects(
-        &self,
-        parent: DomHandle,
-        child: DomHandle,
-        inserted_fragment_children: &[DomHandle],
-    ) -> DomMutationEffects {
+    fn tree_insertion_effects(&self, parent: DomHandle, roots: &[DomHandle]) -> DomMutationEffects {
         let mut effects = DomMutationEffects::changed();
-        let roots = if self.node(child).is_some_and(Node::is_document_fragment) {
-            inserted_fragment_children
-        } else {
-            std::slice::from_ref(&child)
-        };
         for &root in roots {
             effects.mark_connected_root(root);
             if self.is_script_element(root) {

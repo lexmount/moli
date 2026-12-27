@@ -197,6 +197,13 @@ mod tests {
         host.append_child(body, container);
         assert_eq!(policy(&host, document), Some("no-referrer"));
 
+        // Reordering connected subtrees must still deliver nested metadata.
+        let other = meta(&mut host, "unsafe-url");
+        host.append_child(body, other);
+        assert_eq!(policy(&host, document), Some("unsafe-url"));
+        host.insert_before(body, container, Some(other));
+        assert_eq!(policy(&host, document), Some("no-referrer"));
+        host.remove_child(body, other);
         host.remove_child(container, last);
         assert_eq!(policy(&host, document), Some("no-referrer"));
         let clone = host.clone_node(document, true).unwrap();
