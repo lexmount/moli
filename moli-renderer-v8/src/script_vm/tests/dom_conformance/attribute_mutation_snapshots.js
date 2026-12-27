@@ -172,6 +172,46 @@
       );
       textObserver.disconnect();
     }
+    const name = `attribute-values-${realm}`;
+    const callbacks = [];
+    const C = w.Function(
+      'callbacks',
+      `return class extends HTMLElement {
+      static observedAttributes = ['data-value', 'id', 'style'];
+      attributeChangedCallback(...args) { callbacks.push({ receiver: this, args }); }
+    }`,
+    )(callbacks);
+    w.customElements.define(name, C);
+    for (const [operation, namespace, qualifiedName, write] of writers) {
+      const label = `${realm}/custom element/${operation}`;
+      const e = w.document.createElement(name),
+        localName = qualifiedName.split(':').at(-1);
+      e.setAttributeNS(namespace, qualifiedName, 'before');
+      callbacks.length = 0;
+      const observer = observe(w, e);
+      for (const [index, value] of values.entries()) {
+        write(e, value);
+        const event = callbacks.at(-1);
+        check(
+          `${label}/${index}/callback snapshot`,
+          () =>
+            event?.receiver === e &&
+            equal(event.args, [localName, index ? values[index - 1] : 'before', value, namespace]),
+        );
+      }
+      check(`${label}/callback count`, () => callbacks.length === values.length);
+      check(`${label}/observer snapshots`, () =>
+        equal(
+          observer.takeRecords().map((r) => r.oldValue),
+          ['before', ...values.slice(0, -1)],
+        ),
+      );
+      e.removeAttributeNS(namespace, localName);
+      check(`${label}/remove callback`, () =>
+        equal(callbacks.at(-1)?.args || [], [localName, values.at(-1), null, namespace]),
+      );
+      observer.disconnect();
+    }
   }
   const failed = checks.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
