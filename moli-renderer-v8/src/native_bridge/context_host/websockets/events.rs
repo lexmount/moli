@@ -3,9 +3,6 @@ use crate::types::{
     ScriptNetworkOutputItem, SubresourceNetworkRecord, SubresourceResourceType,
     WebSocketFrameDirection, WebSocketFrameOpcode, WebSocketLifecycleEvent, WebSocketNetworkEvent,
 };
-use http::HeaderName;
-use moli_cookie_jar::StoredCookieSetReport;
-use moli_websocket::websocket_cookie_url;
 
 impl PageScriptHost {
     pub(crate) fn record_websocket_open(
@@ -16,11 +13,19 @@ impl PageScriptHost {
         response_headers: moli_fetch::ResponseHeaders,
     ) {
         let response_headers = response_headers.into_iter().collect::<Vec<_>>();
-        let cookie_set_reports =
-            self.store_websocket_response_cookies(socket_id, &response_headers);
         let Some(state) = self.websockets.get_mut(&socket_id) else {
             return;
         };
+        let cookie_set_reports = state
+            .resource_loader
+            .as_ref()
+            .map_or_else(Vec::new, |loader| {
+                loader.request_client().store_websocket_response_cookies(
+                    &state.url,
+                    &response_headers,
+                    &state.cookie_context,
+                )
+            });
         let document_url = state.document_url.clone();
         let frame_id = state.frame_id.clone();
         let url = state.url.clone();
@@ -140,43 +145,4 @@ impl PageScriptHost {
         ));
         self.note_subresource_activity();
     }
-
-    fn store_websocket_response_cookies(
-        &self,
-        socket_id: u64,
-        response_headers: &[(String, Vec<u8>)],
-    ) -> Vec<StoredCookieSetReport> {
-        if !response_headers
-            .iter()
-            .any(|(name, _)| response_header_name_is(name, &HeaderName::from_static("set-cookie")))
-        {
-            return Vec::new();
-        }
-        let Some(state) = self.websockets.get(&socket_id) else {
-            return Vec::new();
-        };
-        let Some(loader) = state.resource_loader.as_ref() else {
-            return Vec::new();
-        };
-        let response_cookie_url = websocket_cookie_url(&state.url);
-        let cookie_store = loader.request_client().cookie_store();
-        let mut store = match cookie_store.lock() {
-            Ok(store) => store,
-            Err(error) => {
-                tracing::warn!(%error, "WebSocket response cookies could not access storage");
-                return response_headers
-                    .iter()
-                    .filter(|(name, _)| {
-                        response_header_name_is(name, &HeaderName::from_static("set-cookie"))
-                    })
-                    .map(|_| StoredCookieSetReport::store_unavailable())
-                    .collect();
-            }
-        };
-        store.store_response_headers_with_reports(&response_cookie_url, response_headers)
-    }
-}
-
-fn response_header_name_is(candidate: &str, expected: &HeaderName) -> bool {
-    HeaderName::from_bytes(candidate.as_bytes()).is_ok_and(|candidate| candidate == *expected)
 }

@@ -22,8 +22,6 @@ use crate::{
     worker::WorkerGlobalKind,
 };
 use anyhow::{Result, anyhow};
-use http::HeaderName;
-use moli_cookie_jar::StoredCookieSetReport;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, Request, RequestCredentialsMode, RequestMode,
     RequestRedirectMode, Response, ResponseBody, ResponseHead,

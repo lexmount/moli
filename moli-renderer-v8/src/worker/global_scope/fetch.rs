@@ -220,7 +220,7 @@ pub(crate) fn register_worker_websocket<'s>(
     let cookie_header = moli_fetch::cookie_header_for_request(
         &loader.request_client().cookie_store(),
         &cookie_url,
-        cookie_context,
+        cookie_context.clone(),
     );
     let cookie_header_for_context = cookie_header
         .as_ref()
@@ -305,6 +305,7 @@ pub(crate) fn register_worker_websocket<'s>(
         WorkerWebSocketState {
             wrapper: v8::Global::new(scope, wrapper),
             connection,
+            cookie_context,
             document_url,
             url,
             load,
@@ -404,8 +405,11 @@ pub(in crate::worker) fn dispatch_worker_websocket_event(
                 response_headers,
                 ..
             } => {
-                let cookie_set_reports =
-                    store_worker_websocket_response_cookies(socket_url, loader, response_headers);
+                let cookie_set_reports = loader.request_client().store_websocket_response_cookies(
+                    socket_url,
+                    response_headers,
+                    &entry.cookie_context,
+                );
                 entry.handshake_recorded = true;
                 output.record_subresource_network(
                     SubresourceNetworkRecord::success(
@@ -531,39 +535,6 @@ fn worker_websocket_frame_opcode(opcode: moli_websocket::FrameOpcode) -> WebSock
         moli_websocket::FrameOpcode::Text => WebSocketFrameOpcode::Text,
         moli_websocket::FrameOpcode::Binary => WebSocketFrameOpcode::Binary,
     }
-}
-
-fn store_worker_websocket_response_cookies(
-    socket_url: &Url,
-    request_client: &crate::network::context::WorkerResourceLoader,
-    response_headers: &[(String, Vec<u8>)],
-) -> Vec<StoredCookieSetReport> {
-    if !response_headers
-        .iter()
-        .any(|(name, _)| response_header_name_is(name, &HeaderName::from_static("set-cookie")))
-    {
-        return Vec::new();
-    }
-    let response_cookie_url = websocket_cookie_url(socket_url);
-    let cookie_store = request_client.request_client().cookie_store();
-    let mut store = match cookie_store.lock() {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::warn!(%error, "WebSocket response cookies could not access storage");
-            return response_headers
-                .iter()
-                .filter(|(name, _)| {
-                    response_header_name_is(name, &HeaderName::from_static("set-cookie"))
-                })
-                .map(|_| StoredCookieSetReport::store_unavailable())
-                .collect();
-        }
-    };
-    store.store_response_headers_with_reports(&response_cookie_url, response_headers)
-}
-
-fn response_header_name_is(candidate: &str, expected: &HeaderName) -> bool {
-    HeaderName::from_bytes(candidate.as_bytes()).is_ok_and(|candidate| candidate == *expected)
 }
 
 pub(in crate::worker) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
