@@ -139,5 +139,5 @@ fn path2d_round_rect() {
 
 #[test]
 fn canvas_context_stack() {
-    check_cases(include_str!("canvas_context_stack.js"), 24);
+    check_cases(include_str!("canvas_context_stack.js"), 36);
 }
