@@ -79,6 +79,26 @@
             inner,
           );
         }
+        for (const [ns, method] of [
+          [false, doc.createElement],
+          [true, doc.createElementNS],
+        ]) {
+          const name = `${prefix}/${ns ? 'ns' : 'html'}`;
+          const options = {
+            is: {
+              toString() {
+                return value;
+              },
+            },
+          };
+          const button = ns
+            ? method.call(doc, htmlNS, 'button', options)
+            : method.call(doc, 'button', options);
+          const expected = `<button is="${attribute(value)}"></button>`;
+          check(name + '/is', () => button.outerHTML, expected);
+          check(name + '/attribute', () => button.getAttribute('is'), null);
+          check(name + '/import', () => other.importNode(button, true).outerHTML, expected);
+        }
       }
     }
   }
