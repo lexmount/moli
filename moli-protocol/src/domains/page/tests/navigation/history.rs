@@ -144,9 +144,10 @@ async fn joint_session_history_syncs_child_steps_cursor_and_reload_bootstrap() {
             4,
         ),
         (
-            r#"(() => {
+            r#"(async () => {
                 const frame = document.createElement('iframe');
-                document.body.append(frame);
+                frame.srcdoc = '<p>child</p>';
+                await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
                 frame.contentWindow.history.pushState('child-1', '');
                 b.history.pushState('b3', '');
                 frame.contentWindow.history.pushState('child-2', '');

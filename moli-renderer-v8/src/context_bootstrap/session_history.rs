@@ -185,14 +185,17 @@ pub(super) fn length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> usize {
-    if super::navigation_window::navigation_document_is_initial_empty(scope, owner) {
-        return 1;
-    }
+    let initial = super::navigation_window::navigation_document_is_initial_empty(scope, owner);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return 1;
     };
     let host = unsafe { &mut *host_ptr };
     let binding = binding(scope, host, owner);
+    // An initial iframe replaces its own entry on pushState(), but still
+    // sees steps added to joint session history by other documents.
+    if initial && binding.context == SessionHistoryContextId::ROOT {
+        return 1;
+    }
     host.session_histories
         .get_mut(binding.popup)
         .position()
