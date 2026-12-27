@@ -109,6 +109,26 @@
         });
       }
     }
+    for (const reset of ['restore', 'reset', 'resize']) {
+      check('operator follows ' + reset, () => {
+        const [canvas, context] = make();
+        upload(context, [255, 0, 0, 255]);
+        context.globalCompositeOperation = 'destination-out';
+        call(context, 'save');
+        context.globalCompositeOperation = 'copy';
+        if (reset === 'restore') call(context, 'restore');
+        else if (reset === 'reset') call(context, 'reset');
+        else canvas.width = 4;
+        assert(
+          context.globalCompositeOperation ===
+            (reset === 'restore' ? 'destination-out' : 'source-over'),
+        );
+        context.fillStyle = '#00ff00';
+        context.globalAlpha = 0.5;
+        call(context, 'fillRect', 0, 0, 4, 4);
+        near(pixel(context), reset === 'restore' ? [255, 0, 0, 128] : [0, 255, 0, 128]);
+      });
+    }
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
