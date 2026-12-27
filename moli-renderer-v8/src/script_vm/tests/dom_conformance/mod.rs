@@ -149,5 +149,5 @@ fn image_bitmap_clone_errors() {
 
 #[test]
 fn offscreen_canvas_clone_errors() {
-    check_cases(include_str!("offscreen_canvas_clone_errors.js"), 8);
+    check_cases(include_str!("offscreen_canvas_clone_errors.js"), 12);
 }
