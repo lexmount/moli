@@ -108,6 +108,17 @@
                 element.getAttribute(property) === keyword && value.baseVal === expected;
             });
           }
+          check(prefix + '/conversion-once-and-live-mutation', () => {
+            let conversions = 0;
+            base.set.call(value, {valueOf() { conversions++; element.setAttribute(property, 'invalid'); return expected; }});
+            return conversions === 1 && element.getAttribute(property) === keyword && value.baseVal === expected;
+          });
+          check(prefix + '/original-conversion-exception', () => {
+            const sentinel = {}; let conversions = 0;
+            try { base.set.call(value, {valueOf() { conversions++; throw sentinel; }}); }
+            catch (error) { return error === sentinel && conversions === 1 && element.getAttribute(property) === keyword; }
+            return false;
+          });
         }
       }
     }
