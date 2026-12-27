@@ -97,6 +97,12 @@
           element.setAttributeNS(xlink, 'xlink:href', '#legacy'); element.setAttribute('href', '#current');
           element.removeAttribute('href'); element.removeAttributeNS(xlink, 'href'); return same(original, '');
         });
+        check(prefix + '/unqualified-xlink-spelling-ignored', () => {
+          const element = make(); element.setAttribute('xlink:href', '#fake'); return same(element.href, '');
+        });
+        check(prefix + '/wrong-namespace-ignored', () => {
+          const element = make(); element.setAttributeNS('urn:wrong', 'other:href', '#fake'); return same(element.href, '');
+        });
       }
     }
   }
