@@ -25,6 +25,30 @@ pub fn resource_url_attributes(tag: &str) -> impl Iterator<Item = &'static str> 
         .chain(LAZY_SOURCE_ATTRIBUTES.into_iter().take(lazy_count))
 }
 
+/// Whether this node supplies a Markdown resource or image label. Check
+/// child sources separately so the adapter can filter hidden descendants.
+#[doc(hidden)]
+pub fn has_media_content<D: Dom + ?Sized>(
+    dom: &D,
+    node: D::NodeId,
+    visible_parent: Option<D::NodeId>,
+) -> bool {
+    match dom.node_kind(node) {
+        NodeKind::Element("img") => {
+            !crate::content::image_label(dom, node).trim().is_empty() || source(dom, node).is_some()
+        }
+        NodeKind::Element(tag @ ("video" | "audio")) => {
+            direct_source(dom, node).is_some() || poster(dom, node, tag).is_some()
+        }
+        NodeKind::Element("source") => {
+            visible_parent
+                .is_some_and(|p| matches!(dom.node_kind(p), NodeKind::Element("audio" | "video")))
+                && direct_source(dom, node).is_some()
+        }
+        _ => false,
+    }
+}
+
 /// Frozen DOMs can still carry lazy-loading placeholders. These conventional
 /// attributes declare the resource the page intends to load, not the spacer.
 pub(crate) fn source<D: Dom + ?Sized>(dom: &D, node: D::NodeId) -> Option<&str> {

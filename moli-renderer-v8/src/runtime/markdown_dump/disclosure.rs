@@ -5,9 +5,13 @@
 use std::collections::HashSet;
 
 use moli_html2md::NodeKind;
-use style::{computed_values::visibility::T as Visibility, values::specified::box_::Display};
+use style::values::specified::box_::Display;
 
-use super::{Element, NativeNodeId, live_dom::MarkdownSource, visibility::ExportStyle};
+use super::{
+    Element, NativeNodeId,
+    live_dom::MarkdownSource,
+    visibility::{ExportStyle, css_hidden},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Disclosure {
@@ -35,17 +39,18 @@ impl Disclosure {
 struct Scope {
     excluded: bool,
     in_article: bool,
-    hidden: bool,
-    // The assigned subtree belongs to this panel, including forwarded slots.
-    assigned_to: Option<NativeNodeId>,
+    ignore_content: bool,
+    in_assignment: bool,
+    has_content: bool,
 }
 
 pub(super) fn plan(
     dom: &impl MarkdownSource,
     elements: &[Element],
     styles: &[ExportStyle],
+    stripped: &HashSet<NativeNodeId>,
 ) -> Vec<Disclosure> {
-    let mut modes = disclosure_targets(dom, elements, styles);
+    let mut modes = disclosure_targets(dom, elements, styles, stripped);
     if !modes.contains(&Disclosure::Root) {
         return modes;
     }
@@ -96,12 +101,12 @@ fn disclosure_targets(
     dom: &impl MarkdownSource,
     elements: &[Element],
     styles: &[ExportStyle],
+    stripped: &HashSet<NativeNodeId>,
 ) -> Vec<Disclosure> {
     let mut controlled = controlled_ids(dom, elements);
     let mut modes = vec![Disclosure::Normal; elements.len()];
     let mut scopes = Vec::<Scope>::with_capacity(elements.len());
     let mut panel_slots = Vec::new();
-    let mut visible_panels = HashSet::new();
 
     for (i, &Element { node, parent }) in elements.iter().enumerate() {
         let outer = parent.map(|p| scopes[p]).unwrap_or_default();
@@ -117,14 +122,18 @@ fn disclosure_targets(
         // Check every slot in the flat tree, including forwarding slots
         // owned by other components. A blocked branch cannot request a path.
         let excluded = outer.excluded
+            || stripped.contains(&node)
             || (tag == "slot" && hidden_slot(style))
-            || is_control(tag, role, outer.in_article)
+            || is_excluded_region(tag, role, outer.in_article)
             || dom.attribute(node, "popover").is_some();
         let mut scope = Scope {
             excluded,
             in_article: outer.in_article || tag == "article",
-            hidden: outer.hidden || hides_subtree(style),
-            assigned_to: outer.assigned_to,
+            ignore_content: outer.ignore_content
+                || hides_subtree(style)
+                || ignores_panel_content(tag, role),
+            in_assignment: outer.in_assignment,
+            has_content: false,
         };
         if excluded {
             modes[i] = Disclosure::Excluded;
@@ -146,27 +155,38 @@ fn disclosure_targets(
                 .is_some_and(|role| has_role(role, "tabpanel"))
         {
             panel_slots.push((i, host));
-            scope.assigned_to = Some(host);
+            scope.in_assignment = true;
         }
 
-        // A separately hidden slot next to visible assigned content is
-        // local to the panel. Fallback, indentation and controls don't count.
-        if let Some(host) = scope.assigned_to
-            && !scope.hidden
-            && !matches!(
-                style.visibility,
-                Some(Visibility::Hidden | Visibility::Collapse)
-            )
-            && !visible_panels.contains(&host)
-            && (matches!(tag, "img" | "video" | "audio")
+        if scope.in_assignment && !scope.ignore_content && !css_hidden(style) {
+            // A source contributes only through its visible media parent.
+            let visible_parent = parent
+                .filter(|&p| !css_hidden(&styles[p]))
+                .map(|p| elements[p].node);
+            scope.has_content = moli_html2md::has_media_content(dom, node, visible_parent)
                 || dom.children(node).any(|child| {
                     matches!(dom.node_kind(child), NodeKind::Text(s) if !s.trim().is_empty())
-                }))
-        {
-            visible_panels.insert(host);
+                });
         }
         scopes.push(scope);
     }
+    if panel_slots.is_empty() {
+        return modes;
+    }
+
+    // A nested assignment can supply visible content to every enclosing
+    // panel. Finish all siblings before deciding which slots need recovery.
+    for (i, element) in elements.iter().enumerate().rev() {
+        if scopes[i].has_content
+            && let Some(parent) = element.parent
+        {
+            scopes[parent].has_content = true;
+        }
+    }
+    let visible_panels: HashSet<_> = panel_slots
+        .iter()
+        .filter_map(|&(i, host)| scopes[i].has_content.then_some(host))
+        .collect();
     for (i, host) in panel_slots {
         if !visible_panels.contains(&host) {
             modes[i] = Disclosure::AssignedSlot;
@@ -180,12 +200,7 @@ fn hides_subtree(style: &ExportStyle) -> bool {
 }
 
 pub(super) fn hidden_slot(style: &ExportStyle) -> bool {
-    hides_subtree(style)
-        || (style.own_visibility
-            && matches!(
-                style.visibility,
-                Some(Visibility::Hidden | Visibility::Collapse)
-            ))
+    hides_subtree(style) || (style.own_visibility && css_hidden(style))
 }
 
 fn controlled_ids<'a>(dom: &'a impl MarkdownSource, elements: &[Element]) -> HashSet<&'a str> {
@@ -204,7 +219,41 @@ fn controlled_ids<'a>(dom: &'a impl MarkdownSource, elements: &[Element]) -> Has
     ids
 }
 
-fn is_control(tag: &str, role: &str, in_article: bool) -> bool {
+// Metadata never reaches Markdown. Controls may still be exported, but
+// their labels do not establish that the accompanying panel body is visible.
+fn ignores_panel_content(tag: &str, role: &str) -> bool {
+    const WIDGET_ROLES: &[&str] = &[
+        "button",
+        "checkbox",
+        "combobox",
+        "listbox",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "option",
+        "radio",
+        "searchbox",
+        "slider",
+        "spinbutton",
+        "switch",
+        "tab",
+        "textbox",
+        "treeitem",
+    ];
+    matches!(
+        tag,
+        "head" | "script" | "style" | "noscript" | "template" | "title"
+    ) || matches!(
+        tag,
+        "button" | "input" | "select" | "textarea" | "option" | "label"
+    ) || role.split_ascii_whitespace().any(|token| {
+        WIDGET_ROLES
+            .iter()
+            .any(|widget| token.eq_ignore_ascii_case(widget))
+    })
+}
+
+fn is_excluded_region(tag: &str, role: &str, in_article: bool) -> bool {
     matches!(tag, "nav" | "menu" | "dialog")
         || (!in_article && matches!(tag, "header" | "footer"))
         || (!role.is_empty()

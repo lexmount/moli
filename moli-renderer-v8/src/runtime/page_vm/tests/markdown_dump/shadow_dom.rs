@@ -603,3 +603,67 @@ async fn markdown_panel_rechecks_manual_assignments_and_ignores_empty_slots() {
         assert_eq!(page.render_markdown(options(false)), "Business details");
     }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_ignores_controls_and_empty_media_when_finding_visible_content() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<x-panel role="tabpanel"></x-panel>';
+            const panel = document.querySelector("x-panel");
+            panel.attachShadow({mode:"open"}).innerHTML =
+                '<slot name="lead"></slot><div hidden><slot></slot></div>';
+            function setPanel(lead, body) {
+                panel.innerHTML = `<div slot="lead">${lead}</div><p>${body}</p>`;
+            }
+        "#).unwrap();
+        let mut stripped = options(false);
+        stripped.strip.ui = true;
+        for (lead, expected) in [
+            ("<div role='BUTTON'><span>Show</span></div>", "Show\n\nBusiness details"),
+            ("<select><option>Show</option></select>", "Business details"),
+            ("<aside>Tools</aside>", "Business details"),
+            ("<style style='display:block'>p {color:blue}</style>", "Business details"),
+            ("<img alt='' title='Decorative'>", "Business details"),
+            ("<video></video>", "Business details"),
+            ("<video><source hidden src='/clip.mp4'></video>", "Business details"),
+            ("<video style='visibility:hidden'><source style='visibility:visible' src='/clip.mp4'></video>", "Business details"),
+            ("<audio controls src='about:blank'></audio>", "Business details"),
+        ] {
+            page.vm_mut().eval(&format!("setPanel(`{lead}`, 'Business details')")).unwrap();
+            assert_eq!(page.render_markdown(stripped), expected, "{lead}");
+        }
+        for (lead, expected) in [
+            ("<img alt='Chart'>", "Chart"),
+            ("<img data-src='/chart.png'>", "![](https://example.com/chart.png)"),
+            ("<video poster='/cover.jpg'></video>", "![Video poster](https://example.com/cover.jpg)"),
+            ("<audio controls><source data-src='/lecture.ogg'></audio>", "[Audio](https://example.com/lecture.ogg)"),
+        ] {
+            page.vm_mut().eval(&format!("setPanel(`{lead}`, 'Draft')")).unwrap();
+            assert_eq!(page.render_markdown(options(false)), expected, "{lead}");
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_nested_panel_content_keeps_both_panels_drafts_hidden() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<x-outer role="tabpanel">
+                <p slot="draft">Outer draft</p><x-inner role="tabpanel">
+                    <p>Published</p><p slot="draft">Inner draft</p>
+                </x-inner></x-outer>`;
+            for (const panel of document.querySelectorAll("[role=tabpanel]")) {
+                panel.attachShadow({mode:"open"}).innerHTML =
+                    '<div hidden><slot name="draft"></slot></div><slot></slot>';
+            }
+        "#,
+            )
+            .unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Published");
+    })
+    .await;
+}

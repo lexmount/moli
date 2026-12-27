@@ -513,6 +513,24 @@ async fn markdown_keeps_collapsed_source_lines_but_not_hidden_source_blocks() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn markdown_hidden_pre_only_reveals_the_searchable_descendant() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `
+                <pre hidden><span>Draft</span><span hidden="until-found">Note</span></pre>
+                <pre style="content-visibility:hidden"><code>Draft<span>Private</span><span hidden="until-found">Answer</span></code></pre>
+                <div hidden><pre><span>Draft<span hidden="until-found">More</span></span></pre></div>
+                <pre>Visible<span hidden> folded line</span></pre>`;
+        "#).unwrap();
+        for strip_css in [false, true] {
+            assert_eq!(page.render_markdown(options(strip_css)),
+                "Note\n\nAnswer\n\nMore\n\n```text\nVisible folded line\n```");
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn markdown_live_textarea_and_hidden_content_survive_dump_options() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");

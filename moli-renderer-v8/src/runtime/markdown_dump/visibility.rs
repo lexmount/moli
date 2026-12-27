@@ -22,6 +22,13 @@ use style::{
     },
 };
 
+pub(super) fn css_hidden(style: &ExportStyle) -> bool {
+    matches!(
+        style.visibility,
+        Some(Visibility::Hidden | Visibility::Collapse)
+    )
+}
+
 /// Read the current page's computed visibility without mutating the live DOM.
 /// Explicit disclosure content remains useful in a document dump, even while
 /// its tab or section is closed. Other non-rendered UI is not document text.
@@ -40,18 +47,22 @@ pub(super) struct MarkdownDom<'a, D: MarkdownSource> {
     strip: RendererContentStripOptions,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
-    Code,
-    PanelTemplate,
-}
-
+// A hidden pre on the path to a disclosure can only pass that path.
+// Only a visible pre or a restored panel template opens a source region.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Children {
     #[default]
     All,
     OnPath,
     None,
+    Code,
+    PanelTemplate,
+}
+
+impl Children {
+    fn in_source(self) -> bool {
+        matches!(self, Self::Code | Self::PanelTemplate)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,7 +70,6 @@ struct Inherited {
     hidden: bool,
     children: Children,
     restored: bool,
-    source: Option<Source>,
 }
 
 impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
@@ -102,15 +112,25 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     .is_some_and(|fragment| !fragment.is_empty())
             })
         });
-        let disclosures = disclosure::plan(dom, elements, styles);
+        // Stripped subtrees cannot supply visible panel content.
+        self.suppressed
+            .extend(elements.iter().filter_map(|&Element { node, .. }| {
+                dom.native()
+                    .node(node)
+                    .is_some_and(|node| {
+                        super::super::content_filter::should_strip_node(node, self.strip)
+                    })
+                    .then_some(node)
+            }));
+        let disclosures = disclosure::plan(dom, elements, styles, &self.suppressed);
         let mut inherited = Vec::<Inherited>::with_capacity(elements.len());
         for (i, &Element { node, parent }) in elements.iter().enumerate() {
             let values = &styles[i];
             let mut outer = parent.map(|p| inherited[p]).unwrap_or_default();
             // An embedded document is a separate page. Its owner still has
             // to pass normal visibility checks, even inside source code.
-            if outer.source.is_some() && frames.contains_key(&node) {
-                outer.source = None;
+            if outer.children.in_source() && frames.contains_key(&node) {
+                outer.children = Children::All;
             }
             inherited.push(self.apply_visibility(
                 node,
@@ -226,15 +246,6 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 self.suppressed.insert(node);
             }
         }
-        self.suppressed
-            .extend(elements.iter().filter_map(|&Element { node, .. }| {
-                dom.native()
-                    .node(node)
-                    .is_some_and(|node| {
-                        super::super::content_filter::should_strip_node(node, self.strip)
-                    })
-                    .then_some(node)
-            }));
     }
 
     fn apply_visibility(
@@ -246,8 +257,8 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         document_root: bool,
     ) -> Inherited {
         let kind = self.dom.node_kind(node);
-        let in_source = outer.source.is_some();
-        let template = outer.source == Some(Source::PanelTemplate);
+        let in_source = outer.children.in_source();
+        let template = outer.children == Children::PanelTemplate;
         let ordinary = matches!(mode, Disclosure::Normal | Disclosure::Excluded);
         let collapsed_row = style.visibility == Some(Visibility::Collapse)
             && matches!(kind, NodeKind::Element("tr" | "thead" | "tbody" | "tfoot"));
@@ -263,8 +274,8 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             || skip_slot
             || (outer.restored && mode == Disclosure::Excluded)
             || (ordinary
-                && !in_source
-                && (outer.children == Children::OnPath || style.display == Some(Display::None)));
+                && (outer.children == Children::OnPath
+                    || (!in_source && style.display == Some(Display::None))));
         if suppressed || (ordinary && !in_source && style.hides_contents) {
             if suppressed {
                 self.suppressed.insert(node);
@@ -279,10 +290,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         }
 
         let root = matches!(mode, Disclosure::Root | Disclosure::SourceTemplate);
-        let css_hidden = matches!(
-            style.visibility,
-            Some(Visibility::Hidden | Visibility::Collapse)
-        );
+        let css_hidden = css_hidden(style);
         let hidden = if in_source || ((document_root || root) && css_hidden) {
             false
         } else if style.own_visibility && style.visibility.is_some() {
@@ -302,26 +310,23 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             self.invisible.insert(node);
         }
 
-        let source = if hidden {
-            None
+        let children = if path {
+            Children::OnPath
+        } else if hidden {
+            Children::All
         } else if mode == Disclosure::SourceTemplate
             || (template && !matches!(mode, Disclosure::AssignedSlot | Disclosure::Root))
         {
-            Some(Source::PanelTemplate)
+            Children::PanelTemplate
         } else if in_source || matches!(kind, NodeKind::Element("pre")) {
-            Some(Source::Code)
+            Children::Code
         } else {
-            None
+            Children::All
         };
         Inherited {
             hidden,
-            children: if path {
-                Children::OnPath
-            } else {
-                Children::All
-            },
+            children,
             restored: outer.restored || mode.restores_content(),
-            source,
         }
     }
 
