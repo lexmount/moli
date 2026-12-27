@@ -92,6 +92,27 @@
               'callee TypeError',
             );
           });
+        run(label + ' ignores argument beyond longest overload', () =>
+          draw.call(context, image, 0, 0, 2, 2, 0, 0, 2, 2, Symbol('ignored')),
+        );
+        run(label + ' numeric getter error identity', () => {
+          const sentinel = {};
+          assert(
+            errorFrom(() =>
+              draw.call(
+                context,
+                image,
+                {
+                  valueOf() {
+                    throw sentinel;
+                  },
+                },
+                0,
+              ),
+            ) === sentinel,
+            'exception identity',
+          );
+        });
       }
   }
   const failure = checks.find(c => !c.passed);
