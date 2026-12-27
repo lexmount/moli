@@ -1,0 +1,86 @@
+(() => {
+  const checks = [];
+  const xmlns = 'http://www.w3.org/2000/xmlns/';
+  const xml = 'http://www.w3.org/XML/1998/namespace';
+  const xlink = 'http://www.w3.org/1999/xlink';
+  const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\t', '&#9;')
+    .replaceAll('\n', '&#10;').replaceAll('\r', '&#13;');
+  const record = (name, action, expected, callee) => {
+    let actual;
+    try { actual = action(); }
+    catch (error) {
+      actual = {name: error.name, code: error.code, realm: error instanceof callee.DOMException};
+    }
+    checks.push({name, actual, expected, passed: JSON.stringify(actual) === JSON.stringify(expected)});
+  };
+  const signature = node => ({
+    namespace: node.namespaceURI,
+    localName: node.localName,
+    attributes: Array.from(node.attributes).filter(attr => attr.namespaceURI !== xmlns)
+      .map(attr => [attr.namespaceURI, attr.localName, attr.value])
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    children: Array.from(node.children).map(signature),
+  });
+  const cases = [
+    ['explicit', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS('urn:a', 'p:v', v);
+      return [root, '<root xmlns:p="urn:a" p:v="' + e + '"/>'];
+    }],
+    ['attribute-conflict', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS('urn:a', 'p:a', v);
+      root.setAttributeNS('urn:b', 'p:b', v);
+      return [root, '<root xmlns:p="urn:a" p:a="' + e + '" xmlns:ns1="urn:b" ns1:b="' + e + '"/>'];
+    }],
+  ];
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  try {
+    const realms = [['main', window], ['iframe', frame.contentWindow]];
+    for (const [ownerName, owner] of realms) {
+      const documents = [
+        ['created-xml', owner.document.implementation.createDocument(null, '', null), true],
+        ['parsed-xml', new owner.DOMParser().parseFromString('<document/>', 'application/xml'), true],
+        ['created-html', owner.document.implementation.createHTMLDocument(''), false],
+      ];
+      for (const [docName, doc, isXml] of documents) {
+        const copyDoc = owner.document.implementation.createDocument(null, '', null);
+        for (const [caseName, build] of cases) {
+          for (const [valueIndex, value] of ['text', '\t\n\r"&<>', '\uD83D\uDE00\uFFFD'].entries()) {
+            const [source, expected] = build(doc, value, escape(value));
+            const originalTree = signature(source);
+            for (const [copyName, root] of [
+              ['original', source], ['clone', source.cloneNode(true)], ['import', copyDoc.importNode(source, true)],
+            ]) {
+              for (const [calleeName, callee] of realms) {
+                const name = [ownerName, docName, caseName, valueIndex, copyName, calleeName].join('/');
+                record(name + '/serialize', () => new callee.XMLSerializer().serializeToString(root), expected, callee);
+                record(name + '/round-trip', () => {
+                  const output = new callee.XMLSerializer().serializeToString(root);
+                  const parsed = new callee.DOMParser().parseFromString(output, 'application/xml');
+                  const valid = parsed.getElementsByTagName('parsererror').length === 0;
+                  return {valid, tree: signature(parsed.documentElement)};
+                }, {valid: true, tree: originalTree}, callee);
+                if (isXml || copyName === 'import') {
+                  const outer = Object.getOwnPropertyDescriptor(callee.Element.prototype, 'outerHTML').get;
+                  record(name + '/checked-outer', () => outer.call(root), expected, callee);
+                }
+              }
+              record([ownerName, docName, caseName, valueIndex, copyName, 'unmodified'].join('/'),
+                () => signature(root), originalTree, owner);
+            }
+          }
+        }
+      }
+    }
+    globalThis.__uiEventResults = {
+      complete: true, total: checks.length, passed: checks.filter(row => row.passed).length,
+      checks,
+    };
+    return globalThis.__uiEventResults.passed === checks.length;
+  } finally {
+    frame.remove();
+  }
+})()

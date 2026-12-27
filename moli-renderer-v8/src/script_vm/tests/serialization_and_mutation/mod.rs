@@ -21,3 +21,8 @@ fn check_serialization_and_mutation(source: &str, expected: usize) {
 fn svg_filter_enumerations() {
     check_serialization_and_mutation(include_str!("svg_filter_enumerations.js"), 5744);
 }
+
+#[test]
+fn xml_prefix_bindings() {
+    check_serialization_and_mutation(include_str!("xml_prefix_bindings.js"), 708);
+}
