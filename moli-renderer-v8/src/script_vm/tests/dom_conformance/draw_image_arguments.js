@@ -24,6 +24,22 @@
       return error;
     }
   };
+  const green = [0, 255, 0, 255];
+  function sourceCanvas(owner) {
+    const canvas = owner.document.createElement('canvas');
+    canvas.width = canvas.height = 2;
+    const context = canvas.getContext('2d');
+    for (const [color, x, y] of [
+      ['red', 0, 0],
+      ['lime', 1, 0],
+      ['blue', 0, 1],
+      ['white', 1, 1],
+    ]) {
+      context.fillStyle = color;
+      context.fillRect(x, y, 1, 1);
+    }
+    return canvas;
+  }
   function destination(owner, offscreen) {
     const canvas = offscreen
       ? new owner.OffscreenCanvas(4, 4)
@@ -192,6 +208,28 @@
             assert(error instanceof callee.TypeError && conversions === 0, 'native receiver brand');
           });
         }
+        run(label + ' snapshots canvas after numeric getter', () => {
+          const canvas = sourceCanvas(owner);
+          clear();
+          draw.call(
+            context,
+            canvas,
+            {
+              valueOf() {
+                canvas.width = 1;
+                const c = canvas.getContext('2d');
+                c.fillStyle = 'lime';
+                c.fillRect(0, 0, 1, 2);
+                return 0;
+              },
+            },
+            0,
+          );
+          assert(
+            same(pixel(context), green) && same(pixel(context, 1, 0), [0, 0, 0, 0]),
+            'new size and pixels',
+          );
+        });
       }
   }
   const failure = checks.find(c => !c.passed);
