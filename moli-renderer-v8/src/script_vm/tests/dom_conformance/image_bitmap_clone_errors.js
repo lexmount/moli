@@ -128,6 +128,24 @@
       assert(traps === 0 && bitmap.width === 2);
       bitmap.close();
     });
+    check('getter detaches ArrayBuffer before mixed transfer steps', () => {
+      const bitmap = make(),
+        buffer = new owner.ArrayBuffer(4);
+      throws(() =>
+        callee.structuredClone(
+          {
+            bitmap,
+            get value() {
+              owner.structuredClone(buffer, { transfer: [buffer] });
+              return 1;
+            },
+          },
+          { transfer: [buffer, bitmap] },
+        ),
+      );
+      assert(bitmap.width === 2);
+      bitmap.close();
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
