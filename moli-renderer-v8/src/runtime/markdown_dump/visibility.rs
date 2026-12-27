@@ -114,13 +114,28 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             .iter()
             .filter_map(|id| targets.get(id).copied())
             .collect();
-        disclosure_roots.extend(styles.iter().filter_map(|(node, _)| {
+        for &(node, _) in styles {
             let panel =
-                Dom::attribute(dom, *node, "role").is_some_and(|role| has_role(role, "tabpanel"));
-            let searchable = Dom::attribute(dom, *node, "hidden")
+                Dom::attribute(dom, node, "role").is_some_and(|role| has_role(role, "tabpanel"));
+            let searchable = Dom::attribute(dom, node, "hidden")
                 .is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
-            ((panel || searchable) && content_context(dom, *node)).then_some(*node)
-        }));
+            if !(panel || searchable) || !content_context(dom, node) {
+                continue;
+            }
+            disclosure_roots.insert(node);
+            // A custom panel can hide its shadow wrapper instead of the host.
+            // Follow assigned slots only, leaving fallback and unrelated UI hidden.
+            if panel {
+                for child in dom.native().child_ids(node) {
+                    if let Some(slot) = dom.parent_node(child)
+                        && slot != node
+                        && matches!(dom.node_kind(slot), NodeKind::Element("slot"))
+                    {
+                        disclosure_roots.insert(slot);
+                    }
+                }
+            }
+        }
         let hidden_nodes: HashSet<_> = styles
             .iter()
             .filter_map(|(node, values)| {

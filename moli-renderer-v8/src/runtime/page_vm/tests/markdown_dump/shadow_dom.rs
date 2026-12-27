@@ -264,3 +264,32 @@ async fn markdown_shadow_strip_options_preserve_live_controls_and_attributes() {
         }
     }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_preserves_inactive_panel_slots_without_hidden_siblings() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<main>
+              <x-panel role="tabpanel"><p>Business details<span hidden>Draft</span></p></x-panel>
+              <x-other><p>Private widget</p></x-other>
+            </main>`;
+            for (const el of document.querySelectorAll("x-panel,x-other")) {
+              el.attachShadow({mode:"open"}).innerHTML =
+                '<div style="display:none"><aside>Unrelated</aside><slot></slot></div>';
+            }
+        "#,
+            )
+            .unwrap();
+        let output = page.render_markdown(options(false));
+        assert_eq!(output.trim(), "Business details");
+    })
+    .await;
+}
