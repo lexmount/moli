@@ -202,12 +202,16 @@ impl PageScriptHost {
         self.window_identity.name()
     }
 
+    pub(in crate::native_bridge) fn captures_node_creation_stacks(&self) -> bool {
+        self.dom_agent_state.has_node_stack_trace_capture_interest()
+    }
+
     pub(crate) fn capture_node_creation_stack_trace(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
     ) {
-        if !self.dom_agent_state.has_node_stack_trace_capture_interest() {
+        if !self.captures_node_creation_stacks() {
             return;
         }
         let Some(document_id) = self.document_id_for_backend_node_identity_handle(handle) else {

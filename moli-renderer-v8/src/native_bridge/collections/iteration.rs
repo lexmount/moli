@@ -23,17 +23,41 @@ struct HtmlAllCollectionNamedItemArgs {
     name: String,
 }
 
+/// Called only in the collection's creation context. On a cache miss no
+/// descriptor or host borrow crosses a potentially reentrant wrapper build.
+pub(super) fn collection_member_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) -> Option<v8::Local<'s, v8::Value>> {
+    if let Some(wrapper) = unsafe { &*runtime_ptr }.cached_collection_member(scope, handle) {
+        return Some(wrapper.into());
+    }
+    wrapped_handle_value(scope, runtime_ptr, handle)
+}
+
 pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     index: usize,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let context = object.get_creation_context(scope)?;
+    if scope.get_current_context() == context {
+        return collection_value_in_realm(scope, object, index);
+    }
     let scope = &mut v8::ContextScope::new(scope, context);
+    collection_value_in_realm(scope, object, index)
+}
+
+fn collection_value_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    index: usize,
+) -> Option<v8::Local<'s, v8::Value>> {
     if let Ok((runtime_ptr, descriptor)) = live_collection_descriptor_from_object(scope, object) {
         let handle = descriptor.item(scope, object, unsafe { &*runtime_ptr }, index)?;
         return Some(
-            wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
+            collection_member_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
                 panic!(
                     "failed to materialize live collection handle `{handle:?}` at index `{index}`"
                 )
@@ -42,7 +66,7 @@ pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     }
     if let Some((runtime_ptr, handle)) = static_node_list_item(scope, object, index) {
         let handle = handle?;
-        return Some(wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
+        return Some(collection_member_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
             panic!(
                 "failed to materialize handle-backed static collection handle `{handle:?}` at index `{index}`"
             )
@@ -86,7 +110,7 @@ pub(in crate::native_bridge::collections) fn node_list_item_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, instance.target(), args, rv, is_node_list_kind);
+    collection_item_callback_for(scope, instance, args, rv, is_node_list_kind);
 }
 
 pub(in crate::native_bridge::collections) fn html_collection_item_callback<'s>(
@@ -95,17 +119,17 @@ pub(in crate::native_bridge::collections) fn html_collection_item_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, instance.target(), args, rv, is_html_collection_kind);
+    collection_item_callback_for(scope, instance, args, rv, is_html_collection_kind);
 }
 
 fn collection_item_callback_for<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     accepts: impl FnOnce(CollectionKind) -> bool,
 ) {
-    let Some(kind) = collection_kind_from_object(scope, object) else {
+    let Some(kind) = collection_kind_from_interface(instance.ty().name()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -116,7 +140,7 @@ fn collection_item_callback_for<'s>(
     let Some(parsed) = webidl::parse_args::<CollectionItemArgs>(scope, &args) else {
         return;
     };
-    let Some(value) = collection_value_at(scope, object, parsed.index as usize) else {
+    let Some(value) = collection_value_at(scope, instance.target(), parsed.index as usize) else {
         rv.set_null();
         return;
     };

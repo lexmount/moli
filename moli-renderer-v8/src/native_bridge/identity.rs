@@ -179,7 +179,9 @@ impl LiveCollectionQueryKind {
     }
 }
 
-#[derive(Debug, Clone)]
+// Only the interned descriptor is shared. A SameObject lookup can build
+// its key on the stack, and all wrapper worlds reuse the same query state.
+#[derive(Debug)]
 pub(super) struct LiveCollectionDescriptor {
     pub(super) collection_kind: CollectionKind,
     pub(super) query_kind: LiveCollectionQueryKind,
@@ -190,9 +192,9 @@ pub(super) struct LiveCollectionDescriptor {
     pub(super) resolution_cache: LiveCollectionResolutionCache,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(super) struct LiveCollectionResolutionCache(
-    Rc<RefCell<Option<LiveCollectionResolutionCacheEntry>>>,
+    RefCell<Option<LiveCollectionResolutionCacheEntry>>,
 );
 
 #[derive(Debug)]
@@ -222,12 +224,20 @@ impl Eq for LiveCollectionDescriptor {}
 
 impl Hash for LiveCollectionDescriptor {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.collection_kind.hash(state);
-        self.query_kind.hash(state);
-        self.root.hash(state);
-        self.query.hash(state);
-        self.include_root.hash(state);
-        self.tag_name_html_document.hash(state);
+        // Fixed views (children, childNodes, etc.) need a single hash
+        // input. Keep the HTML document mode distinct for tag queries.
+        let mode = self
+            .tag_name_html_document
+            .map_or(0, |html| 1 + u64::from(html));
+        let key = u64::from(self.root.encoded())
+            | (self.collection_kind as u64) << 32
+            | (self.query_kind as u64) << 40
+            | u64::from(self.include_root) << 48
+            | mode << 49;
+        key.hash(state);
+        if let Some(query) = &self.query {
+            query.hash(state);
+        }
     }
 }
 
@@ -372,7 +382,7 @@ struct CollectionObserver {
 
 #[derive(Debug, Default)]
 struct LiveCollectionStore {
-    descriptors: IndexMap<LiveCollectionDescriptor, u32>,
+    descriptors: IndexMap<Rc<LiveCollectionDescriptor>, u32>,
     positions: Vec<usize>,
     available: Vec<u32>,
     observers: Vec<CollectionObserver>,
@@ -381,18 +391,21 @@ struct LiveCollectionStore {
 impl LiveCollectionStore {
     fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
         let position = self.descriptors.len();
-        *self.descriptors.entry(descriptor).or_insert_with(|| {
-            if let Some(id) = self.available.pop() {
-                self.positions[id as usize - 1] = position;
-                id
-            } else {
-                self.positions.push(position);
-                u32::try_from(self.positions.len()).expect("live collection id overflow")
-            }
-        })
+        *self
+            .descriptors
+            .entry(Rc::new(descriptor))
+            .or_insert_with(|| {
+                if let Some(id) = self.available.pop() {
+                    self.positions[id as usize - 1] = position;
+                    id
+                } else {
+                    self.positions.push(position);
+                    u32::try_from(self.positions.len()).expect("live collection id overflow")
+                }
+            })
     }
 
-    fn descriptor(&self, id: u32) -> Option<&LiveCollectionDescriptor> {
+    fn descriptor(&self, id: u32) -> Option<&Rc<LiveCollectionDescriptor>> {
         let position = *self.positions.get(id.checked_sub(1)? as usize)?;
         let (descriptor, current) = self.descriptors.get_index(position)?;
         (*current == id).then_some(descriptor)
@@ -502,7 +515,7 @@ impl StaticHandleCollectionStore {
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
-    live_collection_wrappers: HashMap<LiveCollectionDescriptor, BridgeCachedWrapper>,
+    live_collection_wrappers: HashMap<Rc<LiveCollectionDescriptor>, BridgeCachedWrapper>,
 }
 
 #[derive(Debug)]
@@ -1003,7 +1016,7 @@ impl BridgeIdentityStore {
                 false
             }
         });
-        let id = self.live_collections.register(descriptor.clone());
+        let id = self.live_collections.register(descriptor);
         if !traced || !cached {
             self.live_collections.observers.push(CollectionObserver {
                 id,
@@ -1012,6 +1025,11 @@ impl BridgeIdentityStore {
             });
         }
         if cached {
+            let descriptor = self
+                .live_collections
+                .descriptor(id)
+                .expect("registered collection has a descriptor")
+                .clone();
             let entry = BridgeCachedWrapper::new(scope, wrapper, traced);
             cache
                 .borrow_mut()
@@ -1053,7 +1071,7 @@ impl BridgeIdentityStore {
     pub(super) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&LiveCollectionDescriptor> {
+    ) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.live_collections.descriptor(collection_id)
     }
 
@@ -1125,9 +1143,11 @@ mod tests {
         assert_eq!(first, 1);
         assert_ne!(store.register(group(2, "pair")), first);
         assert_ne!(store.register(group(1, "other")), first);
+        let original = store.descriptor(first).unwrap().clone();
         assert_eq!(store.register(group(1, "pair")), first);
         assert_eq!(store.descriptors.len(), 3);
-        assert_eq!(store.descriptor(first), Some(&group(1, "pair")));
+        assert!(Rc::ptr_eq(store.descriptor(first).unwrap(), &original));
+        assert_eq!(original.as_ref(), &group(1, "pair"));
         assert!(store.descriptor(0).is_none());
         assert!(store.descriptor(4).is_none());
     }

@@ -21,10 +21,15 @@ pub(super) fn create_element_wrapper_for_document<'s>(
         registry_association,
         post_construction_prefix,
     );
-    if let Some(element) = element
-        && let Ok((_, handle)) = node_runtime_and_handle_from_object(scope, element)
+    // Check inspector demand after construction because a custom element
+    // constructor may have run JS.
+    if unsafe { &*runtime_ptr }.captures_node_creation_stacks()
+        && let Some(element) = element
+        && let Ok((owner, handle)) = node_runtime_and_handle_from_object(scope, element)
+        && owner == runtime_ptr
     {
-        unsafe { &mut *runtime_ptr }.capture_node_creation_stack_trace(scope, handle);
+        let host = unsafe { &mut *runtime_ptr };
+        host.capture_node_creation_stack_trace(scope, handle);
     }
     element
 }

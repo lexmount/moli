@@ -19,7 +19,7 @@ impl NativeDomBridge {
     pub(in crate::native_bridge) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&LiveCollectionDescriptor> {
+    ) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.identity.live_collection_descriptor(collection_id)
     }
 

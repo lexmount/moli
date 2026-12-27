@@ -11,11 +11,12 @@ pub(in crate::native_bridge) fn node_create_text_node_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
+    let receiver = ConstructionReceiver::resolve(scope, &args);
+    if let ConstructionReceiver::Detached(_) = receiver {
         detached_create_text_node_method_callback(scope, args, rv);
         return;
     }
-    let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let ConstructionReceiver::Live(runtime_ptr, document_handle) = receiver else {
         rv.set_null();
         return;
     };
@@ -33,11 +34,12 @@ pub(in crate::native_bridge) fn node_create_comment_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
+    let receiver = ConstructionReceiver::resolve(scope, &args);
+    if let ConstructionReceiver::Detached(_) = receiver {
         detached_create_comment_method_callback(scope, args, rv);
         return;
     }
-    let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let ConstructionReceiver::Live(runtime_ptr, document_handle) = receiver else {
         rv.set_null();
         return;
     };
@@ -55,11 +57,12 @@ pub(in crate::native_bridge) fn node_create_document_fragment_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
+    let receiver = ConstructionReceiver::resolve(scope, &args);
+    if let ConstructionReceiver::Detached(_) = receiver {
         detached_create_document_fragment_method_callback(scope, args, rv);
         return;
     }
-    let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let ConstructionReceiver::Live(runtime_ptr, document_handle) = receiver else {
         rv.set_null();
         return;
     };
@@ -74,11 +77,12 @@ pub(in crate::native_bridge) fn node_create_processing_instruction_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
+    let receiver = ConstructionReceiver::resolve(scope, &args);
+    if let ConstructionReceiver::Detached(_) = receiver {
         detached_create_processing_instruction_method_callback(scope, args, rv);
         return;
     }
-    let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
+    let ConstructionReceiver::Live(runtime_ptr, document_handle) = receiver else {
         rv.set_null();
         return;
     };

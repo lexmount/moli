@@ -118,3 +118,48 @@ impl LiveCollectionDescriptor {
         host.dom_host().dom().node_ref(self.root).and_then(read)
     }
 }
+
+impl PageScriptHost {
+    /// A live member can already have a canonical wrapper in this realm.
+    /// Recover it without materializing a new reflector or pinning an
+    /// otherwise short-lived component. A missing or foreign object still
+    /// goes through the usual wrapper and detached-document pairing path.
+    pub(in crate::native_bridge) fn cached_collection_member<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        id: DomHandle,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        // A foreign alias may belong to the document or the node itself.
+        if crate::dom_parser::ForeignNodeKey::exists(scope) {
+            return None;
+        }
+        let identity = &self.bridge.identity;
+        identity.oilpan.as_ref()?;
+        let reflector = identity.existing_reflector_id(&BridgeHandle::Node(id))?;
+        let wrapper = {
+            let cache = identity.default_world_wrapper_cache.borrow();
+            let entry = cache.wrappers.get(&reflector)?;
+            let RealmObjectHandle::Traced(weak, WrapperLifetime::Detachable) = &entry.wrapper
+            else {
+                return None;
+            };
+            weak.to_local(scope)?
+        };
+        let context = scope.get_current_context();
+        if wrapper.get_creation_context(scope) != Some(context)
+            || self.page_default_context(scope) != Some(context)
+            || crate::util::page_context_is_detached_document(context)
+        {
+            return None;
+        }
+        // SAFETY: Only Graph::bind publishes a detachable canonical Node
+        // under this reflector in the main world. Its Local roots the node.
+        let owner = unsafe { v8::Object::unwrap::<NODE_TAG, HeapNode>(scope, wrapper) }?;
+        let node = unsafe { owner.as_ref() };
+        debug_assert_eq!(node.id, id);
+        if NodeRef::from_traced(node).owner_document()?.id() != self.dom_host().document_handle() {
+            return None;
+        }
+        Some(wrapper)
+    }
+}
