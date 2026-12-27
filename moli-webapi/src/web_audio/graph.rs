@@ -351,21 +351,36 @@ impl<'s> DisconnectSelection<'s> {
         if args.length() == 0 {
             return Some(Self::default());
         }
-        let value = args.get(0);
-        // The single-argument overload accepts a number, including objects
-        // convertible to a number. Author Proxies do not acquire native brands.
-        let interface = v8::Local::<v8::Object>::try_from(value)
-            .ok()
-            .is_some_and(|object| {
-                web_api_interfaces::AudioNode::is_instance(scope, object)
-                    || web_api_interfaces::AudioParam::is_instance(scope, object)
-            });
-        if args.length() == 1 && !interface {
-            let parsed = webidl::parse_args::<DisconnectOutputArgs>(scope, args)?;
-            return Some(Self {
-                output: Some(parsed.output),
-                ..Self::default()
-            });
+        if args.length() == 1 {
+            // Only the single argument overload can select an output by number.
+            // Preserve the original wrapper when matching it against graph edges.
+            let destination = v8::Local::<v8::Object>::try_from(args.get(0))
+                .ok()
+                .and_then(|object| {
+                    WebApiInstance::from_object(scope, object).map(|id| (object, id))
+                });
+            match destination {
+                Some((node, id))
+                    if id.implements(scope, web_api_interfaces::AudioNode::DESCRIPTOR) =>
+                {
+                    node_context(scope, node)?;
+                    return Some(Self {
+                        destination: Some(node),
+                        ..Self::default()
+                    });
+                }
+                // Keep AudioParam on the interface conversion path. It must
+                // never be coerced to an output number.
+                Some((_, id))
+                    if id.implements(scope, web_api_interfaces::AudioParam::DESCRIPTOR) => {}
+                _ => {
+                    let parsed = webidl::parse_args::<DisconnectOutputArgs>(scope, args)?;
+                    return Some(Self {
+                        output: Some(parsed.output),
+                        ..Self::default()
+                    });
+                }
+            }
         }
         let parsed = webidl::parse_args::<DisconnectNodeArgs>(scope, args)?;
         node_context(scope, parsed.destination)?;
