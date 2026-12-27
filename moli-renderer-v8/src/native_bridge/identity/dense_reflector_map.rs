@@ -97,11 +97,15 @@ impl<V> DenseReflectorMap<V> {
                     .map_or(0, |index| index + 1);
                 self.dense.truncate(retained_len);
             } else {
-                self.dense.clear();
+                // A retired realm can leave a page-sized allocation behind.
+                self.dense = Vec::new();
                 self.dense_base = None;
             }
         }
         self.sparse.retain(|id, value| keep(*id, value));
+        if self.sparse.is_empty() {
+            self.sparse = HashMap::new();
+        }
     }
 
     #[cfg(test)]
@@ -125,6 +129,18 @@ impl<V> DenseReflectorMap<V> {
 #[cfg(test)]
 mod tests {
     use super::{DenseReflectorMap, ReflectorId};
+
+    #[test]
+    fn retirement_releases_empty_wrapper_storage() {
+        let mut entries = DenseReflectorMap::default();
+        entries.insert(ReflectorId::from_raw(1), 1);
+        entries.insert(ReflectorId::from_raw(200), 2);
+        entries.retain(|_, _| false);
+        assert_eq!(entries.dense.capacity(), 0);
+        assert_eq!(entries.sparse.capacity(), 0);
+        assert_eq!(entries.insert(ReflectorId::from_raw(201), 3), None);
+        assert_eq!(entries.dense_base, Some(201));
+    }
 
     #[test]
     fn keeps_sequential_ids_dense_and_large_gaps_sparse() {

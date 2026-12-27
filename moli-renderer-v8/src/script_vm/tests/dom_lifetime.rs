@@ -3,6 +3,42 @@ use crate::native_bridge::build_static_handle_node_list_wrapper;
 use std::sync::Arc;
 
 #[test]
+fn child_collections_survive_gc_with_their_owner_and_keep_expandos() {
+    let mut vm = new_parsed_test_vm("https://children.test/", "<!doctype html><body></body>");
+    vm.eval(
+        r#"
+        const parentElement = document.createElement('div');
+        parentElement.innerHTML = 'text<span></span>';
+        document.body.append(parentElement);
+        parentElement.children.mark = 'elements';
+        parentElement.childNodes.mark = 'nodes';
+        const elements = new WeakRef(parentElement.children);
+        const nodes = new WeakRef(parentElement.childNodes);
+        parentElement.remove();
+    "#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        document.body.append(parentElement);
+        parentElement.append(document.createElement('a'));
+        const frozen = Object.freeze(document.createElement('div'));
+        return [
+            parentElement.children === elements.deref(),
+            parentElement.childNodes === nodes.deref(),
+            parentElement.children.mark, parentElement.childNodes.mark,
+            parentElement.children.length, parentElement.childNodes.length,
+            frozen.children === frozen.children, frozen.childNodes === frozen.childNodes
+        ].join('|');
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|elements|nodes|2|3|true|true");
+}
+
+#[test]
 fn static_node_list_owns_the_original_snapshot_until_gc_or_shutdown() {
     for collect in [true, false] {
         let weak = {
