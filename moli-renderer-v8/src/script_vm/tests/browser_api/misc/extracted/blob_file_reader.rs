@@ -1103,8 +1103,10 @@ fn blob_url_revocation_respects_browser_partitions_and_allows_same_origin_realms
             .eval(&format!("URL.revokeObjectURL({url_literal})"))
             .expect("foreign partition revocation is a silent no-op");
         assert_eq!(
-            crate::blob::object_url_body_and_type(&url).unwrap().0,
-            "payload"
+            crate::blob::top_level_navigation_blob_bytes(&url)
+                .unwrap()
+                .0,
+            b"payload"
         );
         // The initial about:blank child inherits even its opaque parent's key.
         creator
@@ -1117,7 +1119,7 @@ fn blob_url_revocation_respects_browser_partitions_and_allows_same_origin_realms
                 }})()"#
             ))
             .expect("same-origin child can revoke parent URL");
-        assert!(crate::blob::object_url_body_and_type(&url).is_none());
+        assert!(crate::blob::top_level_navigation_blob_bytes(&url).is_none());
     }
 }
 

@@ -146,7 +146,11 @@ pub(super) fn resolve_local_fetch(
     host: &mut PageScriptHost,
     prepared: &PreparedWindowFetchRequest,
 ) -> Result<Option<Response>, LocalUrlError> {
-    let Some(result) = local_url_response_result(&prepared.resolved_url, &prepared.method) else {
+    let Some(result) = prepared
+        .resource_loader
+        .request_client()
+        .local_url_response_result(&prepared.resolved_url, &prepared.method)
+    else {
         return Ok(None);
     };
     let response = result.inspect_err(|error| {

@@ -154,7 +154,11 @@ pub(super) fn xhr_send_callback<'s>(
     }
 
     // Renderer-owned URLs, including local errors, bypass network interception.
-    if let Some(result) = local_url_response_result(&prepared.resolved_url, &prepared.method) {
+    if let Some(result) = prepared
+        .resource_loader
+        .request_client()
+        .local_url_response_result(&prepared.resolved_url, &prepared.method)
+    {
         match result {
             Ok(response) if async_request => {
                 queue_local_xhr_response(scope, host, xhr, prepared, response);

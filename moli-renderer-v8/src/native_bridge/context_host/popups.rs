@@ -2461,7 +2461,13 @@ impl PageScriptHost {
         let target = LightweightPopupDocumentFetchTarget::new(load_id, task);
         let target_url = request.url.clone();
         let local_snapshot = (request.method == "GET")
-            .then(|| self.materialize_local_child_snapshot_for_url(&target_url, None))
+            .then(|| {
+                self.materialize_local_child_snapshot_for_url(
+                    &target_url,
+                    None,
+                    crate::network_host::LocalUrlAccess::TopLevelNavigation,
+                )
+            })
             .flatten();
         let (resource_loader, request_origin) = if local_snapshot.is_none() {
             let source_owner = self.current_lightweight_popup_document_owner(popup_id)?;
@@ -3332,9 +3338,20 @@ impl PageScriptHost {
                     continue;
                 }
                 self.mark_child_document_native_script_already_started(script);
-                if let Some(source) =
-                    self.materialize_local_lightweight_popup_script_source(&script_url)
-                {
+                if script_url.scheme() == "blob" {
+                    let owner = super::WindowDocumentOwner::LightweightPopup(
+                        continuation.task.document_owner(),
+                    );
+                    let Some((source, _)) = self
+                        .document_resource_loader_for_window_owner(owner)
+                        .and_then(|loader| {
+                            loader
+                                .request_client()
+                                .object_url_body_and_type(&script_url)
+                        })
+                    else {
+                        continue;
+                    };
                     source
                 } else {
                     let Some((loader, request)) = self
@@ -3470,17 +3487,6 @@ impl PageScriptHost {
 
     fn mark_child_document_native_script_already_started(&mut self, script: DomHandle) {
         let _ = self.dom_host_mut().set_script_already_started(script, true);
-    }
-
-    fn materialize_local_lightweight_popup_script_source(&self, url: &Url) -> Option<String> {
-        match url.scheme() {
-            "http" | "https" => None,
-            "blob" => {
-                let (body, _) = crate::blob::object_url_body_and_type(url.as_str())?;
-                Some(body)
-            }
-            _ => None,
-        }
     }
 
     fn prepare_lightweight_popup_classic_script_load(

@@ -20,7 +20,7 @@ mod stream;
 pub(crate) use reading::{BlobReadTask, stream_blob};
 
 #[derive(Debug, PartialEq, Eq)]
-struct ObjectUrlAccessKey {
+pub(crate) struct ObjectUrlAccessKey {
     partition: RendererStoragePartitionIdentity,
     storage_key: moli_storage_key::MoliStorageKey,
 }
@@ -99,10 +99,7 @@ pub(super) fn create_object_url_for_object<'s>(
         owner_id,
         blob_id,
         &origin,
-        Some(ObjectUrlAccessKey {
-            partition,
-            storage_key,
-        }),
+        Some(ObjectUrlAccessKey::new(partition, storage_key)),
     )
 }
 
@@ -114,13 +111,54 @@ pub(super) fn revoke_object_url(
     let Some(partition) = current_blob_storage_partition_identity(scope) else {
         return;
     };
-    blob_store().revoke_object_url_with_access_key(
-        url,
-        &ObjectUrlAccessKey {
+    blob_store()
+        .revoke_object_url_with_access_key(url, &ObjectUrlAccessKey::new(partition, storage_key));
+}
+
+impl ObjectUrlAccessKey {
+    pub(crate) fn new(
+        partition: RendererStoragePartitionIdentity,
+        storage_key: moli_storage_key::MoliStorageKey,
+    ) -> Self {
+        Self {
             partition,
             storage_key,
-        },
-    );
+        }
+    }
+
+    pub(crate) fn for_window(
+        host: &mut crate::native_bridge::PageScriptHost,
+        owner: crate::native_bridge::OwnerDispatchScope,
+    ) -> Option<Self> {
+        use crate::native_bridge::OwnerDispatchScope;
+        let context = match owner {
+            OwnerDispatchScope::Top => host.top_document_storage_context(),
+            OwnerDispatchScope::Child(handle) => {
+                host.storage_context_for_child_browsing_context(handle)?
+            }
+            OwnerDispatchScope::LightweightPopup(id) => {
+                host.storage_context_for_lightweight_popup(id)?
+            }
+        };
+        Some(Self::new(
+            host.browser_context_runtime().storage_partition_identity(),
+            context.storage_key().clone(),
+        ))
+    }
+
+    fn data_and_type(&self, url: &str) -> Option<(BlobData, String)> {
+        blob_store().object_url_data_with_access_key(url, self)
+    }
+
+    pub(crate) fn bytes_and_type(&self, url: &str) -> Option<(Vec<u8>, String)> {
+        let (data, mime_type) = self.data_and_type(url)?;
+        Some((data.read_blocking().ok()?, mime_type))
+    }
+
+    pub(crate) fn body_and_type(&self, url: &str) -> Option<(String, String)> {
+        let (bytes, mime_type) = self.bytes_and_type(url)?;
+        Some((String::from_utf8_lossy(&bytes).into_owned(), mime_type))
+    }
 }
 
 pub(crate) fn object_url_download_data(
@@ -128,24 +166,9 @@ pub(crate) fn object_url_download_data(
     handle: crate::document_runtime::DomHandle,
     url: &str,
 ) -> Option<(BlobData, String)> {
-    use crate::native_bridge::OwnerDispatchScope;
-
-    // The link's Document owns the request, even when click() is called from
-    // another realm. Never authorize through the ambient JS context.
-    let context = match host.owner_dispatch_scope_for_node(handle)? {
-        OwnerDispatchScope::Top => host.top_document_storage_context(),
-        OwnerDispatchScope::Child(handle) => {
-            host.storage_context_for_child_browsing_context(handle)?
-        }
-        OwnerDispatchScope::LightweightPopup(id) => {
-            host.storage_context_for_lightweight_popup(id)?
-        }
-    };
-    let key = ObjectUrlAccessKey {
-        partition: host.browser_context_runtime().storage_partition_identity(),
-        storage_key: context.storage_key().clone(),
-    };
-    blob_store().object_url_data_with_access_key(url, &key)
+    // The link's Document owns the request even for cross-realm click().
+    let owner = host.owner_dispatch_scope_for_node(handle)?;
+    ObjectUrlAccessKey::for_window(host, owner)?.data_and_type(url)
 }
 
 pub(super) fn can_access_object_url(
@@ -156,20 +179,12 @@ pub(super) fn can_access_object_url(
     let Some(partition) = current_blob_storage_partition_identity(scope) else {
         return false;
     };
-    let key = ObjectUrlAccessKey {
-        partition,
-        storage_key: storage_key.clone(),
-    };
-    blob_store()
-        .object_url_data_with_access_key(url, &key)
-        .is_some()
+    let key = ObjectUrlAccessKey::new(partition, storage_key.clone());
+    key.data_and_type(url).is_some()
 }
 
-pub(super) fn object_url_body_and_type(url: &str) -> Option<(String, String)> {
-    blob_store().object_url_body_and_type(url)
-}
-
-pub(super) fn object_url_bytes_and_type(url: &str) -> Option<(Vec<u8>, String)> {
+/// Top-level navigation is exempt from the object URL storage-key check.
+pub(super) fn top_level_navigation_blob_bytes(url: &str) -> Option<(Vec<u8>, String)> {
     blob_store().object_url_bytes_and_type(url)
 }
 
