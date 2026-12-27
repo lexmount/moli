@@ -166,6 +166,65 @@
       near(pixel(ctx, 0, 0), colors[0]);
       near(pixel(ctx, 7, 7), colors[0]);
     });
+    for (const args of [
+      [0, 0, 0, 2],
+      [0, 0, 2, 0],
+      [0, 0, 0, 2, 0, 0, 2, 2],
+    ])
+      check('zero rectangle ' + args.join(','), () => {
+        const [, ctx] = make();
+        red(ctx);
+        ctx.globalCompositeOperation = 'copy';
+        call(ctx, 'drawImage', source(), ...args);
+        near(pixel(ctx, 0, 0), colors[0]);
+        near(pixel(ctx, 7, 7), colors[0]);
+      });
+    check('numeric conversions precede CTM snapshot', () => {
+      const [, ctx] = make();
+      call(
+        ctx,
+        'drawImage',
+        source(),
+        {
+          valueOf() {
+            call(ctx, 'translate', 4, 3);
+            return 0;
+          },
+        },
+        0,
+      );
+      near(pixel(ctx, 4, 3), colors[0]);
+      near(pixel(ctx, 0, 0), [0, 0, 0, 0]);
+    });
+    check('conversion exceptions do not paint', () => {
+      const [, ctx] = make();
+      red(ctx);
+      const sentinel = {};
+      let caught;
+      try {
+        call(
+          ctx,
+          'drawImage',
+          source(),
+          {
+            valueOf() {
+              call(ctx, 'translate', 4, 3);
+              return 0;
+            },
+          },
+          {
+            valueOf() {
+              throw sentinel;
+            },
+          },
+        );
+      } catch (error) {
+        caught = error;
+      }
+      assert(caught === sentinel);
+      near(pixel(ctx, 0, 0), colors[0]);
+      near(pixel(ctx, 7, 7), colors[0]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
