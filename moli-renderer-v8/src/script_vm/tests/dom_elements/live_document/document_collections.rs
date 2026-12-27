@@ -819,6 +819,39 @@ fn html_collection_prototype_members_follow_webidl_enumeration() {
 }
 
 #[test]
+fn child_collections_keep_identity_and_text_after_other_queries_and_replacement() {
+    let mut vm = new_storage_test_vm("https://children.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const root = document.createElement('div');
+            root.innerHTML = '<i>first</i>text<b>last</b>';
+            const children = root.children;
+            const nodes = root.childNodes;
+            const tags = root.getElementsByTagName('i');
+            const first = children[0];
+            const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get;
+            if (text.call(first) !== 'first' || nodes[1].textContent !== 'text') return false;
+            for (let i = 0; i < 128; i++) {
+                const other = document.createElement('div');
+                other.innerHTML = '<i>other</i>';
+                if (other.children === children || other.childNodes === nodes ||
+                    other.getElementsByTagName('i') === tags) return false;
+            }
+            root.innerHTML = '<i>new</i>';
+            return root.children === children && root.childNodes === nodes &&
+                root.getElementsByTagName('i') === tags && children[0] === nodes[0] &&
+                tags[0] === children[0] && text.call(tags[0]) === 'new' &&
+                text.call(first) === 'first' && children.length === 1 && nodes.length === 1;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn indexed_children_follow_sibling_order_and_invalidate_on_mutation() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
