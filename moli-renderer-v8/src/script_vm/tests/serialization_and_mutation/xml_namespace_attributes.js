@@ -48,6 +48,15 @@
             record(`${name}/namespace`, () => attr.namespaceURI, null, owner);
             record(`${name}/value`, () => attr.value, value, owner);
             record(`${name}/identity`, () => node.getAttributeNodeNS(null, 'xmlns') === attr && attr.ownerElement === node, true, owner);
+            const clone = node.cloneNode(true);
+            record(`${name}/clone-serialize`, () => new owner.XMLSerializer().serializeToString(clone), `<root xmlns="${escaped}"/>`, owner);
+            record(`${name}/clone-value`, () => clone.getAttributeNodeNS(null, 'xmlns').value, value, owner);
+            const imported = docs[2][1].importNode(node, true);
+            record(`${name}/import-serialize`, () => new owner.XMLSerializer().serializeToString(imported), `<root xmlns="${escaped}"/>`, owner);
+            record(`${name}/import-value`, () => imported.getAttributeNodeNS(null, 'xmlns').value, value, owner);
+            attr.value = 'updated';
+            record(`${name}/mutation`, () => new owner.XMLSerializer().serializeToString(node), '<root xmlns="updated"/>', owner);
+            record(`${name}/clone-independent`, () => clone.getAttributeNodeNS(null, 'xmlns').value, value, owner);
           }
         }
       }

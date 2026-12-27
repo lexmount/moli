@@ -29,5 +29,5 @@ fn xml_prefix_bindings() {
 
 #[test]
 fn xml_namespace_attributes() {
-    check_serialization_and_mutation(include_str!("xml_namespace_attributes.js"), 1600);
+    check_serialization_and_mutation(include_str!("xml_namespace_attributes.js"), 3520);
 }
