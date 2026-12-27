@@ -1,0 +1,62 @@
+(() => {
+  const run = (owner, callee, label) => {
+    const checks = [];
+    const check = (name, run) => {
+      try {
+        run();
+        checks.push({ name: label + ': ' + name, passed: true });
+      } catch (error) {
+        checks.push({ name: label + ': ' + name, passed: false, error: String(error) });
+      }
+    };
+    const assert = (value, message = 'assertion failed') => {
+      if (!value) throw new Error(message);
+    };
+    const throws = (run, expected = 'DataCloneError') => {
+      try {
+        run();
+      } catch (error) {
+        assert(error instanceof callee.DOMException && error.name === expected, String(error));
+        return;
+      }
+      throw new Error('expected ' + expected);
+    };
+    const make = (colorSpace = 'srgb', colorType = 'unorm8') => {
+      const canvas = new owner.OffscreenCanvas(2, 1);
+      const context = canvas.getContext('2d', { colorSpace, colorType });
+      const data =
+        colorType === 'float16'
+          ? new owner.Float16Array([1.25, -0.25, 0.125, 0.5, 0.25, 0.5, 0.75, 1])
+          : new owner.Uint8ClampedArray([17, 34, 51, 255, 255, 0, 128, 128]);
+      context.putImageData(
+        new owner.ImageData(data, 2, 1, {
+          colorSpace,
+          pixelFormat: colorType === 'float16' ? 'rgba-float16' : 'rgba-unorm8',
+        }),
+        0,
+        0,
+      );
+      return canvas.transferToImageBitmap();
+    };
+    check('closed bitmap rejects ordinary cloning', () => {
+      const bitmap = make();
+      bitmap.close();
+      throws(() => callee.structuredClone(bitmap));
+    });
+    return checks;
+  };
+  const child = document.getElementById('child').contentWindow;
+  const checks = [];
+  for (const [owner, callee] of [
+    [window, window],
+    [child, child],
+    [window, child],
+    [child, window],
+  ]) {
+    const label = [owner === window ? 'main' : 'frame', callee === window ? 'main' : 'frame'].join('/');
+    checks.push(...run(owner, callee, label));
+  }
+  const failed = checks.find((row) => !row.passed);
+  if (failed) throw new Error(JSON.stringify(failed));
+  return checks.length;
+})();
