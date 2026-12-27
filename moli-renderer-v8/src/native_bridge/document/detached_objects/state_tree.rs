@@ -1086,6 +1086,11 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     }
     let wrapper = {
         let runtime = unsafe { &mut *runtime_ptr };
+        // A detached proxy is a second route to the same native handle.
+        runtime
+            .native_bridge_mut()
+            .identity
+            .retain_snapshot_nodes(scope, &[handle]);
         runtime
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)

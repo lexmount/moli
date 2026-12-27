@@ -220,8 +220,7 @@ fn node_tree_relation_getter<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
     relation: NodeTreeRelation,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "tree relation")
-    else {
+    let Some(node) = NativeNodeReference::tree_receiver(scope, receiver, "tree relation") else {
         return;
     };
     let Some(node) = node.tree_node() else {

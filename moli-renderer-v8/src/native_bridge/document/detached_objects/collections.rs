@@ -240,8 +240,8 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
     let wrapper = object_template.new_instance(scope)?;
     if let Some(host) = crate::util::context_host_ptr_from_context_slot(scope.get_current_context())
     {
-        unsafe { &*host }
-            .native_bridge()
+        unsafe { &mut *host }
+            .native_bridge_mut()
             .identity
             .retain_snapshot_nodes(scope, handles);
     }

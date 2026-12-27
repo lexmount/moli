@@ -41,6 +41,11 @@ fn pair_foreign_node_with_live_handle_inner(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, live_handle)?
     };
+    // An alias can publish native identity outside the canonical wrapper.
+    unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .identity
+        .retain_snapshot_nodes(scope, &[live_handle]);
     let foreign_children = js_child_node_objects(scope, foreign);
     if attach_live_delegate {
         // Resolve the previous host before the wrapper starts forwarding to

@@ -39,9 +39,9 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
 #[derive(Clone, Copy)]
 pub(in crate::native_bridge) enum NodeAccess {
     General,
-    // The child argument to a tree edit is rooted before the mutation.
-    // Unlike other calls it can become eligible again after detachment.
-    TreeEdit,
+    // Plain tree navigation and edits pin the whole group. No independent
+    // native reference escapes, so the owner can reconsider it later.
+    Tree,
 }
 
 pub(in crate::native_bridge) fn resolve_bridge_handle(
@@ -73,7 +73,7 @@ pub(in crate::native_bridge) fn resolve_bridge_handle(
         unsafe { &*runtime_ptr }
             .native_bridge()
             .identity
-            .retain_node_wrapper(scope, reflector_id, matches!(access, NodeAccess::TreeEdit));
+            .retain_node_wrapper(scope, reflector_id, matches!(access, NodeAccess::Tree));
     }
     Ok((runtime_ptr, handle))
 }

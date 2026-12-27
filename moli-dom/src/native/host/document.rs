@@ -446,26 +446,36 @@ impl DomHost {
     /// Structural half of the owner's liveness check. A detached leaf can
     /// still have external owners, which the caller must check separately.
     pub fn is_detached_element_leaf(&self, handle: DomHandle) -> bool {
+        self.node(handle)
+            .is_some_and(|node| node.parent_node().is_none() && !node.has_child_nodes())
+            && self.is_detached_element_candidate(handle)
+    }
+
+    /// Every member of a retired subtree must satisfy the same restrictions
+    /// as a single detached leaf, except for its links inside the tree.
+    pub fn is_detached_element_candidate(&self, handle: DomHandle) -> bool {
         let Some(node) = self.node(handle) else {
             return false;
         };
         node.owner_document() == Some(self.document_handle())
             && !node.is_connected()
-            && node.parent_node().is_none()
-            && !node.has_child_nodes()
             && self.shadow_root_handle(handle).is_none()
             && self.active_element_raw() != Some(handle)
             && !self.element_matches_hover(handle)
-            && node.as_element().is_some_and(|element| {
-                element.namespace() == "http://www.w3.org/1999/xhtml"
-                    && element.custom_element_state()
-                        == crate::native::CustomElementState::Uncustomized
-                    && element.attributes().is_empty()
-                    && matches!(
-                        element.local_name(),
-                        "b" | "div" | "i" | "p" | "section" | "span"
-                    )
-            })
+            && self.is_plain_element_candidate(handle)
+    }
+
+    /// Only stateless HTML elements can enter the owner's candidate queue.
+    pub fn is_plain_element_candidate(&self, handle: DomHandle) -> bool {
+        self.element(handle).is_some_and(|element| {
+            element.namespace() == "http://www.w3.org/1999/xhtml"
+                && element.custom_element_state() == crate::native::CustomElementState::Uncustomized
+                && element.attributes().is_empty()
+                && matches!(
+                    element.local_name(),
+                    "b" | "div" | "i" | "p" | "section" | "span"
+                )
+        })
     }
 
     /// Only the document owner can prove the wrappers and native handles
@@ -477,6 +487,27 @@ impl DomHost {
                 .all(|&node| self.is_detached_element_leaf(node))
         );
         self.retire_private_nodes(handles);
+    }
+
+    /// The owner has proved that every member is unreachable. Check the
+    /// complete breadth-first sequence before retiring any of its records.
+    pub fn retire_detached_element_subtree(&mut self, members: &[DomHandle]) {
+        let Some((&root, rest)) = members.split_first() else {
+            return;
+        };
+        assert!(self.dom.parent_node(root).is_none());
+        assert!(
+            members
+                .iter()
+                .all(|&node| self.is_detached_element_candidate(node))
+        );
+        assert!(
+            members
+                .iter()
+                .flat_map(|&node| self.dom.child_ids(node))
+                .eq(rest.iter().copied())
+        );
+        self.retire_private_nodes(members);
     }
 
     /// Releases an unexposed subtree's live indexes before retiring its arena

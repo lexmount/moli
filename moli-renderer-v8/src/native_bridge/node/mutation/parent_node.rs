@@ -14,7 +14,8 @@ pub(in crate::native_bridge) fn node_append_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, parent)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
+    let Some((runtime_ptr, parent)) = node_backing_object(scope, args.this())
+        .and_then(|object| node_from_target_with_access(scope, object, NodeAccess::Tree).ok())
     else {
         throw_incompatible_method_receiver(scope, "ParentNode", "append");
         return;
@@ -35,7 +36,8 @@ pub(in crate::native_bridge) fn node_prepend_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, parent)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
+    let Some((runtime_ptr, parent)) = node_backing_object(scope, args.this())
+        .and_then(|object| node_from_target_with_access(scope, object, NodeAccess::Tree).ok())
     else {
         throw_incompatible_method_receiver(scope, "ParentNode", "prepend");
         return;
@@ -191,7 +193,8 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, parent)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
+    let Some((runtime_ptr, parent)) = node_backing_object(scope, args.this())
+        .and_then(|object| node_from_target_with_access(scope, object, NodeAccess::Tree).ok())
     else {
         throw_incompatible_method_receiver(scope, "ParentNode", "replaceChildren");
         return;
