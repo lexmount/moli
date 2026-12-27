@@ -121,6 +121,19 @@
             value,
             owner,
           );
+          attr.value = 'updated';
+          record(
+            `${name}/mutation`,
+            () => new owner.XMLSerializer().serializeToString(node),
+            '<root xmlns="updated"/>',
+            owner,
+          );
+          record(
+            `${name}/clone-independent`,
+            () => clone.getAttributeNodeNS(null, 'xmlns').value,
+            value,
+            owner,
+          );
         }
       }
     }
