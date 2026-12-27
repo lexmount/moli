@@ -78,33 +78,27 @@ pub(crate) fn event_target_when<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let target = args.this();
-    // Freeze Window identity before the arguments can navigate the receiver.
-    let window_identity = if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+    // A WindowProxy can change its target during argument conversion. Keep
+    // the original realm local to this call, even if the Window is detached.
+    let window = context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
         let host = unsafe { &*host_ptr };
-        let receiver = capture_window_event_target_receiver(scope, target, host);
-        receiver.map(|receiver| {
-            receiver
-                .resolve_live_binding(host)
-                .and_then(|binding| binding.resolve_identity(host))
-        })
-    } else {
-        None
-    };
+        let receiver = capture_window_event_target_receiver(scope, target, host)?;
+        let identity = receiver
+            .resolve_live_binding(host)
+            .and_then(|binding| binding.resolve_identity(host));
+        Some((target.get_creation_context(scope), identity))
+    });
     let Some(call) = webidl::parse_args::<WhenArgs>(scope, &args) else {
         return;
     };
-    if window_identity.is_some_and(|identity| identity.is_none()) || !is_current(scope, target) {
-        return;
-    }
-    let window_identity = window_identity.flatten();
-    if let Some(identity) = window_identity
-        && !context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
-            unsafe { &*host_ptr }.window_execution_context_identity_is_current(identity)
-        })
-    {
-        return;
-    }
-    let source = EventSource {
+    let (realm, window_identity) = match window {
+        Some((Some(realm), identity)) => (realm, identity),
+        None if is_current(scope, target) => (scope.get_current_context(), None),
+        _ => return,
+    };
+    // Detached Windows still produce an Observable, but have no live event
+    // source. For live Windows, subscribe() revalidates the captured identity.
+    let source = (window.is_none() || window_identity.is_some()).then(|| EventSource {
         target: v8::Weak::new(scope, target),
         event_type: call.event_type,
         options: webidl::EventListenerOptions {
@@ -113,8 +107,9 @@ pub(crate) fn event_target_when<'s>(
             once: false,
         },
         window_identity,
-    };
-    if let Some(observable) = state::new_native_observable(scope, Some(source)) {
+    });
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(observable) = state::new_native_observable(scope, source) {
         rv.set(observable.into());
     }
 }

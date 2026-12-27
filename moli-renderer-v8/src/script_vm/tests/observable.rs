@@ -1727,7 +1727,7 @@ JSON.stringify((() => {
   }
   checks.push(conversions === 0);
   const source = EventTarget.prototype.when.call(child, 'test');
-  checks.push(source instanceof Observable && !(source instanceof child.Observable));
+  checks.push(Object.getPrototypeOf(source) === child.Observable.prototype && !(source instanceof Observable));
   source.subscribe(event => events.push(event.type), {signal: ac.signal});
   dispatchEvent(new Event('test'));
   child.dispatchEvent(new child.Event('test'));
@@ -1748,6 +1748,39 @@ JSON.stringify((() => {
         result,
         r#"{"checks":[true,true,true,true],"events":["test","child"]}"#
     );
+}
+
+#[test]
+fn observable_when_keeps_the_window_realm_across_detachment() {
+    let mut vm = new_storage_test_vm("https://observable-window-realm.test/");
+    vm.eval("document.appendChild(document.createElement('iframe'))")
+        .unwrap();
+    materialize_single_child_default_realm_for_test(&mut vm, "EventTarget.when receiver realm");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.querySelector("iframe"), child = frame.contentWindow;
+  const prototype = child.Observable.prototype;
+  const when = EventTarget.prototype.when;
+  const log = [];
+  const during = when.call(child, {
+    toString() { log.push("type"); return "test"; }
+  }, {
+    get capture() { log.push("capture"); frame.remove(); return true; },
+    get passive() { log.push("passive"); return false; }
+  });
+  for (const source of [during, child.when("test"), when.call(child, "test")]) {
+    if (Object.getPrototypeOf(source) !== prototype) return "wrong realm";
+    source.subscribe(() => log.push("retired"));
+  }
+  dispatchEvent(new Event("test"));
+  return log.join();
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "type,capture,passive");
 }
 
 #[test]
