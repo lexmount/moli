@@ -381,3 +381,31 @@ fn css_style_property_maps_distinguish_specified_and_computed_grammars() {
 "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_share_keyword_validation_with_css_text() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const map = el.attributeStyleMap;
+  for (const [name, value] of [
+    ["writing-mode", "sideways-lr"], ["break-after", "recto"],
+    ["font-variant-caps", "all-small-caps"], ["touch-action", "pan-down"],
+    ["pointer-events", "bounding-box"], ["display", "math"]
+  ]) {
+    map.set(name, new CSSKeywordValue(value));
+    if (map.get(name).value !== value) return name;
+  }
+  el.style.removeProperty("writing-mode");
+  if (getComputedStyle(el).display !== "inline") return "HTML math fallback";
+  el.style.touchAction = "pan-right pan-left";
+  return map.get("touch-action").value === "pan-down";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
