@@ -284,6 +284,34 @@
             return copy !== p && copy.x === 10 && copy.y === 20 && copy.z === 7 && copy.w === 8;
           };
         }
+        if (type !== 'Point') {
+          Object.assign(tests, {
+            'mutation/append-detached': () => {
+              const { root, base } = setup(),
+                a = detached(root);
+              return base.appendItem(a) === a && base[2] === a;
+            },
+            'mutation/insert-clamp': () => {
+              const { root, base } = setup(),
+                a = detached(root);
+              return base.insertItemBefore(a, 0xffffffff) === a && base[2] === a;
+            },
+            'cross-realm/detached-reuse': () => {
+              const { base } = setup(),
+                otherRealm = realm === window ? child : window,
+                root = otherRealm.document.createElementNS(ns, 'svg');
+              const item =
+                type === 'Length'
+                  ? root.createSVGLength()
+                  : type === 'Number'
+                    ? root.createSVGNumber()
+                    : new otherRealm.DOMPoint(1, 2);
+              return (
+                base.appendItem(item) === item && Object.getPrototypeOf(item) === otherRealm[V].prototype
+              );
+            },
+          });
+        }
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
         for (const [method, length] of Object.entries(methods))
           check(label + '/descriptor/' + method, () => {
