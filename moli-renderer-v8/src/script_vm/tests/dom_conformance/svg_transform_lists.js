@@ -30,6 +30,9 @@
           'list/invalid-clears':()=>{const {e,base,anim}=setup();e.setAttribute(attribute,'nonsense');return base.length===0 && anim.length===0 && base[0]===undefined && throws(()=>base.getItem(0),realm.DOMException,'IndexSizeError');},
           'list/remove-attribute':()=>{const {e,base,anim}=setup();e.removeAttribute(attribute);return base.length===0 && anim.length===0;},
           'list/write-after-sync':()=>{const {e,base,root}=setup();e.setAttribute(attribute,'scale(6 7)');const t=root.createSVGTransform();t.setTranslate(20,30);base.appendItem(t);return base.length===2 && base[0].matrix.a===6 && base[1]===t && base[1].matrix.e===20;},
+          'list/attached-copy':()=>{const a=setup(),b=setup(),t=a.base.getItem(0),copy=b.base.appendItem(t);t.setTranslate(20,30);return copy!==t && a.base.length===2 && b.base.length===3 && copy.matrix.e===2 && a.base[0].matrix.e===20;},
+          'list/anim-copy':()=>{const a=setup(),b=setup(),t=a.anim.getItem(0),copy=b.base.appendItem(t);return copy!==t && copy.type===t.type && (copy.setTranslate(20,30),t.matrix.e===2 && b.base[2].matrix.e===20);},
+          'list/self-append-copy':()=>{const {base}=setup(),t=base.getItem(0),copy=base.appendItem(t);t.setTranslate(20,30);return base.length===3 && copy!==t && copy.matrix.e===2 && base[0]===t;},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
