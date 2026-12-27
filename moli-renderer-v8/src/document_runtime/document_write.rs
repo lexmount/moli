@@ -688,6 +688,7 @@ impl DocumentRuntime {
                 .default_custom_element_registry_association_for_document(document_handle),
         };
         let fragment = self.create_document_fragment_for_document(document_handle);
+        let nodes = unsafe { &*host_ptr }.fragment_nodes(document_handle);
         let finish_signals = self.with_dom_host_parse_step(|runtime| {
             let mut mutation_owner = DocumentWriteParserMutationOwner {
                 runtime,
@@ -695,15 +696,17 @@ impl DocumentRuntime {
                 host_ptr,
                 target: DocumentWriteParserMutationTarget::DetachedFragment,
             };
-            parser.parse_fragment_into_live_dom(
-                mutation_owner.runtime.document_url().clone(),
-                fragment,
-                document_handle,
-                context,
-                html,
-                &mut mutation_owner,
-                allow_declarative_shadow_roots,
-            )
+            nodes.parse(|| {
+                parser.parse_fragment_into_live_dom(
+                    mutation_owner.runtime.document_url().clone(),
+                    fragment,
+                    document_handle,
+                    context,
+                    html,
+                    &mut mutation_owner,
+                    allow_declarative_shadow_roots,
+                )
+            })
         });
         // The parser already linked the final roots into this detached
         // fragment. Save the next sibling before filtering a frameset child.

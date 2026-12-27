@@ -210,13 +210,18 @@ impl Block {
 }
 
 impl Arena {
-    fn allocate(&mut self, key: u64, mut node: Node) {
+    fn allocate(
+        &mut self,
+        key: u64,
+        mut node: Node,
+        document: Option<&(DomHandle, UnsafePtr<HeapNode>)>,
+    ) -> UnsafePtr<HeapNode> {
         // SAFETY: only the registered document owner enters this method,
         // from installation until the page releases its graph before teardown.
         let heap = unsafe { &*self.heap };
         let id = node.id();
         // SAFETY: this node belongs to this registered page until teardown.
-        let links = node.enter_heap(unsafe { Owner::new(key, &API) });
+        let mut links = node.enter_heap(unsafe { Owner::new(key, &API) });
         let index = id.index() / PAGE;
         if self.blocks.len() <= index {
             self.blocks.resize_with(index + 1, || None);
@@ -252,8 +257,21 @@ impl Arena {
             self.initial.push((id, links));
         } else {
             self.immediate += 1;
+            // The staging document stays rooted throughout a synchronous
+            // fragment parse. Inert template documents can differ, so use
+            // the ordinary path for them and all other incoming edges.
+            let owner = &mut links[Link::Document as usize];
+            if let Some((id, document)) = document
+                && *owner == Some(*id)
+            {
+                // SAFETY: both stack handles have live roots. Publish the
+                // edge in its final location with the cppgc write barrier.
+                unsafe { record.as_ref() }.edges.lock().tree[Link::Document as usize].set(document);
+                *owner = None;
+            }
             self.initialize(&record, links);
         }
+        record
     }
 
     fn initialize(&self, record: &UnsafePtr<HeapNode>, links: [Option<DomHandle>; 6]) {
@@ -461,7 +479,7 @@ static API: NodeHeap = NodeHeap {
         // SAFETY: The incoming tree edge or detached pin covers the DOM borrow.
         unsafe { ptr.as_ref().payload.get() }
     },
-    insert: |key, node| with_arena(key, |arena| arena.allocate(key, node)),
+    insert: access::insert,
     has_page: |key, page| {
         with_arena(key, |arena| {
             arena.blocks.get(page).is_some_and(Option::is_some)
@@ -873,6 +891,7 @@ impl PageScriptHost {
             // reverse edge. Adopted nodes and DOMParser facades require the
             // normal pairing logic. No JS call while the edge lock is held.
             if canonical
+                && !crate::dom_parser::ForeignNodeKey::exists(scope)
                 && let Some(record) = target.traced::<HeapNode>()
                 && target
                     .owner_document()

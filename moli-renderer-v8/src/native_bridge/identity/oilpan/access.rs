@@ -31,11 +31,16 @@ struct Edit {
     key: u64,
     arena: Rc<RefCell<Arena>>,
     slots: RefCell<[Option<(DomHandle, Handle)>; 16]>,
+    document: Option<(DomHandle, Handle)>,
 }
 
 scoped_tls::scoped_thread_local!(static EDIT: Edit);
 
 pub(super) fn edit(key: u64, task: &mut dyn FnMut()) {
+    with_edit(key, task)
+}
+
+fn with_edit<R>(key: u64, task: impl FnOnce() -> R) -> R {
     if EDIT.is_set() && EDIT.with(|edit| edit.key == key) {
         return task();
     }
@@ -43,10 +48,78 @@ pub(super) fn edit(key: u64, task: &mut dyn FnMut()) {
         key,
         arena: owner_arena(key),
         slots: Default::default(),
+        document: None,
     };
     // Scoped TLS borrows the stack frame and restores the previous scope on
     // unwind. No arena borrow or edge lock crosses a DOM operation.
-    EDIT.set(&edit, task);
+    EDIT.set(&edit, task)
+}
+
+/// Only scalar identity crosses the call that selects the arena. The
+/// actual records are scoped to the callback, outside the parser's heap.
+pub(crate) struct FragmentNodes {
+    key: Option<u64>,
+    document: DomHandle,
+}
+
+impl PageScriptHost {
+    /// Keep resolved targets of one native invalidation pass on the stack.
+    /// The caller must finish before observer delivery or any script entry.
+    pub(crate) fn with_native_mutation_nodes<R>(&mut self, task: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(key) = self.bridge.identity.oilpan.as_ref().map(|graph| graph.key) else {
+            return task(self);
+        };
+        with_edit(key, || task(self))
+    }
+
+    pub(crate) fn fragment_nodes(&self, document: DomHandle) -> FragmentNodes {
+        FragmentNodes {
+            key: self.bridge.identity.oilpan.as_ref().map(|graph| graph.key),
+            document,
+        }
+    }
+}
+
+impl FragmentNodes {
+    /// The detached tree sink runs without script or owner publication.
+    /// Drop every stack handle before custom element upgrades can reenter.
+    pub(crate) fn parse<R>(self, parse: impl FnOnce() -> R) -> R {
+        let Some(key) = self.key else {
+            return parse();
+        };
+        let arena = owner_arena(key);
+        let document = arena
+            .borrow_mut()
+            .resolve(self.document)
+            .map(|node| (self.document, node));
+        let edit = Edit {
+            key,
+            arena,
+            slots: Default::default(),
+            document,
+        };
+        EDIT.set(&edit, parse)
+    }
+}
+
+pub(super) fn insert(key: u64, node: Node) {
+    current(key, |state| {
+        if let Some(edit) = state {
+            let id = node.id();
+            let record = edit
+                .arena
+                .borrow_mut()
+                .allocate(key, node, edit.document.as_ref());
+            // Transfer the fresh record straight to the stack frame which
+            // performs the next append. The construction pin owns it until
+            // publication, including during another cppgc allocation.
+            edit.slots.borrow_mut()[Edit::index(id)] = Some((id, record));
+        } else {
+            with_arena(key, |arena| {
+                arena.allocate(key, node, None);
+            });
+        }
+    });
 }
 
 #[inline]
@@ -68,6 +141,13 @@ impl Edit {
 
     #[inline]
     fn resolve(&self, id: DomHandle) -> Option<Handle> {
+        if let Some((document, ptr)) = &self.document
+            && *document == id
+        {
+            // SAFETY: this is the owner of the active fragment and remains
+            // rooted for the synchronous parse. Copies stay on the stack.
+            return unsafe { UnsafePtr::new(ptr) };
+        }
         let mut slots = self.slots.borrow_mut();
         let index = Self::index(id);
         let slot = &mut slots[index];
@@ -112,38 +192,45 @@ pub(super) fn lookup(key: u64, id: DomHandle) -> Option<Handle> {
 }
 
 /// Parser staging appends have no callbacks or post-insertion lifecycle.
-/// Resolve and protect both endpoints once, without setting up an edit cache.
+/// Take fresh nodes from the staging frame when available. Older nodes
+/// and standalone sinks still resolve through the registered owner.
 pub(super) fn try_append(
     key: u64,
     parent: DomHandle,
     child: DomHandle,
     check: &AppendCheck<'_>,
 ) -> Option<SpliceChanges> {
-    let arena = owner_arena(key);
-    let (parent, child) = {
-        let mut records = arena.borrow_mut();
-        let parent = records.resolve(parent)?;
-        records.protect(child, true);
-        (parent, records.lookup(child)?)
-    };
-    // SAFETY: Both handles are on this stack, protected by the connected
-    // tree or a pin. The preflight can only read through its NodeRefs.
-    // Neither a payload borrow nor a link borrow crosses the splice.
-    let allowed = unsafe {
-        check(
-            NodeRef::from_traced(parent.as_ref()),
-            NodeRef::from_traced(child.as_ref()),
-        )
-    };
-    if !allowed {
-        return None;
-    }
-    let mut writer = Writer {
-        state: None,
-        arena: &arena,
-        detached: true,
-    };
-    Some(Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child))
+    current(key, |state| {
+        let owner;
+        let (arena, parent, child) = if let Some(edit) = state {
+            edit.arena.borrow_mut().protect(child, true);
+            (&edit.arena, edit.resolve(parent)?, edit.resolve(child)?)
+        } else {
+            owner = owner_arena(key);
+            let mut records = owner.borrow_mut();
+            let parent = records.resolve(parent)?;
+            records.protect(child, true);
+            (&owner, parent, records.lookup(child)?)
+        };
+        // SAFETY: Both handles are on this stack, protected by the connected
+        // tree or a pin. The preflight can only read through its NodeRefs.
+        // Neither a payload borrow nor a link borrow crosses the splice.
+        let allowed = unsafe {
+            check(
+                NodeRef::from_traced(parent.as_ref()),
+                NodeRef::from_traced(child.as_ref()),
+            )
+        };
+        if !allowed {
+            return None;
+        }
+        let mut writer = Writer {
+            state,
+            arena,
+            detached: true,
+        };
+        Some(Splice::InsertBefore(None).apply_resolved(&mut writer, parent, child))
+    })
 }
 
 pub(super) fn splice(

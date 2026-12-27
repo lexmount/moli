@@ -57,3 +57,36 @@ fn oilpan_fragment_splice_preserves_old_snapshots_and_all_reparented_pages() {
         "true"
     );
 }
+
+#[test]
+fn oilpan_fragment_parse_keeps_deep_parents_and_inert_document_owners_distinct() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        globalThis.box = document.createElement('section');
+        box.innerHTML = '<div>'.repeat(48)
+          + '<template><b>inert</b></template><b>live</b>'
+          + '</div><i>x</i>'.repeat(48);
+        "#,
+    )
+    .unwrap();
+    collect_at_boundary(&mut vm);
+    assert_eq!(vm.eval(
+        r#"
+        (() => {
+            let node = box;
+            for (let depth = 0; depth < 48; ++depth) {
+                const next = node.firstElementChild;
+                if (next.parentNode !== node || next.ownerDocument !== document ||
+                    next.nextElementSibling.textContent !== 'x') return 'parent ' + depth;
+                node = next;
+            }
+            const inert = node.firstElementChild.content;
+            if (inert.ownerDocument === document ||
+                inert.firstChild.ownerDocument !== inert.ownerDocument ||
+                inert.firstChild.textContent !== 'inert') return 'template';
+            return node.lastChild.ownerDocument === document && node.lastChild.textContent === 'live';
+        })()
+        "#,
+    ).unwrap(), "true");
+}
