@@ -49,6 +49,19 @@ fn hacker_news_layout_tables_dump_markdown_with_layout() -> Result<()> {
 }
 
 #[test]
+fn markdown_keeps_panel_text_when_the_shadow_wrapper_hides_it() -> Result<()> {
+    let html = r#"<main><h1>Example</h1>
+        <x-panel role="tabpanel"><template shadowrootmode="open">
+            <div style="display:none"><slot></slot><aside>Other UI</aside></div>
+        </template><p>Business details<span hidden>Draft</span></p></x-panel>
+    </main>"#;
+    for args in [&[][..], &["--layout"][..]] {
+        assert_markdown_dump(html, "# Example\n\nBusiness details", args)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn data_tables_dump_gfm_markdown_with_and_without_layout() -> Result<()> {
     for args in [&[][..], &["--layout"][..]] {
         assert_markdown_dump(

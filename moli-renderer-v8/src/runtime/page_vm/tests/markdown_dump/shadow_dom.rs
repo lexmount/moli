@@ -474,3 +474,132 @@ async fn markdown_panel_keeps_heading_and_link_but_omits_page_chrome() {
         }
     }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_respects_hidden_forwarding_slots() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = '<x-panel role="tabpanel">Secret</x-panel><p>Outside</p>';
+            const outer = document.querySelector("x-panel").attachShadow({mode:"open"});
+            outer.innerHTML = '<x-inner><slot></slot></x-inner>';
+            const inner = outer.querySelector("x-inner").attachShadow({mode:"open"});
+            inner.innerHTML = '<slot></slot>';
+            const forwarding = inner.querySelector("slot");
+        "#,
+            )
+            .unwrap();
+        for style in [
+            "display:none",
+            "content-visibility:hidden;display:block",
+            "visibility:hidden",
+            "visibility:collapse",
+        ] {
+            page.vm_mut()
+                .eval(&format!("forwarding.style.cssText = '{style}'"))
+                .unwrap();
+            for strip_css in [false, true] {
+                assert_eq!(
+                    page.render_markdown(options(strip_css)),
+                    "Outside",
+                    "{style}"
+                );
+            }
+        }
+        page.vm_mut()
+            .eval("inner.innerHTML = '<pre>ok<slot hidden></slot></pre>'")
+            .unwrap();
+        assert_eq!(
+            page.render_markdown(options(false)),
+            "```text\nok\n```\n\nOutside"
+        );
+        page.vm_mut()
+            .eval("inner.innerHTML = '<div hidden><slot></slot></div>'")
+            .unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Secret\n\nOutside");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_hidden_panel_keeps_independent_disclosures_and_ordinary_siblings() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<x-panel role="tabpanel" style="display:none"><article hidden="until-found">Body</article></x-panel>';
+            const root = document.querySelector("x-panel").attachShadow({mode:"open"});
+            root.innerHTML = '<div><slot></slot></div><section hidden="until-found">Note</section>';
+        "#).unwrap();
+        for strip_css in [false, true] {
+            assert_eq!(page.render_markdown(options(strip_css)), "Body\n\nNote");
+        }
+        page.vm_mut().eval(r#"
+            root.innerHTML = '<h2>Title</h2><div><slot></slot></div><div hidden>Draft<section hidden="until-found">Note</section></div>';
+            document.querySelector("x-panel").insertAdjacentHTML("afterbegin", "<p>Intro</p>");
+        "#).unwrap();
+        assert_eq!(page.render_markdown(options(false)), "## Title\n\nIntro\n\nBody\n\nNote");
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_preserves_only_authored_spacing_between_inline_slots() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<x-panel role="tabpanel"><span slot="first">Ada</span><span slot="last">Lovelace</span></x-panel>';
+            const root = document.querySelector("x-panel").attachShadow({mode:"open"});
+        "#).unwrap();
+        for (gap, expected) in [(" ", "## Ada Lovelace"), ("", "## AdaLovelace")] {
+            page.vm_mut().eval(&format!(r#"
+                root.innerHTML = '<h2 hidden>Draft<slot name="first"></slot>{gap}<slot name="last"></slot></h2>';
+            "#)).unwrap();
+            for strip_css in [false, true] {
+                assert_eq!(page.render_markdown(options(strip_css)), expected);
+            }
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_does_not_restore_a_separately_hidden_slot_beside_visible_content() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<x-panel role="tabpanel"><p>Published</p><p slot="draft">Draft</p></x-panel>';
+            const root = document.querySelector("x-panel").attachShadow({mode:"open"});
+            root.innerHTML = '<slot></slot><aside hidden><slot name="draft"></slot></aside>';
+        "#).unwrap();
+        for strip_css in [false, true] {
+            assert_eq!(page.render_markdown(options(strip_css)), "Published");
+        }
+        page.vm_mut().eval(r#"
+            root.innerHTML = '<aside hidden><slot name="draft"></slot></aside><slot></slot>';
+            document.querySelector("p").replaceWith("Still public");
+        "#).unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Still public");
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_rechecks_manual_assignments_and_ignores_empty_slots() {
+    run_page_vm_async_test(async move {
+        let mut page = test_page_vm();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<x-panel role="tabpanel"> <p>Business details</p><nav>Links</nav></x-panel>';
+            const host = document.querySelector("x-panel");
+            const root = host.attachShadow({mode:"closed", slotAssignment:"manual"});
+            root.innerHTML = '<slot></slot><div hidden><slot>Unused fallback</slot></div>';
+            const [visible, folded] = root.querySelectorAll("slot");
+            const body = host.querySelector("p");
+            visible.assign(host.firstChild, host.querySelector("nav"));
+            folded.assign(body);
+        "#).unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Links\n\nBusiness details");
+        page.vm_mut().eval("visible.assign(body)").unwrap();
+        assert_eq!(page.render_markdown(options(true)), "Business details");
+        page.vm_mut().eval("folded.assign(body)").unwrap();
+        assert_eq!(page.render_markdown(options(false)), "Business details");
+    }).await;
+}

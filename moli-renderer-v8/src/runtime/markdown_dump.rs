@@ -9,6 +9,7 @@ use moli_page_types::MAX_DOM_OUTPUT_TREE_DEPTH;
 
 use super::page_vm::PageVm;
 
+mod disclosure;
 mod frames;
 mod live_dom;
 mod visibility;
@@ -42,19 +43,20 @@ impl PageVm {
         while let Some(document) = pending.pop() {
             // Decide which owners are visible before crossing into a child.
             // Each document gets its own style, disclosure and URL context.
-            let DocumentElements { nodes, owners } =
+            let DocumentElements { elements, owners } =
                 collect_document_elements(dom, document, &frames);
-            let values = self
+            let styles = self
                 .vm()
-                .computed_style_export_values_for_document_snapshot(nodes.iter().copied());
-            let styles: Vec<_> = nodes.into_iter().zip(values).collect();
-            visible.apply_document(document, &styles, &frames);
+                .computed_style_export_values_for_document_snapshot(
+                    elements.iter().map(|element| element.node),
+                );
+            visible.apply_document(document, &elements, &styles, &frames);
             if document != top || !owners.is_empty() {
                 anchors.scope(
                     dom,
                     &mut visible,
                     document == top,
-                    styles.iter().map(|&(node, _)| node),
+                    elements.iter().map(|element| element.node),
                 );
             }
             for owner in owners.into_iter().rev() {
@@ -69,9 +71,17 @@ impl PageVm {
     }
 }
 
+/// Parent indices refer to the same document's flat tree, in preorder.
+/// Both disclosure paths and CSS inheritance follow these edges.
+#[derive(Clone, Copy)]
+struct Element {
+    node: NativeNodeId,
+    parent: Option<usize>,
+}
+
 #[derive(Default)]
 struct DocumentElements {
-    nodes: Vec<NativeNodeId>,
+    elements: Vec<Element>,
     owners: Vec<NativeNodeId>,
 }
 
@@ -80,27 +90,34 @@ fn collect_document_elements(
     document: NativeNodeId,
     frames: &HashMap<NativeNodeId, NativeNodeId>,
 ) -> DocumentElements {
-    let mut elements = DocumentElements::default();
+    let mut result = DocumentElements::default();
     let body = dom.native().document_body_handle_for_document(document);
+    let mut parent = None;
     if body.is_some()
         && let Some(html) = dom.native().document_element_handle_for_document(document)
     {
-        elements.nodes.push(html);
+        result.elements.push(Element {
+            node: html,
+            parent: None,
+        });
+        parent = Some(0);
     }
-    let mut stack = vec![body.unwrap_or(document)];
-    while let Some(node) = stack.pop() {
+    let mut stack = vec![(body.unwrap_or(document), parent)];
+    while let Some((node, mut parent)) = stack.pop() {
         if matches!(dom.node_kind(node), moli_html2md::NodeKind::Element(_)) {
-            elements.nodes.push(node);
+            let index = result.elements.len();
+            result.elements.push(Element { node, parent });
+            parent = Some(index);
             if frames.contains_key(&node) {
-                elements.owners.push(node);
+                result.owners.push(node);
                 continue;
             }
         }
         let start = stack.len();
-        stack.extend(dom.children(node));
+        stack.extend(dom.children(node).map(|child| (child, parent)));
         stack[start..].reverse();
     }
-    elements
+    result
 }
 
 #[cfg(test)]
