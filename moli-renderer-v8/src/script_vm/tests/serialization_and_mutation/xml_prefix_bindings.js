@@ -156,6 +156,15 @@
             }
           }
         }
+        const poisoned = doc.createElementNS(null, 'root');
+        poisoned.setAttributeNS('urn:a', 'p:v', 'native');
+        let reads = 0;
+        for (const name of ['attributes', 'namespaceURI', 'localName', 'prefix', 'childNodes']) {
+          Object.defineProperty(poisoned, name, {get() { reads++; throw new Error(name); }});
+        }
+        record(ownerName + '/' + docName + '/native-serialization',
+          () => new owner.XMLSerializer().serializeToString(poisoned), '<root xmlns:p="urn:a" p:v="native"/>', owner);
+        record(ownerName + '/' + docName + '/no-author-reads', () => reads, 0, owner);
       }
     }
     globalThis.__uiEventResults = {
