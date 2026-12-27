@@ -227,6 +227,22 @@
           near(pixel(context), [0, 0, 0, 0]);
         });
       }
+      for (const values of [
+        ['M', Infinity, 1],
+        ['M', NaN, 1],
+        ['M', 0, 1, 0],
+        ['M', 0, 1, -1],
+        ['M', 0, 1, NaN],
+        ['M', 0, 1, Infinity],
+      ]) {
+        check(method + ' invalid arguments do not compose ' + String(values), () => {
+          const [, context] = make();
+          upload(context, [255, 0, 0, 255]);
+          context.globalCompositeOperation = 'copy';
+          call(context, method, ...values);
+          near(pixel(context), [255, 0, 0, 255]);
+        });
+      }
     }
     return rows;
   };
