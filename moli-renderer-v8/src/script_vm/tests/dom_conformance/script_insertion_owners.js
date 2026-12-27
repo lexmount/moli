@@ -33,7 +33,14 @@
       operation.call(receiver, script, receiver.firstChild);
     else operation.call(receiver, script);
   };
-  const methods = ['appendChild', 'insertBefore', 'replaceChild'];
+  const methods = [
+    'appendChild',
+    'insertBefore',
+    'replaceChild',
+    'append',
+    'prepend',
+    'replaceChildren',
+  ];
   for (const [kind, owner] of owners)
     for (const flavor of ['native']) {
       for (const method of methods)
