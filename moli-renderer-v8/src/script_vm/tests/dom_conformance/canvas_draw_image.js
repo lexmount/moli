@@ -260,6 +260,14 @@
       near(pixel(ctx, 3, 2), colors[0]);
       near(pixel(ctx, 4, 3), colors[3]);
     });
+    check('bilinear sampling uses texel centers and full-image crop neighbors', () => {
+      const [, ctx] = make();
+      ctx.imageSmoothingEnabled = true;
+      call(ctx, 'drawImage', source(), 0, 0, 1, 1, 0, 0, 4, 1);
+      near(pixel(ctx, 0, 0), colors[0]);
+      near(pixel(ctx, 2, 0), [223, 32, 0, 255], 3);
+      near(pixel(ctx, 3, 0), [159, 96, 0, 255], 3);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
