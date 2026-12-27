@@ -13,17 +13,6 @@ fn projection_slot(projection: Projection) -> &'static str {
     }
 }
 
-fn projection(kind: Kind, index: u32) -> Option<Projection> {
-    Some(match (kind, index) {
-        (Kind::Hsl | Kind::Hwb, 1 | 2) | (Kind::Lab | Kind::Lch, 0) => Projection::Hundred,
-        (Kind::Lab, 1 | 2) => Projection::Lab,
-        (Kind::OkLab, 1 | 2) => Projection::OkLab,
-        (Kind::Lch, 1) => Projection::Lch,
-        (Kind::OkLch, 1) => Projection::OkLch,
-        _ => return None,
-    })
-}
-
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     channels: &[ColorChannel; 4],
@@ -88,7 +77,8 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     }
     let mut read = |index| {
         let value = component(scope, channels, index)?;
-        if let Some(range) = function.and_then(|kind| projection(kind, index))
+        if let Some(range) =
+            function.and_then(|kind| Projection::for_channel(kind.space(), index as usize))
             && let Some(marker) = get_private_value(scope, value, projection_slot(range))
         {
             if marker.is_true() {
@@ -117,7 +107,7 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
         return Some(Arc::new(function.input(values)));
     }
     let (name, alpha) = predefined::space_and_alpha(scope, color)?;
-    let Ok(space) = style::color::ColorSpace::from_ident(&name) else {
+    let Ok(space) = ColorSpace::from_ident(&name) else {
         throw_type_error(scope, "Invalid CSS color space");
         return None;
     };
