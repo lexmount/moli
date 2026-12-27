@@ -819,6 +819,43 @@ fn html_collection_prototype_members_follow_webidl_enumeration() {
 }
 
 #[test]
+fn indexed_children_follow_sibling_order_and_invalidate_on_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        "<!doctype html><div id='host'>text<i></i><!--note--><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.getElementById("host");
+            const children = host.children, nodes = host.childNodes;
+            const b = host.querySelector("b");
+            const checks = [
+                children[1] === b,
+                children.item(1) === b,
+                Object.getOwnPropertyDescriptor(children, "1").value === b,
+                children[2].localName === "u",
+                !(3 in children) && children.item(3) === null,
+                children[0].localName === "i",
+                nodes[0].nodeType === 3 && nodes[2].nodeType === 8 && nodes[3] === b,
+                nodes[5] === undefined
+            ];
+            host.prepend(b);
+            checks.push(children[0] === b, nodes.item(0) === b, children[1].localName === "i");
+            b.remove();
+            checks.push(children[1].localName === "u", children.length === 2);
+            host.append(b);
+            checks.push(children.item(2) === b, nodes[4] === b, children === host.children);
+            return checks.every(Boolean);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_html_collection_iterator_observes_mutations_between_steps() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",

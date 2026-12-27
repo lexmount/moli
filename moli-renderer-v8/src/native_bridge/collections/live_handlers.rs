@@ -12,8 +12,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_getter(
     else {
         return v8::Intercepted::kNo;
     };
-    let handles = descriptor.resolve(unsafe { &*runtime_ptr });
-    let Some(handle) = handles.get(index as usize).copied() else {
+    let Some(handle) = descriptor.item(unsafe { &*runtime_ptr }, index as usize) else {
         return v8::Intercepted::kNo;
     };
     let Some(node) = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -54,7 +53,10 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_query(
     else {
         return v8::Intercepted::kNo;
     };
-    if descriptor.resolve(unsafe { &*runtime_ptr }).len() <= index as usize {
+    if descriptor
+        .item(unsafe { &*runtime_ptr }, index as usize)
+        .is_none()
+    {
         return v8::Intercepted::kNo;
     }
     let attributes = if descriptor.collection_kind == CollectionKind::OptionsCollection {
@@ -77,7 +79,10 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_deleter(
     else {
         return v8::Intercepted::kNo;
     };
-    if descriptor.resolve(unsafe { &*runtime_ptr }).len() <= index as usize {
+    if descriptor
+        .item(unsafe { &*runtime_ptr }, index as usize)
+        .is_none()
+    {
         return v8::Intercepted::kNo;
     }
     rv.set_bool(false);
@@ -95,11 +100,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_descriptor(
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(handle) = descriptor
-        .resolve(unsafe { &*runtime_ptr })
-        .get(index as usize)
-        .copied()
-    else {
+    let Some(handle) = descriptor.item(unsafe { &*runtime_ptr }, index as usize) else {
         return v8::Intercepted::kNo;
     };
     let Some(value) = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)

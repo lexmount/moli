@@ -180,7 +180,16 @@ pub(super) struct LiveCollectionResolutionCache(
 #[derive(Debug)]
 struct LiveCollectionResolutionCacheEntry {
     query_version: u64,
-    handles: Rc<[DomHandle]>,
+    result: LiveCollectionResolution,
+}
+
+#[derive(Debug)]
+enum LiveCollectionResolution {
+    Child {
+        index: usize,
+        handle: Option<DomHandle>,
+    },
+    All(Rc<[DomHandle]>),
 }
 
 impl PartialEq for LiveCollectionDescriptor {
@@ -208,19 +217,57 @@ impl Hash for LiveCollectionDescriptor {
 }
 
 impl LiveCollectionDescriptor {
+    /// Indexed reads can stop at the requested child. Continue forward from the
+    /// last result, and use the shared snapshot for random access or enumeration.
+    pub(super) fn item(&self, host: &PageScriptHost, index: usize) -> Option<DomHandle> {
+        use LiveCollectionQueryKind::{ChildNodes, Children};
+        if !matches!(self.query_kind, Children | ChildNodes) {
+            return self.resolve(host).get(index).copied();
+        }
+        let dom = host.dom_host();
+        let query_version = dom.query_version();
+        let mut cache = self.resolution_cache.0.borrow_mut();
+        let previous = cache
+            .as_ref()
+            .filter(|entry| entry.query_version == query_version);
+        let (first, offset) = match previous.map(|entry| &entry.result) {
+            Some(LiveCollectionResolution::All(handles)) => return handles.get(index).copied(),
+            Some(LiveCollectionResolution::Child { index: at, handle }) if *at == index => {
+                return *handle;
+            }
+            Some(LiveCollectionResolution::Child { index: at, handle }) if *at < index => {
+                (dom.next_sibling((*handle)?), index - *at - 1)
+            }
+            Some(_) => {
+                drop(cache);
+                return self.resolve(host).get(index).copied();
+            }
+            None => (dom.first_child(self.root), index),
+        };
+        let handle = std::iter::successors(first, |&child| dom.next_sibling(child))
+            .filter(|&child| self.query_kind == ChildNodes || dom.element(child).is_some())
+            .nth(offset);
+        *cache = Some(LiveCollectionResolutionCacheEntry {
+            query_version,
+            result: LiveCollectionResolution::Child { index, handle },
+        });
+        handle
+    }
+
     pub(super) fn resolve(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
         let query_version = host.dom_host().query_version();
-        if let Some(handles) = self
-            .resolution_cache
-            .0
-            .borrow()
-            .as_ref()
-            .filter(|entry| entry.query_version == query_version)
-            .map(|entry| entry.handles.clone())
+        if let Some(entry) = self.resolution_cache.0.borrow().as_ref()
+            && entry.query_version == query_version
+            && let LiveCollectionResolution::All(handles) = &entry.result
         {
-            return handles;
+            return handles.clone();
         }
-        let handles = if self.query_kind == LiveCollectionQueryKind::TagName {
+        // The descriptor already caches the complete list for this query version.
+        let handles = if self.query_kind == LiveCollectionQueryKind::Children {
+            host.dom_host().child_element_nodes(self.root)
+        } else if self.query_kind == LiveCollectionQueryKind::ChildNodes {
+            host.dom_host().child_nodes(self.root).unwrap_or_default()
+        } else if self.query_kind == LiveCollectionQueryKind::TagName {
             let query = self.query.as_deref().unwrap_or("*");
             match self.tag_name_html_document {
                 // HTML tag-name collections are often resolved repeatedly through
@@ -279,7 +326,7 @@ impl LiveCollectionDescriptor {
         let handles = Rc::<[DomHandle]>::from(handles);
         *self.resolution_cache.0.borrow_mut() = Some(LiveCollectionResolutionCacheEntry {
             query_version,
-            handles: handles.clone(),
+            result: LiveCollectionResolution::All(handles.clone()),
         });
         handles
     }
