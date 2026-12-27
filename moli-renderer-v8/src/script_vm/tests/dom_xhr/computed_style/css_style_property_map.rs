@@ -409,3 +409,25 @@ fn css_style_property_maps_share_keyword_validation_with_css_text() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_inherit_speak_across_style_changes() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("span"));
+  const map = el.computedStyleMap();
+  document.body.attributeStyleMap.set("speak", new CSSKeywordValue("never"));
+  if (map.get("speak").value !== "never") return "inherit";
+  el.style.speak = "always";
+  if (map.get("speak").value !== "always") return "override";
+  el.attributeStyleMap.delete("speak");
+  return map.get("speak").value === "never";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
