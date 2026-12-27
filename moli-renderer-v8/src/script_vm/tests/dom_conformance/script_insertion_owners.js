@@ -88,5 +88,38 @@
           });
         }
     }
+  for (const [kind, owner] of owners)
+    for (const flavor of ['fragment']) {
+      for (const method of ['appendChild', 'insertBefore', 'replaceChild'])
+        for (const style of ['local', 'borrowed']) {
+          const label = `${kind}/${flavor}/${method}/${style}/activation`;
+          check(label, () => {
+            const doc = owner.document;
+            const container =
+              flavor === 'template'
+                ? doc.createElement('template').content
+                : doc.createDocumentFragment();
+
+            if (method === 'replaceChild') container.appendChild(doc.createComment('old'));
+            const receiver = ['before', 'after', 'replaceWith'].includes(method)
+              ? container.appendChild(doc.createElement('i'))
+              : container;
+            const script = makeScript(owner, label);
+            invoke(owner, receiver, method, style, script);
+            if (!traceIs(owner, label, undefined)) return false;
+            const clone = script.cloneNode(true);
+            clone.id = label + '/clone';
+            clone.textContent = `globalThis.__ownerMutationTrace[${JSON.stringify(label + '/clone')}] = 1;`;
+            try {
+              doc.body.appendChild(script);
+              doc.body.appendChild(clone);
+              return traceIs(owner, label, 1) && traceIs(owner, label + '/clone', 1);
+            } finally {
+              script.remove();
+              clone.remove();
+            }
+          });
+        }
+    }
   return count;
 })();
