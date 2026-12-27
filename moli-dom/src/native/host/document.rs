@@ -1723,7 +1723,7 @@ impl DomHost {
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
             is_html_frame_owner_candidate(element.local_name(), element.namespace());
-        let needs_index = self.element_query_index.get_mut().has_materialized_index()
+        let needs_index = self.element_query_index.get_mut().records_element(&element)
             || element.is_svg_element("use");
         let node_id =
             self.dom
