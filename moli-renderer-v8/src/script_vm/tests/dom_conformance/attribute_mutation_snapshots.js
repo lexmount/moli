@@ -182,7 +182,24 @@
     }`,
     )(callbacks);
     w.customElements.define(name, C);
-    for (const [operation, namespace, qualifiedName, write] of writers) {
+    for (const [operation, namespace, qualifiedName, write] of writers.concat([
+      [
+        'dataset',
+        null,
+        'data-value',
+        (e, value) => {
+          e.dataset.value = value;
+        },
+      ],
+      [
+        'id reflection',
+        null,
+        'id',
+        (e, value) => {
+          e.id = value;
+        },
+      ],
+    ])) {
       const label = `${realm}/custom element/${operation}`;
       const e = w.document.createElement(name),
         localName = qualifiedName.split(':').at(-1);
@@ -198,6 +215,13 @@
             event?.receiver === e &&
             equal(event.args, [localName, index ? values[index - 1] : 'before', value, namespace]),
         );
+        if (operation === 'dataset') {
+          check(`${label}/${index}/dataset value`, () => e.dataset.value === value);
+          check(
+            `${label}/${index}/dataset descriptor`,
+            () => Object.getOwnPropertyDescriptor(e.dataset, 'value')?.value === value,
+          );
+        }
       }
       check(`${label}/callback count`, () => callbacks.length === values.length);
       check(`${label}/observer snapshots`, () =>
