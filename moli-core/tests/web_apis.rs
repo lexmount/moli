@@ -6646,6 +6646,6 @@ async fn canvas_to_blob() -> Result<()> {
             true,
         )
         .await?;
-    assert_eq!(result["value"], 25, "{result}");
+    assert_eq!(result["value"], 36, "{result}");
     Ok(())
 }

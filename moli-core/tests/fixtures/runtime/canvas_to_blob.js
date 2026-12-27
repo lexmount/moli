@@ -127,6 +127,35 @@
     Array.from(decodedContext.getImageData(0, 0, 2, 1).data).join() === '0,255,0,255,0,255,0,255',
   );
   bitmap.close();
+
+  const exportCanvas = (value, ...args) => new Promise((resolve) => value.toBlob(resolve, ...args));
+  for (const mime of [undefined, 'IMAGE/PNG', 'image/x-unsupported', null]) {
+    const fallback = await exportCanvas(canvas, mime);
+    check(`PNG format: ${String(mime)}`, fallback instanceof Blob && fallback.type === 'image/png');
+  }
+  for (const [width, height] of [
+    [0, 4],
+    [3, 0],
+    [0, 0],
+  ]) {
+    canvas.width = width;
+    canvas.height = height;
+    let called = false;
+    const zero = new Promise((resolve) =>
+      canvas.toBlob((blob) => {
+        called = true;
+        resolve(blob);
+      }),
+    );
+    check('zero dimension callback deferred', called === false);
+    check('zero dimension result is null', (await zero) === null);
+  }
+  const blank = await exportCanvas(document.createElement('canvas'));
+  const blankHeader = new DataView(await blank.arrayBuffer());
+  check(
+    'canvas without context exports default bitmap',
+    blank.type === 'image/png' && blankHeader.getUint32(16) === 300 && blankHeader.getUint32(20) === 150,
+  );
   const failed = rows.find((row) => !row.passed);
   if (failed) throw new Error(JSON.stringify(failed));
   return rows.length;
