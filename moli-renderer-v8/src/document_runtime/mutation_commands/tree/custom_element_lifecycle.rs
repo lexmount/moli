@@ -95,18 +95,9 @@ impl DocumentRuntime {
         was_connected: bool,
         upgrade_subtrees: bool,
     ) {
-        if was_connected
-            || !roots
-                .iter()
-                .any(|handle| self.is_custom_element_lifecycle_connected(*handle))
-        {
-            return;
-        }
-        // Skip the recursive subtree walk entirely when no custom elements have
-        // been defined and none have been upgraded yet — the typical state for
-        // pages that don't use the Custom Elements API. See
-        // CustomElementStore::is_subtree_lifecycle_quiescent.
-        if unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent() {
+        // Check global state before touching the tree. Connectivity is
+        // checked once per root below, including shadow-including roots.
+        if was_connected || unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent() {
             return;
         }
         for &root in roots {
