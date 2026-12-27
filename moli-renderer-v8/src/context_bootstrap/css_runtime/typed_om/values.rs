@@ -1,10 +1,11 @@
 use super::*;
-use crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template;
+use crate::context_bootstrap::IntrinsicInterface;
 use crate::native_bridge::element::StyleMapValue;
 use crate::native_value::StyleSnapshot;
 use crate::web_api_interfaces;
 use moli_webapi::css_values::UnitValueSlots;
 use moli_webapi_declare::{WebApiInstance, WebApiObjectTemplate};
+use std::rc::Rc;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
 use style::typed_om::TypedValue;
@@ -23,11 +24,39 @@ pub(super) fn bind<'s>(
     StyleValueFactory::default().bind(scope, item, property)
 }
 
+// Templates and their interface identity belong to the isolate. Each
+// conversion still checks that its own realm has installed the interface.
+struct UnitTemplate {
+    interface: IntrinsicInterface,
+    objects: WebApiObjectTemplate,
+}
+
+impl UnitTemplate {
+    fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<Rc<Self>> {
+        let template = match scope.get_slot::<Rc<Self>>() {
+            Some(template) => template.clone(),
+            None => {
+                let descriptor = web_api_interfaces::CSSUnitValue::DESCRIPTOR;
+                let (object, interface) =
+                    IntrinsicInterface::template(scope, descriptor.name()).ok()?;
+                let template = Rc::new(Self {
+                    interface,
+                    objects: WebApiObjectTemplate::new(v8::Global::new(scope, object), descriptor),
+                });
+                scope.set_slot(template.clone());
+                template
+            }
+        };
+        template.interface.ensure_ready(scope).ok()?;
+        Some(template)
+    }
+}
+
 /// Reuse handles within one conversion in one realm. The returned objects
 /// remain independently mutable, even for identical adjacent values.
 #[derive(Default)]
 pub(super) struct StyleValueFactory<'s> {
-    binding: Option<(WebApiObjectTemplate, UnitValueSlots<'s>)>,
+    binding: Option<(Rc<UnitTemplate>, UnitValueSlots<'s>)>,
 }
 
 impl<'s> StyleValueFactory<'s> {
@@ -57,19 +86,13 @@ impl<'s> StyleValueFactory<'s> {
         value: f64,
         name: v8::Local<'s, v8::String>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        // A fresh unit has no previous interface identity to validate.
         let (template, slots) = match &self.binding {
             Some(binding) => binding,
-            None => {
-                let descriptor = web_api_interfaces::CSSUnitValue::DESCRIPTOR;
-                let template = intrinsic_instance_template(scope, descriptor.name()).ok()?;
-                self.binding.insert((
-                    WebApiObjectTemplate::new(v8::Global::new(scope, template), descriptor),
-                    UnitValueSlots::new(scope),
-                ))
-            }
+            None => self
+                .binding
+                .insert((UnitTemplate::current(scope)?, UnitValueSlots::new(scope))),
         };
-        let object = template.new_instance(scope).ok()?;
+        let object = template.objects.new_instance(scope).ok()?;
         Some(slots.write(scope, object, value, name))
     }
 

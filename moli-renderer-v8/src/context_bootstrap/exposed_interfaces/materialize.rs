@@ -190,16 +190,6 @@ fn intrinsic_constructor<'s>(
         .map_err(|_| anyhow!("interface {} constructor is not a Function", id.index()))
 }
 
-/// Resolve once when binding multiple instances in the same realm.
-pub(in crate::context_bootstrap) fn intrinsic_instance_template<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Result<v8::Local<'s, v8::ObjectTemplate>> {
-    let (registry, id) = named_interface(scope, name)
-        .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
-    instance_template(scope, &registry, id)
-}
-
 fn instance_template<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     registry: &ExposedInterfaceTemplateRegistry,
@@ -218,21 +208,21 @@ fn instance_template<'s>(
 /// A template can be shared across contexts, but each realm must finish
 /// linking its prototype and installing context-dependent members once.
 #[derive(Clone, Copy)]
-pub(crate) struct NodeInterface(InterfaceId);
+pub(crate) struct IntrinsicInterface(InterfaceId);
 
-impl NodeInterface {
+impl IntrinsicInterface {
     pub(crate) fn template<'s>(
         scope: &mut v8::PinScope<'s, '_, ()>,
         name: &str,
     ) -> Result<(v8::Local<'s, v8::ObjectTemplate>, Self)> {
         let (registry, id) = named_interface(scope, name)
-            .ok_or_else(|| anyhow!("unknown node interface `{name}`"))?;
+            .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
         let constructor = registry.get_or_build_template(scope, id)?;
         Ok((constructor.instance_template(scope), Self(id)))
     }
 
     pub(crate) fn ensure_ready(self, scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
-        // Node factories already hold the isolate template. Only a new realm
+        // Wrapper factories already hold the isolate template. Only a new realm
         // needs the template registry to link its prototype and members.
         let realm = scope
             .get_current_context()

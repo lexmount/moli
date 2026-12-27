@@ -143,6 +143,11 @@
   const readUnit = Object.getOwnPropertyDescriptor(CSSUnitValue.prototype, 'unit').get;
   equal(readUnit.call(foreignDurations[0]), 's', 'first cross-realm unit brand');
   equal(readUnit.call(foreignDurations[1]), 'ms', 'second cross-realm unit brand');
+  const localDurations = parseAll('transition-duration', '1s, 2ms');
+  foreignDurations[0].value = 9;
+  equal(localDurations[0].value, 1, 'units are independent across realms');
+  equal(Object.getPrototypeOf(localDurations[0]), CSSUnitValue.prototype, 'return to caller realm');
+  equal(foreignParse('transition-duration', '1s').value, 1, 'fresh units in a revisited realm');
   throws(() => foreignParse('width', 'invalid'), other.TypeError, 'callee realm parse error');
   throws(() => foreignParse('width', Symbol()), other.TypeError, 'callee realm conversion error');
   equal(CSSStyleValue.prototype.toString.call(foreign), 'var(--cross, 1px)', 'cross-realm brand');
