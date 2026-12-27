@@ -31,3 +31,8 @@ fn option_values() {
 fn xml_fragments() {
     check_cases(include_str!("xml_fragments.js"), 252);
 }
+
+#[test]
+fn invalid_input_values() {
+    check_cases(include_str!("invalid_input_values.js"), 36);
+}
