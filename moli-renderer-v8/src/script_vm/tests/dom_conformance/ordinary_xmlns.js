@@ -181,6 +181,24 @@
             },
             `<p:root xmlns:p="urn:element" xmlns="${escaped}"><child/></p:root>`,
           ],
+          [
+            'real-default',
+            null,
+            'root',
+            node => {
+              node.setAttributeNS(xmlnsNS, 'xmlns', 'urn:declared');
+            },
+            `<root xmlns="${escaped}"/>`,
+          ],
+          [
+            'real-matching-default',
+            'urn:element',
+            'root',
+            node => {
+              node.setAttributeNS(xmlnsNS, 'xmlns', 'urn:element');
+            },
+            `<root xmlns="${escaped}" xmlns="urn:element"/>`,
+          ],
         ];
         for (const [scenario, ns, qualifiedName, setup, expected] of scenarios) {
           const node = doc.createElementNS(ns, qualifiedName);
