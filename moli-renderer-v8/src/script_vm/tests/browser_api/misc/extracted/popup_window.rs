@@ -2913,6 +2913,66 @@ async fn lightweight_popup_document_response_csp_blocks_inline_scripts() {
         "load:true"
     );
 }
+
+#[tokio::test]
+async fn lightweight_popup_inline_script_csp_checks_nonce_hash_and_report_only() {
+    let (popup_url, server) = spawn_lightweight_popup_response_html_server(
+        "popup inline script CSP server",
+        "popup inline script CSP",
+        concat!(
+            "Content-Security-Policy: script-src 'nonce-good' 'unsafe-inline' ",
+            "'sha256-nB4Y8qyRmtpYG+OiTWFgYJn7HXrWA+MDvU4DI20Fl+8='\r\n",
+            "Content-Security-Policy-Report-Only: script-src 'nonce-good' 'unsafe-inline'",
+        ),
+        r#"<!doctype html>
+<script nonce="good">opener.__runs.push("nonce")</script>
+<script> opener.__runs.push("hash") </script>
+<script>opener.__runs.push("blocked")</script>"#,
+    )
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let document_url = Url::parse(&popup_url)
+        .unwrap()
+        .join("/base/page.html")
+        .unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(document_url.as_str(), &loader);
+    vm.eval(&format!(
+        r#"
+globalThis.__runs = [];
+globalThis.__violations = [];
+globalThis.__loaded = false;
+const popup = open({popup_url:?});
+popup.addEventListener("securitypolicyviolation", e => {{
+  __violations.push([e.disposition, e.effectiveDirective, e.blockedURI].join(":"));
+}});
+popup.onload = () => {{ __loaded = true; }};
+"#
+    ))
+    .expect("open popup and listen for violations");
+
+    wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+        &mut vm,
+        &loader,
+        "popup inline script CSP response",
+    )
+    .await;
+    server.await.unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__loaded)",
+        "true",
+        "popup inline script CSP load",
+    )
+    .await;
+
+    assert_eq!(vm.eval("__runs.join('|')").unwrap(), "nonce|hash");
+    assert_eq!(
+        vm.eval("__violations.sort().join('|')").unwrap(),
+        "enforce:script-src-elem:inline|report:script-src-elem:inline|report:script-src-elem:inline"
+    );
+}
+
 #[tokio::test]
 async fn lightweight_popup_response_csp_sandbox_without_allow_scripts_blocks_inline_scripts() {
     let (popup_url, server) = spawn_lightweight_popup_response_html_server(
