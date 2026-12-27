@@ -227,7 +227,9 @@ fn audio_graph_ports_contexts_and_native_parameters_survive_extraction() {
       const splitter = new ChannelSplitterNode(context, {numberOfOutputs: 4});
       check(merger.numberOfInputs === 3 && merger.numberOfOutputs === 1, 'merger ports');
       check(splitter.numberOfOutputs === 4 && splitter.channelCount === 4, 'splitter ports');
-      check(context.destination.numberOfOutputs === 0, 'terminal destination');
+      check(context.destination.connect(splitter) === splitter, 'capture destination output');
+      context.destination.disconnect(splitter);
+      throws('InvalidAccessError', () => context.destination.connect(new GainNode(otherContext)));
       check(context.listener === context.listener && context.listener instanceof AudioListener, 'listener');
       check(context.listener.forwardZ.value === -1, 'listener orientation');
       const getContext = Object.getOwnPropertyDescriptor(AudioNode.prototype, 'context').get;
@@ -385,7 +387,12 @@ fn audio_port_counts_bound_connect_and_disconnect_indices() {
         const split = ctx.createChannelSplitter(3);
         const merge = ctx.createChannelMerger(2);
         check(source.numberOfInputs === 0 && source.numberOfOutputs === 1, 'source ports');
-        check(ctx.destination.numberOfInputs === 1 && ctx.destination.numberOfOutputs === 0, 'sink ports');
+        check(ctx.destination.numberOfInputs === 1 && ctx.destination.numberOfOutputs === 1, 'destination ports');
+        ctx.destination.connect(split, 0, 0);
+        throws('IndexSizeError', () => ctx.destination.connect(split, 1, 0));
+        throws('IndexSizeError', () => ctx.destination.disconnect(1));
+        ctx.destination.disconnect(split, 0, 0);
+        throws('InvalidAccessError', () => ctx.destination.disconnect(split));
         split.connect(merge, 2, 1);
         throws('IndexSizeError', () => split.connect(merge, 3, 1));
         throws('IndexSizeError', () => split.disconnect(merge, 2, 2));
