@@ -25,11 +25,11 @@ struct CssKeywordValueObjectDeclaration {
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSUnitValue)]
-struct CssUnitValueObjectDeclaration {
+struct CssUnitValueObjectDeclaration<'s> {
     #[webapi(slot = CSS_UNIT_VALUE_VALUE_SLOT)]
     value: f64,
     #[webapi(slot = CSS_UNIT_VALUE_UNIT_SLOT)]
-    unit: String,
+    unit: v8::Local<'s, v8::String>,
 }
 
 const STYLE_PROPERTY_MAP_STYLE_SLOT: &str = "__moliStylePropertyMapStyle";
@@ -185,6 +185,7 @@ pub fn css_unit_value_constructor_callback<'s>(
         throw_type_error(scope, &format!("Invalid unit: {}", parsed.unit));
         return;
     };
+    let unit = v8_string(scope, &unit).expect("validated CSS unit");
     CssUnitValueObjectDeclaration::new(parsed.value, unit)
         .initialize(scope, args.this())
         .expect("CSSUnitValue declaration should initialize");
@@ -212,6 +213,15 @@ pub fn new_unit_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: f64,
     unit: String,
+) -> v8::Local<'s, v8::Object> {
+    let unit = v8_string(scope, &unit).expect("CSS numeric unit");
+    bind_unit_value(scope, value, unit)
+}
+
+fn bind_unit_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: f64,
+    unit: v8::Local<'s, v8::String>,
 ) -> v8::Local<'s, v8::Object> {
     CssUnitValueObjectDeclaration::new(value, unit)
         .bind(scope)

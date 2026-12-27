@@ -13,7 +13,7 @@ macro_rules! css_numeric_factories {
                 #[webapi(
                     method = $method,
                     callback = css_numeric_factory_callback,
-                    data = v8_string(scope, $unit).expect("CSS numeric unit"),
+                    data = moli_v8_util::v8str(scope, $unit),
                     length = 1
                 )]
                 $field: (),
@@ -128,8 +128,6 @@ fn css_numeric_factory_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssNumericFactoryArgs>(scope, &args) else {
         return;
     };
-    let unit = v8::Local::<v8::String>::try_from(args.data())
-        .expect("CSS numeric factory unit")
-        .to_rust_string_lossy(scope);
-    rv.set(new_unit_value(scope, parsed.value, unit).into());
+    let unit = v8::Local::<v8::String>::try_from(args.data()).expect("CSS numeric factory unit");
+    rv.set(bind_unit_value(scope, parsed.value, unit).into());
 }
