@@ -2224,3 +2224,5 @@ mod encoded_video_chunk;
 mod cache_timing;
 #[path = "fetch_behaviors/document_encoding.rs"]
 mod document_encoding;
+#[path = "fetch_behaviors/document_mime.rs"]
+mod document_mime;
