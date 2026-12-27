@@ -231,9 +231,9 @@ pub fn normalize_unit_name(unit: &str) -> Option<String> {
 pub fn new_unit_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: f64,
-    unit: String,
+    unit: &str,
 ) -> v8::Local<'s, v8::Object> {
-    let unit = v8_string(scope, &unit).expect("CSS numeric unit");
+    let unit = v8_string(scope, unit).expect("CSS numeric unit");
     bind_unit_value(scope, None, value, unit)
 }
 

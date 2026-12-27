@@ -193,7 +193,7 @@ pub(super) fn constructor<'s>(
                 items.push(values::unit_value(
                     scope,
                     if kind == Kind::Scale { 1.0 } else { 0.0 },
-                    if kind == Kind::Scale { "number" } else { "px" }.into(),
+                    if kind == Kind::Scale { "number" } else { "px" },
                 ));
             }
             !has_z
@@ -202,9 +202,9 @@ pub(super) fn constructor<'s>(
             if count == 1 {
                 let angle = items[0];
                 items = vec![
-                    values::unit_value(scope, 0.0, "number".into()),
-                    values::unit_value(scope, 0.0, "number".into()),
-                    values::unit_value(scope, 1.0, "number".into()),
+                    values::unit_value(scope, 0.0, "number"),
+                    values::unit_value(scope, 0.0, "number"),
+                    values::unit_value(scope, 1.0, "number"),
                     angle,
                 ];
             }

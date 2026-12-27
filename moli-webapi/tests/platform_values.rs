@@ -268,7 +268,7 @@ fn rtc_encoded_frame_copies_keep_bytes_metadata_and_native_brands() {
 #[test]
 fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
-        let numeric = css_values::new_unit_value(scope, 25., "px".into());
+        let numeric = css_values::new_unit_value(scope, 25., "px");
         let values = v8::Array::new_with_elements(scope, &[numeric.into()]);
         let list = css_values::new_numeric_array(scope, values);
         assert!(
@@ -311,7 +311,7 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
 #[test]
 fn css_value_accessors_use_the_registered_target_and_keep_primitive_slots() {
     with_values(|scope| {
-        let unit = css_values::new_unit_value(scope, 25., "px".into());
+        let unit = css_values::new_unit_value(scope, 25., "px");
         let keyword = css_values::new_keyword_value(scope, "block".into());
         for (name, target) in [("unitAlias", unit), ("keywordAlias", keyword)] {
             let proxy = v8::Proxy::new(scope, target, v8::Object::new(scope)).unwrap();
