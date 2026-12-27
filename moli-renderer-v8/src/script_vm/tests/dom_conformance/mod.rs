@@ -1,0 +1,13 @@
+use super::*;
+
+fn check_cases(script: &str, expected: usize) {
+    let mut vm = new_storage_page_task_executor_test_vm("https://dom-cases.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    assert_eq!(vm.eval(script).unwrap(), expected.to_string());
+}
+
+#[test]
+fn node_replacement() {
+    check_cases(include_str!("node_replacement.js"), 288);
+}
