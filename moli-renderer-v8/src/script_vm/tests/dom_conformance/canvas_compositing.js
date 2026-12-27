@@ -244,6 +244,16 @@
         });
       }
     }
+    for (const operation of ['plus-darker', 'plus-lighter']) {
+      check(operation + ' uses the native extended operator', () => {
+        const [, context] = make();
+        upload(context, [255, 0, 0, 255]);
+        context.globalCompositeOperation = operation;
+        context.fillStyle = '#00ff00';
+        call(context, 'fillRect', 0, 0, 4, 4);
+        near(pixel(context), operation === 'plus-darker' ? [0, 0, 0, 255] : [255, 255, 0, 255]);
+      });
+    }
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
