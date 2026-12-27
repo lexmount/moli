@@ -125,6 +125,9 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
             v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter),
         )?;
     }
+    if realm_kind == RealmKind::AudioWorklet {
+        return Ok(());
+    }
     install_lazy_global(
         scope,
         global,
@@ -289,9 +292,10 @@ pub(crate) fn is_realm_interface_exposed(scope: &mut v8::PinScope<'_, '_>, name:
                 scope, global,
             )
         }
-        RealmKind::DedicatedWorker | RealmKind::SharedWorker | RealmKind::ServiceWorker => {
-            crate::worker::worker_realm_secure_context_available(scope)
-        }
+        RealmKind::AudioWorklet
+        | RealmKind::DedicatedWorker
+        | RealmKind::SharedWorker
+        | RealmKind::ServiceWorker => crate::worker::worker_realm_secure_context_available(scope),
     };
     registry
         .id_by_name(name)

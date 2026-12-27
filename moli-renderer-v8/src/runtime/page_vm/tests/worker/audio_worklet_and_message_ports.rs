@@ -291,7 +291,8 @@ async fn audio_worklet_constructor_errors_reach_their_own_nodes() {
             class ReadyProcessor extends AudioWorkletProcessor {
                 constructor() {
                     super();
-                    this.port.postMessage("ready");
+                    const visible = ["Blob", "File", "FileList"].filter(key => key in globalThis);
+                    this.port.postMessage(visible.length ? visible.join(",") : "ready");
                 }
             }
             registerProcessor("failing", FailingProcessor);
@@ -330,6 +331,22 @@ async fn audio_worklet_constructor_errors_reach_their_own_nodes() {
                                 }
                             });
                         });
+                        const input = document.createElement("input");
+                        input.type = "file";
+                        for (const item of [new Blob(["x"]), new File(["x"], "a.txt"), input.files]) {
+                            const node = new AudioWorkletNode(context, "ready", {
+                                processorOptions: { item }
+                            });
+                            errors.push(new Promise((resolve, reject) => {
+                                node.port.onmessage = () => reject(new Error("Processor ran with File API data"));
+                                node.onprocessorerror = event => {
+                                    if (!(event instanceof ErrorEvent) || event.target !== node) {
+                                        reject(new Error("Wrong processor error for invalid options"));
+                                    }
+                                    resolve();
+                                };
+                            }));
+                        }
                         const healthy = new AudioWorkletNode(context, "ready");
                         const reply = new Promise(resolve => {
                             healthy.port.onmessage = event => resolve(event.data);

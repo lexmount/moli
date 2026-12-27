@@ -1010,6 +1010,13 @@ impl WireDeserializer<'_> {
             return Some(v8::Local::new(scope, object));
         }
         let payload = self.blobs.get(&clone_id)?;
+        let name = match payload {
+            BlobClonePayload::Blob { .. } => "Blob",
+            BlobClonePayload::File { .. } => "File",
+        };
+        if !crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(scope, name) {
+            return None;
+        }
         let object = build_blob_object_from_clone_payload(scope, payload)?;
         self.blob_objects
             .borrow_mut()
@@ -1257,15 +1264,18 @@ impl v8::ValueDeserializerImpl for WireDeserializer<'_> {
             HOST_OBJECT_TAG_BLOB => {
                 let clone_id = read_u32(deserializer)?;
                 let Some(object) = self.blob_object_for_clone_id(scope, clone_id) else {
-                    throw_data_clone_exception(
-                        scope,
-                        "Missing Blob payload during structured clone.",
-                    );
+                    throw_data_clone_exception(scope, "Failed to deserialize Blob or File.");
                     return None;
                 };
                 Some(object)
             }
             HOST_OBJECT_TAG_FILE_LIST => {
+                if !crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
+                    scope, "FileList",
+                ) {
+                    throw_data_clone_exception(scope, "Failed to deserialize FileList.");
+                    return None;
+                }
                 let length = read_u32(deserializer)?;
                 let mut files = Vec::new();
                 if files.try_reserve_exact(length as usize).is_err() {

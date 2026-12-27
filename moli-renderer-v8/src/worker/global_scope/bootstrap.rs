@@ -166,14 +166,19 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     install_worker_global_scope_constructors(scope, global, &global_kind, worker_templates)?;
     let worker_prototype = global_constructor_prototype(scope, "WorkerGlobalScope")
         .ok_or_else(|| anyhow!("WorkerGlobalScope prototype missing"))?;
-    let (_, realm_kind) = worker_global_scope_interface(&global_kind);
+    let audio_worklet = state.borrow().audio_worklet_fetch_context.is_some();
+    let realm_kind = if audio_worklet {
+        crate::context_bootstrap::exposed_interfaces::RealmKind::AudioWorklet
+    } else {
+        worker_global_scope_interface(&global_kind).1
+    };
     crate::context_bootstrap::install_worker_lazy_exposed_interfaces(
         scope,
         global,
         realm_kind,
         secure_context,
     )?;
-    if secure_context {
+    if secure_context && !audio_worklet {
         crate::context_bootstrap::install_worker_caches_accessor(scope, worker_prototype)?;
     }
     crate::context_bootstrap::install_trusted_types_runtime_state(scope, global)?;
@@ -189,6 +194,19 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
             .set_allow_generation_from_strings(false);
     }
     crate::context_bootstrap::install_webassembly_runtime_state(scope, global)?;
+    if audio_worklet {
+        // The worker thread runs the module, but its worker-only prototypes
+        // (including Performance and WorkerNavigator) are absent in a worklet.
+        if let Some(url) = state.borrow().current_script_url.as_ref() {
+            crate::context_bootstrap::install_worker_script_url_runtime_state(scope, global, url)?;
+        }
+        initialize_simple_event_target(scope, global);
+        crate::context_bootstrap::install_audio_worklet_worker_bindings(scope, global)?;
+        install_console(scope, global)?;
+        return crate::context_bootstrap::exposed_interfaces::capture_eager_intrinsic_interfaces(
+            scope, global, realm_kind,
+        );
+    }
     if matches!(
         global_kind,
         crate::worker::thread::WorkerGlobalKind::Service { .. }
@@ -225,9 +243,6 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     crate::context_bootstrap::install_worker_indexed_db_runtime_state(scope)?;
     crate::context_bootstrap::install_worker_base64_runtime_state(scope, worker_prototype)?;
     initialize_simple_event_target(scope, global);
-    if state.borrow().audio_worklet_fetch_context.is_some() {
-        crate::context_bootstrap::install_audio_worklet_worker_bindings(scope, global)?;
-    }
 
     let script_url = state.borrow().current_script_url.clone();
     let origin = state

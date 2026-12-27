@@ -328,6 +328,7 @@ impl InterfaceId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RealmKind {
     Window,
+    AudioWorklet,
     DedicatedWorker,
     SharedWorker,
     ServiceWorker,
@@ -345,7 +346,9 @@ impl TemplateBuildProfile {
     pub(super) const fn for_realm(realm: RealmKind) -> Self {
         match realm {
             RealmKind::Window => Self::Window,
-            RealmKind::DedicatedWorker => Self::DedicatedWorker,
+            // Audio worklets reuse the worker's templates. Their global bindings
+            // and structured clone destinations use their own exposure set.
+            RealmKind::DedicatedWorker | RealmKind::AudioWorklet => Self::DedicatedWorker,
             RealmKind::SharedWorker => Self::SharedWorker,
             RealmKind::ServiceWorker => Self::ServiceWorker,
         }
@@ -384,11 +387,12 @@ impl ExposureSet {
     const DEDICATED_WORKER: u8 = 1 << 1;
     const SHARED_WORKER: u8 = 1 << 2;
     const SERVICE_WORKER: u8 = 1 << 3;
+    const AUDIO_WORKLET: u8 = 1 << 4;
 
     const WINDOW_ONLY: Self = Self(Self::WINDOW);
     const WINDOW_AND_DEDICATED_WORKER: Self = Self(Self::WINDOW | Self::DEDICATED_WORKER);
-    const ALL_REALMS: Self =
-        Self(Self::WINDOW | Self::DEDICATED_WORKER | Self::SHARED_WORKER | Self::SERVICE_WORKER);
+    const WINDOW_AND_WORKERS: Self = Self(Self::WINDOW | Self::WORKERS.0);
+    const ALL_REALMS: Self = Self(Self::WINDOW_AND_WORKERS.0 | Self::AUDIO_WORKLET);
     const WORKERS: Self = Self(Self::DEDICATED_WORKER | Self::SHARED_WORKER | Self::SERVICE_WORKER);
     const WINDOW_DEDICATED_AND_SHARED_WORKER: Self =
         Self(Self::WINDOW | Self::DEDICATED_WORKER | Self::SHARED_WORKER);
@@ -399,6 +403,7 @@ impl ExposureSet {
         let bit = match realm {
             RealmKind::Window => Self::WINDOW,
             RealmKind::DedicatedWorker => Self::DEDICATED_WORKER,
+            RealmKind::AudioWorklet => Self::AUDIO_WORKLET,
             RealmKind::SharedWorker => Self::SHARED_WORKER,
             RealmKind::ServiceWorker => Self::SERVICE_WORKER,
         };
@@ -564,7 +569,25 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         "CSPViolationReportBody" | "PermissionsPolicyViolationReportBody" => {
             ExposureSet::WINDOW_ONLY
         }
-        "ServiceWorkerContainer" | "ServiceWorker" => ExposureSet::ALL_REALMS,
+        "ServiceWorkerContainer" | "ServiceWorker" => ExposureSet::WINDOW_AND_WORKERS,
+        // Shared interfaces exposed to all globals or explicitly to AudioWorklet.
+        "AbortController"
+        | "AbortSignal"
+        | "CustomEvent"
+        | "DOMException"
+        | "ErrorEvent"
+        | "Event"
+        | "EventTarget"
+        | "MessageEvent"
+        | "MessagePort"
+        | "Observable"
+        | "PromiseRejectionEvent"
+        | "QuotaExceededError"
+        | "Subscriber"
+        | "TextDecoder"
+        | "TextEncoder"
+        | "URL"
+        | "URLSearchParams" => ExposureSet::ALL_REALMS,
         "FileSystemSyncAccessHandle"
         | "RTCRtpScriptTransformer"
         | "RTCTransformEvent"
@@ -578,14 +601,16 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         _ if DEDICATED_AND_SHARED_WORKER_INTERFACE_NAMES.contains(&name) => {
             ExposureSet::DEDICATED_AND_SHARED_WORKER
         }
-        _ if moli_webapi::webgpu::descriptor(name).is_some() => ExposureSet::ALL_REALMS,
+        _ if moli_webapi::webgpu::descriptor(name).is_some() => ExposureSet::WINDOW_AND_WORKERS,
+        _ if crate::context_bootstrap::streams::is_worker_exposed_stream_interface(name) => {
+            ExposureSet::ALL_REALMS
+        }
         _ if WORKER_ONLY_INTERFACE_NAMES.contains(&name) => ExposureSet::WORKERS,
         _ if STORAGE_INTERFACE_NAMES.contains(&name)
             || shared_worker_interface_names().any(|candidate| candidate == name)
-            || crate::context_bootstrap::streams::is_worker_exposed_stream_interface(name)
             || INDEXED_DB_INTERFACE_NAMES.contains(&name) =>
         {
-            ExposureSet::ALL_REALMS
+            ExposureSet::WINDOW_AND_WORKERS
         }
         _ => ExposureSet::WINDOW_ONLY,
     }
