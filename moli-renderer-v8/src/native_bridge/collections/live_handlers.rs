@@ -20,8 +20,15 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_getter(
     ) else {
         return v8::Intercepted::kNo;
     };
-    let Some(node) = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
-    else {
+    let holder = args.holder();
+    let value = if !holder.is_proxy()
+        && holder.get_creation_context(scope) == Some(scope.get_current_context())
+    {
+        collection_member_value(scope, runtime_ptr, handle)
+    } else {
+        wrapped_handle_value_for_receiver(scope, runtime_ptr, holder, handle)
+    };
+    let Some(node) = value else {
         return v8::Intercepted::kNo;
     };
     rv.set(node);
@@ -397,10 +404,15 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_ge
     let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
         return v8::Intercepted::kNo;
     };
-    let node = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
-        .unwrap_or_else(|| {
-            panic!("failed to materialize handle-backed static NodeList index `{index}`")
-        });
+    let holder = args.holder();
+    let node = if holder.get_creation_context(scope) == Some(scope.get_current_context()) {
+        collection_member_value(scope, runtime_ptr, handle)
+    } else {
+        wrapped_handle_value_for_receiver(scope, runtime_ptr, holder, handle)
+    }
+    .unwrap_or_else(|| {
+        panic!("failed to materialize handle-backed static NodeList index `{index}`")
+    });
     rv.set(node);
     v8::Intercepted::kYes
 }

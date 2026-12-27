@@ -33,11 +33,11 @@ pub(in crate::native_bridge::collections) fn callback_arg_live_collection_kind(
 pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<(*mut PageScriptHost, LiveCollectionDescriptor), String> {
+) -> std::result::Result<(*mut PageScriptHost, std::rc::Rc<LiveCollectionDescriptor>), String> {
     let runtime_ptr = runtime_ptr_from_object(scope, object)?;
     let collection_id = object_collection_id(scope, object)?;
-    let descriptor = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
+    let descriptor = unsafe { &*runtime_ptr }
+        .native_bridge()
         .live_collection_descriptor(collection_id)
         .cloned()
         .ok_or_else(|| format!("missing live collection descriptor `{collection_id}`"))?;
