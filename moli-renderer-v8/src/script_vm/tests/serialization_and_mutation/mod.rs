@@ -31,3 +31,8 @@ fn xml_prefix_bindings() {
 fn xml_namespace_attributes() {
     check_serialization_and_mutation(include_str!("xml_namespace_attributes.js"), 5992);
 }
+
+#[test]
+fn xml_serializer_nodes() {
+    check_serialization_and_mutation(include_str!("xml_serializer_nodes.js"), 160);
+}
