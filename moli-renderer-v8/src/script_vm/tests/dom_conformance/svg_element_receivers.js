@@ -11,6 +11,8 @@
     ['textPath', 'SVGTextContentElement', [['textLength', 'SVGAnimatedLength'], ['lengthAdjust', 'SVGAnimatedEnumeration']]],
     ['textPath', 'SVGTextPathElement', [['startOffset', 'SVGAnimatedLength'], ...fields('method spacing side', 'SVGAnimatedEnumeration')]],
     ['pattern', 'SVGPatternElement', [...fields('x y width height', 'SVGAnimatedLength'), ...fields('patternUnits patternContentUnits', 'SVGAnimatedEnumeration'), ['patternTransform', 'SVGAnimatedTransformList']]],
+    ['linearGradient', 'SVGGradientElement', [...fields('gradientUnits spreadMethod', 'SVGAnimatedEnumeration'), ['gradientTransform', 'SVGAnimatedTransformList']]],
+    ['radialGradient', 'SVGGradientElement', [...fields('gradientUnits spreadMethod', 'SVGAnimatedEnumeration'), ['gradientTransform', 'SVGAnimatedTransformList']]],
   ];
   const ns = 'http://www.w3.org/2000/svg';
   const child = document.querySelector('iframe').contentWindow;
