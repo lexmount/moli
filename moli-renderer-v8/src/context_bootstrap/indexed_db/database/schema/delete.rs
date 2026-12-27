@@ -35,9 +35,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_delete_object_store
     let Some(client) = indexed_db_request_sql_client(scope, transaction) else {
         return;
     };
-    let metadata = crate::context_bootstrap::indexed_db::indexed_db_database_store_metadata(
-        scope, database, &name,
-    );
+    let metadata = indexed_db_database_store_metadata(scope, database, &name);
     let result = if let Some(metadata) = metadata {
         schedule_schema_operation(
             scope,
@@ -56,7 +54,9 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_delete_object_store
     };
     match result {
         Ok(()) => {
-            if let Err(error) = remove_database_store_metadata(scope, database, &name) {
+            if let Err(error) =
+                remove_indexed_db_database_store_metadata(scope, database, transaction, &name)
+            {
                 schedule_schema_failure(scope, transaction, error);
                 return;
             }
