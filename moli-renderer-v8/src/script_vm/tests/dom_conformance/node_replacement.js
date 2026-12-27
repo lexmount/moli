@@ -89,6 +89,45 @@
         try { replace(parent, borrowed, parent, null); } catch (caught) { error = caught; }
         check(error && error.name === "TypeError", "convert second argument before ancestor check");
       });
+      if (name === "main" || name === "iframe") {
+        for (const method of ["appendChild", "insertBefore"]) {
+          run([name, borrowed, method, "shared argument validation"].join("/"), () => {
+            const parent = owner.createElement("parent"), child = parent.appendChild(owner.createComment("child"));
+            const input = owner.createElement("input");
+            const call = (target, args) => borrowed ? Node.prototype[method].call(target, ...args) : target[method](...args);
+            let reads = 0;
+            const revoked = Proxy.revocable(input, {}); revoked.revoke();
+            const invalid = [
+              {get nodeType() { reads++; return 3; }, data: "fake"},
+              Object.create(input), revoked.proxy,
+              new Proxy(input, {get() { reads++; throw new Error("proxy trap"); }}),
+            ];
+            const observer = new MutationObserver(() => {}); observer.observe(parent, {childList: true});
+            try {
+              const reject = (target, args, expected) => {
+                let error;
+                try { call(target, args); } catch (caught) { error = caught; }
+                check(error && error.name === expected, "expected " + expected + ", got " + error?.name);
+                check(reads === 0 && parent.firstChild === child && input.parentNode === null, "invalid input has no side effects");
+                check(observer.takeRecords().length === 0, "invalid insertion queues no records");
+              };
+              for (const value of invalid) {
+                reject(parent, [value, child], "TypeError");
+                if (method === "insertBefore") reject(parent, [input, value], "TypeError");
+              }
+              if (method === "insertBefore") {
+                const attribute = owner.createAttribute("x");
+                reject(parent, [attribute], "TypeError");
+                reject(parent, [attribute, null], "HierarchyRequestError");
+                reject(parent, [attribute, owner.createComment("missing")], "NotFoundError");
+                reject(parent, [attribute, owner.createAttribute("missing")], "NotFoundError");
+                reject(owner.createTextNode("leaf"), [attribute, owner.createAttribute("missing")], "HierarchyRequestError");
+                reject(owner.createTextNode("leaf"), [attribute, invalid[0]], "TypeError");
+              }
+            } finally { observer.disconnect(); }
+          });
+        }
+      }
     }
   }
   globalThis.__nodeReplacementResults = {cases, failures};
