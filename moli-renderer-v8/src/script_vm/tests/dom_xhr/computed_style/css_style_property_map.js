@@ -282,5 +282,100 @@
   const changes = records.takeRecords(); records.disconnect();
   equal(changes.length, 1, 'one attribute mutation'); equal(changes[0].oldValue, old, 'attribute old value');
   equal(String(new CSSKeywordValue('1px')), '\\31 px', 'identifier serialization');
+
+  // Specified and computed maps can expose different objects for the same declaration.
+  const node = document.body.appendChild(document.createElement('div'));
+  const declared = node.attributeStyleMap;
+  const computed = node.computedStyleMap();
+  const target = document.createElement('div');
+  const dest = target.attributeStyleMap;
+  node.style.cssText = 'color: rgb(1 2 3); border-top-color: currentColor; column-rule: 2px solid green; transition-property: width';
+  equal(declared.get('border-top-color').value, 'currentcolor', 'specified border color');
+  const border = computed.get('border-top-color');
+  equal(border.constructor, CSSStyleValue, 'computed color type');
+  equal(String(border), 'rgb(1, 2, 3)', 'computed border color');
+  node.style.color = 'blue';
+  declared.set('border-top-color', border);
+  equal(node.style.borderTopColor, 'rgb(1, 2, 3)', 'color snapshot survives a foreground change');
+  equal(declared.get('transition-property').constructor, CSSStyleValue, 'specified transition');
+  equal(computed.get('transition-property').value, 'width', 'computed transition');
+  equal(declared.get('column-rule-width').value, 2, 'specified column rule');
+  equal(computed.get('column-rule-width').constructor, CSSStyleValue, 'computed column rule');
+  declared.set('shape-image-threshold', CSS.number(0.25));
+  raises(() => declared.set('shape-image-threshold', CSS.percent(50)));
+  equal(declared.get('shape-image-threshold').value, 0.25, 'invalid threshold is atomic');
+
+  for (const [name, value] of [
+    ['writing-mode', 'sideways-lr'], ['break-after', 'recto'], ['font-variant-caps', 'all-small-caps'],
+    ['touch-action', 'pan-down'], ['pointer-events', 'bounding-box'], ['display', 'math']
+  ]) {
+    declared.set(name, new CSSKeywordValue(value));
+    equal(declared.get(name).value, value, name);
+  }
+  node.style.removeProperty('writing-mode');
+  equal(getComputedStyle(node).display, 'inline', 'HTML math fallback');
+  node.style.touchAction = 'pan-right pan-left';
+  equal(declared.get('touch-action').value, 'pan-down', 'invalid pan combination');
+
+  document.body.attributeStyleMap.set('speak', new CSSKeywordValue('never'));
+  equal(computed.get('speak').value, 'never', 'inherited speech');
+  node.style.speak = 'always';
+  equal(computed.get('speak').value, 'always', 'local speech');
+  declared.delete('speak');
+  equal(computed.get('speak').value, 'never', 'speech after deletion');
+
+  node.style.cssText = 'font-size: 12px';
+  declared.set('column-height', CSS.em(2));
+  equal(declared.get('column-height').unit, 'em', 'specified column height');
+  equal(String(computed.get('column-height')), '24px', 'computed column height');
+  node.style.columns = '2 / 10px';
+  equal(declared.get('column-height').value, 10, 'columns slash');
+  declared.set('column-wrap', new CSSKeywordValue('wrap'));
+  node.style.columns = '3';
+  for (const name of ['column-height', 'column-wrap']) equal(declared.get(name).value, 'auto', name + ' reset');
+
+  declared.set('border-image-repeat', new CSSKeywordValue('round'));
+  equal(declared.get('border-image-repeat').value, 'round', 'repeat keyword');
+  equal(computed.get('border-image-repeat').constructor, CSSStyleValue, 'computed repeat pair');
+  node.style.borderImageRepeat = 'round';
+  equal(declared.get('border-image-repeat').constructor, CSSStyleValue, 'same text clears keyword origin');
+  equal(String(declared.get('border-image-repeat')), 'round', 'repeat text');
+  declared.set('border-image-repeat', 'round space');
+  equal(String(declared.get('border-image-repeat')), 'round space', 'repeat pair');
+
+  declared.set('vertical-align', CSS.px(1.00000000001));
+  equal(declared.get('vertical-align').value, 1.00000000001, 'shift precision');
+  declared.set('vertical-align', CSS.percent(25));
+  equal(computed.get('vertical-align').unit, 'percent', 'computed shift');
+  node.style.baselineShift = 'super';
+  equal(declared.get('vertical-align').value, 'super', 'shift after longhand mutation');
+  declared.set('vertical-align', 'middle 3px');
+  equal(declared.get('vertical-align').constructor, CSSStyleValue, 'compound alignment');
+  equal(String(declared.get('vertical-align')), 'middle 3px', 'alignment text');
+
+  for (const value of ['repeat(3, 80px) / auto-flow', 'auto-flow dense / repeat(auto-fit, 20px)']) {
+    declared.set('grid', value);
+    equal(declared.has('grid'), true, 'grid shorthand present');
+    dest.set('grid', declared.get('grid'));
+    equal(String(dest.get('grid')), value, 'grid writeback');
+  }
+  dest.set('grid-template-rows', '1px');
+  equal(dest.has('grid'), false, 'conflicting template axis');
+  for (const name of ['filter', 'backdrop-filter']) {
+    declared.set(name, CSSStyleValue.parse(name, 'url(filters.svg#fx) blur(2px)'));
+    const text = String(declared.get(name));
+    equal(text.includes('filters.svg#fx') && text.endsWith(' blur(2px)'), true, name + ' list');
+    equal(CSS.supports(name, 'url(a), blur(2px)'), false, name + ' separator');
+  }
+
+  node.style.textIndent = 'each-line 5em hanging';
+  const indent = declared.get('text-indent');
+  equal(indent.constructor, CSSStyleValue, 'specified indent');
+  equal(String(indent), '5em hanging each-line', 'indent flags');
+  dest.set('text-indent', indent);
+  equal(target.style.textIndent, node.style.textIndent, 'indent writeback');
+  equal(computed.get('text-indent').constructor, CSSStyleValue, 'computed indent');
+  declared.set('text-indent', CSS.px(5));
+  equal(declared.get('text-indent').value, 5, 'scalar indent');
   return true;
 })()

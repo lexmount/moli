@@ -611,6 +611,13 @@ async fn inline_svg_first_and_all_hits_share_paint_order_across_boxes() {
                     </svg>
                     <svg width="80" height="40" style="position:absolute;left:100px;top:0">
                         <rect id="right" width="80" height="40"/>
+                        <circle id="bounds" cx="10" cy="22" r="10" transform="translate(30)"
+                            visibility="hidden" fill="none" pointer-events="bounding-box"/>
+                        <line id="edge" x1="55" x2="65" y1="15" y2="15" stroke="red"
+                            stroke-width="8" pointer-events="bounding-box"/>
+                    </svg>
+                    <svg width="120" height="40" style="position:absolute;left:200px;top:0">
+                        <text id="runs" x="5" y="10" font-size="10" pointer-events="bounding-box">A<tspan x="85" y="32">B</tspan></text>
                     </svg>
                     <div id="overlay" style="position:absolute;left:0;top:0;width:10px;height:40px;z-index:1"></div>
                 `;
@@ -620,10 +627,17 @@ async fn inline_svg_first_and_all_hits_share_paint_order_across_boxes() {
                 ];
             "##)?;
             assert_eq!(
-                vm.eval("JSON.stringify([5,15,40,120].map(hits))")?,
-                r#"[["overlay",["overlay","clipped","base"]],["clipped",["clipped","base"]],["base",["base"]],["right",["right"]]]"#,
+                // x=132 is inside the transformed box but outside the circle.
+                vm.eval("JSON.stringify([5,15,40,120,132,151].map(hits))")?,
+                r#"[["overlay",["overlay","clipped","base"]],["clipped",["clipped","base"]],["base",["base"]],["right",["right"]],["bounds",["bounds","right"]],["right",["right"]]]"#,
                 "{policy:?}",
             );
+            assert_eq!(
+                vm.eval("JSON.stringify([150,155,165,166,240].map(x => hits(x)[0]))")?,
+                r#"["bounds","edge","edge","right","runs"]"#,
+                "{policy:?}",
+            );
+            assert_eq!(vm.eval("document.elementFromPoint(160, 16).id")?, "right");
         }
         Ok::<_, anyhow::Error>(())
     }).await.expect("single hits should select the first target of the full hit list");
