@@ -38,9 +38,13 @@ impl ValueRanges {
     }
 
     pub(super) fn disconnect_subtree(&self, dom: &DomHost, root: DomHandle) {
-        self.controls
-            .borrow_mut()
-            .retain(|&control, _| !dom.shadow_including_contains(root, control));
+        let mut controls = self.controls.borrow_mut();
+        for node in dom.shadow_including_subtree(root) {
+            controls.remove(&node);
+            if controls.is_empty() {
+                break;
+            }
+        }
     }
 }
 
