@@ -1900,7 +1900,8 @@ impl DomHost {
         host: DomHandle,
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
-        self.attach_shadow_root_with_init_internal(host, init, false)
+        self.attach_shadow_root_with_init_effects(host, init)
+            .map(|(root, _)| root)
     }
 
     pub fn attach_shadow_root_with_init_effects(
@@ -1909,8 +1910,7 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<(DomHandle, DomMutationEffects)> {
         let focus_before = self.focus_before_tree_change(host, std::slice::from_ref(&host));
-        let root = self.attach_shadow_root_with_init(host, init)?;
-        let mut effects = DomMutationEffects::changed();
+        let (root, mut effects) = self.attach_shadow_root_with_init_internal(host, init, false)?;
         self.finish_focus_tree_change(focus_before, false, &mut effects);
         Some((root, effects))
     }
@@ -1921,6 +1921,7 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
         self.attach_shadow_root_with_init_internal(host, init, true)
+            .map(|(root, _)| root)
     }
 
     fn attach_shadow_root_with_init_internal(
@@ -1928,7 +1929,7 @@ impl DomHost {
         host: DomHandle,
         init: ShadowRootInit,
         declarative: bool,
-    ) -> Option<DomHandle> {
+    ) -> Option<(DomHandle, DomMutationEffects)> {
         let element = self.node(host).and_then(Node::as_element)?;
         if !can_host_shadow_root(element) {
             return None;
@@ -1941,14 +1942,19 @@ impl DomHost {
         };
         if let Some((existing_root, existing_init, existing_declarative)) = existing_shadow_root {
             if !declarative && existing_declarative && existing_init.mode() == init.mode() {
+                // Claiming a declarative root disconnects its children just like
+                // explicit removals, even if the caller immediately refills it.
+                let mut effects = DomMutationEffects::changed();
                 for child in self.dom.child_ids(existing_root).collect::<Vec<_>>() {
-                    let _ = self.remove_child(existing_root, child);
+                    effects.merge_distinct_child_removal(
+                        self.remove_child_effects(existing_root, child),
+                    );
                 }
                 if let Some(state) = self.shadow_roots_by_host.borrow_mut().get_mut(&host) {
                     state.declarative = false;
                 }
                 self.update_shadow_root_binding_version(false);
-                return Some(existing_root);
+                return Some((existing_root, effects));
             }
             return None;
         }
@@ -1963,7 +1969,7 @@ impl DomHost {
                 available_to_element_internals: declarative,
             },
         );
-        Some(root)
+        Some((root, DomMutationEffects::changed()))
     }
 
     pub(super) fn bind_shadow_root(&mut self, host: DomHandle, state: ShadowRootState) {

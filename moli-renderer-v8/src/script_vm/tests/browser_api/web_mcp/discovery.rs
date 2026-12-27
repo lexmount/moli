@@ -165,6 +165,11 @@ fn web_mcp_implicit_label_moves_between_external_controls() {
         ("undefined", "a"),
         ("label.prepend(first)", "b"),
         ("first.remove()", "a"),
+        // Same schema, new label identity. The next change must still
+        // invalidate the previous owner even if no control replaces it.
+        ("label.replaceWith(label = label.cloneNode(true))", "a"),
+        ("label.prepend(document.createElement('input'))", ""),
+        ("label.firstChild.remove()", "a"),
     ] {
         vm.eval(mutation).unwrap();
         vm.eval_after_selected_page_tasks("undefined").unwrap();
@@ -505,6 +510,35 @@ fn web_mcp_form_associated_custom_elements_refresh_without_author_callbacks() {
 }
 
 #[test]
+fn web_mcp_claiming_a_declarative_shadow_root_retires_its_tools() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(r#"
+        document.body.setHTMLUnsafe('<section><template shadowrootmode="open"><form toolname="lookup" tooldescription="Old"><input name="source"></form></template></section>');
+        globalThis.host = document.querySelector('section');
+        globalThis.capture = () => document.modelContext.getTools().then(tools => {
+            globalThis.probe = tools.map(t => t.description + ':' + Object.keys(t.inputSchema.properties)).join('|');
+        });
+    "#).unwrap();
+    for (mutation, expected) in [
+        ("undefined", "Old:source"),
+        ("globalThis.root = host.attachShadow({mode:'open'})", ""),
+        (
+            "root.innerHTML = '<form toolname=lookup tooldescription=New><input name=destination></form>'",
+            "New:destination",
+        ),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.eval_after_selected_page_tasks("undefined").unwrap();
+        vm.eval("capture()").unwrap();
+        assert_eq!(
+            vm.eval_after_selected_page_tasks("probe").unwrap(),
+            expected,
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
 fn web_mcp_implicit_label_follows_shadow_reference_target_changes() {
     check_tool_parameter_changes(
         r#"
@@ -523,6 +557,12 @@ fn web_mcp_implicit_label_follows_shadow_reference_target_changes() {
             ("inner.id = 'forward'", "q:"),
             ("root.referenceTarget = 'other'", "q:Search"),
             ("root.referenceTarget = 'forward'", "q:"),
+            (
+                "const own = document.createElement('label'); own.append('Primary', inner); root.appendChild(own)",
+                "q:",
+            ),
+            ("inner.type = 'hidden'", "q:Search"),
+            ("inner.type = 'text'", "q:"),
             ("inner.remove()", "q:Search"),
         ],
     );

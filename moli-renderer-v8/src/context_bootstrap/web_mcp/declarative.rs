@@ -5,7 +5,10 @@ use super::state::{FormInvocationState, RegisteredTool, ToolExecutor, ToolMetada
 use super::tasks::queue_task;
 use super::{events, execution, registry};
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::PageScriptHost;
+use crate::native_bridge::{
+    PageScriptHost,
+    element::{form_associated_form_owner, label_control_handle},
+};
 use crate::util::context_host_ptr_from_global_bridge;
 
 use crate::dom::native::{DomToolFormChange, Node};
@@ -51,10 +54,11 @@ pub(crate) fn note_form_changes(
                     removals.entry(document).or_default().insert(form);
                 }
             }
+            DomToolFormChange::Label(label) => {
+                host.native_bridge_mut().web_mcp.dirty_labels.insert(label);
+            }
             DomToolFormChange::CustomElement(control) => {
-                if let Some(form) =
-                    crate::native_bridge::element::form_associated_form_owner(host, control)
-                {
+                if let Some(form) = form_associated_form_owner(host, control) {
                     note_form_owner(host, form);
                 }
             }
@@ -126,7 +130,8 @@ pub(crate) fn prepare_registration_task(host: &mut PageScriptHost) -> bool {
         }
     }
     let store = &host.native_bridge().web_mcp;
-    !store.form_registration_task_queued && !store.dirty_forms.is_empty()
+    !store.form_registration_task_queued
+        && (!store.dirty_forms.is_empty() || !store.dirty_labels.is_empty())
 }
 
 /// Queue the task after `prepare_registration_task` returned true.
@@ -143,6 +148,37 @@ pub(crate) fn queue_registration_task(
     queue_task(scope, host_ptr, callback);
 }
 
+// A label can move between forms, or stop labelling any control. The published
+// schema knows its old dependencies. Resolve the new ones against the final DOM.
+fn collect_label_owners(host: &mut PageScriptHost) {
+    let store = &mut host.native_bridge_mut().web_mcp;
+    if store.dirty_labels.is_empty() {
+        return;
+    }
+    let dirty = std::mem::take(&mut store.dirty_labels);
+    for (&document, entry) in &store.documents {
+        for tool in entry.tools.values() {
+            if let ToolExecutor::Form { handle, labels, .. } = &tool.executor
+                && labels.iter().any(|label| dirty.contains(label))
+            {
+                store
+                    .dirty_forms
+                    .entry(document)
+                    .or_default()
+                    .insert(*handle);
+            }
+        }
+    }
+    for label in dirty {
+        if host.dom_host().is_connected(label)
+            && let Some(control) = label_control_handle(host, label)
+            && let Some(form) = form_associated_form_owner(host, control)
+        {
+            note_form_owner(host, form);
+        }
+    }
+}
+
 fn registration_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -152,7 +188,9 @@ fn registration_callback<'s>(
         return;
     };
     let mut documents = {
-        let store = &mut unsafe { &mut *host_ptr }.native_bridge_mut().web_mcp;
+        let host = unsafe { &mut *host_ptr };
+        collect_label_owners(host);
+        let store = &mut host.native_bridge_mut().web_mcp;
         store.form_registration_task_queued = false;
         std::mem::take(&mut store.dirty_forms)
             .into_iter()
@@ -190,6 +228,7 @@ struct FormTool {
     handle: DomHandle,
     name: String,
     metadata: ToolMetadata,
+    labels: Vec<DomHandle>,
     autosubmit: bool,
 }
 
@@ -232,15 +271,18 @@ fn form_tools(
         if !moli_webmcp::is_valid_tool_name(name) {
             continue;
         }
+        let mut labels = Vec::new();
+        let input_schema = schema::input_schema(host, handle, &mut labels, |pattern| {
+            crate::native_bridge::element::v8_pattern_is_usable(scope, pattern).is_some()
+        });
         result.push(FormTool {
             handle,
+            labels,
             name: name.into(),
             metadata: ToolMetadata {
                 description: description.into(),
                 title: element.attribute("tooltitle").unwrap_or_default().into(),
-                input_schema: Some(schema::input_schema(host, handle, |pattern| {
-                    crate::native_bridge::element::v8_pattern_is_usable(scope, pattern).is_some()
-                })),
+                input_schema: Some(input_schema),
                 annotations: None,
             },
             autosubmit: element.has_attribute("toolautosubmit"),
@@ -261,11 +303,7 @@ fn synchronize_document(
             .dom_host()
             .compare_handles_in_shadow_including_tree_order(*left, *right)
     });
-    let definitions = form_tools(scope, unsafe { &*host_ptr }, document, forms);
-    let definitions_by_handle = definitions
-        .iter()
-        .map(|definition| (definition.handle, definition))
-        .collect::<HashMap<_, _>>();
+    let mut definitions = form_tools(scope, unsafe { &*host_ptr }, document, forms);
     if definitions.is_empty()
         && !unsafe { &*host_ptr }
             .native_bridge()
@@ -301,28 +339,44 @@ fn synchronize_document(
         return;
     }
     let removed_names = {
-        let entry = &unsafe { &*host_ptr }.native_bridge().web_mcp.documents[&document];
+        let mut definitions_by_handle = definitions
+            .iter_mut()
+            .map(|definition| (definition.handle, definition))
+            .collect::<HashMap<_, _>>();
+        let host = unsafe { &mut *host_ptr };
+        let entry = host
+            .native_bridge_mut()
+            .web_mcp
+            .documents
+            .get_mut(&document)
+            .expect("model context document");
         entry
             .tools
-            .iter()
+            .iter_mut()
             .filter_map(|(name, tool)| {
                 let ToolExecutor::Form {
-                    handle, autosubmit, ..
-                } = tool.executor
+                    handle,
+                    autosubmit,
+                    labels,
+                    ..
+                } = &mut tool.executor
                 else {
                     return None;
                 };
-                if !affected_forms.contains(&handle) {
+                if !affected_forms.contains(handle) {
                     return None;
                 }
-                let same = definitions_by_handle
-                    .get(&handle)
-                    .is_some_and(|definition| {
-                        &definition.name == name
-                            && definition.metadata == tool.metadata
-                            && definition.autosubmit == autosubmit
-                    });
-                (!same).then(|| name.clone())
+                if let Some(definition) = definitions_by_handle.get_mut(handle)
+                    && &definition.name == name
+                    && definition.metadata == tool.metadata
+                    && definition.autosubmit == *autosubmit
+                {
+                    // Replacing a label with identical text changes the dependency
+                    // without changing the observable tool definition.
+                    *labels = std::mem::take(&mut definition.labels);
+                    return None;
+                }
+                Some(name.clone())
             })
             .collect::<Vec<_>>()
     };
@@ -374,6 +428,7 @@ fn synchronize_document(
             exposed_to: Vec::new(),
             executor: ToolExecutor::Form {
                 handle: definition.handle,
+                labels: definition.labels,
                 autosubmit: definition.autosubmit,
                 backend_node_id,
             },

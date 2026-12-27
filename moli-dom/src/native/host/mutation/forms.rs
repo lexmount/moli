@@ -14,6 +14,8 @@ pub enum DomToolFormChange {
     },
     /// Only the renderer knows the element's definition and association state.
     CustomElement(DomHandle),
+    /// Resolve the final association once per registration task.
+    Label(DomHandle),
 }
 
 type Changes = ThinVec<DomToolFormChange>;
@@ -59,31 +61,6 @@ impl DomHost {
             .is_some_and(|e| e.custom_element_state() == CustomElementState::Custom)
         {
             changes.push(DomToolFormChange::CustomElement(control));
-        }
-    }
-
-    fn mark_label_control(&self, changes: &mut Changes, label: DomHandle) {
-        let Some(element) = self.element(label).filter(|e| e.is_html_label()) else {
-            return;
-        };
-        if element.has_attribute("for") {
-            if let Some(association) =
-                self.label_association(label, |_, e| e.is_builtin_labelable())
-            {
-                self.mark_control_owner(changes, association.control);
-            }
-            return;
-        }
-        // An insertion or removal can change the first labelable descendant.
-        // Both candidates are present just after insertion or before removal.
-        for child in self.dom.light_subtree_handles(label, false) {
-            if let Some(control) = self.resolve_reference_target_chain(child)
-                && self
-                    .element(control)
-                    .is_some_and(Element::is_builtin_labelable)
-            {
-                self.mark_control_owner(changes, control);
-            }
         }
     }
 
@@ -179,7 +156,9 @@ impl DomHost {
             "toolname" | "tooldescription" | "tooltitle" | "toolautosubmit" => {
                 self.mark_tool_form(changes, handle);
             }
-            "for" => self.mark_label_control(changes, handle),
+            "for" if self.is_html_element_named(handle, "label") => {
+                changes.push(DomToolFormChange::Label(handle));
+            }
             "id" => {
                 if let Some(id) = self.element(handle).and_then(Element::id)
                     && let Some(root) = self.author_tree_scope(handle)
@@ -207,7 +186,16 @@ impl DomHost {
             | "toolparamdescription"
             | "aria-description" => {
                 self.mark_control_owner(changes, handle);
-                if name == "type" || self.is_html_element_named(handle, "option") {
+                if name == "type" && self.is_html_element_named(handle, "input") {
+                    // An input can gain or lose labelability without changing its ID.
+                    self.tool_form_text_change(handle, changes);
+                    if let Some(root) = self.containing_shadow_root(handle)
+                        && let Some(host) = self.author_shadow_root_host(root)
+                        && self.reference_target_forwarded_handle(host) == Some(Some(handle))
+                    {
+                        self.mark_reference_host(changes, root);
+                    }
+                } else if self.is_html_element_named(handle, "option") {
                     self.tool_form_text_change(handle, changes);
                 }
             }
@@ -223,7 +211,7 @@ impl DomHost {
         while let Some(handle) = ancestor {
             if let Some(element) = self.element(handle) {
                 if element.is_html_label() {
-                    self.mark_label_control(changes, handle);
+                    changes.push(DomToolFormChange::Label(handle));
                 } else if element.is_html_select() {
                     self.mark_control_owner(changes, handle);
                 }
@@ -270,7 +258,7 @@ impl DomHost {
                         removed: removing,
                     });
                 } else if element.is_html_label() {
-                    self.mark_label_control(changes, handle);
+                    changes.push(DomToolFormChange::Label(handle));
                 } else if is_builtin_reassociateable_form_associated_element(element)
                     || element.custom_element_state() == CustomElementState::Custom
                 {
@@ -310,6 +298,25 @@ mod tests {
         host.append_child(document, root);
         host.append_child(root, form);
         (host, root, form)
+    }
+
+    #[test]
+    fn edits_inside_a_label_report_one_label_instead_of_all_descendant_owners() {
+        let (mut host, root, form) = host_with_tool();
+        host.set_attribute(form, "id", "search");
+        let label = host.create_element("label");
+        for _ in 0..128 {
+            let input = host.create_element("input");
+            host.set_attribute(input, "form", "search");
+            host.append_child(label, input);
+        }
+        host.append_child(root, label);
+        let item = host.create_element("span");
+        let effects = host.append_child_effects(label, item);
+        assert_eq!(
+            effects.tool_form_changes(),
+            [DomToolFormChange::Label(label)]
+        );
     }
 
     #[test]
