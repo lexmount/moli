@@ -148,6 +148,24 @@
       near(pixel(ctx, 0, 3), colors[2]);
       near(pixel(ctx, 3, 3), colors[3]);
     });
+    check('copy composes transparent source outside transformed destination', () => {
+      const [, ctx] = make();
+      red(ctx);
+      ctx.globalCompositeOperation = 'copy';
+      call(ctx, 'translate', 20, 0);
+      call(ctx, 'drawImage', source(), 0, 0);
+      near(pixel(ctx, 0, 0), [0, 0, 0, 0]);
+      near(pixel(ctx, 7, 7), [0, 0, 0, 0]);
+    });
+    check('singular CTM does not compose', () => {
+      const [, ctx] = make();
+      red(ctx);
+      ctx.globalCompositeOperation = 'copy';
+      call(ctx, 'scale', 0, 1);
+      call(ctx, 'drawImage', source(), 0, 0);
+      near(pixel(ctx, 0, 0), colors[0]);
+      near(pixel(ctx, 7, 7), colors[0]);
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
