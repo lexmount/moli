@@ -56,6 +56,12 @@
           nested.textContent === 'xy',
       );
     }
+    if (context === 'xml') {
+      const parent = doc.createElement('container');
+      parent.append(doc.createTextNode('a'), doc.createCDATASection(''), doc.createTextNode('b'));
+      parent.normalize();
+      check('xml/cdata-separates-runs', parent.childNodes.length === 3);
+    }
   }
   if (failures.length) throw new Error(JSON.stringify(failures[0]));
   return checks;
