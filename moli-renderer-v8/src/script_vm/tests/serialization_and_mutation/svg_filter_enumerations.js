@@ -1,0 +1,69 @@
+(() => {
+  const checks = [];
+  const check = (name, fn) => {
+    try { checks.push({name, passed: fn() === true}); }
+    catch (error) { checks.push({name, passed: false, error: String(error)}); }
+  };
+  const ns = 'http://www.w3.org/2000/svg';
+  const realms = [window, document.querySelector('iframe').contentWindow];
+  const edgeConstants = [['SVG_EDGEMODE_UNKNOWN', 0], ['SVG_EDGEMODE_DUPLICATE', 1],
+    ['SVG_EDGEMODE_WRAP', 2], ['SVG_EDGEMODE_NONE', 3]];
+  const cases = [
+    ['feComposite', 'SVGFECompositeElement', 'operator', 1,
+      [['over', 1], ['in', 2], ['out', 3], ['atop', 4], ['xor', 5], ['arithmetic', 6], ['lighter', 7]],
+      [['SVG_FECOMPOSITE_OPERATOR_UNKNOWN', 0], ['SVG_FECOMPOSITE_OPERATOR_OVER', 1],
+       ['SVG_FECOMPOSITE_OPERATOR_IN', 2], ['SVG_FECOMPOSITE_OPERATOR_OUT', 3],
+       ['SVG_FECOMPOSITE_OPERATOR_ATOP', 4], ['SVG_FECOMPOSITE_OPERATOR_XOR', 5],
+       ['SVG_FECOMPOSITE_OPERATOR_ARITHMETIC', 6]]],
+    ['feGaussianBlur', 'SVGFEGaussianBlurElement', 'edgeMode', 3,
+      [['duplicate', 1], ['wrap', 2], ['none', 3]], edgeConstants],
+    ['feConvolveMatrix', 'SVGFEConvolveMatrixElement', 'edgeMode', 1,
+      [['duplicate', 1], ['wrap', 2], ['none', 3]], edgeConstants],
+    ['feMorphology', 'SVGFEMorphologyElement', 'operator', 1,
+      [['erode', 1], ['dilate', 2]], [['SVG_MORPHOLOGY_OPERATOR_UNKNOWN', 0],
+       ['SVG_MORPHOLOGY_OPERATOR_ERODE', 1], ['SVG_MORPHOLOGY_OPERATOR_DILATE', 2]]],
+    ['feDisplacementMap', 'SVGFEDisplacementMapElement', 'xChannelSelector', 4,
+      [['R', 1], ['G', 2], ['B', 3], ['A', 4]], [['SVG_CHANNEL_UNKNOWN', 0],
+       ['SVG_CHANNEL_R', 1], ['SVG_CHANNEL_G', 2], ['SVG_CHANNEL_B', 3], ['SVG_CHANNEL_A', 4]]],
+  ];
+  const throwsTypeError = (realm, fn) => {
+    try { fn(); } catch (error) { return Object.getPrototypeOf(error) === realm.TypeError.prototype; }
+    return false;
+  };
+  for (const [ownerIndex, owner] of realms.entries()) {
+    for (const [calleeIndex, realm] of realms.entries()) {
+      const documents = [owner.document, owner.document.implementation.createHTMLDocument(''),
+        owner.document.implementation.createDocument(ns, 'svg'),
+        new owner.DOMParser().parseFromString('<svg xmlns="' + ns + '"/>', 'image/svg+xml')];
+      for (const [documentIndex, doc] of documents.entries()) {
+        for (const [tag, iface, property, initial, keywords, constants] of cases) {
+          const prefix = `${ownerIndex}/${calleeIndex}/${documentIndex}/${tag}/${property}`;
+          const element = doc.createElementNS(ns, tag);
+          (doc.body || doc.documentElement).appendChild(element);
+          const ctor = realm[iface];
+          const getter = Object.getOwnPropertyDescriptor(ctor.prototype, property)?.get;
+          const enumProto = realm.SVGAnimatedEnumeration.prototype;
+          const base = Object.getOwnPropertyDescriptor(enumProto, 'baseVal');
+          const anim = Object.getOwnPropertyDescriptor(enumProto, 'animVal');
+          const value = element[property];
+          check(prefix + '/attribute-descriptor', () => {
+            const descriptor = Object.getOwnPropertyDescriptor(ctor.prototype, property);
+            return descriptor.enumerable && descriptor.configurable && descriptor.set === undefined &&
+              descriptor.get.length === 0 && typeof descriptor.get === 'function';
+          });
+          check(prefix + '/enum-descriptors', () => base.enumerable && base.configurable &&
+            base.get.length === 0 && base.set.length === 1 && anim.enumerable && anim.configurable &&
+            anim.get.length === 0 && anim.set === undefined);
+          check(prefix + '/owner-realm-and-identity', () =>
+            Object.getPrototypeOf(value) === owner.SVGAnimatedEnumeration.prototype &&
+            getter.call(element) === value && element[property] === value);
+          check(prefix + '/missing-initial', () => value.baseVal === initial && value.animVal === initial &&
+            !element.hasAttribute(property));
+        }
+      }
+    }
+  }
+  globalThis.__uiEventResults = {complete: true, total: checks.length,
+    passed: checks.filter(row => row.passed).length, checks};
+  return true;
+})()

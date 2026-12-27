@@ -2571,6 +2571,7 @@ mod streams_sync_protocol;
 mod performance_user_timing;
 
 mod rtc_encoded_frames;
+mod serialization_and_mutation;
 mod wpt_api;
 mod xml_serializer_receivers;
 
