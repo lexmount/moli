@@ -134,6 +134,28 @@
             [text, 1],
           );
         }
+        const invalidReceivers = [{}, Object.create(element), new w.Proxy(element, {})];
+        const revoked = w.Proxy.revocable(element, {});
+        revoked.revoke();
+        invalidReceivers.push(revoked.proxy);
+        for (let index = 0; index < invalidReceivers.length; index++) {
+          const log = [];
+          const arg = {
+            toString() {
+              log.push('unexpected');
+              return 'value';
+            },
+          };
+          const args = method === 'setAttribute' ? [arg, arg] : [arg, arg, arg];
+          const error = capture(() =>
+            w.Element.prototype[method].call(invalidReceivers[index], ...args),
+          );
+          check(
+            `${realmName}/${docName}/${method}/receiver-${index}`,
+            [error, log],
+            ['TypeError', []],
+          );
+        }
       }
     }
   }

@@ -199,5 +199,5 @@ fn draw_image_arguments() {
 
 #[test]
 fn attribute_argument_order() {
-    check_cases(include_str!("attribute_argument_order.js"), 400);
+    check_cases(include_str!("attribute_argument_order.js"), 464);
 }
