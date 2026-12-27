@@ -1517,8 +1517,6 @@ impl PageScriptHost {
         ) else {
             return;
         };
-        // EOF only advances readiness to interactive. The queued completion
-        // task checks the current owner and load blockers after DOMContentLoaded.
         let ready_work = self
             .apply_child_document_interactive_for_script_created_parser_close(scope, interactive);
         // Blink runs the eligible defer head during parser close, then posts a
@@ -1533,6 +1531,7 @@ impl PageScriptHost {
         {
             self.push_child_document_script_ready_input(next_work);
         }
+        self.finish_child_document_close_lifecycle(scope, child_handle, interactive.owner());
     }
 
     fn run_child_document_write_deferred_classic_on_current_stack(

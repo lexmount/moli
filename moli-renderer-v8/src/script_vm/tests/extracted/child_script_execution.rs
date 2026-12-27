@@ -1,6 +1,99 @@
 use super::*;
 
 #[test]
+fn child_document_close_finishes_split_writes_and_fires_events_once_before_return() {
+    let mut vm = new_storage_test_vm("https://child-close.test/");
+    let result = vm
+        .eval(
+            r#"
+        const f = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(f);
+        const d = f.contentDocument, events = [];
+        d.open();
+        d.addEventListener('readystatechange', () => events.push(d.readyState));
+        d.addEventListener('DOMContentLoaded', () => events.push('dcl:' + d.readyState));
+        f.contentWindow.addEventListener('load', () => events.push('window:' + d.readyState));
+        f.onload = () => events.push('frame:' + d.readyState);
+        d.write('<!doctype html><p>a');
+        d.write('b</p>');
+        d.close();
+        const state = d.readyState;
+        d.close();
+        JSON.stringify([d.body.textContent, state, events]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["ab","complete",["interactive","dcl:interactive","complete","window:complete","frame:complete"]]"#
+    );
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(vm.eval("String(events.length)").unwrap(), "5");
+}
+
+#[test]
+fn child_document_close_does_not_complete_a_stream_reopened_at_interactive() {
+    let mut vm = new_storage_test_vm("https://child-close-reopen.test/");
+    let result = vm
+        .eval(
+            r#"
+        const f = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(f);
+        const d = f.contentDocument, events = [];
+        d.open();
+        f.onload = () => events.push('load');
+        d.addEventListener('readystatechange', () => {
+            events.push(d.readyState);
+            d.open();
+            d.write('<p>new</p>');
+        }, {once:true});
+        d.write('<p>old</p>');
+        d.close();
+        JSON.stringify([d.readyState, d.body.textContent, events]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["loading","new",["interactive"]]"#);
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("d.readyState + ':' + events.join()").unwrap(),
+        "loading:interactive"
+    );
+    assert_eq!(
+        vm.eval("d.close(); d.readyState + ':' + events.join()")
+            .unwrap(),
+        "complete:interactive,load"
+    );
+}
+
+#[test]
+fn child_document_close_publishes_readiness_but_waits_for_descendant_load() {
+    let mut vm = new_storage_test_vm("https://child-close-descendant.test/");
+    let result = vm
+        .eval(
+            r#"
+        const f = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(f);
+        const d = f.contentDocument, events = [];
+        d.open();
+        d.addEventListener('readystatechange', () => events.push(d.readyState));
+        d.addEventListener('DOMContentLoaded', () => events.push('dcl'));
+        f.onload = () => events.push('load');
+        d.write('<iframe srcdoc="<p>child</p>"></iframe>');
+        d.close();
+        JSON.stringify([d.readyState, events]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["complete",["interactive","dcl","complete"]]"#);
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("events.join()").unwrap(),
+        "interactive,dcl,complete,load"
+    );
+}
+
+#[test]
 fn child_parser_script_document_close_drains_restored_parent_input() {
     let mut vm = new_storage_test_vm("https://child-parser-close.test/");
     let result = vm

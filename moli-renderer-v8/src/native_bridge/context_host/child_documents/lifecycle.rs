@@ -597,12 +597,12 @@ impl PageScriptHost {
         if !self.child_document_lifecycle_action_is_current(action) {
             return FrameDocumentLifecycleTaskEffect::NotApplied;
         }
-        match action {
+        let effect = match action {
             FrameDocumentLifecycleAction::ResumeParserAfterStylesheet {
                 child_handle,
                 owner,
             } => {
-                if self.resume_child_parser_after_stylesheet_release(
+                return if self.resume_child_parser_after_stylesheet_release(
                     scope,
                     child_handle,
                     owner.document_owner(),
@@ -610,18 +610,25 @@ impl PageScriptHost {
                     FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent
                 } else {
                     FrameDocumentLifecycleTaskEffect::NotApplied
-                }
+                };
             }
             FrameDocumentLifecycleAction::Interactive(action) => {
-                self.run_child_document_interactive_lifecycle_action(scope, action)
+                return self.run_child_document_interactive_lifecycle_action(scope, action);
             }
-            FrameDocumentLifecycleAction::DomContentLoaded(action) => {
-                self.run_child_document_domcontentloaded_lifecycle_action(scope, action)
+            FrameDocumentLifecycleAction::DomContentLoaded(dcl) => {
+                self.apply_child_document_domcontentloaded_lifecycle_action(scope, dcl)
             }
-            FrameDocumentLifecycleAction::Complete(action) => {
-                self.run_child_document_complete_lifecycle_action(scope, action)
+            FrameDocumentLifecycleAction::Complete(complete) => {
+                self.apply_child_document_complete_lifecycle_action(scope, complete)
             }
+        };
+        if effect != FrameDocumentLifecycleTaskEffect::NotApplied {
+            self.queue_child_document_complete_lifecycle_if_ready_for_owner(
+                action.child_handle(),
+                action.owner(),
+            );
         }
+        effect
     }
 
     fn run_child_document_interactive_lifecycle_action(
@@ -663,7 +670,6 @@ impl PageScriptHost {
         script_disposition: ChildDocumentInteractiveScriptDisposition,
     ) -> Option<ChildDocumentInteractiveApplication> {
         let child_handle = action.child_handle();
-        let document_handle = self.child_browsing_context_document_handle(child_handle);
         if !self
             .frame_owner_store
             .apply_current_child_document_interactive_transition(action)
@@ -671,24 +677,11 @@ impl PageScriptHost {
             return None;
         }
 
-        let event_dispatched = if let Some(document) =
-            self.child_browsing_context_document_wrapper(scope, child_handle)
-        {
-            dispatch_child_document_readiness_event(
-                scope,
-                document,
-                DocumentReadyState::Interactive,
-            );
-            true
-        } else if let Some(document_handle) = document_handle {
-            let _ = self.set_dom_document_ready_state_for_handle(
-                document_handle,
-                DocumentReadyState::Interactive,
-            );
-            false
-        } else {
-            false
-        };
+        let event_dispatched = self.publish_child_document_readiness(
+            scope,
+            child_handle,
+            DocumentReadyState::Interactive,
+        );
 
         if self
             .frame_owner_store
@@ -716,7 +709,12 @@ impl PageScriptHost {
             let queued_document_script_ready = synchronous_work.is_some()
                 || self
                     .queue_next_child_parser_deferred_script_if_ready(child_handle, action.owner());
-            if !queued_document_script_ready {
+            if !queued_document_script_ready
+                && matches!(
+                    script_disposition,
+                    ChildDocumentInteractiveScriptDisposition::QueueOwnerWork
+                )
+            {
                 self.queue_child_document_domcontentloaded_if_ready(child_handle, action.owner());
             }
             return Some(ChildDocumentInteractiveApplication {
@@ -730,7 +728,53 @@ impl PageScriptHost {
         })
     }
 
-    fn run_child_document_domcontentloaded_lifecycle_action(
+    // document.close() finishes a script-created parser on the caller's stack.
+    // Use the same owner-scoped transitions as ordinary lifecycle tasks. A
+    // listener can replace the stream or detach the frame at each dispatch.
+    pub(super) fn finish_child_document_close_lifecycle(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) {
+        if let Some(dcl) = self
+            .frame_owner_store
+            .prepare_current_child_document_domcontentloaded_transition(child_handle, owner)
+        {
+            self.apply_child_document_domcontentloaded_lifecycle_action(scope, dcl);
+        }
+        if !self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, owner)
+        {
+            return;
+        }
+
+        if let Some(complete) = self
+            .frame_owner_store
+            .prepare_current_child_document_complete_transition(child_handle, owner)
+        {
+            self.apply_child_document_complete_lifecycle_action(scope, complete);
+            self.dispatch_ready_child_load_synchronously(
+                scope,
+                FrameDocumentLoadDeliveryTask {
+                    child_handle,
+                    owner,
+                },
+            );
+        } else {
+            // Blink exposes complete once this parser has stopped, even while
+            // a resource or descendant still delays load. Its eventual
+            // completion uses the same idempotent readiness setter.
+            self.publish_child_document_readiness(
+                scope,
+                child_handle,
+                DocumentReadyState::Complete,
+            );
+        }
+    }
+
+    fn apply_child_document_domcontentloaded_lifecycle_action(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         action: crate::frame_owner_model::FrameDocumentDomContentLoadedLifecycleAction,
@@ -766,15 +810,6 @@ impl PageScriptHost {
                     false,
                 )
             });
-        if self
-            .frame_owner_store
-            .child_document_task_owner_is_current(child_handle, action.owner())
-        {
-            let _ = self.queue_child_document_complete_lifecycle_if_ready_for_owner(
-                child_handle,
-                action.owner(),
-            );
-        }
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
@@ -782,7 +817,7 @@ impl PageScriptHost {
         }
     }
 
-    fn run_child_document_complete_lifecycle_action(
+    fn apply_child_document_complete_lifecycle_action(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         action: FrameDocumentCompleteLifecycleAction,
@@ -819,36 +854,38 @@ impl PageScriptHost {
             owner = ?action.owner(),
             "applied document-owned child complete transition"
         );
-        let event_dispatched = if let Some(document) =
-            self.child_browsing_context_document_wrapper(scope, child_handle)
+        if self.publish_child_document_readiness(scope, child_handle, DocumentReadyState::Complete)
         {
-            dispatch_child_document_readiness_event(scope, document, DocumentReadyState::Complete);
-            true
-        } else if let Some(document_handle) =
-            self.child_browsing_context_document_handle(child_handle)
-        {
-            let _ = self.set_dom_document_ready_state_for_handle(
-                document_handle,
-                DocumentReadyState::Complete,
-            );
-            false
-        } else {
-            false
-        };
-        if self
-            .frame_owner_store
-            .child_document_task_owner_is_current(child_handle, action.owner())
-        {
-            let _ = self.queue_child_document_complete_lifecycle_if_ready_for_owner(
-                child_handle,
-                action.owner(),
-            );
-        }
-        if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
             FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent
         }
+    }
+
+    fn publish_child_document_readiness(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child_handle: DomHandle,
+        state: DocumentReadyState,
+    ) -> bool {
+        if let Some(document) = self.child_browsing_context_document_wrapper(scope, child_handle) {
+            if !set_child_document_ready_state(scope, document, state) {
+                return false;
+            }
+            let _ = dispatch_detached_simple_event(
+                scope,
+                document,
+                "readystatechange",
+                false,
+                false,
+                false,
+            );
+            return true;
+        }
+        if let Some(handle) = self.child_browsing_context_document_handle(child_handle) {
+            let _ = self.set_dom_document_ready_state_for_handle(handle, state);
+        }
+        false
     }
 
     pub(crate) fn mark_current_child_document_unload_dispatched_after_navigation_traversal(
@@ -964,23 +1001,6 @@ impl PageScriptHost {
                 scope, host_ptr, handle,
             );
         }
-    }
-}
-
-pub(in crate::native_bridge::context_host) fn dispatch_child_document_readiness_event<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    ready_state: DocumentReadyState,
-) {
-    if set_child_document_ready_state(scope, document, ready_state) {
-        let _ = dispatch_detached_simple_event(
-            scope,
-            document,
-            "readystatechange",
-            false,
-            false,
-            false,
-        );
     }
 }
 

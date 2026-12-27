@@ -636,7 +636,7 @@ impl PageScriptHost {
                         }
                     }
                     if initial_about_blank_document_is_complete {
-                        let _ = self.dispatch_ready_child_initial_empty_load_synchronously(
+                        let _ = self.dispatch_ready_child_load_synchronously(
                             scope,
                             initialization.suppressed_load_delivery,
                         );
