@@ -166,3 +166,8 @@ fn xml_character_serialization() {
 fn native_constructors() {
     check_cases(include_str!("native_constructors.js"), 171);
 }
+
+#[test]
+fn html_markup_getters() {
+    check_cases(include_str!("html_markup_getters.js"), 60);
+}
