@@ -1,8 +1,6 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_object, get_private_value, throw_type_error, v8_string, v8str};
-use moli_webapi_declare::{
-    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiObjectDeclaration,
-};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 const CSS_KEYWORD_VALUE_VALUE_SLOT: &str = "__moliCssKeywordValueValue";
@@ -23,13 +21,36 @@ struct CssKeywordValueObjectDeclaration {
     value: String,
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::CSSUnitValue)]
-struct CssUnitValueObjectDeclaration<'s> {
-    #[webapi(slot = CSS_UNIT_VALUE_VALUE_SLOT)]
-    value: f64,
-    #[webapi(slot = CSS_UNIT_VALUE_UNIT_SLOT)]
-    unit: v8::Local<'s, v8::String>,
+/// Private names shared only within the current handle scope. A color
+/// allocates several independent CSSUnitValues with the same two slots.
+#[derive(Clone, Copy)]
+pub struct UnitValueSlots<'s> {
+    value: v8::Local<'s, v8::Private>,
+    unit: v8::Local<'s, v8::Private>,
+}
+
+impl<'s> UnitValueSlots<'s> {
+    pub fn new(scope: &mut v8::PinScope<'s, '_>) -> Self {
+        Self {
+            value: moli_v8_util::private_key(scope, CSS_UNIT_VALUE_VALUE_SLOT).expect("value slot"),
+            unit: moli_v8_util::private_key(scope, CSS_UNIT_VALUE_UNIT_SLOT).expect("unit slot"),
+        }
+    }
+
+    pub fn initialize(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        value: f64,
+        unit: v8::Local<'s, v8::String>,
+    ) -> v8::Local<'s, v8::Object> {
+        let _ = object.set_private(scope, self.value, v8::Number::new(scope, value).into());
+        let _ = object.set_private(scope, self.unit, unit.into());
+        web_api_interfaces::CSSUnitValue::DESCRIPTOR
+            .initialize(scope, object)
+            .expect("CSSUnitValue declaration should bind");
+        object
+    }
 }
 
 const STYLE_PROPERTY_MAP_STYLE_SLOT: &str = "__moliStylePropertyMapStyle";
@@ -225,9 +246,13 @@ pub fn bind_unit_value<'s>(
     value: f64,
     unit: v8::Local<'s, v8::String>,
 ) -> v8::Local<'s, v8::Object> {
-    CssUnitValueObjectDeclaration::new(value, unit)
-        .bind_or_initialize(scope, receiver)
-        .expect("CSSUnitValue declaration should bind")
+    let object = receiver.unwrap_or_else(|| {
+        web_api_interfaces::CSSUnitValue::DESCRIPTOR
+            .allocate(scope, false)
+            .expect("CSSUnitValue allocation")
+            .0
+    });
+    UnitValueSlots::new(scope).initialize(scope, object, value, unit)
 }
 
 pub fn serialize_unit_value<'s>(
