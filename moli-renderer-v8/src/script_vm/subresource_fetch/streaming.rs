@@ -766,6 +766,11 @@ impl ScriptVm {
                             crate::network_host::EventSourceTerminalMode::Close,
                         );
                     }
+                    PendingSubresourceContinuation::InputImage(input) => {
+                        self._context_host.borrow_mut().finish_input_image_request(
+                            input.element, input.id, input.target, false,
+                        );
+                    }
                     PendingSubresourceContinuation::Image {
                         image_handle,
                         sequence,
@@ -1032,6 +1037,12 @@ impl ScriptVm {
                         );
                     }
                     resolver.resolve(scope, response_obj.into());
+                }
+                PendingSubresourceContinuation::InputImage(input) => {
+                    // Image buttons require the complete, decoded body too.
+                    self._context_host.borrow_mut().finish_input_image_request(
+                        input.element, input.id, input.target, false,
+                    );
                 }
                 PendingSubresourceContinuation::Image {
                     image_handle,

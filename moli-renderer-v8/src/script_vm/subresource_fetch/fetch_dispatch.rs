@@ -833,6 +833,25 @@ impl ScriptVm {
                                 response_status_text.as_deref(),
                             );
                         }
+                        PendingSubresourceContinuation::InputImage(input) => {
+                            let body_size = parkable_image.as_ref().map_or_else(
+                                || observable_response.body_bytes().len(),
+                                |encoded| encoded.payload.len(),
+                            );
+                            let successful = parkable_image.as_ref().is_some_and(|encoded| {
+                                crate::network_host::image_response_descriptor_from_parkable(
+                                    &observable_response, &encoded.payload,
+                                ).is_some()
+                            });
+                            let entry = input.timing.completed(
+                                &pending.info.url, &response_head, body_size, &metadata,
+                                response_filter.as_ref(),
+                            );
+                            crate::context_bootstrap::record_resource_performance_entry(scope, entry);
+                            context_host.borrow_mut().finish_input_image_request(
+                                input.element, input.id, input.target, successful,
+                            );
+                        }
                         PendingSubresourceContinuation::Image {
                             image_handle,
                             sequence,
@@ -1040,6 +1059,11 @@ impl ScriptVm {
                         PendingSubresourceContinuation::Xhr { xhr, .. } => {
                             let xhr = v8::Local::new(scope, &xhr);
                             crate::network_host::apply_xhr_failure(scope, xhr);
+                        }
+                        PendingSubresourceContinuation::InputImage(input) => {
+                            context_host.borrow_mut().finish_input_image_request(
+                                input.element, input.id, input.target, false,
+                            );
                         }
                         PendingSubresourceContinuation::Image {
                             image_handle,

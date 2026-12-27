@@ -1085,6 +1085,68 @@ impl PageScriptHost {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_async_input_image_fetch(
+        &mut self,
+        execution_context: super::WindowExecutionContextBinding,
+        resource_loader: &crate::network::context::DocumentResourceLoader,
+        input: crate::types::PendingInputImageFetch,
+        registration: SubresourceFetchRegistration,
+        dispatch: &crate::network_host::SubresourceRequestDispatch,
+        network_partition_key: Option<String>,
+        policy_context: crate::types::SubresourcePolicyContext,
+        mut info: PendingSubresourceFetchInfo,
+    ) -> Option<u64> {
+        if !execution_context.is_current(self)
+            || !self.input_image_request_is_current(input.element, input.id, input.target)
+        {
+            return None;
+        }
+        let request_origin = resource_loader.fetch_context().request_origin();
+        let load = resource_loader.register_load(
+            ResourceLoadKind::Image,
+            ResourceLoadDisposition::Ordinary,
+            registration.cancel_handle(),
+        )?;
+        self.assign_pending_subresource_fetch_identity(&mut info);
+        let internal_id = info.internal_id;
+        if !self.bind_input_image_network_request(
+            input.element,
+            input.id,
+            input.target,
+            internal_id,
+        ) {
+            return None;
+        }
+        let dispatch = matches!(registration, SubresourceFetchRegistration::Intercepted)
+            .then(|| Box::new(dispatch.clone()));
+        self.record_subresource_admission(
+            &registration,
+            &info,
+            input.request_initiator_type,
+            load.disposition(),
+        );
+        self.pending_subresource_fetches.insert(
+            internal_id,
+            PendingSubresourceFetchState {
+                dispatch,
+                redirect_headers: None,
+                request_origin,
+                info,
+                load,
+                execution_context: PendingSubresourceExecutionContext::window(execution_context),
+                credentials_mode: moli_fetch::RequestCredentialsMode::Include,
+                request_mode: moli_fetch::RequestMode::NoCors,
+                network_partition_key,
+                policy_context,
+                continuation: PendingSubresourceContinuation::InputImage(Box::new(input)),
+                deferred_request_started: false,
+            },
+        );
+        self.note_subresource_activity();
+        Some(internal_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_font_face_fetch(
         &mut self,
         context: v8::Global<v8::Context>,
@@ -1959,6 +2021,40 @@ impl PageScriptHost {
                 )
                 .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone()),
             );
+        }
+    }
+
+    pub(crate) fn abort_input_image_fetch(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        internal_id: u64,
+    ) {
+        let entry = self
+            .pending_subresource_fetches
+            .get(&internal_id)
+            .or_else(|| {
+                self.running_subresource_fetches
+                    .get(&internal_id)
+                    .map(|state| &state.pending)
+            })
+            .and_then(|pending| match &pending.continuation {
+                PendingSubresourceContinuation::InputImage(input) => {
+                    Some((input.target, input.timing.failed(&pending.info.url)))
+                }
+                _ => None,
+            });
+        if self.abort_subresource_fetch(internal_id)
+            && let Some((target, entry)) = entry
+        {
+            let owner = target.dispatch_scope();
+            if self.window_document_owner_is_current_for_dispatch_scope(target.owner(), owner)
+                && let Some(execution_owner) = self.current_window_execution_context_owner(owner)
+                && let Some((_, context)) =
+                    self.window_execution_context(scope, execution_owner, owner)
+            {
+                let scope = &mut v8::ContextScope::new(scope, context);
+                crate::context_bootstrap::record_resource_performance_entry(scope, entry);
+            }
         }
     }
 

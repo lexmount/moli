@@ -95,6 +95,14 @@ pub use crate::protocol_types::{
     WebSocketNetworkEvent,
 };
 
+pub(super) struct PendingInputImageFetch {
+    pub(super) element: crate::document_runtime::DomHandle,
+    pub(super) id: crate::native_bridge::InputImageRequestId,
+    pub(super) target: crate::native_bridge::WindowDocumentTaskTarget,
+    pub(super) timing: crate::context_bootstrap::FetchResourceTiming,
+    pub(super) request_initiator_type: SubresourceRequestInitiatorType,
+}
+
 pub(super) enum PendingSubresourceContinuation {
     Beacon,
     CspReport {
@@ -103,6 +111,7 @@ pub(super) enum PendingSubresourceContinuation {
     },
     EventSource(v8::Global<v8::Object>),
     Fetch(PendingWindowFetchContinuation),
+    InputImage(Box<PendingInputImageFetch>),
     Image {
         image_handle: crate::document_runtime::DomHandle,
         sequence: crate::native_bridge::ImageLoadEventId,
@@ -159,6 +168,7 @@ impl ImageRequestCorsMode {
 impl PendingSubresourceContinuation {
     pub(super) fn request_initiator_type(&self) -> SubresourceRequestInitiatorType {
         match self {
+            Self::InputImage(input) => input.request_initiator_type,
             Self::Image {
                 request_initiator_type,
                 ..
@@ -178,6 +188,7 @@ impl PendingSubresourceContinuation {
         matches!(
             self,
             Self::Image { .. }
+                | Self::InputImage(_)
                 | Self::Media { .. }
                 | Self::TextTrack { .. }
                 | Self::StylesheetSubresource { .. }

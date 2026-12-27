@@ -103,6 +103,8 @@ mod html_serialization;
 mod image_decodes;
 pub(in crate::native_bridge) use image_decodes::reject_image_decode;
 mod image_loads;
+mod input_images;
+pub(crate) use input_images::InputImageRequestId;
 mod image_resources;
 pub(crate) use image_resources::{
     CanvasImageSize, CssImageDecodeCompletion, CssImagePaintSnapshot, CssImageResourceAdmission,
@@ -1115,6 +1117,7 @@ pub(crate) struct PageScriptHost {
     canvas_resources: canvas_resources::CanvasResourceStore,
     image_resources: image_resources::ImageResourceStore,
     svg_use_resources: svg_use::SvgUseResources,
+    input_images: input_images::InputImageStateStore,
     next_image_decode_id: u64,
     pending_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
     retired_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
