@@ -3,6 +3,7 @@ use crate::web_api_interfaces;
 use indexed::{ITEMS_SLOT, items as components};
 use moli_webapi_declare::WebApiInstance;
 use style::moli_declaration_block::{ColorChannel, TypedColor};
+use style::servo_arc::Arc;
 
 mod arguments;
 mod channels;

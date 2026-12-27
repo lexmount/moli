@@ -1,4 +1,28 @@
 use super::*;
+use style::moli_declaration_block::ChannelProjection as Projection;
+
+// Only a projection created by the color parser in this reference range can
+// be unwrapped. An author-created product of the same shape is ordinary math.
+fn projection_slot(projection: Projection) -> &'static str {
+    match projection {
+        Projection::Hundred => "__moliCssPercent100",
+        Projection::Lab => "__moliCssLabAxis",
+        Projection::OkLab => "__moliCssOkLabAxis",
+        Projection::Lch => "__moliCssLchChroma",
+        Projection::OkLch => "__moliCssOkLchChroma",
+    }
+}
+
+fn projection(kind: Kind, index: u32) -> Option<Projection> {
+    Some(match (kind, index) {
+        (Kind::Hsl | Kind::Hwb, 1 | 2) | (Kind::Lab | Kind::Lch, 0) => Projection::Hundred,
+        (Kind::Lab, 1 | 2) => Projection::Lab,
+        (Kind::OkLab, 1 | 2) => Projection::OkLab,
+        (Kind::Lch, 1) => Projection::Lch,
+        (Kind::OkLch, 1) => Projection::OkLch,
+        _ => return None,
+    })
+}
 
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -7,6 +31,26 @@ pub(super) fn bind<'s>(
     let mut values = StyleValueFactory::default();
     let mut bind = |channel: &ColorChannel| {
         let object = match channel {
+            ColorChannel::Projected(range, source) => {
+                let (object, marker) = match source.as_ref() {
+                    ColorChannel::Number(x) | ColorChannel::Percent(x) => {
+                        let object = match range.scalar(*x).1 {
+                            ColorChannel::Number(v) => values.unit(scope, v, "number")?,
+                            ColorChannel::Percent(v) => values.unit(scope, v, "percent")?,
+                            _ => return None,
+                        };
+                        (object, v8::Number::new(scope, *x).into())
+                    }
+                    ColorChannel::Math(nodes) => {
+                        let (scale, divide) = range.scale();
+                        let object = values.scaled_percentage(scope, nodes, scale, divide)?;
+                        (object, v8::Boolean::new(scope, true).into())
+                    }
+                    _ => return None,
+                };
+                set_private_value(scope, object, projection_slot(*range), marker);
+                object
+            }
             ColorChannel::None => values::keyword_value(scope, "none".to_owned()),
             ColorChannel::Number(x) => values.unit(scope, *x, "number")?,
             ColorChannel::Percent(x) => values.unit(scope, *x, "percent")?,
@@ -32,7 +76,7 @@ fn component<'s>(
 pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-) -> Option<TypedColor> {
+) -> Option<Arc<TypedColor>> {
     let color = instance.target();
     let channels = components(scope, color)?;
     let function = Kind::of(instance);
@@ -42,22 +86,43 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
     }
     let mut read = |index| {
         let value = component(scope, channels, index)?;
+        if let Some(range) = function.and_then(|kind| projection(kind, index))
+            && let Some(marker) = get_private_value(scope, value, projection_slot(range))
+        {
+            if marker.is_true() {
+                let (factor, divide) = range.scale();
+                let args = math::children(scope, value)?;
+                let mut operand = component(scope, args, 1)?;
+                if divide {
+                    let inverse = math::children(scope, operand)?;
+                    operand = component(scope, inverse, 0)?;
+                }
+                if values::css_unit_value_number(scope, operand)? == factor {
+                    let source = component(scope, args, 0)?;
+                    return snapshot_channel(scope, source);
+                }
+            } else if marker.is_number() {
+                let (source, view) = range.scalar(marker.number_value(scope)?);
+                let current = snapshot_channel(scope, value)?;
+                return Some(if current == view { source } else { current });
+            }
+        }
         snapshot_channel(scope, value)
     };
     let (x, y, z) = (read(0)?, read(1)?, read(2)?);
     if let Some(function) = function {
         let values = [x, y, z, read(3)?];
-        return Some(function.input(values));
+        return Some(Arc::new(function.input(values)));
     }
     let (name, alpha) = predefined::space_and_alpha(scope, color)?;
     let Ok(space) = style::color::ColorSpace::from_ident(&name) else {
         throw_type_error(scope, "Invalid CSS color space");
         return None;
     };
-    Some(TypedColor::Color(
+    Some(Arc::new(TypedColor::Color(
         space,
         [x, y, z, snapshot_channel(scope, alpha)?],
-    ))
+    )))
 }
 
 fn snapshot_channel<'s>(
