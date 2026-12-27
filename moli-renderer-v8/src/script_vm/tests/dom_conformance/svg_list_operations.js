@@ -157,6 +157,25 @@
             copy.clear();
             return base.length === 2 && copy.length === 0;
           },
+          'mutation/clear': () => {
+            const { base, anim } = setup(),
+              a = base[0];
+            return (
+              base.clear() === undefined &&
+              base.length === 0 &&
+              anim.length === 0 &&
+              (write(a, 9), base.length === 0)
+            );
+          },
+          'mutation/remove-detaches': () => {
+            const { base } = setup(),
+              a = base[0];
+            return (
+              base.removeItem(0) === a &&
+              base.length === 1 &&
+              (write(a, 9), value(base[0]) === (type === 'Point' ? 30 : 20))
+            );
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
