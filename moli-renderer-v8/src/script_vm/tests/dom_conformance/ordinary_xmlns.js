@@ -172,6 +172,15 @@
             },
             `<parent xmlns="urn:element"><root xmlns="${escaped}"/></parent>`,
           ],
+          [
+            'prefixed-parent',
+            'urn:element',
+            'p:root',
+            node => {
+              node.appendChild(doc.createElementNS(null, 'child'));
+            },
+            `<p:root xmlns:p="urn:element" xmlns="${escaped}"><child/></p:root>`,
+          ],
         ];
         for (const [scenario, ns, qualifiedName, setup, expected] of scenarios) {
           const node = doc.createElementNS(ns, qualifiedName);
