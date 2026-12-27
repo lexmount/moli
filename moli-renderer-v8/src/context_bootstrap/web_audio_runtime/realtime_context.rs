@@ -60,8 +60,8 @@ impl RealtimeContext {
             && self.worklet_render.is_none()
             && self
                 .transitions
-                .front()
-                .is_none_or(|transition| transition.state == State::Running)
+                .iter()
+                .all(|transition| transition.state == State::Running)
     }
 }
 
@@ -293,17 +293,16 @@ impl AudioContextTask {
                 let transition = record.transitions.pop_front()?;
                 let changed =
                     std::mem::replace(&mut record.state, transition.state) != transition.state;
-                Some((transition, changed))
+                // A queued suspend prevents the next quantum, even when a
+                // running notification or redundant resume precedes it.
+                let run_clock = changed && record.can_render();
+                Some((transition, changed, run_clock))
             });
-            let Some((transition, changed)) = transition else {
+            let Some((transition, changed, run_clock)) = transition else {
                 return false;
             };
             if changed {
-                set_realtime_audio_clock_running(
-                    scope,
-                    context,
-                    transition.state == State::Running,
-                );
+                set_realtime_audio_clock_running(scope, context, run_clock);
                 set_audio_context_state(scope, context, transition.state.name());
                 match transition.state {
                     State::Running => wake_render(scope, context),

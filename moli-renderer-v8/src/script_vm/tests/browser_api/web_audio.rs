@@ -257,8 +257,12 @@ async fn web_audio_realtime_context_orders_transitions_and_freezes_its_clock() {
         None,
     )
     .unwrap();
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "start").await;
+    // Delay the statechange event for several quanta. A suspend is already
+    // queued, so the initial running state cannot advance the audio clock.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(vm.eval("audio.currentTime").unwrap(), "0");
     for phase in [
-        "start",
         "running event",
         "resume",
         "suspend",
@@ -273,6 +277,7 @@ async fn web_audio_realtime_context_orders_transitions_and_freezes_its_clock() {
     );
     vm.exec("globalThis.pausedTime = audio.currentTime;", None)
         .unwrap();
+    assert_eq!(vm.eval("pausedTime").unwrap(), "0");
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert_eq!(vm.eval("audio.currentTime === pausedTime").unwrap(), "true");
     vm.exec("audio.resume();", None).unwrap();
