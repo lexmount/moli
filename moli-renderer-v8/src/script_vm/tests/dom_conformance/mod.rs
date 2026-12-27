@@ -181,3 +181,8 @@ fn ordinary_xmlns() {
 fn input_value_modes() {
     check_cases(include_str!("input_value_modes.js"), 264);
 }
+
+#[test]
+fn canvas_compositing() {
+    check_cases(include_str!("canvas_compositing.js"), 144);
+}
