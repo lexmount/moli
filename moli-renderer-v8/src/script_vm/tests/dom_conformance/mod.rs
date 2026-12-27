@@ -134,5 +134,5 @@ fn svg_list_operations() {
 
 #[test]
 fn path2d_round_rect() {
-    check_cases(include_str!("path2d_round_rect.js"), 16);
+    check_cases(include_str!("path2d_round_rect.js"), 32);
 }
