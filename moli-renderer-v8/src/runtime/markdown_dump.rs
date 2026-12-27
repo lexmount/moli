@@ -72,7 +72,7 @@ impl PageVm {
 }
 
 /// Parent indices refer to the same document's flat tree, in preorder.
-/// Both disclosure paths and CSS inheritance follow these edges.
+/// Visibility follows these edges, including slot assignments.
 #[derive(Clone, Copy)]
 struct Element {
     node: NativeNodeId,

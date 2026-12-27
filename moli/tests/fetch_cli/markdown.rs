@@ -49,26 +49,21 @@ fn hacker_news_layout_tables_dump_markdown_with_layout() -> Result<()> {
 }
 
 #[test]
-fn markdown_keeps_panel_text_when_the_shadow_wrapper_hides_it() -> Result<()> {
+fn markdown_omits_display_none_across_shadow_slots_and_code() -> Result<()> {
     let html = r#"<main><h1>Example</h1>
         <x-panel role="tabpanel"><template shadowrootmode="open">
-            <div style="display:none"><slot></slot><aside>Other UI</aside></div>
-        </template><p>Business details<span hidden>Draft</span></p></x-panel>
+            <slot name="toggle"></slot><div style="display:none"><slot></slot></div>
+        </template><button slot="toggle">Show</button><p>Business details</p></x-panel>
+        <pre>Visible<span hidden>Hidden line</span></pre>
     </main>"#;
-    for args in [&[][..], &["--layout"][..]] {
-        assert_markdown_dump(html, "# Example\n\nBusiness details", args)?;
+    for args in [&[][..], &["--layout"][..], &["--strip-mode", "css"]] {
+        assert_markdown_dump(html, "# Example\n\nShow\n\n```text\nVisible\n```", args)?;
     }
-    Ok(())
-}
-
-#[test]
-fn markdown_keeps_panel_text_beside_a_visible_toggle() -> Result<()> {
-    let html = r#"<x-panel role="tabpanel">
-        <template shadowrootmode="open"><slot name="toggle"></slot><div hidden><slot></slot></div></template>
-        <button slot="toggle"><span>Show</span></button><p>Business details</p>
-    </x-panel>"#;
-    assert_markdown_dump(html, "Show\n\nBusiness details", &[])?;
-    assert_markdown_dump(html, "Business details", &["--strip-mode", "ui"])
+    assert_markdown_dump(
+        html,
+        "# Example\n\n```text\nVisible\n```",
+        &["--strip-mode", "ui"],
+    )
 }
 
 #[test]
@@ -132,12 +127,12 @@ fn markdown_with_frames_inlines_child_documents_with_their_own_base_url() -> Res
 fn markdown_with_frames_keeps_disclosures_in_their_document() -> Result<()> {
     let html = r#"
         <p>Top</p>
-        <section id=more hidden>Unrelated parent</section>
+        <section id=more style='content-visibility:hidden'>Unrelated parent</section>
         <iframe srcdoc="<button aria-expanded=false aria-controls=more>Open</button>
-                        <section id=more hidden>First panel</section>
-                        <section id=details hidden>Unrelated sibling</section>"></iframe>
+                        <section id=more style='content-visibility:hidden'>First panel</section>
+                        <section id=details style='content-visibility:hidden'>Unrelated sibling</section>"></iframe>
         <iframe srcdoc="<button aria-expanded=false aria-controls=details>More</button>
-                        <section id=details hidden>Second panel</section>"></iframe>"#;
+                        <section id=details style='content-visibility:hidden'>Second panel</section>"></iframe>"#;
     for args in [&["--with-frames"][..], &["--with-frames", "--layout"]] {
         assert_markdown_dump(
             html,
@@ -156,7 +151,7 @@ fn markdown_with_frames_checks_the_owner_and_the_child_document_root() -> Result
         <iframe style="display:none" srcdoc="<section role=tabpanel>Panel</section>"></iframe>
         <iframe style="visibility:hidden" srcdoc="<p style='visibility:visible'>Restored</p>"></iframe>
         <iframe srcdoc="<style>html { display:none }</style><p>Hidden root</p>"></iframe>
-        <iframe srcdoc="<section role=tabpanel hidden>Visible panel</section>"></iframe>"#;
+        <iframe srcdoc="<section role=tabpanel hidden>Hidden panel</section><section role=tabpanel>Visible panel</section>"></iframe>"#;
     for args in [&["--with-frames"][..], &["--with-frames", "--layout"]] {
         assert_markdown_dump(html, "```text\nCode\n```\n\nVisible panel", args)?;
     }

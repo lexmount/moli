@@ -124,14 +124,14 @@ async fn markdown_popup_controllers_do_not_recover_hidden_sections() {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/").unwrap());
         for (popup, recover) in [("true", false), ("menu", false), ("listbox", false), ("tree", false), ("grid", false), ("dialog", false), ("false", true), ("", true), ("invalid", true)] {
-            let source = format!("<button aria-expanded=false aria-haspopup='{popup}' aria-controls=panel>Open</button><section id=panel style='display:none'>Controlled content</section><p>Visible article</p>");
+            let source = format!("<button aria-expanded=false aria-haspopup='{popup}' aria-controls=panel>Open</button><section id=panel style='content-visibility:hidden'>Controlled content</section><p>Visible article</p>");
             page.vm_mut().eval(&format!("document.body.innerHTML = {}", serde_json::to_string(&source).unwrap())).unwrap();
             for strip_css in [false, true] {
                 let output = page.render_markdown(options(strip_css));
                 assert_eq!(output.contains("Controlled content"), recover, "aria-haspopup={popup}; strip_css={strip_css}: {output}");
                 assert!(output.contains("Visible article"), "{output}");
             }
-            page.vm_mut().eval("document.getElementById('panel').style.display = 'block'").unwrap();
+            page.vm_mut().eval("document.getElementById('panel').style.contentVisibility = 'visible'").unwrap();
             assert!(page.render_markdown(options(false)).contains("Controlled content"), "visible popup content should remain readable");
         }
     }).await;
@@ -144,19 +144,19 @@ async fn markdown_preserves_large_json_in_visible_source() {
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/").unwrap());
         let payload = format!(r#"{{"value":"{}"}}"#, "a".repeat(600));
         for hidden in ["hidden", "style='display:none'"] {
-            let source = format!("<pre><code>before\n<span {hidden}>{payload}</span>\nafter</code></pre><div hidden>{payload}</div>");
+            let source = format!("<pre><code>before\n{payload}<span {hidden}>{payload}</span>\nafter</code></pre><div hidden>{payload}</div>");
             page.vm_mut().eval(&format!("document.body.innerHTML = {}", serde_json::to_string(&source).unwrap())).unwrap();
             for strip_css in [false, true] {
                 let output = page.render_markdown(options(strip_css));
                 assert!(output.contains(&format!("before\n{payload}\nafter")), "source was changed; {hidden}; strip_css={strip_css}: {output}");
-                assert_eq!(output.matches(&payload).count(), 1, "ordinary hidden state must remain omitted: {output}");
+                assert_eq!(output.matches(&payload).count(), 1, "hidden source and page state must remain omitted: {output}");
             }
         }
     }).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_uses_live_visibility_and_preserves_disclosure_content() {
+async fn markdown_uses_live_visibility_and_preserves_native_details() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/content").unwrap());
@@ -194,7 +194,7 @@ async fn markdown_uses_live_visibility_and_preserves_disclosure_content() {
         "##).unwrap();
         for strip_css in [false, true] {
             let output = page.render_markdown(options(strip_css));
-            for kept in ["Visible body", "Restored child", "Panel content", "ARIA panel content", "Disclosure content", "Closed details content", "Parser trap", "Accessible helper", "Faded text", "Transparent parent", "Transparent child", "hidden suffix", "Published Angular article", "Published Vue article", "CSS override VISIBLE", "Stylesheet override ALSO VISIBLE", "White on black stays visible", "![Article photo](https://example.test/article.jpg)"] {
+            for kept in ["Visible body", "Restored child", "Closed details content", "Parser trap", "Accessible helper", "Faded text", "Transparent parent", "Transparent child", "hidden suffix", "Published Angular article", "Published Vue article", "CSS override VISIBLE", "Stylesheet override ALSO VISIBLE", "White on black stays visible", "![Article photo](https://example.test/article.jpg)"] {
                 assert!(output.contains(kept), "missing {kept}: {output}");
             }
             assert!(output.contains("10<sup>−17</sup>"), "{output}");
@@ -202,7 +202,7 @@ async fn markdown_uses_live_visibility_and_preserves_disclosure_content() {
             assert!(output.contains("ActiveReviewed"), "{output}");
             assert!(output.contains("tracking.gif"), "{output}");
             assert!(output.contains("Upload complete"), "{output}");
-            for omitted in ["Translation pending", "Share metadata", "Hidden ancestor", "Inherited hidden", "Cookie template"] {
+            for omitted in ["Translation pending", "Share metadata", "Hidden ancestor", "Inherited hidden", "Cookie template", "Panel content", "ARIA panel content", "Disclosure content"] {
                 assert!(!output.contains(omitted), "leaked {omitted}: {output}");
             }
             assert!(output.contains("Account settings"), "{output}");
@@ -270,7 +270,7 @@ async fn markdown_uses_live_visibility_and_preserves_disclosure_content() {
                 <section id="unreferenced" style="display:none">Hidden template</section>`;
         "##).unwrap();
         let expanded = page.render_markdown(options(false));
-        assert!(expanded.contains("Expandable history"), "{expanded}");
+        assert!(!expanded.contains("Expandable history"), "{expanded}");
         assert!(expanded.contains("Visibility disclosure"), "{expanded}");
         assert!(!expanded.contains("Hidden unrelated sibling"), "{expanded}");
         assert!(!expanded.contains("Nested hidden template"), "{expanded}");
@@ -465,7 +465,7 @@ async fn markdown_preserves_text_without_guessing_paint_or_framework_state() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_content_panels_do_not_reveal_hidden_navigation() {
+async fn markdown_omits_hidden_panels_and_navigation_but_keeps_native_details() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/content").unwrap());
@@ -480,17 +480,15 @@ async fn markdown_content_panels_do_not_reveal_hidden_navigation() {
                 <details><summary>Details</summary>Native disclosure content</details>`;
         "##).unwrap();
         let result = page.render_markdown(options(false));
-        for kept in ["Technical specifications", "Native disclosure content"] {
-            assert!(result.contains(kept), "missing {kept}: {result}");
-        }
-        for omitted in ["Hidden drawer link", "Hidden navigation entry"] {
+        assert!(result.contains("Native disclosure content"), "{result}");
+        for omitted in ["Hidden drawer link", "Hidden navigation entry", "Technical specifications"] {
             assert!(!result.contains(omitted), "unexpected {omitted}: {result}");
         }
     }).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_keeps_collapsed_source_lines_but_not_hidden_source_blocks() {
+async fn markdown_omits_display_none_in_code_and_tables() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/content").unwrap());
@@ -503,17 +501,17 @@ async fn markdown_keeps_collapsed_source_lines_but_not_hidden_source_blocks() {
                 <pre>Code<button>Copy</button></pre>`;
         "##).unwrap();
         let result = page.render_markdown(options(false));
-        for kept in ["Collapsed source line", "Detailed records"] {
+        for kept in ["Overview", "Dataset", "Code"] {
             assert!(result.contains(kept), "missing {kept}: {result}");
         }
-        for omitted in ["Hidden outer source", "Invisible outer source", "Copy"] {
+        for omitted in ["Collapsed source line", "Detailed records", "Hidden outer source", "Invisible outer source", "Copy"] {
             assert!(!result.contains(omitted), "unexpected {omitted}: {result}");
         }
     }).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_hidden_pre_only_reveals_the_searchable_descendant() {
+async fn markdown_searchable_code_respects_display_none_ancestors() {
     run_page_vm_async_test(async move {
         let mut page = test_page_vm();
         page.vm_mut().eval(r#"
@@ -525,7 +523,7 @@ async fn markdown_hidden_pre_only_reveals_the_searchable_descendant() {
         "#).unwrap();
         for strip_css in [false, true] {
             assert_eq!(page.render_markdown(options(strip_css)),
-                "Note\n\nAnswer\n\nMore\n\n```text\nVisible folded line\n```");
+                "Answer\n\n```text\nVisible\n```");
         }
     }).await;
 }
@@ -574,7 +572,7 @@ async fn markdown_document_export_distinguishes_source_from_hidden_interface() {
                 <section id="details" hidden>Article disclosure</section>
                 <p>Article conclusion</p>
                 <p><code>inline<span style="display:none">Hidden inline menu</span></code></p>
-                <pre>source<span style="display:none">Retained source line</span><script>Private script payload</script><button>Private copy control</button></pre>
+                <pre>source<span style="display:none">Hidden source line</span><script>Private script payload</script><button>Private copy control</button></pre>
                 <img style="width:1px;height:1px" src="small-diagram.png">
                 <video data-original="movie.mp4"></video>
                 <audio controls data-original="sound.ogg"></audio><audio data-original="background.ogg"></audio>
@@ -582,15 +580,15 @@ async fn markdown_document_export_distinguishes_source_from_hidden_interface() {
                 <p><span style="display:table-row">Row one</span><span style="display:table-row">Row two</span></p>`;
         "##).unwrap();
         let output = page.render_markdown(options(false));
-        for kept in ["Article introduction", "Article conclusion", "Article disclosure", "Retained source line", "https://example.test/article/small-diagram.png", "https://example.test/article/movie.mp4", "https://example.test/article/sound.ogg", "https://example.test/article/embed.html", "Row one\n\nRow two"] {
+        for kept in ["Article introduction", "Article conclusion", "https://example.test/article/small-diagram.png", "https://example.test/article/movie.mp4", "https://example.test/article/sound.ogg", "https://example.test/article/embed.html", "Row one\n\nRow two"] {
             assert!(output.contains(kept), "missing {kept}: {output}");
         }
-        for omitted in ["Hidden inline menu", "Private script payload", "Private copy control", "background.ogg"] {
+        for omitted in ["Article disclosure", "Hidden source line", "Hidden inline menu", "Private script payload", "Private copy control", "background.ogg"] {
             assert!(!output.contains(omitted), "leaked {omitted}: {output}");
         }
         page.vm_mut().eval(r##"
             document.body.style.visibility = '';
-            document.body.innerHTML = '<button role=" TAB " aria-controls="duplicate">Tab</button><section id="duplicate" hidden>First target</section><section id="duplicate" hidden>Second target</section>';
+            document.body.innerHTML = '<button role=" TAB " aria-controls="duplicate">Tab</button><section id="duplicate" style="content-visibility:hidden">First target</section><section id="duplicate" style="content-visibility:hidden">Second target</section>';
         "##).unwrap();
         let output = page.render_markdown(options(false));
         assert!(output.contains("First target"), "{output}");
@@ -613,10 +611,10 @@ async fn markdown_nested_disclosures_and_resource_urls() {
         "#).unwrap();
         for strip_css in [false, true] {
             let result = page.render_markdown(options(strip_css));
-            for kept in ["Nested specifications", "Searchable article", "https://example.test/photo.png", "https://example.test/movie.mp4"] {
+            for kept in ["https://example.test/photo.png", "https://example.test/movie.mp4"] {
                 assert!(result.contains(kept), "missing {kept}: {result}");
             }
-            for omitted in ["Private sibling", "Private ancestor", "Private navigation panel", "Private navigation search"] {
+            for omitted in ["Nested specifications", "Searchable article", "Private sibling", "Private ancestor", "Private navigation panel", "Private navigation search"] {
                 assert!(!result.contains(omitted), "unexpected {omitted}: {result}");
             }
         }
