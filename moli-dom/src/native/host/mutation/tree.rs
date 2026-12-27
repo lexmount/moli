@@ -35,7 +35,7 @@ impl DomHost {
             // materialized must still remain a complete view of the host.
             // The subtree is not web-observable until its owner exposes it, so
             // this does not advance query_version or emit mutation effects.
-            self.record_query_index_candidates_in_subtree(child);
+            self.record_named_index_candidates_in_subtree(child);
         }
         inserted
     }
