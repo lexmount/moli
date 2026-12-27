@@ -32,6 +32,8 @@
       for (const [method, namespace, name, expectedError] of [
         ['setAttribute', null, 'x y', 'InvalidCharacterError'],
         ['setAttributeNS', 'urn:test', 'x y', 'InvalidCharacterError'],
+        ['setAttributeNS', null, 'p:name', 'NamespaceError'],
+        ['setAttributeNS', 'urn:test', 'xml:name', 'NamespaceError'],
       ]) {
         for (const shape of ['plain', 'throw', 'symbol', 'primitive-throw']) {
           const element = doc.createElement('div');
