@@ -810,7 +810,13 @@ impl DomHost {
                 }
 
                 if let Some(text_handle) = added_text {
-                    effects.merge(self.append_child_effects(handle, text_handle));
+                    let insertion = self.append_child_effects(handle, text_handle);
+                    // With no removals, append already produced exactly the
+                    // child-list record required by replace-all.
+                    if children.is_empty() {
+                        return insertion;
+                    }
+                    effects.merge(insertion);
                 }
                 if records_enabled && effects.did_change() {
                     effects.clear_mutation_records();
