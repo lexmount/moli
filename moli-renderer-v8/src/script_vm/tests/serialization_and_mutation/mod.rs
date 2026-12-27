@@ -39,5 +39,5 @@ fn xml_serializer_nodes() {
 
 #[test]
 fn html_serialization() {
-    check_serialization_and_mutation(include_str!("html_serialization.js"), 840);
+    check_serialization_and_mutation(include_str!("html_serialization.js"), 930);
 }
