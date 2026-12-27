@@ -250,6 +250,9 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("unknown"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("hi"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("x-foo"), "HTMLElement");
+    assert_eq!(html_element_interface_name("sPan"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("x-Foo"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("x-名"), "HTMLElement");
 }
 
 #[test]

@@ -1669,12 +1669,29 @@ async fn worker_main(
             .map(|context| context.fork_worker_observer())
             .unwrap_or_else(|| super::resource_output::unobserved(parent_tx.clone())),
     );
-    let loader = resource_loader_for_worker_context(
+    let broadcast_channel_registry = worker_context_runtime.broadcast_channel_registry();
+    let current_script_url = url::Url::parse(&script_url).ok();
+    let secure_context = current_script_url
+        .as_ref()
+        .is_some_and(|url| network_policy.secure_context.resolve(url));
+    let storage_key = worker_global_storage_key(
+        current_script_url.as_ref(),
+        api_storage_key.clone(),
+        broadcast_channel_top_level_site.clone(),
+        creator_storage_key,
+        &broadcast_channel_registry,
+        &global_kind,
+    );
+    let mut loader = resource_loader_for_worker_context(
         request_client,
         &network_policy,
         &global_kind,
         resource_task_runner,
     );
+    loader.bind_object_url_access_key(crate::blob::ObjectUrlAccessKey::new(
+        worker_context_runtime.storage_partition_identity(),
+        storage_key.clone(),
+    ));
     loader.set_interception_context(interception_context.clone());
 
     // ── Create worker-level V8 isolate ─────────────────────────────────────
@@ -1727,19 +1744,6 @@ async fn worker_main(
     let (storage_completion_tx, mut storage_completion_rx) =
         mpsc::unbounded_channel::<WorkerStorageCompletion>();
     let message_port_registry = worker_context_runtime.message_port_registry();
-    let broadcast_channel_registry = worker_context_runtime.broadcast_channel_registry();
-    let current_script_url = url::Url::parse(&script_url).ok();
-    let secure_context = current_script_url
-        .as_ref()
-        .is_some_and(|url| network_policy.secure_context.resolve(url));
-    let storage_key = worker_global_storage_key(
-        current_script_url.as_ref(),
-        api_storage_key.clone(),
-        broadcast_channel_top_level_site.clone(),
-        creator_storage_key,
-        &broadcast_channel_registry,
-        &global_kind,
-    );
     let broadcast_channel_storage_key = worker_broadcast_channel_storage_key(
         current_script_url.as_ref(),
         &storage_key,

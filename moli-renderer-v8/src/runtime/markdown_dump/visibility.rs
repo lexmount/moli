@@ -114,33 +114,73 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             .iter()
             .filter_map(|id| targets.get(id).copied())
             .collect();
-        disclosure_roots.extend(styles.iter().filter_map(|(node, _)| {
+        let mut panel_slots = HashSet::new();
+        for &(node, _) in styles {
             let panel =
-                Dom::attribute(dom, *node, "role").is_some_and(|role| has_role(role, "tabpanel"));
-            let searchable = Dom::attribute(dom, *node, "hidden")
+                Dom::attribute(dom, node, "role").is_some_and(|role| has_role(role, "tabpanel"));
+            let searchable = Dom::attribute(dom, node, "hidden")
                 .is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
-            ((panel || searchable) && content_context(dom, *node)).then_some(*node)
-        }));
-        let hidden_nodes: HashSet<_> = styles
-            .iter()
-            .filter_map(|(node, values)| {
-                (values.display == Some(Display::None) || values.hides_contents).then_some(*node)
-            })
-            .collect();
+            if !(panel || searchable) || !content_context(dom, node) {
+                continue;
+            }
+            disclosure_roots.insert(node);
+            // A custom panel can hide its shadow wrapper instead of the host.
+            // Follow assigned slots only, leaving fallback and unrelated UI hidden.
+            if panel {
+                for child in dom.native().child_ids(node) {
+                    if let Some(slot) = dom.parent_node(child)
+                        && slot != node
+                        && matches!(dom.node_kind(slot), NodeKind::Element("slot"))
+                    {
+                        panel_slots.insert(slot);
+                    }
+                }
+            }
+        }
+        let mut hidden_nodes = HashSet::new();
+        for (node, values) in styles {
+            if values.display == Some(Display::None) || values.hides_contents {
+                hidden_nodes.insert(*node);
+            }
+            if values.own_visibility
+                && matches!(
+                    values.visibility,
+                    Some(Visibility::Hidden | Visibility::Collapse)
+                )
+            {
+                panel_slots.remove(node);
+            }
+        }
+        panel_slots.retain(|&slot| !hidden_nodes.contains(&slot) && content_context(dom, slot));
         let mut disclosure_paths = HashSet::new();
-        for &target in &disclosure_roots {
+        let mut slot_wrappers = HashSet::new();
+        for &target in disclosure_roots.iter().chain(&panel_slots) {
+            let slot_path = panel_slots.contains(&target);
             let mut chain = Vec::new();
             let mut current = dom.parent_node(target);
             while let Some(node) = current {
+                // An inner disclosure must not turn a shared slot into a
+                // path that hides its other assigned children, or vice versa.
+                if panel_slots.contains(&node) || (slot_path && disclosure_roots.contains(&node)) {
+                    break;
+                }
                 chain.push(node);
                 current = dom.parent_node(node);
             }
             if let Some(last_hidden) = chain.iter().rposition(|node| hidden_nodes.contains(node)) {
-                disclosure_paths.extend(chain.into_iter().take(last_hidden + 1));
+                let paths = if slot_path {
+                    &mut slot_wrappers
+                } else {
+                    &mut disclosure_paths
+                };
+                paths.extend(chain.into_iter().take(last_hidden + 1));
             }
         }
+        let mut restored_content = HashSet::new();
         let mut visibility_modes = HashMap::new();
-        let mut source_regions = HashSet::new();
+        // Only the panel template filters slots. Assigned components own
+        // their own slot assignments and fallback content.
+        let mut source_regions = HashMap::new();
         let mut hidden_contents = HashSet::new();
         // Flex/grid item flow is determined by the parent, while absolute and
         // floating descendants do not introduce document paragraphs.
@@ -167,10 +207,12 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             // A visible preformatted block is source text. Collapsible line spans
             // belong to that source. An embedded document is a separate page
             // and its owner must still pass the usual visibility checks.
-            let in_source = dom
+            let source_parent = dom
                 .parent_node(node)
-                .is_some_and(|parent| source_regions.contains(&parent))
-                && !frames.contains_key(&node);
+                .and_then(|parent| source_regions.get(&parent).copied())
+                .filter(|_| !frames.contains_key(&node));
+            let in_source = source_parent.is_some();
+            let in_template = source_parent == Some(true);
 
             if matches!(
                 Dom::node_kind(dom, node),
@@ -194,7 +236,29 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     self.override_attribute(node, "checked", element.checked().then(String::new));
                 }
             }
-            let disclosure_root = disclosure_roots.contains(&node);
+            let parent_is_disclosure_path = dom
+                .parent_node(node)
+                .is_some_and(|parent| disclosure_paths.contains(&parent));
+            // A pre containing a slot is an indivisible source block.
+            // Preserve the entire line, including text on both sides of the slot.
+            let slot_wrapper = slot_wrappers.contains(&node);
+            let source_block =
+                slot_wrapper && matches!(dom.node_kind(node), NodeKind::Element("pre"));
+            if source_block || in_template {
+                // A searchable descendant must not hide the rest of the line.
+                disclosure_paths.remove(&node);
+            } else if slot_wrapper && !in_source {
+                disclosure_paths.insert(node);
+            }
+            let restored_slot =
+                source_block || (parent_is_disclosure_path && panel_slots.contains(&node));
+            let restored_child = dom
+                .parent_node(node)
+                .is_some_and(|p| restored_content.contains(&p));
+            if restored_slot || restored_child {
+                restored_content.insert(node);
+            }
+            let disclosure_root = disclosure_roots.contains(&node) || source_block;
             let disclosure_path = disclosure_paths.contains(&node);
             let hides_contents =
                 values.hides_contents && !in_source && !disclosure_root && !disclosure_path;
@@ -204,10 +268,14 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 hidden_contents.insert(node);
                 self.invisible.insert(node);
             }
-            let parent_is_disclosure_path = dom
-                .parent_node(node)
-                .is_some_and(|parent| disclosure_paths.contains(&parent));
-            if disclosure_path {
+            if disclosure_path && slot_wrapper {
+                // Keep heading, link and list semantics around a slot.
+                // Unassigned template text is not part of the panel content.
+                self.suppressed.extend(
+                    dom.children(node)
+                        .filter(|&child| matches!(dom.node_kind(child), NodeKind::Text(_))),
+                );
+            } else if disclosure_path {
                 self.invisible.insert(node);
             }
             let document_root = Some(node) == document_element || Some(node) == body;
@@ -243,11 +311,21 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     NodeKind::Element("tr" | "thead" | "tbody" | "tfoot")
                 );
             if collapsed_table_part
+                // Source formatting preserves collapsed lines, but must not
+                // expose fallback text. A nested slot can forward the panel slot.
+                || (in_template && matches!(dom.node_kind(node), NodeKind::Element("slot"))
+                    && !(panel_slots.contains(&node) || slot_wrapper))
+                || (restored_child && (is_control_context(dom, node)
+                    || (matches!(dom.node_kind(node), NodeKind::Element("header" | "footer"))
+                        && !content_context(dom, node))))
                 || (values.display == Some(Display::None)
                     && !in_source
                     && !disclosure_root
                     && !disclosure_path)
-                || (parent_is_disclosure_path && !disclosure_root && !disclosure_path)
+                || (parent_is_disclosure_path
+                    && !restored_slot
+                    && !disclosure_root
+                    && !disclosure_path)
                 || dom.parent_node(node).is_some_and(|parent| {
                     self.suppressed.contains(&parent) || hidden_contents.contains(&parent)
                 }) && !disclosure_root
@@ -260,7 +338,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 && visibility_mode != VisibilityMode::Hidden
                 && (in_source || matches!(Dom::node_kind(dom, node), NodeKind::Element("pre")))
             {
-                source_regions.insert(node);
+                source_regions.insert(
+                    node,
+                    source_block || (in_template && !panel_slots.contains(&node)),
+                );
             }
             let parent_item = dom
                 .parent_node(node)
@@ -400,29 +481,38 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
     }
 }
 
+fn is_control_context(dom: &impl MarkdownSource, node: NativeNodeId) -> bool {
+    matches!(
+        Dom::node_kind(dom, node),
+        NodeKind::Element("nav" | "menu" | "dialog")
+    ) || Dom::attribute(dom, node, "popover").is_some()
+        || Dom::attribute(dom, node, "role").is_some_and(|role| {
+            [
+                "navigation",
+                "banner",
+                "contentinfo",
+                "menu",
+                "dialog",
+                "alertdialog",
+            ]
+            .iter()
+            .any(|excluded| has_role(role, excluded))
+        })
+}
+
 fn content_context(dom: &impl MarkdownSource, mut node: NativeNodeId) -> bool {
+    let mut page_chrome = false;
     loop {
-        if matches!(
-            Dom::node_kind(dom, node),
-            NodeKind::Element("nav" | "header" | "footer" | "dialog")
-        ) || Dom::attribute(dom, node, "popover").is_some()
-            || Dom::attribute(dom, node, "role").is_some_and(|role| {
-                [
-                    "navigation",
-                    "banner",
-                    "contentinfo",
-                    "menu",
-                    "dialog",
-                    "alertdialog",
-                ]
-                .iter()
-                .any(|excluded| has_role(role, excluded))
-            })
-        {
+        if is_control_context(dom, node) {
             return false;
         }
+        match dom.node_kind(node) {
+            NodeKind::Element("header" | "footer") => page_chrome = true,
+            NodeKind::Element("article") => page_chrome = false,
+            _ => {}
+        }
         let Some(parent) = dom.parent_node(node) else {
-            return true;
+            return !page_chrome;
         };
         node = parent;
     }

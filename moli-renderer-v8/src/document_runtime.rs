@@ -1964,8 +1964,37 @@ mod tests {
         );
 
         let connect_wrapper = host.append_child_effects(body_handle, wrapper);
+        assert_eq!(connect_wrapper.tree().connected_roots(), &[wrapper]);
         assert_eq!(connect_wrapper.scripts().connected_roots(), &[wrapper]);
         assert!(connect_wrapper.scripts().prepare_triggers().is_empty());
+    }
+
+    #[test]
+    fn fragment_script_scan_roots_are_an_ordered_subset_of_tree_roots() {
+        let document = HtmlParser::SCRIPTING_ENABLED.parse(
+            Url::parse("https://example.com/").unwrap(),
+            "<!doctype html><body></body>".to_owned(),
+        );
+        let body = document.document_body_handle().unwrap();
+        let mut host = DomHost::from_dom(document);
+        let fragment = host.create_document_fragment();
+        let first = host.create_element("div");
+        let leaf = host.create_element("span");
+        let script = host.create_element("script");
+        let last = host.create_element("section");
+        for container in [first, last] {
+            let nested = host.create_element("style");
+            host.append_child(container, nested);
+        }
+        let roots = [first, leaf, script, last];
+        for root in roots {
+            host.append_child(fragment, root);
+        }
+
+        let effects = host.append_child_effects(body, fragment);
+        assert_eq!(effects.tree().connected_roots(), &roots);
+        assert_eq!(effects.scripts().connected_roots(), &[first, last]);
+        assert_eq!(effects.scripts().updated_nodes(), &[script]);
     }
 
     #[test]
