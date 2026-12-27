@@ -11,7 +11,7 @@ fn replaceable_window_getters_use_native_receiver_validation() {
         const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
         const properties = [
             'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'devicePixelRatio',
-            'scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'event'
+            'scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'event', 'viewport'
         ];
         for (const realm of [window, child]) {
             for (const name of properties) {
