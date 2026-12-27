@@ -385,6 +385,12 @@ fn intrinsic_dom_string_map_materializes_without_reading_the_public_binding() {
         .expect("the shared helper must materialize the trusted dataset prototype");
 
     assert!(intrinsic.strict_equals(prototype.into()));
+    assert!(
+        crate::util::global_constructor_object(scope, "DOMStringMap")
+            .expect("the shared helper must return the trusted constructor")
+            .strict_equals(constructor.into())
+    );
+    assert_eq!(registry.materialization_count(id), 1);
     assert!(matches!(
         &*realm.entry(id).unwrap(),
         super::realm_registry::RealmInterfaceEntry::Ready
@@ -437,6 +443,8 @@ fn materialization_cycle_keeps_intrinsic_objects_unpublished() {
 
     assert!(error.to_string().contains("materialization cycle"));
     assert!(super::intrinsic_instance_template(scope, "Crypto").is_err());
+    assert!(super::ensure_intrinsic_interface_prototype(scope, "Crypto").is_err());
+    assert!(super::ensure_intrinsic_interface_constructor(scope, "Crypto").is_err());
     assert!(realm.constructor(scope, id).is_none());
     assert!(realm.prototype(scope, id).is_none());
     assert!(realm.public_interface(scope, id).is_none());
