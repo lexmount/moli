@@ -886,6 +886,36 @@ fn computed_style_serializes_animation_timing_function_css_easing_math() {
 }
 
 #[test]
+fn random_percentage_bounds_are_resolved_against_the_current_container() {
+    let mut vm = new_parsed_test_vm(
+        "https://random-percentage.test/",
+        r#"<!doctype html><div id="host"><div id="probe"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let actual = vm
+        .eval(
+            r#"(() => {
+                const host = document.getElementById('host');
+                const probe = document.getElementById('probe');
+                probe.style.width = 'random(fixed .5, 50%, 75px)';
+                probe.style.opacity = 'random(fixed .25, 20%, 100%)';
+                const widths = ['200px', '100px', '200px'].map(width => {
+                    host.style.width = width;
+                    return probe.getBoundingClientRect().width;
+                });
+                return JSON.stringify([probe.style.width, widths, getComputedStyle(probe).opacity,
+                    CSS.supports('width', 'random(fixed .5, 1s, 100%)')]);
+            })()"#,
+        )
+        .unwrap();
+    // The lower bound exceeds 75px only in the wider container.
+    assert_eq!(
+        actual,
+        r#"["random(fixed 0.5, 50%, 75px)",[100,62.5,100],"0.4",false]"#
+    );
+}
+
+#[test]
 fn computed_style_resolves_shared_css_numeric_math_for_style_properties() {
     let mut vm = new_parsed_test_vm(
         "https://css-shared-numeric-math.test/",
