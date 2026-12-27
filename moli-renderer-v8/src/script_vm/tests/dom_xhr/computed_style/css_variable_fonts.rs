@@ -11,6 +11,18 @@ fn css_variable_fonts_parse_native_declarations_in_live_and_windowless_documents
 }
 
 #[test]
+fn css_style_property_maps_reify_font_style_keywords_without_losing_angles() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-font-style.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+    let result = vm.eval(include_str!("css_typed_font_style.js")).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["cases"].as_array().map(Vec::len), Some(275));
+}
+
+#[test]
 fn font_variation_axes_keep_order_and_duplicates_after_invalid_assignments() {
     let mut vm = new_parsed_test_vm(
         "https://font-variation-axes-keep-order.test/base.html",

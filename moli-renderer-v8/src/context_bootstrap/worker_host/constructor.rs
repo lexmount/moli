@@ -219,6 +219,7 @@ fn start_document_worker<'s>(
         query_encoding,
         loader.request_client(),
         host.window_document_origin(dispatch_scope).as_deref(),
+        &creator_storage_key,
     )?;
     let creator_csp = host.check_worker_script_csp_for_owner(scope, dispatch_scope, &resolved_url);
     let blocked_by_csp = creator_csp.is_none();
@@ -401,6 +402,7 @@ fn start_nested_worker<'s>(
         None,
         nested_context.loader.request_client(),
         nested_context.creator_message_security.serialized_origin(),
+        &nested_context.creator_storage_key,
     )?;
     // Register after synchronous validation so a rejected URL leaves no wrapper.
     let worker_id = state.borrow_mut().register_nested_worker(scope, worker);
@@ -636,6 +638,7 @@ fn resolve_dedicated_worker_url(
     query_encoding: Option<&'static encoding_rs::Encoding>,
     client: &crate::network::ResourceRequestClient,
     creator_origin: Option<&str>,
+    creator_storage_key: &moli_storage_key::MoliStorageKey,
 ) -> Option<Url> {
     let url = resolve_worker_script_url(base_url, input, query_encoding)
         .map_err(|message| throw_worker_dom_exception(scope, "SyntaxError", 12, &message))
@@ -647,7 +650,15 @@ fn resolve_dedicated_worker_url(
     }
     let origin = moli_url::WebOrigin::from_url(&url);
     let creator = creator_origin.unwrap_or("null");
-    if origin.is_opaque() || origin.ascii_serialization() == creator {
+    let same_origin = if url.scheme() == "blob" && origin.is_opaque() {
+        // Different opaque origins all serialize as "null". Check the live
+        // registration without reading the script before the CSP decision.
+        creator == "null"
+            && crate::blob::can_access_object_url(scope, url.as_str(), creator_storage_key)
+    } else {
+        origin.ascii_serialization() == creator
+    };
+    if same_origin {
         return Some(url);
     }
     throw_worker_dom_exception(

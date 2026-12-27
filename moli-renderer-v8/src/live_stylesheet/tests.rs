@@ -20,6 +20,75 @@ fn serialized_stylesheet_text(stylesheet: &LiveStylesheetRef) -> StdArc<str> {
 }
 
 #[test]
+fn style_rule_easing_nodes_survive_native_declaration_replacement() {
+    let registry = LiveStylesheetRegistry::default();
+    let sheet = registry.create(
+        ".target { animation-timing-function: step-start; transition-timing-function: step-end !important; color: red; }",
+        url::Url::parse("https://example.test/styles/easing.css").unwrap(),
+        QuirksMode::NoQuirks,
+        AllowImportRules::Yes,
+        SharedRwLock::new(),
+    );
+    let read_block = || {
+        let shared_lock = &sheet.stylesheet.shared_lock;
+        let block = sheet
+            .native_rule_at_path(&[0])
+            .unwrap()
+            .declaration_block(shared_lock)
+            .unwrap();
+        moli_css_parse::CssDeclarationBlock::from_shared(block, shared_lock.clone())
+    };
+    let easing = |block: &moli_css_parse::CssDeclarationBlock, property: &str| {
+        let id = style::properties::PropertyId::parse_enabled_for_all_content(property).unwrap();
+        block.with_declarations(|decls| {
+            let mut values = vec![];
+            let _ = decls
+                .cssom_declaration(&id)
+                .unwrap()
+                .visit_specified_items(&mut |item| {
+                    values.push((item.reify(), item.css_text()));
+                    std::ops::ControlFlow::Continue(())
+                });
+            values
+        })
+    };
+    let parsed = |name: &str, value: &str| {
+        style::moli_declaration_block::with_detached_style_context(|context| {
+            moli_css_parse::ParsedCssomProperty::parse(name, value, false, context).unwrap()
+        })
+    };
+    let mut declared = read_block();
+    for phase in ["parsed", "mutated"] {
+        for (property, keyword) in [
+            ("animation-timing-function", "step-start"),
+            ("transition-timing-function", "step-end"),
+        ] {
+            assert!(
+                matches!(
+                    easing(&declared, property).as_slice(),
+                    [(Some(style::typed_om::TypedValue::Keyword(value)), _)] if value.0 == keyword
+                ),
+                "{phase}: {property}"
+            );
+        }
+        assert!(declared.property_priority("transition-timing-function"));
+        declared.set_parsed_property(parsed("color", "blue"));
+        sheet
+            .set_declarations(&[0], CssRuleType::Style, declared.into_inner())
+            .unwrap();
+        declared = read_block();
+    }
+    declared.set_parsed_property(parsed("animation-timing-function", "steps(1, start)"));
+    sheet
+        .set_declarations(&[0], CssRuleType::Style, declared.into_inner())
+        .unwrap();
+    assert!(matches!(
+        easing(&read_block(), "animation-timing-function").as_slice(),
+        [(None, value)] if value == "steps(1, start)"
+    ));
+}
+
+#[test]
 fn css_lifecycle_classification_follows_live_revisions_without_serialization() {
     reset_live_stylesheet_css_text_projection_count_for_test();
     let registry = LiveStylesheetRegistry::default();
@@ -257,7 +326,7 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
             QuirksMode::NoQuirks,
         ),
     );
-    let response = LiveStylesheetImportResponse {
+    let mut response = LiveStylesheetImportResponse {
         request_url: leaf_url.clone(),
         response_url: leaf_url,
         css_text: leaf_text.to_owned(),
@@ -265,6 +334,10 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
         successful: true,
         origin_clean: true,
     };
+    assert!(ServoArc::ptr_eq(
+        &parsed.snapshot().unwrap(),
+        &response.stylesheet_for_discovery(QuirksMode::NoQuirks),
+    ));
     let create_root = || {
         registry.create(
             "@import 'leaf.css' screen;",
@@ -306,6 +379,32 @@ fn imported_leaf_releases_detached_parse_and_reuses_contents_for_later_owners() 
         .unwrap();
     assert!(serialized_stylesheet_text(&first).contains("first-only"));
     assert!(!serialized_stylesheet_text(&second).contains("first-only"));
+}
+
+#[test]
+fn import_discovery_requires_the_response_base_and_document_mode() {
+    let request_url = url::Url::parse("https://example.test/request.css").unwrap();
+    let mut response = LiveStylesheetImportResponse {
+        request_url: request_url.clone(),
+        response_url: request_url,
+        css_text: "@font-face {font-family: Demo; src: url(demo.woff)}".into(),
+        parsed_stylesheet: None,
+        successful: true,
+        origin_clean: true,
+    };
+    let before = response.stylesheet_for_discovery(QuirksMode::NoQuirks);
+    response.response_url = url::Url::parse("https://cdn.example.test/fonts/sheet.css").unwrap();
+    let redirected = response.stylesheet_for_discovery(QuirksMode::NoQuirks);
+    assert!(!ServoArc::ptr_eq(&before, &redirected));
+    let quirks = response.stylesheet_for_discovery(QuirksMode::Quirks);
+    assert!(!ServoArc::ptr_eq(&redirected, &quirks));
+    let transferred = LiveStylesheet::take_matching_parsed_stylesheet(
+        response.parsed_stylesheet.as_ref(),
+        &response.response_url,
+        QuirksMode::Quirks,
+    )
+    .unwrap();
+    assert!(ServoArc::ptr_eq(&transferred, &quirks));
 }
 
 #[test]
@@ -601,6 +700,45 @@ fn preparsed_linked_stylesheets_share_initial_contents_before_copy_on_write() {
     ));
     assert!(serialized_stylesheet_text(&first).contains("first-only"));
     assert!(!serialized_stylesheet_text(&second).contains("first-only"));
+}
+
+#[test]
+fn duplicate_font_rules_keep_identity_across_clones_but_track_descriptor_priority() {
+    let registry = LiveStylesheetRegistry::default();
+    let sheet = registry.create_inline_with_shared_initial_contents(
+        "@font-face{font-family:Same;src:local(First)}@font-face{font-family:Same;src:local(First)}",
+        url::Url::parse("https://example.test/sheet.css").unwrap(),
+        QuirksMode::NoQuirks,
+        SharedRwLock::new(),
+    );
+    let identities = || {
+        let projection = sheet.font_faces(
+            crate::style_engine::StyloStyleEnvironment::default(),
+            crate::style_engine::StyleViewport::default(),
+        );
+        [
+            projection.all_rules[0].rule_identity,
+            projection.all_rules[1].rule_identity,
+        ]
+    };
+    let write = |text| {
+        let parsed = sheet.with_parser_context(CssRuleType::FontFace, None, |context| {
+            style::moli_rule_tree::parse_font_face_cssom_style(context, text)
+        });
+        sheet.set_font_face_rule_descriptors(&[0], parsed).unwrap();
+    };
+    let initial = identities();
+    assert_ne!(initial[0], initial[1]);
+    write("src: local(First); font-family: Same;");
+    assert_eq!(identities(), initial);
+    write("src: local(First) !important; font-family: Same;");
+    let important = identities();
+    assert_ne!(important[0], initial[0]);
+    assert_eq!(important[1], initial[1]);
+    write("src: local(Second) !important; font-family: Same;");
+    let changed = identities();
+    assert_ne!(changed[0], important[0]);
+    assert_eq!(changed[1], initial[1]);
 }
 
 #[test]

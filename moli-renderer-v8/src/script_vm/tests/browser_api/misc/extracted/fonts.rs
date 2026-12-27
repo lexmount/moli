@@ -686,6 +686,31 @@ fn document_fonts_tracks_live_document_adopted_stylesheets_without_duplicate_occ
     );
 }
 #[test]
+fn document_fonts_distinguishes_url_spellings_with_the_same_destination() {
+    let mut vm = new_storage_html_test_vm("https://font-face-url.test/styles/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@font-face { font-family: Test; src: url(f.woff2); }');
+  document.adoptedStyleSheets = [sheet];
+  const [before] = document.fonts;
+  document.adoptedStyleSheets = [];
+  const style = sheet.cssRules[0].style;
+  style.cssText = 'font-family: Test; src: url(./f.woff2); font-weight: bold;';
+  style.removeProperty('font-weight');
+  document.adoptedStyleSheets = [sheet];
+  const [after] = document.fonts;
+  return [before.source, after.source, before === after].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"url("f.woff2")|url("./f.woff2")|false"#);
+}
+
+#[test]
 fn document_fonts_tracks_effective_rules_and_native_rule_identity() {
     let mut vm = new_storage_test_vm("https://adopted-stylesheet-effective-font-face.test/");
 
@@ -1362,6 +1387,34 @@ fn inline_stylesheet_font_faces_follow_native_rule_and_sheet_identity() {
         r#"{"unrelatedInsertIdentity":true,"descriptorChangedIdentity":true,"hiddenSize":0,"mediaRestoreChangedIdentity":true,"ownerReplacementChangedIdentity":true}"#
     );
 }
+#[test]
+fn identical_font_face_rules_keep_distinct_wrappers_across_insert_and_delete() {
+    let mut vm = new_storage_test_vm("https://font-face-rule-order.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const sheet = new CSSStyleSheet();
+          const rule = '@font-face { font-family: Same; src: local("Arial"); }';
+          sheet.replaceSync(rule.repeat(3));
+          document.adoptedStyleSheets = [sheet];
+          const original = [...document.fonts];
+          sheet.insertRule(rule, 0);
+          const inserted = [...document.fonts];
+          sheet.deleteRule(2);
+          const remaining = [...document.fonts];
+          return JSON.stringify([
+            new Set(original).size,
+            inserted.map(face => original.indexOf(face)),
+            remaining.map(face => inserted.indexOf(face)),
+          ]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[3,[-1,0,1,2],[0,1,3]]");
+}
+
 #[test]
 fn inline_stylesheet_copy_on_write_preserves_unmodified_font_face_wrappers() {
     let mut vm = new_storage_test_vm("https://inline-font-face-copy-on-write.test/");

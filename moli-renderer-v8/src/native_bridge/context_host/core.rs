@@ -447,6 +447,7 @@ impl PageScriptHost {
             #[cfg(test)]
             bridge_ref_count: std::rc::Rc::new(std::cell::Cell::new(0)),
             range_record_registry: range_records::RangeRecordRegistry::new(),
+            value_ranges: Default::default(),
             selection_record_registry: selection_records::SelectionRecordRegistry::new(),
             custom_elements: CustomElementStore::default(),
             custom_element_reactions: CustomElementReactionCoordinator::default(),
@@ -2230,11 +2231,14 @@ impl PageScriptHost {
     pub(crate) fn shadow_root_registry_attribute_policy(
         &self,
     ) -> impl Fn(DomHandle, DomHandle, &crate::dom::native::ShadowRootInit) -> bool + '_ {
-        // Option conversion has finished before native serialization starts.
-        // Template contents can switch owner documents within the same call.
+        // Native serialization runs without author code. Reuse the document's
+        // registry for this call, including normalization of explicit defaults.
+        // Template contents can have a different owner document, so retain its
+        // identity alongside the cached association.
         let cached_document_registry = std::cell::Cell::new(None);
         move |_, shadow_root, _| {
-            let document_registry = match self.dom_host().owner_document_handle(shadow_root) {
+            let document = self.dom_host().owner_document_handle(shadow_root);
+            let document_registry = match document {
                 Some(document) => {
                     if let Some((cached_document, registry)) = cached_document_registry.get()
                         && cached_document == document
@@ -2248,7 +2252,13 @@ impl PageScriptHost {
                 }
                 None => CustomElementRegistryAssociation::Null,
             };
-            let shadow_registry = self.effective_custom_element_registry_association(shadow_root);
+            let shadow_registry = match self.custom_element_registry_association(shadow_root) {
+                Some(CustomElementRegistryAssociation::Registry(
+                    CustomElementRegistryKey::Global,
+                )) if document.is_some() => document_registry,
+                Some(association) => association,
+                None => self.inferred_custom_element_registry_association(shadow_root),
+            };
             match (document_registry, shadow_registry) {
                 (
                     CustomElementRegistryAssociation::Null,

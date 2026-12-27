@@ -2356,3 +2356,15 @@ fn sparse_dispatch_recomputes_visibility_across_a_closed_shadow_root() {
         .unwrap();
     assert_eq!(result, "2:main:main|2:button:button|2:main:main");
 }
+
+#[test]
+fn selection_shadow_direction_and_composed_boundaries_follow_native_mutations() {
+    let mut vm = new_storage_test_vm("https://selection-shadow-state.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../../tests/fixtures/selection-shadow-state.js"
+        ))
+        .expect("shadow selections should retain their composed state"),
+        ""
+    );
+}

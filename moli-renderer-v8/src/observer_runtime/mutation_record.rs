@@ -31,8 +31,8 @@ pub(super) fn build_object<'s>(
                 .and_then(|namespace| v8_string(scope, namespace))
                 .map(v8::Local::<v8::Value>::from)
                 .unwrap_or_else(|| v8::null(scope).into());
-            let added_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, &[]);
-            let removed_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, &[]);
+            let added_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, None);
+            let removed_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, None);
             (
                 v8str(scope, "attributes").into(),
                 v8_string(scope, attribute_name)?.into(),
@@ -49,8 +49,8 @@ pub(super) fn build_object<'s>(
             )
         }
         QueuedMutationRecordKind::CharacterData { old_value } => {
-            let added_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, &[]);
-            let removed_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, &[]);
+            let added_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, None);
+            let removed_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, None);
             (
                 v8str(scope, "characterData").into(),
                 v8::null(scope).into(),
@@ -72,9 +72,10 @@ pub(super) fn build_object<'s>(
             previous_sibling,
             next_sibling,
         } => {
-            let added_nodes = build_static_handle_node_list_wrapper(scope, host_ptr, added_nodes);
+            let added_nodes =
+                build_static_handle_node_list_wrapper(scope, host_ptr, Some(added_nodes));
             let removed_nodes =
-                build_static_handle_node_list_wrapper(scope, host_ptr, removed_nodes);
+                build_static_handle_node_list_wrapper(scope, host_ptr, Some(removed_nodes));
             let previous_sibling = previous_sibling
                 .and_then(|handle| wrap_node_handle(scope, host_ptr, handle))
                 .map(v8::Local::<v8::Value>::from)

@@ -1388,6 +1388,24 @@ impl DocumentRuntime {
             );
         }
 
+        if namespace.is_none()
+            && name.eq_ignore_ascii_case("inert")
+            && old_value.is_none()
+            && new_value.is_some()
+            && self
+                .dom_host
+                .node(handle)
+                .and_then(Node::as_element)
+                .is_some_and(|element| {
+                    element.namespace() == crate::native_bridge::document::XHTML_NS
+                })
+            && let Some(active) = self.active_element_handle()
+        {
+            crate::native_bridge::element::schedule_focus_blur_if_needed(
+                unsafe { &mut *host_ptr },
+                active,
+            );
+        }
         if namespace.is_none() {
             if name.eq_ignore_ascii_case("multiple")
                 && old_value.is_some()
@@ -1761,6 +1779,35 @@ impl DocumentRuntime {
             }
         }
         !changed_handles.is_empty()
+    }
+
+    /// Picking an option dirties it even if it was already selected. Peers
+    /// deselected as a consequence retain their own dirty flags.
+    pub(crate) fn pick_select_option(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        picked: DomHandle,
+    ) -> bool {
+        let previous = self.dom_host.select_selected_option_elements(select);
+        for &peer in &previous {
+            if peer != picked
+                && let Some(element) = self.dom_host.element(peer)
+                && element.selected()
+            {
+                self.set_selected_state_with_dirty(
+                    scope,
+                    host_ptr,
+                    peer,
+                    false,
+                    element.selected_dirty(),
+                );
+            }
+        }
+        self.set_selected_state_with_dirty(scope, host_ptr, picked, true, true);
+        self.set_select_explicit_none(scope, host_ptr, select, false);
+        previous.as_slice() != [picked]
     }
 
     /// Apply a complete set of option states before notifying a select's listeners.
@@ -2188,36 +2235,37 @@ fn start_connected_child_document_script(
             mode,
             source_kind,
         } => {
-            match unsafe { &mut *host_ptr }
-                .queue_child_dynamic_external_classic_script_for_current_document(
-                    scope,
-                    owner_document_handle,
-                    node,
-                    &preparation,
-                    &source,
-                    kind,
-                    mode,
-                    source_kind,
-                ) {
-                Ok(true) => {}
-                Ok(false) => tracing::debug!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    kind = ?kind,
-                    mode = ?mode,
-                    source_kind = ?source_kind,
-                    "child runtime script has no supported current-document queue"
-                ),
-                Err(error) => tracing::warn!(
-                    node = ?node,
-                    owner_document_handle = ?owner_document_handle,
-                    %error,
-                    "failed to prepare child runtime external classic script"
-                ),
-            }
+            PageScriptHost::queue_child_dynamic_document_script(
+                scope,
+                host_ptr,
+                owner_document_handle,
+                node,
+                |position| {
+                    crate::host::build_runtime_prepared_script(
+                        &preparation,
+                        node,
+                        position,
+                        None,
+                        &source,
+                        source_kind,
+                        kind,
+                        mode,
+                    )
+                },
+            );
         }
         RuntimeScriptStartDecision::RejectExternalImportMap
-        | RuntimeScriptStartDecision::QueueFailed { .. } => {}
+        | RuntimeScriptStartDecision::QueueFailed { .. } => {
+            // Preparation is terminal even if src is changed again before the
+            // queued error event runs.
+            let _ = runtime.dom_host.set_script_already_started(node, true);
+            let host = unsafe { &mut *host_ptr };
+            if let Some(child) =
+                host.child_browsing_context_handle_by_document_handle(scope, owner_document_handle)
+            {
+                host.queue_child_script_preparation_error(child, node);
+            }
+        }
         RuntimeScriptStartDecision::RegisterImportMap { source } => {
             PageScriptHost::register_child_dynamic_document_import_map(
                 scope,

@@ -16,7 +16,7 @@
       value[0] = 'green';
       if (String(outer) !== 'var(--shade,green suffix)') throw new Error('stale worker fallback');
       value[0] = ref;
-      if (String(outer) !== '') throw new Error('worker fallback cycle');
+      if (String(value) !== '' || String(outer) !== '') throw new Error('worker fallback cycle');
       let rejected = false;
       try { new Proxy(value, {}).length; } catch (e) { rejected = e instanceof TypeError; }
       if (!rejected) throw new Error('worker receiver brand');

@@ -27,10 +27,8 @@ pub(crate) fn capture_font_face_request_context(
 pub(crate) fn resolve_font_face_sources(
     scope: &mut v8::PinScope<'_, '_>,
     request_context: Option<WindowExecutionContextIdentity>,
-    sources: Vec<moli_css_parse::CssFontSource>,
-) -> Vec<moli_css_parse::CssFontSource> {
-    use moli_css_parse::CssFontSource;
-
+    source: &str,
+) -> Option<Vec<moli_css_parse::CssFontSource>> {
     let base = crate::worker::worker_current_script_url(scope).or_else(|| {
         crate::util::context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
             let host = unsafe { &*host_ptr };
@@ -39,17 +37,7 @@ pub(crate) fn resolve_font_face_sources(
             subresource_api_base_url(scope, host, identity.dispatch_scope())
         })
     });
-    sources
-        .into_iter()
-        .filter_map(|source| match source {
-            CssFontSource::Local(_) => Some(source),
-            CssFontSource::Url(url) => base
-                .as_ref()
-                .map_or_else(|| url::Url::parse(&url), |base| base.join(&url))
-                .ok()
-                .map(|url| CssFontSource::Url(url.into())),
-        })
-        .collect()
+    moli_css_parse::parse_font_face_sources(source, base)
 }
 
 /// Explicit CSS Font Loading requests share document ownership, CORS and the
@@ -58,13 +46,11 @@ pub(crate) fn start_font_face_fetch<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
     request_context: Option<WindowExecutionContextIdentity>,
-    source: &str,
+    request_url: url::Url,
     stylesheet_url: Option<&url::Url>,
 ) -> Result<FontFaceFetchStart> {
     if crate::worker::get_worker_state(scope).is_some() {
-        let url =
-            url::Url::parse(source).context("failed to resolve worker FontFace source URL")?;
-        return crate::worker::start_worker_font_face_fetch(scope, face, url)
+        return crate::worker::start_worker_font_face_fetch(scope, face, request_url)
             .map_err(anyhow::Error::msg)
             .map(|()| FontFaceFetchStart::Pending);
     }
@@ -83,7 +69,6 @@ pub(crate) fn start_font_face_fetch<'s>(
     let environment = host
         .subresource_request_environment(&resource_loader, owner)
         .context("Document request environment is unavailable")?;
-    let request_url = environment.base_url.join(source)?;
     ensure!(
         host.font_request_allowed_by_csp(
             scope,

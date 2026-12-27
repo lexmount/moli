@@ -14,7 +14,7 @@ fn element_scroll_into_view_surface_is_available() {
                 protoType: typeof Element.prototype.scrollIntoView,
                 inElement: "scrollIntoView" in div,
                 ownProperty: Object.prototype.hasOwnProperty.call(div, "scrollIntoView"),
-                callResult: String(div.scrollIntoView({ block: "center" })),
+                returnsPromise: div.scrollIntoView({ block: "center" }) instanceof Promise,
                 protoEnumerable: Object.prototype.propertyIsEnumerable.call(Element.prototype, "scrollIntoView")
               });
             })()
@@ -24,7 +24,7 @@ fn element_scroll_into_view_surface_is_available() {
 
     assert_eq!(
         result,
-        r#"{"instanceType":"function","protoType":"function","inElement":true,"ownProperty":false,"callResult":"undefined","protoEnumerable":true}"#
+        r#"{"instanceType":"function","protoType":"function","inElement":true,"ownProperty":false,"returnsPromise":true,"protoEnumerable":true}"#
     );
 }
 #[cfg(feature = "devtools")]

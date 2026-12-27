@@ -1,9 +1,9 @@
 use crate::webidl;
+use style::properties::PropertyId;
 
 pub(crate) use moli_css_parse::{camel_case_style_property_name, canonical_style_property_name};
 pub(crate) use moli_dom::native::inline_style::{
     CssInlineStyleDeclarationState, CssomStyleAttribute, InlineStyleParseContext,
-    mask_compat_property_name,
 };
 
 /// A family-name token that CSSOM can emit without quoting or escaping.
@@ -16,16 +16,25 @@ pub(crate) fn is_unescaped_font_family_identifier(value: &str) -> bool {
         && bytes.all(|b| name_start(b) || b.is_ascii_digit() || b == b'-')
 }
 
+/// Rule CSSOM may receive a descriptor (for example, @font-face src).
+/// Only carry an ID when the calling API has already resolved a property.
+#[derive(Clone, Copy)]
+pub(crate) enum CssomProperty<'a> {
+    Name(&'a str),
+    Id(&'a PropertyId),
+}
+
 /// A single CSSOM mutation. Resolve URLs and quirks in the destination's
 /// parser context and commit any Typed OM inputs with that same declaration.
+#[derive(Clone, Copy)]
 pub(crate) enum CssPropertyInput<'a> {
     Cssom {
-        name: &'a str,
+        property: CssomProperty<'a>,
         value: &'a str,
         priority: bool,
     },
     Typed {
-        name: &'a str,
+        property: &'a PropertyId,
         values: &'a [style::moli_declaration_block::TypedInput],
         append: bool,
     },
@@ -34,33 +43,54 @@ pub(crate) enum CssPropertyInput<'a> {
 impl<'a> CssPropertyInput<'a> {
     pub(crate) fn cssom(name: &'a str, value: &'a str, priority: bool) -> Self {
         Self::Cssom {
-            name,
+            property: CssomProperty::Name(name),
+            value,
+            priority,
+        }
+    }
+
+    pub(crate) fn cssom_by_id(property: &'a PropertyId, value: &'a str, priority: bool) -> Self {
+        Self::Cssom {
+            property: CssomProperty::Id(property),
             value,
             priority,
         }
     }
 
     pub(crate) fn parse(
-        &self,
+        self,
         context: &style::parser::ParserContext<'_>,
         existing: Option<&moli_css_parse::CssDeclarationBlock>,
     ) -> Option<moli_css_parse::ParsedCssomProperty> {
         use moli_css_parse::ParsedCssomProperty;
         match self {
             Self::Cssom {
-                name,
+                property,
                 value,
                 priority,
-            } => ParsedCssomProperty::parse(name, value, *priority, context),
+            } => match property {
+                CssomProperty::Name(name) => {
+                    ParsedCssomProperty::parse(name, value, priority, context)
+                }
+                CssomProperty::Id(id) => {
+                    ParsedCssomProperty::parse_by_id(id.clone(), value, priority, context)
+                }
+            },
             Self::Typed {
-                name,
+                property,
                 values,
                 append,
             } => {
                 let prepare = |previous: Option<&style::properties::PropertyDeclarationBlock>| {
-                    ParsedCssomProperty::from_typed(name, values, *append, previous, context)
+                    ParsedCssomProperty::from_typed_by_id(
+                        property.clone(),
+                        values,
+                        append,
+                        previous,
+                        context,
+                    )
                 };
-                match existing.filter(|_| *append) {
+                match existing.filter(|_| append) {
                     Some(block) => block.with_declarations(|previous| prepare(Some(previous))),
                     None => prepare(None),
                 }

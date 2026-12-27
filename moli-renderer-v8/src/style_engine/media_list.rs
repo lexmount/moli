@@ -142,23 +142,6 @@ impl DocumentMedia {
     }
 }
 
-pub(crate) fn evaluate_media_query_list(
-    media_text: &str,
-    environment: StyloStyleEnvironment,
-    viewport: StyleViewport,
-) -> bool {
-    if media_text.is_empty() {
-        return true;
-    }
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
-    evaluate_parsed_media_list(
-        &moli_css_parse::parse_media_query_list(media_text),
-        environment,
-        viewport,
-        QuirksMode::NoQuirks,
-    )
-}
-
 pub(crate) fn evaluate_parsed_media_list(
     media: &MediaList,
     environment: StyloStyleEnvironment,
@@ -180,6 +163,20 @@ mod tests {
         append_media_query_list_medium as append, delete_media_query_list_medium as delete,
         parse_media_query_list as parse,
     };
+
+    fn evaluate_media_query_list(
+        media_text: &str,
+        environment: StyloStyleEnvironment,
+        viewport: StyleViewport,
+    ) -> bool {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        evaluate_parsed_media_list(
+            &parse(media_text),
+            environment,
+            viewport,
+            QuirksMode::NoQuirks,
+        )
+    }
 
     #[test]
     fn source_sizes_share_syntax_only_within_a_document_and_parsing_mode() {

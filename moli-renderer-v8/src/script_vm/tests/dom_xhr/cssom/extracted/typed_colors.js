@@ -1,0 +1,124 @@
+(() => {
+  function assert(ok, message) { if (!ok) throw new Error(message); }
+  function throws(name, operation) {
+    try { operation(); } catch (error) {
+      assert(error.name === name, 'expected ' + name + ', got ' + error.name);
+      return;
+    }
+    throw new Error('expected ' + name);
+  }
+
+  const r = new CSSMathSum(CSS.percent(10), CSS.percent(20));
+  const rgb = new CSSRGB(r, 0.5, CSS.number(255), 0.25);
+  assert(rgb instanceof CSSColorValue && rgb instanceof CSSStyleValue, 'color inheritance');
+  assert(rgb.r === r && rgb.g.value === 50 && rgb.alpha.value === 25, 'RGB components');
+  throws('SyntaxError', () => { rgb.r = CSS.px(1); });
+  assert(rgb.r === r, 'invalid write preserves the component');
+  const element = document.createElement('div');
+  element.attributeStyleMap.set('color', rgb);
+  assert(element.style.color !== '', 'typed color declaration');
+  const live = new CSSRGB(0, 0, 0);
+  const green = Object.getOwnPropertyDescriptor(CSSRGB.prototype, 'g');
+  Object.setPrototypeOf(live, CSSHSL.prototype);
+  green.set.call(live, CSS.number(64));
+  assert(green.get.call(live).value === 64, 'native type selects the component grammar');
+  throws('TypeError', () => green.set.call(new CSSHSL(10, 0, 0), CSS.number(32)));
+  element.attributeStyleMap.set('border', live);
+  assert(element.style.borderTopColor === 'rgb(0, 64, 0)' &&
+         element.style.borderTopWidth === 'medium', 'shorthand preserves specified defaults');
+  element.attributeStyleMap.set('background', live);
+  assert(element.style.backgroundPosition === '0% 0%', 'single color resets background position');
+  const missing = new CSSKeywordValue('none');
+  rgb.r = missing;
+  assert(rgb.r === missing && rgb.toString().startsWith('rgb(none'), 'missing component');
+
+  const hsl = CSSColorValue.parse('hsl(195, 100%, 50%)');
+  assert(hsl instanceof CSSHSL && hsl.h.unit === 'deg' && hsl.h.value === 195, 'HSL parsing');
+  assert(CSSColorValue.parse('#00bfff').b.value === 255, 'RGB parsing');
+  throws('SyntaxError', () => CSSColorValue.parse('initial'));
+  throws('TypeError', () => new CSSHSL(CSS.px(1), 0.5, 0.5));
+
+  const color = CSSColorValue.parse('color(display-p3 0 0.5 1 / 0.25)');
+  assert(color instanceof CSSColor && color.colorSpace.value === 'display-p3', 'predefined space');
+  const channels = color.channels;
+  assert(Array.isArray(channels) && channels.length === 3 && channels[1].value === 50, 'channels');
+  throws('SyntaxError', () => channels.push(CSS.px(2)));
+  assert(channels.length === 3 && !Reflect.set(channels, '5', 1), 'dense channels');
+  assert(!Reflect.deleteProperty(channels, '0') && !Reflect.set(channels, 'length', 4), 'no holes');
+  color.channels = [0.4, CSS.percent(50), 'none'];
+  assert(color.channels === channels && channels[0].value === 40 && channels[2].value === 'none',
+         'replace contents of the same array');
+  Object.defineProperty(channels, '1', { value: 0.3 });
+  assert(channels[1].value === 30 && CSSStyleValue.prototype.toString.call(color) ===
+         'color(display-p3 40% 30% none / 25%)', 'native serialization after mutation');
+  Object.defineProperty(channels, 'label', {
+    get() { return this.marker; },
+    set(value) { this.marker = value; },
+  });
+  const derived = Object.create(channels);
+  derived.label = 'derived array';
+  assert(derived.label === 'derived array' && channels.label === undefined,
+         'ordinary property access preserves the receiver');
+  assert(!Reflect.preventExtensions(channels), 'the channel list stays extensible');
+  channels['01'] = 'ordinary';
+  channels[4294967295] = 'also ordinary';
+  assert(channels.length === 3 && channels['01'] === 'ordinary' &&
+         channels[4294967295] === 'also ordinary', 'canonical array indices only');
+  throws('RangeError', () => { channels.length = 1.5; });
+  throws('TypeError', () => { color.channels = [0.1, Symbol()]; });
+  assert(channels[0].value === 40 && channels.length === 3, 'convert the sequence before clearing');
+  throws('SyntaxError', () => { color.channels = [0.25, CSS.px(2)]; });
+  assert(channels.length === 1 && channels[0].value === 25, 'rectify in order after clearing');
+  assert(!Reflect.set(channels, '1', { toString() { channels.length = 0; return 'none'; } }),
+         'reentrant conversion cannot leave holes');
+  assert(channels.length === 0 && !(1 in channels), 'no inherited or missing entries');
+
+  const relative = CSSColorValue.parse('rgb(from red calc(r / 2) g b)');
+  assert(relative instanceof CSSRGB && relative.r.value === 127.5, 'relative rgb');
+  assert(CSSColorValue.parse('color(srgb 1 0 0)') instanceof CSSColor, 'predefined srgb');
+  const unresolved = CSSColorValue.parse('rgb(from currentColor r g b)');
+  element.attributeStyleMap.set('color', unresolved);
+  assert(element.style.color === String(unresolved), 'unresolved origin survives write-back');
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('div {}');
+  const rule = sheet.cssRules[0];
+  const red = CSS.number(127.49999);
+  const exact = new CSSRGB(red, 0, 0);
+  assert(String(exact).startsWith('rgb(127.5 '), 'public serialization rounds the component');
+  Object.defineProperty(exact, 'toString', { value() { throw new Error('author toString'); } });
+  for (const [map, style] of [[element.attributeStyleMap, element.style], [rule.styleMap, rule.style]]) {
+    for (const [name, keyword] of [['color', 'GrayText'], ['background-color', 'Canvas']]) {
+      const system = CSSColorValue.parse(keyword);
+      assert(system.value === keyword.toLowerCase(), 'system color keyword');
+      map.set(name, system);
+      assert(style.getPropertyValue(name).toLowerCase() === system.value, 'system color write');
+      assert(map.get(name).constructor === CSSStyleValue, 'system color property stays opaque');
+    }
+    red.value = 127.49999;
+    map.set('color', exact);
+    red.value = 128.50001;
+    assert(style.color === 'rgb(127, 0, 0)', 'writes snapshot unrounded components');
+    map.set('border-color', exact);
+    assert(style.borderTopColor === 'rgb(129, 0, 0)', 'a subsequent shorthand write sees live values');
+    map.set('color', new CSSRGB(new CSSMathSum(CSS.number(127.49999), CSS.number(0)), 0, 0));
+    assert(style.color === 'rgb(127, 0, 0)', 'unrounded math leaves');
+    throws('TypeError', () => map.set('width', exact));
+    throws('TypeError', () => map.set('--color', exact));
+    throws('TypeError', () => map.set('color', color));
+    color.channels = [0.25, 'none', 0];
+    throws('TypeError', () => { color.colorSpace.value = ''; });
+    assert(color.colorSpace.value === 'display-p3', 'failed keyword setter preserves the value');
+    color.colorSpace = '';
+    throws('TypeError', () => map.set('color', color));
+    color.colorSpace.value = 'lab';
+    throws('TypeError', () => map.set('color', color));
+    assert(style.color === 'rgb(127, 0, 0)', 'failed writes did not touch the declaration');
+    color.colorSpace.value = 'display-p3';
+    map.set('color', color);
+    assert(style.color === 'color(display-p3 0.25 none 0 / 0.25)', 'predefined color with missing component');
+    color.channels = [];
+  }
+  missing.value = 'invalid';
+  throws('TypeError', () => element.attributeStyleMap.set('color', rgb));
+  return true;
+})()

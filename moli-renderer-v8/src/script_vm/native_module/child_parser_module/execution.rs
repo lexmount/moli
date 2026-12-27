@@ -7,9 +7,7 @@ use crate::{
         DocumentScriptExecutionOutcome, FrameModuleScriptDocumentScriptHooks,
         FrameModuleScriptEvaluationStart,
     },
-    frame_owner_model::{
-        FrameDocumentScriptElementEventKind, FrameDocumentTaskOwner, FrameRealmId,
-    },
+    frame_owner_model::{FrameDocumentTaskOwner, FrameRealmId, ScriptEventKind},
     module_runtime::{ModuleEntryId, ModuleLoadError},
     types::ScriptMode,
 };
@@ -43,7 +41,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-            work.load_delay_token(),
+            work.load_delay(),
         )
     }
 
@@ -56,7 +54,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-            work.load_delay_token(),
+            work.load_delay(),
         )
     }
 
@@ -69,7 +67,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-            work.load_delay_token(),
+            work.load_delay(),
         )
     }
 
@@ -108,7 +106,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
             let released = self.release_module_script_load_delay(
                 work.owner(),
                 work.script().mode,
-                work.load_delay_token(),
+                work.load_delay(),
             );
             if released || order_released {
                 self.queue_lifecycle_followups_for_module_work(work.owner(), work.realm_id());
@@ -124,19 +122,13 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
         work: &DocumentModuleGraphReadyWork,
         _root_entry: ModuleEntryId,
     ) -> Self::Output<'owner> {
-        self.complete_parser_deferred_module_script(
+        self.finish_module_script(
             work.owner(),
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-        );
-        self.release_module_script_load_delay(
-            work.owner(),
-            work.script().mode,
-            work.load_delay_token(),
-        );
-        self.queue_lifecycle_followups_for_module_work(work.owner(), work.realm_id());
-        DocumentScriptExecutionOutcome::Progressed
+            work.load_delay(),
+        )
     }
 
     fn finish_graph_evaluation_pending<'owner>(
@@ -144,19 +136,13 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
         work: &DocumentModuleGraphReadyWork,
         _root_entry: ModuleEntryId,
     ) -> Self::Output<'owner> {
-        self.complete_parser_deferred_module_script(
+        self.finish_module_script(
             work.owner(),
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-        );
-        self.release_module_script_load_delay(
-            work.owner(),
-            work.script().mode,
-            work.load_delay_token(),
-        );
-        self.queue_lifecycle_followups_for_module_work(work.owner(), work.realm_id());
-        DocumentScriptExecutionOutcome::Progressed
+            work.load_delay(),
+        )
     }
 
     fn finish_graph_evaluation_failed<'owner>(
@@ -164,25 +150,19 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
         work: &DocumentModuleGraphReadyWork,
         _error: &ModuleLoadError,
     ) -> Self::Output<'owner> {
-        self.complete_parser_deferred_module_script(
+        self.finish_module_script(
             work.owner(),
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-        );
-        self.release_module_script_load_delay(
-            work.owner(),
-            work.script().mode,
-            work.load_delay_token(),
-        );
-        self.queue_lifecycle_followups_for_module_work(work.owner(), work.realm_id());
-        DocumentScriptExecutionOutcome::Progressed
+            work.load_delay(),
+        )
     }
 
     fn dispatch_script_element_event(
         &mut self,
         work: &DocumentModuleGraphReadyWork,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         self.dispatch_script_element_event_for_route_parts(
             work.owner(),
@@ -209,7 +189,7 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
     fn dispatch_graph_failure_script_element_event(
         &mut self,
         work: &DocumentModuleGraphFailedWork,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         self.dispatch_script_element_event_for_route_parts(
             work.owner(),
@@ -225,30 +205,20 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
     ) -> Self::Output<'owner> {
         self.vm
             .emit_module_script_load_failure(&work.script().url, work.error());
-        self.complete_parser_deferred_module_script(
+        self.finish_module_script(
             work.owner(),
             work.realm_id(),
             work.script().mode,
             work.pending_script_id().key(),
-        );
-        self.release_module_script_load_delay(
-            work.owner(),
-            work.script().mode,
-            work.load_delay_token(),
-        );
-        self.queue_lifecycle_followups_for_module_work(work.owner(), work.realm_id());
-        DocumentScriptExecutionOutcome::Progressed
+            work.load_delay(),
+        )
     }
 
     fn finish_evaluation_rejected<'owner>(
         &'owner mut self,
         work: &DocumentModuleGraphReadyWork,
     ) -> Self::Output<'owner> {
-        self.release_module_script_load_delay(
-            work.owner(),
-            work.script().mode,
-            work.load_delay_token(),
-        );
+        self.release_module_script_load_delay(work.owner(), work.script().mode, work.load_delay());
         self.queue_lifecycle_followups_for_module_work(work.owner(), work.realm_id());
         DocumentScriptExecutionOutcome::Progressed
     }
@@ -266,6 +236,20 @@ impl FrameModuleScriptDocumentScriptHooks for ChildModuleScriptExecutionOwner<'_
 }
 
 impl ChildModuleScriptExecutionOwner<'_> {
+    fn finish_module_script(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+        realm_id: FrameRealmId,
+        mode: ScriptMode,
+        pending_script_key: crate::document_script_scheduler::ParserPendingScriptKey,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
+    ) -> DocumentScriptExecutionOutcome {
+        self.complete_parser_deferred_module_script(owner, realm_id, mode, pending_script_key);
+        self.release_module_script_load_delay(owner, mode, load_delay);
+        self.queue_lifecycle_followups_for_module_work(owner, realm_id);
+        DocumentScriptExecutionOutcome::Progressed
+    }
+
     fn complete_parser_deferred_module_script(
         &mut self,
         owner: FrameDocumentTaskOwner,
@@ -323,7 +307,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        kind: FrameDocumentScriptElementEventKind,
+        kind: ScriptEventKind,
     ) -> Result<()> {
         ChildDocumentEventOwner::new(self.vm)
             .dispatch_script_element_event_for_parts_selected_task_body(
@@ -355,7 +339,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         realm_id: FrameRealmId,
         mode: ScriptMode,
         pending_script_key: crate::document_script_scheduler::ParserPendingScriptKey,
-        load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> std::result::Result<(), DocumentScriptExecutionOutcome> {
         let current = self.check_current_frame_parser_module_route(owner, realm_id);
         if current.is_err() && mode == ScriptMode::ModuleDefer {
@@ -374,15 +358,14 @@ impl ChildModuleScriptExecutionOwner<'_> {
                 "disposed stale child module-defer execution work"
             );
             if order_slot_released {
-                let released = self.release_module_script_load_delay(owner, mode, load_delay_token);
+                let released = self.release_module_script_load_delay(owner, mode, load_delay);
                 if released {
                     self.queue_lifecycle_followups_for_module_work(owner, realm_id);
                 }
                 return Err(DocumentScriptExecutionOutcome::Progressed);
             }
         }
-        if current.is_err() && self.release_module_script_load_delay(owner, mode, load_delay_token)
-        {
+        if current.is_err() && self.release_module_script_load_delay(owner, mode, load_delay) {
             self.queue_lifecycle_followups_for_module_work(owner, realm_id);
             return Err(DocumentScriptExecutionOutcome::Progressed);
         }
@@ -393,7 +376,7 @@ impl ChildModuleScriptExecutionOwner<'_> {
         &mut self,
         owner: FrameDocumentTaskOwner,
         mode: ScriptMode,
-        load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
+        load_delay: crate::frame_owner_model::DocumentLoadDelay,
     ) -> bool {
         let released = self
             .vm
@@ -401,13 +384,13 @@ impl ChildModuleScriptExecutionOwner<'_> {
             .borrow_mut()
             .release_child_module_script_load_delay(
                 owner,
-                load_delay_token,
+                load_delay,
                 mode == ScriptMode::ModuleDefer,
             );
         tracing::debug!(
             ?owner,
             ?mode,
-            ?load_delay_token,
+            ?load_delay,
             released,
             "released child module-script lifecycle delay at execution terminal"
         );

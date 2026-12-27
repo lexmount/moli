@@ -144,6 +144,76 @@ async fn service_worker_get_registration_uses_inherited_blank_popup_and_srcdoc_s
 }
 
 #[tokio::test]
+async fn navigator_service_worker_update_preserves_identity_and_rejects_stale_receivers() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/workers/sw.js", "text/javascript", "// first"),
+        ("/app/workers/sw.js", "text/javascript", "// second"),
+        ("/app/workers/sw.js", "text/javascript", "// second"),
+        (
+            "/app/workers/sw.js",
+            "text/javascript",
+            "// new registration",
+        ),
+        ("/app/workers/sw.js", "text/javascript", "// new update"),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(r#"
+      globalThis.__updateIdentity = 'pending';
+      (async () => {
+        const activated = async r => {
+          const w = r.installing || r.waiting || r.active;
+          if (w.state !== 'activated') await new Promise(resolve => w.addEventListener('statechange', () => {
+            if (w.state === 'activated') resolve();
+          }));
+        };
+        const errorName = async p => { try { await p; return 'success'; } catch(e) { return e.name; } };
+        const register = () => navigator.serviceWorker.register('workers/sw.js', {scope:'workers/'});
+        const r = await register();
+        let found = 0;
+        r.addEventListener('updatefound', () => found++);
+        await activated(r);
+        const initial = found;
+        const receivers = [];
+        for (const fake of [{}, Object.create(r), new Proxy(r, {}), null]) {
+          const p = Reflect.apply(r.update, fake, []);
+          receivers.push(p instanceof Promise && await errorName(p) === 'TypeError');
+        }
+        const before = r.active;
+        const order = [];
+        r.addEventListener('updatefound', () => order.push('event'), {once:true});
+        const updated = await r.update(); order.push('promise');
+        await activated(r);
+        const changed = before !== r.active;
+        const current = r.active;
+        const unchanged = await r.update({get unused(){throw new Error('argument read');}});
+        const stable = unchanged === r && current === r.active && found === 2;
+        await r.unregister();
+        const removed = await errorName(r.update());
+        const replacement = await register();
+        await activated(replacement);
+        const stale = await errorName(r.update());
+        const again = await replacement.update();
+        await activated(replacement);
+        const lookup = await navigator.serviceWorker.getRegistration('workers/client');
+        globalThis.__updateIdentity = [r.update.name, r.update.length, initial,
+          receivers.every(Boolean), updated === r, changed, order.join(','), stable,
+          removed, stale, replacement !== r, again === replacement, lookup === replacement].join('|');
+        await replacement.unregister();
+      })().catch(e => globalThis.__updateIdentity = 'error:' + e);
+    "#).expect("update identity probe");
+    drain_service_worker_test_until_eval_equals(&mut vm, &runtime, &loader,
+        "String(globalThis.__updateIdentity)",
+        "update|0|1|true|true|true|promise,event|true|InvalidStateError|InvalidStateError|true|true|true",
+    ).await;
+    server.await.expect("update identity server");
+}
+
+#[tokio::test]
 async fn navigator_service_worker_update_check_failure_rejects_register_with_type_error() {
     let (base_url, server) = spawn_service_worker_response_server_with_headers(vec![
         (

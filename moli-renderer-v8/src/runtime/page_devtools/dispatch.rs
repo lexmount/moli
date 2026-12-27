@@ -698,8 +698,9 @@ impl PageVm {
             ))),
             RendererDevToolsPageCommand::AccessibilityChildNodePayloadsForNode {
                 reference,
+                list_marker,
             } => Ok(RendererPageReply::DevTools(RendererDevToolsPageReply::OptionalAccessibilityPayloadsForObjectId(
-                self.accessibility_child_node_payloads_for_node(reference),
+                self.accessibility_child_node_payloads_for_node(reference, list_marker),
             ))),
             RendererDevToolsPageCommand::AccessibilityPartialTreePayloadsForNode {
                 reference,

@@ -2626,6 +2626,31 @@ async fn lightweight_popup_blob_document_executes_before_load_and_handles_wasm_m
         "script:true:true|load:true|popup:true:0|top:true:true:0"
     );
 }
+
+#[tokio::test]
+async fn popup_live_document_csp_blocked_script_cannot_execute_after_adoption() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://popup-live-blocked-adoption.test/",
+        "<!doctype html><body>opener",
+        &loader,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const w = open(), d = w.document;
+  globalThis.__popupBlockedStream = 0;
+  try {
+    d.open();
+    d.write('<!doctype html><meta http-equiv="Content-Security-Policy" content="script-src &apos;none&apos;"><body><script id=s>window.__popupBlockedStream++</script>');
+    d.close();
+    document.body.appendChild(d.getElementById('s'));
+    return String(__popupBlockedStream);
+  } finally { w.close(); }
+})()
+"#).unwrap();
+    assert_eq!(result, "0");
+}
+
 #[tokio::test]
 async fn lightweight_popup_document_script_scan_uses_native_dom_after_page_method_tamper() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

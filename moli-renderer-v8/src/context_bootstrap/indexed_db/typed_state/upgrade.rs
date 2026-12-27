@@ -5,6 +5,15 @@ pub(super) struct IndexedDbUpgradeMetadata {
     pub(super) stores: Rc<StoreMap>,
 }
 
+pub(in crate::context_bootstrap::indexed_db) fn sync_transaction_scope_from_database<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transaction: v8::Local<'s, v8::Object>,
+    database: v8::Local<'s, v8::Object>,
+) {
+    let store_names = indexed_db_database_store_names(scope, database);
+    set_indexed_db_transaction_store_names(scope, transaction, &store_names);
+}
+
 pub(in crate::context_bootstrap::indexed_db) fn associate_indexed_db_upgrade_open<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     transaction: v8::Local<'s, v8::Object>,
@@ -61,96 +70,18 @@ pub(in crate::context_bootstrap::indexed_db) fn save_indexed_db_upgrade_metadata
     });
 }
 
-// Methods borrowed from another realm may create wrappers in a different
-// runtime table. Track those actual registration tables without rooting realms.
-pub(super) fn track_indexed_db_handle_table(
-    scope: &mut v8::PinScope<'_, '_>,
-    database: v8::Local<'_, v8::Object>,
-    handles: &Rc<RefCell<IndexedDbRuntimeStateTable>>,
-) {
-    let table = indexed_db_runtime_state_table_for_object(scope, database);
-    if Rc::ptr_eq(&table, handles) {
-        return;
-    }
-    let Some(id) = indexed_db_typed_state_id(scope, database) else {
-        return;
-    };
-    let mut table = table.borrow_mut();
-    let Some(database) = table.databases.get_mut(&id) else {
-        return;
-    };
-    database
-        .handle_tables
-        .retain(|table| table.strong_count() != 0);
-    let handles = Rc::downgrade(handles);
-    if !database
-        .handle_tables
-        .iter()
-        .any(|table| table.ptr_eq(&handles))
-    {
-        database.handle_tables.push(handles);
-    }
-}
-
-pub(super) fn indexed_db_handle_tables(
-    scope: &mut v8::PinScope<'_, '_>,
-    database: v8::Local<'_, v8::Object>,
-) -> Vec<Rc<RefCell<IndexedDbRuntimeStateTable>>> {
-    let owner = indexed_db_runtime_state_table_for_object(scope, database);
-    let mut tables = vec![Rc::clone(&owner)];
-    if let Some(id) = indexed_db_typed_state_id(scope, database)
-        && let Some(database) = owner.borrow_mut().databases.get_mut(&id)
-    {
-        database.handle_tables.retain(|table| {
-            if let Some(table) = table.upgrade() {
-                tables.push(table);
-                true
-            } else {
-                false
-            }
-        });
-    }
-    tables
-}
-
 pub(in crate::context_bootstrap::indexed_db) fn restore_indexed_db_upgrade_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     transaction: v8::Local<'s, v8::Object>,
 ) {
-    let Some(transaction_id) = indexed_db_typed_state_id(scope, transaction) else {
+    let Some(database) = indexed_db_transaction_database(scope, transaction) else {
         return;
     };
-    let table = indexed_db_runtime_state_table_for_object(scope, transaction);
-    let database = {
-        let table = table.borrow();
-        let Some(state) = table.transactions.get(&transaction_id) else {
-            return;
-        };
-        let Some(database) = state.database.as_ref() else {
-            return;
-        };
-        let Ok(database) = v8::Local::<v8::Object>::try_from(database.to_local(scope)) else {
-            return;
-        };
-        database
-    };
-    let Some(id) = indexed_db_typed_state_id(scope, database) else {
+    if indexed_db_database_upgrade_transaction(scope, database) != Some(transaction) {
         return;
-    };
-    let table = indexed_db_runtime_state_table_for_object(scope, database);
+    }
     let snapshot = {
-        let mut table = table.borrow_mut();
-        let Some(state) = table.databases.get_mut(&id) else {
-            return;
-        };
-        if !state
-            .upgrade_transaction
-            .as_ref()
-            .is_some_and(|value| value.to_local(scope) == transaction)
-        {
-            return;
-        }
-        let Some(mirror) = state.mirror.upgrade() else {
+        let Some(mirror) = indexed_db_database_mirror(scope, database) else {
             return;
         };
         let mut mirror = mirror.borrow_mut();
@@ -162,154 +93,57 @@ pub(in crate::context_bootstrap::indexed_db) fn restore_indexed_db_upgrade_metad
     };
     let version = snapshot.version;
     let names = snapshot.stores.keys().cloned().collect::<Vec<_>>();
-    let tables = indexed_db_handle_tables(scope, database);
-    for table in &tables {
-        for store in table
-            .borrow()
-            .object_stores
-            .values()
-            .filter_map(std::rc::Weak::upgrade)
-        {
-            let mut store = store.borrow_mut();
-            if store.transaction.to_local(scope) != Some(transaction) {
-                continue;
-            }
-            // Replacements with the same name are separate object stores.
-            store.deleted = store.metadata.created_in_upgrade.get();
-            let metadata = if store.deleted {
-                store.metadata.without_indexes()
+    // IDs are never reused. A handle absent from the pre-upgrade snapshot
+    // was created during the upgrade and keeps its last name after abort.
+    let stores = snapshot
+        .stores
+        .values()
+        .map(|store| (store.id, store))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut indexes = std::collections::HashMap::new();
+    schema_handles::visit(
+        scope,
+        transaction,
+        schema_handles::STORES,
+        |scope, store| {
+            let Some(state) = object_store_native_state(scope, store) else {
+                return;
+            };
+            let mut store = state.borrow_mut();
+            let original = stores.get(&store.metadata.id).copied();
+            store.deleted = original.is_none();
+            if let Some(original) = original {
+                store.metadata = original.clone();
+                // deleteIndex can run without materializing an IDBIndex in
+                // this transaction. Restore the shared flag even in that case.
+                for index in original.indexes.values() {
+                    index.deleted.set(false);
+                    indexes.insert(index.id, index);
+                }
             } else {
-                store_by_id(&snapshot.stores, store.metadata.id)
-                    .cloned()
-                    .expect("existing store has upgrade snapshot")
-            };
-            store.metadata = metadata;
-        }
-    }
-    for table in &tables {
-        // An index and its object store may themselves belong to different
-        // tables. Resolve the store only after releasing the index-table borrow.
-        let indexes = table
-            .borrow()
-            .indexes
-            .iter()
-            .filter_map(|(id, index)| {
-                let index = index.upgrade()?;
-                let index = index.borrow();
-                let store = index.object_store.to_local(scope)?;
-                Some((*id, store, index.created_in_upgrade))
-            })
-            .collect::<Vec<_>>();
-        for (id, store, created_in_upgrade) in indexes {
-            if indexed_db_object_store_transaction(scope, store) != Some(transaction) {
-                continue;
+                store.metadata = store.metadata.without_indexes();
             }
-            let metadata = indexed_db_object_store_metadata(scope, store)
-                .expect("existing index has a retained object store");
-            // State lookup may sweep a collected alias. Do not retain a table
-            // borrow across another wrapper lookup.
-            let index = table
-                .borrow()
-                .indexes
-                .get(&id)
-                .and_then(std::rc::Weak::upgrade);
-            let Some(index) = index else {
-                continue;
+        },
+    );
+    schema_handles::visit(
+        scope,
+        transaction,
+        schema_handles::INDEXES,
+        |scope, index| {
+            let Some(state) = index_native_state(scope, index) else {
+                return;
             };
-            let mut index = index.borrow_mut();
-            index.deleted = created_in_upgrade;
-            if !created_in_upgrade {
-                index.info = metadata
-                    .index_by_id(index.schema_id)
-                    .expect("existing index has upgrade snapshot")
-                    .info
-                    .clone();
+            let mut index = state.borrow_mut();
+            let original = indexes.get(&index.metadata.id).copied();
+            if let Some(original) = original {
+                index.metadata = original.clone();
+            } else {
+                index.metadata.deleted.set(true);
             }
-        }
-    }
+        },
+    );
     set_indexed_db_database_version(scope, database, version);
     set_indexed_db_transaction_store_names(scope, transaction, &names);
-}
-
-// Update native metadata for every alias. Author shadows and cached keyPath
-// arrays belong to the handle and survive schema edits and rollback.
-pub(in crate::context_bootstrap::indexed_db) fn sync_indexed_db_store_handles<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    database: v8::Local<'s, v8::Object>,
-    store_id: StoreId,
-) {
-    let metadata = indexed_db_database_mirror(scope, database).and_then(|mirror| {
-        mirror
-            .borrow()
-            .metadata
-            .as_ref()
-            .and_then(|stores| store_by_id(stores, store_id).cloned())
-    });
-    let transaction = indexed_db_database_upgrade_transaction(scope, database);
-    for table in indexed_db_handle_tables(scope, database) {
-        for store in table
-            .borrow()
-            .object_stores
-            .values()
-            .filter_map(std::rc::Weak::upgrade)
-        {
-            let mut store = store.borrow_mut();
-            if store.deleted
-                || store.metadata.id != store_id
-                || store.database.to_local(scope) != Some(database)
-                || transaction.is_some_and(|transaction| {
-                    store.transaction.to_local(scope) != Some(transaction)
-                })
-            {
-                continue;
-            }
-            let metadata = match &metadata {
-                Some(metadata) => metadata.clone(),
-                None => {
-                    store.deleted = true;
-                    store.metadata.without_indexes()
-                }
-            };
-            store.metadata = metadata;
-        }
-    }
-}
-
-pub(in crate::context_bootstrap::indexed_db) fn mark_indexed_db_index_handles_deleted(
-    scope: &mut v8::PinScope<'_, '_>,
-    database: v8::Local<'_, v8::Object>,
-    store_id: StoreId,
-    index_id: IndexId,
-) {
-    for table in indexed_db_handle_tables(scope, database) {
-        let indexes = table
-            .borrow()
-            .indexes
-            .iter()
-            .filter_map(|(id, index)| {
-                let index = index.upgrade()?;
-                let index = index.borrow();
-                if index.schema_id != index_id {
-                    return None;
-                }
-                let store = index.object_store.to_local(scope)?;
-                Some((*id, store))
-            })
-            .collect::<Vec<_>>();
-        for (id, store) in indexes {
-            if !indexed_db_object_store_is_deleted(scope, store)
-                && indexed_db_object_store_id(scope, store) == Some(store_id)
-                && indexed_db_object_store_database(scope, store) == Some(database)
-                && let Some(index) = table
-                    .borrow()
-                    .indexes
-                    .get(&id)
-                    .and_then(std::rc::Weak::upgrade)
-            {
-                index.borrow_mut().deleted = true;
-            }
-        }
-    }
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn indexed_db_object_store_is_deleted(
@@ -331,7 +165,7 @@ pub(in crate::context_bootstrap::indexed_db) fn indexed_db_index_is_deleted(
         let Some(store) = index.object_store.to_local(scope) else {
             return true;
         };
-        (index.deleted, store)
+        (index.metadata.deleted.get(), store)
     };
     deleted || indexed_db_object_store_is_deleted(scope, store)
 }
