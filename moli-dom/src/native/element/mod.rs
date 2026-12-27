@@ -350,11 +350,11 @@ impl Element {
         self.rare_data.custom_element_state()
     }
 
-    pub fn custom_element_is_name(&self) -> Option<&str> {
+    pub fn custom_element_is_name(&self) -> Option<&DomStringValue> {
         self.rare_data.custom_element_is_name()
     }
 
-    pub fn set_custom_element_is_name(&mut self, is_name: Option<String>) -> bool {
+    pub fn set_custom_element_is_name(&mut self, is_name: Option<DomStringValue>) -> bool {
         self.rare_data.set_custom_element_is_name(is_name)
     }
 
