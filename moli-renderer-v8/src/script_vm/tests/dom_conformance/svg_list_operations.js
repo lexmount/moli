@@ -239,6 +239,32 @@
             );
           },
         };
+        if (type === 'Length') {
+          tests['length/float'] = () => {
+            const { base } = setup(),
+              a = base[0];
+            a.valueInSpecifiedUnits = 0.1;
+            return (
+              a.valueInSpecifiedUnits === Math.fround(0.1) &&
+              throws(() => (a.valueInSpecifiedUnits = 1e40), realm.TypeError)
+            );
+          };
+          tests['length/new-units'] = () => {
+            const { base, anim } = setup(),
+              a = base[0];
+            a.newValueSpecifiedUnits(6, 0.1);
+            return (
+              a.valueInSpecifiedUnits === Math.fround(0.1) && a.unitType === 6 && anim[0].unitType === 6
+            );
+          };
+          tests['length/readonly-float-first'] = () => {
+            const { anim } = setup();
+            return (
+              throws(() => (anim[0].value = 1e40), realm.TypeError) &&
+              throws(() => anim[0].newValueSpecifiedUnits(5, 1e40), realm.TypeError)
+            );
+          };
+        }
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
         for (const [method, length] of Object.entries(methods))
           check(label + '/descriptor/' + method, () => {
