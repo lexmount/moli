@@ -101,6 +101,13 @@
       first.compareDocumentPosition(descendant), descendant.compareDocumentPosition(first), owner.contains(first), first.contains(owner)]);
     owner.removeAttributeNode(first); owner.setAttributeNode(first);
     check(context + '/reinsert-position', [34, 36], () => [first.compareDocumentPosition(second), second.compareDocumentPosition(first)]);
+    owner.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns', 'urn:default');
+    for (const data of [doc.createComment('comment'), doc.createTextNode('text'), doc.createProcessingInstruction('target', 'data')]) {
+      owner.appendChild(data);
+      check(context + '/character-data-namespace/' + data.nodeType, ['p', 'p', 'p'], () => [
+        data.lookupPrefix('urn:element'), Node.prototype.lookupPrefix.call(data, 'urn:element'),
+        other.Node.prototype.lookupPrefix.call(data, 'urn:element')]);
+    }
   }
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
