@@ -503,6 +503,14 @@ impl DomHost {
                 value,
                 records_enabled,
             );
+            // Scripts can populate a connected meta element in either attribute order.
+            if value.is_some()
+                && namespace.is_none()
+                && matches!(local_name, "content" | "http-equiv")
+                && let Some(document) = self.dom.process_meta_language(handle)
+            {
+                effects.mark_document_language_change(document);
+            }
             if content_name == Some("slot") {
                 self.record_host_child_slot_changes_from_snapshots(
                     &mut effects,

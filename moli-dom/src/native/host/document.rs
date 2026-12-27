@@ -1217,53 +1217,8 @@ impl DomHost {
 
     pub fn document_default_language_for_node(&self, handle: DomHandle) -> Option<String> {
         let document_handle = self.owner_document_handle(handle)?;
-        self.document_meta_default_language_for_handle(document_handle)
-            .or_else(|| {
-                self.document_default_language_for_handle(document_handle)
-                    .map(str::to_owned)
-            })
-    }
-
-    fn document_meta_default_language_for_handle(
-        &self,
-        document_handle: DomHandle,
-    ) -> Option<String> {
-        let head = self
-            .node(document_handle)
-            .and_then(Node::as_document)
-            .and_then(|document| document.head_handle(self.dom(), document_handle))?;
-        for child in self.child_handles(head) {
-            let Some(element) = self.node(child).and_then(Node::as_element) else {
-                continue;
-            };
-            if !element.is_html_element("meta") {
-                continue;
-            }
-            let Some(http_equiv) = element.attribute("http-equiv") else {
-                continue;
-            };
-            if !http_equiv.eq_ignore_ascii_case("content-language") {
-                continue;
-            }
-            let Some(content) = element.attribute("content") else {
-                continue;
-            };
-            if let Some(language) = Self::single_content_language_value(content) {
-                return Some(language);
-            }
-        }
-        None
-    }
-
-    fn single_content_language_value(value: &str) -> Option<String> {
-        let value = value.trim();
-        if value.is_empty() || value.contains(',') {
-            return None;
-        }
-        value
-            .split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-            .then(|| value.to_ascii_lowercase())
+        self.document_default_language_for_handle(document_handle)
+            .map(str::to_owned)
     }
 
     pub fn set_document_url(&mut self, url: Url) -> bool {
@@ -1379,7 +1334,7 @@ impl DomHost {
         else {
             return false;
         };
-        if document.default_language() == language.as_deref() {
+        if document.response_language() == language.as_deref() {
             return false;
         }
         document.set_default_language(language);

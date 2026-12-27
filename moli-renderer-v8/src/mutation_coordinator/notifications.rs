@@ -116,6 +116,9 @@ pub(crate) fn notify_native_dom_mutation(
     // Even moveBefore can replace the layout box while the request survives.
     host.discard_removed_image_displays(dom_host, effects);
     host.note_focus_state_changes(effects.style().focus_state_changes());
+    for &document in effects.style().document_language_changes() {
+        host.note_style_subtree_context_change(document);
+    }
     host.refresh_mobile_viewport_after_mutation(effects);
     if !effects.stylesheet_owners().changes().is_empty() {
         host.apply_stylesheet_owner_changes(effects.stylesheet_owners().changes());
