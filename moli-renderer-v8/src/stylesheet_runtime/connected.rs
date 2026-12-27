@@ -1845,6 +1845,24 @@ impl DocumentRuntime {
             });
             return result;
         }
+        // Without a valid URL there is no prefetch to complete. Retire any
+        // previous request before the immediate style processing path below.
+        if element_kind == ConnectedStyleEventElementKind::Link
+            && self
+                .dom_host
+                .node(handle)
+                .and_then(Node::as_element)
+                .and_then(|element| element.attribute("rel"))
+                .is_some_and(link_rel_is_standalone_prefetch)
+        {
+            self.discard_stale_connected_style_load(
+                handle,
+                host_ptr,
+                event_admission,
+                "prefetch link has no valid URL",
+            );
+            return result;
+        }
         let load_event_binding = Self::load_event_binding_for_connected_admission(event_admission);
         if let Some(source) = inline_source
             && source.owner() == handle
@@ -3269,7 +3287,10 @@ fn connected_link_load_event_successful(
     response: &crate::protocol_types::NavigationResponse,
     response_filter: Option<AsyncSubresourceFetchResponseFilter>,
 ) -> bool {
+    // A prefetch fires load for any HTTP response. Network errors already
+    // left the fetch path before a response reached this function.
     options.link_preload
+        || options.request_resource_type == Some(RequestResourceType::LinkPrefetch)
         || response_filter
             .as_ref()
             .is_some_and(|filter| !filter.is_readable())

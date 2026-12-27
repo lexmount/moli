@@ -69,6 +69,40 @@ async fn connected_link_blob_url_is_resolved_at_insertion() {
 }
 
 #[tokio::test]
+async fn connected_prefetch_events_follow_request_completion() {
+    let server = timing_server().await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        &format!("{}/document.html", server.origin),
+        &loader,
+    );
+    page.eval(
+        r#"
+        const events = [];
+        for (const [name, href] of [
+          ['empty', ''], ['invalid', 'http://['],
+          ['404', '/missing?status=404'], ['500', '/failure?status=500']
+        ]) {
+          const link = document.createElement('link');
+          link.rel = 'prefetch';
+          link.href = href;
+          link.onload = link.onerror = e => events.push(name + ':' + e.type);
+          document.head.appendChild(link);
+        }
+        "#,
+    )
+    .expect("append prefetch links");
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "events.sort().join('|')",
+        "404:load|500:load",
+        "only valid prefetch URLs should produce events",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn connected_link_timing_retains_http_and_cache_observations() {
     let server = timing_server().await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
