@@ -744,7 +744,8 @@ pub struct CommonArgs {
 
     /// Send Cookie header data or load a cookie file. Use - for stdin. May be repeated.
     /// Use --cookie-jar to explicitly select an output, including overwriting an input file.
-    /// In serve mode, literal data defaults to the first HTTP(S) top-level navigation host.
+    /// In serve mode, literal data stays on the first client-selected HTTP(S) navigation host.
+    /// An HTTPS binding never sends it over HTTP.
     #[arg(
         long = "cookie",
         visible_alias = "cookie-file",

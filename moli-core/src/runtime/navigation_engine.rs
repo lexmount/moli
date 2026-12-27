@@ -13,7 +13,7 @@ use crate::renderer::{ExternalRawDocumentBodyStream, JsRuntime, PageVmInitStage}
 use anyhow::{Context, Result, anyhow};
 use moli_cookie_jar::SharedBrowserCookieStore;
 use moli_fetch::{
-    BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, NetworkFetchResult, Request,
+    FetchCancelHandle, FetchConfig, NavigationTrigger, NetworkFetchResult, Request,
     ensure_http_status_success,
 };
 use moli_page_types::{LayoutConfiguration, LayoutPolicy, OptionalResourceFetchMask};
@@ -1211,7 +1211,7 @@ impl NavigationEngine {
         &mut self,
         cookie_store: SharedBrowserCookieStore,
         initiator_url: Option<&Url>,
-        browser_navigation_kind: BrowserNavigationRequestKind,
+        navigation: NavigationTrigger,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1234,7 +1234,7 @@ impl NavigationEngine {
             let request = request
                 .with_request_mode(moli_fetch::RequestMode::Navigate)
                 .with_top_level_navigation_cookie_context();
-            let mut request = request.with_browser_navigation_kind(browser_navigation_kind);
+            let mut request = request.with_navigation_trigger(navigation);
             if !infer_referrer_from_initiator {
                 request = request.without_inferred_referrer();
             }
@@ -1273,7 +1273,7 @@ impl NavigationEngine {
         &mut self,
         storage: NavigationResourceStorageHandles,
         initiator_url: Option<&Url>,
-        browser_navigation_kind: BrowserNavigationRequestKind,
+        navigation: impl Into<NavigationTrigger>,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1287,7 +1287,7 @@ impl NavigationEngine {
         self.fetch_navigation_response_async(
             cookie_store,
             initiator_url,
-            browser_navigation_kind,
+            navigation.into(),
             infer_referrer_from_initiator,
             request_metadata,
             request_origin,
@@ -1304,7 +1304,7 @@ impl NavigationEngine {
         &mut self,
         cookie_store: SharedBrowserCookieStore,
         initiator_url: Option<&Url>,
-        browser_navigation_kind: BrowserNavigationRequestKind,
+        navigation: NavigationTrigger,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1331,7 +1331,7 @@ impl NavigationEngine {
                 .with_body_text(body_text)
                 .with_request_mode(moli_fetch::RequestMode::Navigate)
                 .with_top_level_navigation_cookie_context();
-            let mut request = request.with_browser_navigation_kind(browser_navigation_kind);
+            let mut request = request.with_navigation_trigger(navigation);
             if !infer_referrer_from_initiator {
                 request = request.without_inferred_referrer();
             }
@@ -1369,7 +1369,7 @@ impl NavigationEngine {
         &mut self,
         storage: NavigationResourceStorageHandles,
         initiator_url: Option<&Url>,
-        browser_navigation_kind: BrowserNavigationRequestKind,
+        navigation: impl Into<NavigationTrigger>,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1383,7 +1383,7 @@ impl NavigationEngine {
         self.fetch_navigation_streaming_raw_response_async(
             cookie_store,
             initiator_url,
-            browser_navigation_kind,
+            navigation.into(),
             infer_referrer_from_initiator,
             request_metadata,
             request_origin,
@@ -1404,7 +1404,7 @@ impl NavigationEngine {
         &mut self,
         storage: NavigationResourceStorageHandles,
         initiator_url: Option<&Url>,
-        browser_navigation_kind: BrowserNavigationRequestKind,
+        navigation: impl Into<NavigationTrigger>,
         infer_referrer_from_initiator: bool,
         request_metadata: Option<moli_fetch::SubresourceRequestMetadata>,
         request_origin: Option<moli_url::WebOrigin>,
@@ -1421,7 +1421,7 @@ impl NavigationEngine {
         self.fetch_navigation_streaming_raw_response_async(
             cookie_store,
             initiator_url,
-            browser_navigation_kind,
+            navigation.into(),
             infer_referrer_from_initiator,
             request_metadata,
             request_origin,

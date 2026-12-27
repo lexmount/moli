@@ -15,7 +15,13 @@ use crate::{Request, WebBotAuthSigner};
 #[derive(Debug)]
 struct CookieHeaderScope {
     value: String,
-    host: OnceLock<String>,
+    binding: OnceLock<CookieBinding>,
+}
+
+#[derive(Debug)]
+struct CookieBinding {
+    host: String,
+    https_only: bool,
 }
 
 /// Cloned browser configurations share one default host binding. Treat a new
@@ -127,7 +133,7 @@ impl FetchConfig {
     }
 
     /// Configured Cookie data. Network requests select it through the default
-    /// host scope established by the first HTTP(S) top-level navigation.
+    /// host scope established by the first client-initiated HTTP(S) top-level navigation.
     pub fn additional_cookies(&self) -> Option<&str> {
         self.additional_cookies
             .as_ref()
@@ -140,29 +146,27 @@ impl FetchConfig {
         self.additional_cookies = cookies.map(|value| ScopedCookieHeader {
             state: Arc::new(CookieHeaderScope {
                 value,
-                host: OnceLock::new(),
+                binding: OnceLock::new(),
             }),
         });
     }
 
-    /// Pins configured Cookie data to the first HTTP(S) top-level navigation.
+    /// Pins configured Cookie data to the first client-initiated HTTP(S) top-level navigation.
     /// Browser navigation owners call this before Service Worker interception;
     /// the fetch runtime also calls it for direct HTTP clients.
     pub fn bind_additional_cookie_scope(&self, request: &Request) {
-        if !request.is_navigation_request() || !request.is_top_level_navigation_request() {
-            return;
-        }
         let Some(cookies) = self.additional_cookies.as_ref() else {
             return;
         };
-        let initial_url = request
-            .redirect_chain()
-            .first()
-            .map_or(&request.url, |hop| &hop.from_url);
-        if matches!(initial_url.scheme(), "http" | "https")
-            && let Some(host) = initial_url.host_str()
+        let initial = request.initial_url();
+        if request.is_client_navigation()
+            && matches!(initial.scheme(), "http" | "https")
+            && let Some(host) = initial.host_str()
         {
-            cookies.state.host.get_or_init(|| host.to_owned());
+            cookies.state.binding.get_or_init(|| CookieBinding {
+                host: host.to_owned(),
+                https_only: initial.scheme() == "https",
+            });
         }
     }
 
@@ -171,20 +175,19 @@ impl FetchConfig {
         request: &Request,
         url: &url::Url,
     ) -> Option<&str> {
-        let cookies = self.additional_cookies.as_ref()?;
-        let host = cookies.state.host.get()?;
-        let initial_url = request
-            .redirect_chain()
-            .first()
-            .map_or(&request.url, |hop| &hop.from_url);
-        // Explicit top-level transfers keep curl's redirect behavior. Automatic
-        // subrequests and later unrelated navigations use the pinned host only.
-        let scoped_navigation = request.is_navigation_request()
-            && request.is_top_level_navigation_request()
-            && initial_url.host_str() == Some(host.as_str());
-        (matches!(url.scheme(), "http" | "https")
-            && (url.host_str() == Some(host.as_str()) || scoped_navigation))
-            .then_some(cookies.state.value.as_str())
+        let cookies = &self.additional_cookies.as_ref()?.state;
+        let binding = cookies.binding.get()?;
+        if url.host_str()? != binding.host {
+            return None;
+        }
+        // An HTTP binding permits upgrades, but never a downgrade within a transfer.
+        match url.scheme() {
+            "https" => Some(&cookies.value),
+            "http" if !binding.https_only && !request.url_list(&request.url).has_https_url() => {
+                Some(&cookies.value)
+            }
+            _ => None,
+        }
     }
 
     pub fn default_request_headers(&self) -> &[(String, String)] {

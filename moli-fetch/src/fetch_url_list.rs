@@ -58,6 +58,10 @@ impl<'a> FetchUrlList<'a> {
         Ok(())
     }
 
+    pub(crate) fn has_https_url(self) -> bool {
+        self.urls().any(|url| url.scheme() == "https")
+    }
+
     pub fn has_cross_site_url(self, origin: &Url) -> bool {
         self.urls().any(|url| !same_site_urls(origin, url, true))
     }

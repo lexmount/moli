@@ -1490,7 +1490,10 @@ mod tests {
         loader
             .fetch(
                 Request::get(&format!("http://{addr}/"))?
-                    .with_request_origin(moli_url::WebOrigin::Opaque),
+                    .with_request_origin(moli_url::WebOrigin::Opaque)
+                    .with_navigation_trigger(moli_fetch::NavigationTrigger::Browser(
+                        moli_fetch::BrowserNavigationRequestKind::Navigate,
+                    )),
             )
             .await?;
         let request = Request::new(

@@ -84,6 +84,8 @@ pub struct Request {
     pub priority_hints: RequestPriorityHints,
     pub browser_request_metadata: Option<BrowserRequestMetadata>,
     browser_navigation_kind: BrowserNavigationRequestKind,
+    /// Absent for generic HTTP or Fetch requests without a navigation owner.
+    browser_initiated: Option<bool>,
     context: RequestContext,
     /// Non-CORS loaders carry the selected Origin across redirects, independently
     /// of subsequent referrer policies. The actual request origin is unchanged.
@@ -317,6 +319,19 @@ pub enum BrowserNavigationRequestKind {
     #[default]
     Navigate,
     Reload,
+}
+
+/// Who selected a top-level destination is independent of its referrer and reload mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigationTrigger {
+    Browser(BrowserNavigationRequestKind),
+    Document(BrowserNavigationRequestKind),
+}
+
+impl From<BrowserNavigationRequestKind> for NavigationTrigger {
+    fn from(kind: BrowserNavigationRequestKind) -> Self {
+        Self::Browser(kind)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
@@ -664,6 +679,7 @@ impl Request {
             priority_hints: RequestPriorityHints::default(),
             browser_request_metadata: None,
             browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
+            browser_initiated: None,
             context: RequestContext::Http,
             redirect_origin_header: None,
             referrer_source: ReferrerSource::Client,
@@ -708,6 +724,7 @@ impl Request {
             priority_hints: RequestPriorityHints::default(),
             browser_request_metadata: None,
             browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
+            browser_initiated: None,
             context: RequestContext::Http,
             redirect_origin_header: None,
             referrer_source: ReferrerSource::Client,
@@ -785,6 +802,7 @@ impl Request {
             priority_hints: RequestPriorityHints::default(),
             browser_request_metadata: None,
             browser_navigation_kind: BrowserNavigationRequestKind::Navigate,
+            browser_initiated: None,
             context: RequestContext::Http,
             redirect_origin_header: None,
             referrer_source: ReferrerSource::Client,
@@ -1000,8 +1018,26 @@ impl Request {
         self
     }
 
+    pub fn with_navigation_trigger(mut self, navigation: NavigationTrigger) -> Self {
+        let (kind, browser_initiated) = match navigation {
+            NavigationTrigger::Browser(kind) => (kind, true),
+            NavigationTrigger::Document(kind) => (kind, false),
+        };
+        self.browser_initiated = Some(browser_initiated);
+        self.with_browser_navigation_kind(kind)
+    }
+
     pub fn browser_navigation_kind(&self) -> BrowserNavigationRequestKind {
         self.browser_navigation_kind
+    }
+
+    pub(crate) fn is_client_navigation(&self) -> bool {
+        // Plain HTTP clients choose their own requests. Browser fetches need
+        // an explicit browser UI or protocol navigation.
+        self.is_top_level_navigation_request()
+            && self
+                .browser_initiated
+                .unwrap_or(matches!(self.context, RequestContext::Http))
     }
 
     pub fn without_inferred_referrer(mut self) -> Self {

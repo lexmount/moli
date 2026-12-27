@@ -17,9 +17,9 @@ use moli_core::{
     },
 };
 use moli_fetch::{
-    BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, InterceptedResponseKind,
-    NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
-    Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
+    FetchCancelHandle, FetchConfig, InterceptedResponseKind, NetworkFetchFailureContext,
+    NetworkFetchResult, NetworkObservationJournal, RawResponse, Request, ResponseHead,
+    StreamingRawResponse, url_pattern_matches,
 };
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -50,18 +50,27 @@ fn response_status_has_no_content(status: u16) -> bool {
 }
 
 fn apply_navigation_request_load_policy(
-    load_inputs: TargetNavigationLoadInputs,
+    mut inputs: TargetNavigationLoadInputs,
     policy: NavigationRequestLoadPolicy,
 ) -> TargetNavigationLoadInputs {
-    match policy {
-        NavigationRequestLoadPolicy::DocumentInitiated => load_inputs,
-        NavigationRequestLoadPolicy::BrowserInitiated => load_inputs.without_inferred_referrer(),
-        NavigationRequestLoadPolicy::Reload
-        | NavigationRequestLoadPolicy::DocumentInitiatedReload => {
-            load_inputs.with_browser_navigation_kind(BrowserNavigationRequestKind::Reload)
+    use moli_fetch::{
+        BrowserNavigationRequestKind::{Navigate, Reload},
+        NavigationTrigger,
+    };
+
+    inputs.infer_navigation_referrer = !policy.uses_browser_destination();
+    inputs.navigation_trigger = match policy {
+        NavigationRequestLoadPolicy::DocumentInitiated
+        | NavigationRequestLoadPolicy::DocumentHistoryTraversal => {
+            NavigationTrigger::Document(Navigate)
         }
-    }
+        NavigationRequestLoadPolicy::DocumentInitiatedReload => NavigationTrigger::Document(Reload),
+        NavigationRequestLoadPolicy::BrowserInitiated => NavigationTrigger::Browser(Navigate),
+        NavigationRequestLoadPolicy::Reload => NavigationTrigger::Browser(Reload),
+    };
+    inputs
 }
+
 fn document_replacement_for_navigation(
     target: RendererPageReplacementTarget,
     policy: NavigationRequestLoadPolicy,
@@ -1214,7 +1223,7 @@ impl BackgroundNavigationLoadJob {
                 .fetch_navigation_streaming_raw_response_bytes_with_storage_async(
                     resource_storage.into_navigation_storage(),
                     self.load_inputs.navigation_initiator_url.as_ref(),
-                    self.load_inputs.browser_navigation_kind,
+                    self.load_inputs.navigation_trigger,
                     self.load_inputs.infer_navigation_referrer,
                     self.load_inputs.navigation_request_metadata.clone(),
                     self.load_inputs.navigation_request_origin.clone(),
@@ -1916,7 +1925,7 @@ impl CdpConnection {
             .browsing_context_group_for_navigation(
                 target.window_identity().name().group(),
                 target.committed_url(),
-                navigation.request_load_policy == NavigationRequestLoadPolicy::BrowserInitiated,
+                navigation.request_load_policy.uses_browser_destination(),
             );
         let mut inputs = apply_navigation_request_load_policy(
             self.navigation_load_inputs_for_target(&navigation.target_owner)?,
@@ -3137,7 +3146,7 @@ impl CdpConnection {
             .fetch_navigation_response_with_storage_async(
                 resource_storage.into_navigation_storage(),
                 load_inputs.navigation_initiator_url.as_ref(),
-                load_inputs.browser_navigation_kind,
+                load_inputs.navigation_trigger,
                 load_inputs.infer_navigation_referrer,
                 load_inputs.navigation_request_metadata.clone(),
                 load_inputs.navigation_request_origin.clone(),
@@ -3697,7 +3706,7 @@ fn navigation_request(
     .with_request_mode(moli_fetch::RequestMode::Navigate)
     .with_top_level_navigation_cookie_context()
     .with_page_network_policy()
-    .with_browser_navigation_kind(load_inputs.browser_navigation_kind);
+    .with_navigation_trigger(load_inputs.navigation_trigger);
     if request.url.scheme() == "file" {
         request = request.with_local_file_navigation_access(load_inputs.local_file_access);
     }
@@ -3829,6 +3838,47 @@ mod tests {
         inline_html_navigation_source,
     };
     use serde_json::json;
+
+    #[tokio::test]
+    async fn configured_cookie_scope_only_binds_on_a_client_navigation() {
+        use super::NavigationRequestLoadPolicy::*;
+        use moli_fetch::BrowserNavigationRequestKind as Kind;
+
+        let conn = super::CdpConnection::new();
+        let inputs = conn.navigation_load_inputs_for_session_owner(None);
+        for (policy, kind, infer_referrer, binds) in [
+            (DocumentInitiated, Kind::Navigate, true, false),
+            (DocumentInitiatedReload, Kind::Reload, true, false),
+            (DocumentHistoryTraversal, Kind::Navigate, false, false),
+            (BrowserInitiated, Kind::Navigate, false, true),
+            (Reload, Kind::Reload, true, true),
+        ] {
+            let mut config = moli_fetch::FetchConfig::default();
+            config.set_additional_cookies(Some("session=literal".into()));
+            let inputs = super::apply_navigation_request_load_policy(inputs.clone(), policy);
+            let request = super::navigation_request(
+                &inputs,
+                "GET",
+                url::Url::parse("https://app.test/path").unwrap(),
+                None,
+                Default::default(),
+            );
+            assert_eq!(request.browser_navigation_kind(), kind, "{policy:?}");
+            assert_eq!(
+                inputs.infer_navigation_referrer, infer_referrer,
+                "{policy:?}"
+            );
+            config.bind_additional_cookie_scope(&request);
+            let headers = moli_fetch::outgoing_request_headers(&config, &request, None);
+            assert_eq!(
+                headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("cookie")),
+                binds,
+                "{policy:?}"
+            );
+        }
+    }
 
     #[test]
     fn network_error_page_escapes_url_and_error_markup() {

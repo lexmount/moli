@@ -91,7 +91,7 @@ pub use referrer_policy::{
     response_referrer_policy_from_headers, sanitized_referrer_url,
 };
 pub use request::{
-    BrowserNavigationRequestKind, BrowserRequestMetadata, CookieHeaderPolicy,
+    BrowserNavigationRequestKind, BrowserRequestMetadata, CookieHeaderPolicy, NavigationTrigger,
     NetworkObservationMode, Request, RequestAuth, RequestAuthScheme, RequestAuthTarget,
     RequestCacheMode, RequestCredentialsMode, RequestHeaderOverride, RequestLoadMetadata,
     RequestMode, RequestOverrides, RequestPriorityHints, RequestRedirectHandling,
