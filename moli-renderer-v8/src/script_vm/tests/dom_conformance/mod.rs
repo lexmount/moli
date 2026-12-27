@@ -126,3 +126,8 @@ fn canvas_draw_image() {
 fn xml_prefix_bindings() {
     check_cases(include_str!("xml_prefix_bindings.js"), 4614);
 }
+
+#[test]
+fn svg_list_operations() {
+    check_cases(include_str!("svg_list_operations.js"), 126);
+}
