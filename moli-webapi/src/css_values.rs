@@ -37,7 +37,8 @@ impl<'s> UnitValueSlots<'s> {
         }
     }
 
-    pub fn initialize(
+    /// Fill the slots of an instance already branded as a CSSUnitValue.
+    pub fn write(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
@@ -46,9 +47,6 @@ impl<'s> UnitValueSlots<'s> {
     ) -> v8::Local<'s, v8::Object> {
         let _ = object.set_private(scope, self.value, v8::Number::new(scope, value).into());
         let _ = object.set_private(scope, self.unit, unit.into());
-        web_api_interfaces::CSSUnitValue::DESCRIPTOR
-            .initialize(scope, object)
-            .expect("CSSUnitValue declaration should bind");
         object
     }
 }
@@ -252,7 +250,10 @@ pub fn bind_unit_value<'s>(
             .expect("CSSUnitValue allocation")
             .0
     });
-    UnitValueSlots::new(scope).initialize(scope, object, value, unit)
+    web_api_interfaces::CSSUnitValue::DESCRIPTOR
+        .initialize(scope, object)
+        .expect("CSSUnitValue declaration should bind");
+    UnitValueSlots::new(scope).write(scope, object, value, unit)
 }
 
 pub fn serialize_unit_value<'s>(
