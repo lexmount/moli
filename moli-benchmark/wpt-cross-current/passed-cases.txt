@@ -4534,11 +4534,15 @@ css/cssom/getComputedStyle-dynamic-subdoc.html
 css/cssom/getComputedStyle-insets-absolute-crash.html
 css/cssom/getComputedStyle-insets-absolute-logical-crash.html
 css/cssom/getComputedStyle-insets-absolute-roundtrip.html
+css/cssom/getComputedStyle-insets-absolute.html
 css/cssom/getComputedStyle-insets-grid.html
 css/cssom/getComputedStyle-insets-multicol-absolute-crash.html
 css/cssom/getComputedStyle-insets-nobox.html
+css/cssom/getComputedStyle-insets-relative.html
 css/cssom/getComputedStyle-insets-relpos-inline.html
 css/cssom/getComputedStyle-insets-static.html
+css/cssom/getComputedStyle-insets-sticky-container-for-abspos.html
+css/cssom/getComputedStyle-insets-sticky.html
 css/cssom/getComputedStyle-layout-dependent-removed-ib-sibling.html
 css/cssom/getComputedStyle-layout-dependent-replaced-into-ib-split.html
 css/cssom/getComputedStyle-line-height.html
