@@ -1,0 +1,81 @@
+(() => {
+  const checks = [];
+  const xmlnsNS = 'http://www.w3.org/2000/xmlns/';
+  const htmlNS = 'http://www.w3.org/1999/xhtml';
+  const escape = value =>
+    value
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll('\t', '&#9;')
+      .replaceAll('\n', '&#10;')
+      .replaceAll('\r', '&#13;');
+  const record = (name, action, expected, callee) => {
+    let actual;
+    try {
+      actual = action();
+    } catch (error) {
+      actual = { name: error.name, code: error.code, realm: error instanceof callee.DOMException };
+    }
+    checks.push({
+      name,
+      actual,
+      expected,
+      passed: JSON.stringify(actual) === JSON.stringify(expected),
+    });
+  };
+  const setters = [['attribute', (doc, node, value) => node.setAttribute('xmlns', value)]];
+  const values = ['', 'urn:ordinary', 'urn:element', '\t\n\r"&<>', 'urn:\uD83D\uDE00'];
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const realms = [
+    ['main', window],
+    ['iframe', frame.contentWindow],
+  ];
+  for (const [ownerName, owner] of realms) {
+    const docs = [
+      ['live', owner.document],
+      ['html', owner.document.implementation.createHTMLDocument('')],
+      ['xml', owner.document.implementation.createDocument(null, 'root')],
+      ['parsed', new owner.DOMParser().parseFromString('<root/>', 'application/xml')],
+      [
+        'xhtml',
+        new owner.DOMParser().parseFromString(`<html xmlns="${htmlNS}"/>`, 'application/xhtml+xml'),
+      ],
+    ];
+    for (const [docName, doc] of docs) {
+      for (const [index, value] of values.entries()) {
+        const escaped = escape(value);
+        for (const [setterName, set] of setters) {
+          const node = doc.createElementNS(null, 'root');
+          set(doc, node, value);
+          const attr = node.getAttributeNodeNS(null, 'xmlns');
+          const parent = doc.createElementNS(null, 'parent');
+          parent.appendChild(node);
+          const name = `${ownerName}/${docName}/${index}/${setterName}`;
+          for (const [calleeName, callee] of realms) {
+            record(
+              `${name}/${calleeName}/serialize`,
+              () => new callee.XMLSerializer().serializeToString(node),
+              `<root xmlns="${escaped}"/>`,
+              callee,
+            );
+          }
+          record(`${name}/namespace`, () => attr.namespaceURI, null, owner);
+          record(`${name}/value`, () => attr.value, value, owner);
+          record(
+            `${name}/identity`,
+            () => node.getAttributeNodeNS(null, 'xmlns') === attr && attr.ownerElement === node,
+            true,
+            owner,
+          );
+        }
+      }
+    }
+  }
+  frame.remove();
+  const failed = checks.find(row => !row.passed);
+  if (failed) throw new Error(JSON.stringify(failed));
+  return checks.length;
+})();

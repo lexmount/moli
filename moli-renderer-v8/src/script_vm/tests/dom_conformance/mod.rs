@@ -171,3 +171,8 @@ fn native_constructors() {
 fn html_markup_getters() {
     check_cases(include_str!("html_markup_getters.js"), 1140);
 }
+
+#[test]
+fn ordinary_xmlns() {
+    check_cases(include_str!("ordinary_xmlns.js"), 250);
+}
