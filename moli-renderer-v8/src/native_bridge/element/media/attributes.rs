@@ -733,8 +733,10 @@ pub(crate) fn dispatch_media_load_event_phase(
     match phase {
         MediaLoadEventPhase::LoadStart
         | MediaLoadEventPhase::CanPlayThrough
-        | MediaLoadEventPhase::Progress
-        | MediaLoadEventPhase::Suspend => {}
+        | MediaLoadEventPhase::Progress => {}
+        MediaLoadEventPhase::Suspend => {
+            let _ = unsafe { &mut *runtime_ptr }.set_media_network_state(handle, 1);
+        }
         MediaLoadEventPhase::LoadedMetadata => {
             let host = unsafe { &mut *runtime_ptr };
             let start = host
@@ -751,8 +753,15 @@ pub(crate) fn dispatch_media_load_event_phase(
             let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 2);
         }
         MediaLoadEventPhase::CanPlay => {
-            let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 4);
-            let _ = unsafe { &mut *runtime_ptr }.set_media_network_state(handle, 1);
+            let runtime = unsafe { &mut *runtime_ptr };
+            let _ = runtime.set_media_ready_state(handle, 4);
+            // A fetched resource still has its final progress and suspend tasks to run.
+            if !runtime
+                .pending_media_load_sequence(handle)
+                .is_some_and(|pending| pending.downloaded())
+            {
+                let _ = runtime.set_media_network_state(handle, 1);
+            }
         }
         MediaLoadEventPhase::Error => {
             #[cfg(all(
