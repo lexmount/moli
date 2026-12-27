@@ -19,5 +19,5 @@ fn child_node_conversion() {
 
 #[test]
 fn form_owner_changes() {
-    check_cases(include_str!("form_owner_changes.js"), 14);
+    check_cases(include_str!("form_owner_changes.js"), 20);
 }

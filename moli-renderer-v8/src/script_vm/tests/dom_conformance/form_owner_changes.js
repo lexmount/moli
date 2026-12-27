@@ -53,6 +53,17 @@
       check(face.internals.form === (duplicate ? b : a), true, 'external owner after move');
       root.remove();
     }
+    // Pre-insertion validation must finish before any removal or reactions.
+    {
+      const owner = form('invalid'), face = doc.createElement('form-removal-face');
+      owner.append(face); doc.body.append(owner); face.events.length = 0;
+      let error = null;
+      try { face.append(owner); } catch (e) { error = e.name; }
+      check(error, 'HierarchyRequestError', 'cyclic insertion');
+      check(face.events, [], 'invalid insertion has no reactions');
+      check(face.internals.form === owner, true, 'invalid insertion retains owner');
+      owner.remove();
+    }
   }
   iframe.remove();
   if (failures.length) throw new Error(failures.join('\n'));
