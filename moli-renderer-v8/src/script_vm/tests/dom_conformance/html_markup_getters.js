@@ -117,6 +117,18 @@
           check(prefix + `/raw-${tag}-inner`, () => raw.innerHTML, expected);
           check(prefix + `/raw-${tag}-getHTML`, () => raw.getHTML(), expected);
         }
+        const template = doc.createElement('template');
+        template.content.appendChild(element.cloneNode(true));
+        check(prefix + '/template-inner', () => template.innerHTML, outer);
+        check(prefix + '/template-getHTML', () => template.getHTML(), outer);
+        const nested = doc.createElement('noscript');
+        nested.appendChild(template.content.ownerDocument.createTextNode(value));
+        template.content.appendChild(nested);
+        check(
+          prefix + '/template-inert-noscript',
+          () => template.innerHTML,
+          outer + `<noscript>${text(value)}</noscript>`,
+        );
       }
     }
   }
