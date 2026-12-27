@@ -1,5 +1,5 @@
 use super::*;
-use moli_webapi::css_values::css_keyword_value;
+use moli_webapi::css_values::{UnitValueSlots, css_keyword_value};
 
 #[derive(Clone, Copy)]
 pub(super) enum ComponentType {
@@ -79,7 +79,7 @@ pub(super) fn convert<'s>(
 /// mutable wrapper distinct.
 #[derive(Default)]
 pub(super) struct Components<'s> {
-    template: Option<v8::Local<'s, v8::ObjectTemplate>>,
+    binding: Option<(v8::Local<'s, v8::ObjectTemplate>, UnitValueSlots<'s>)>,
     // Adjacent channels often share the same internalized unit string.
     last_unit: Option<(&'static str, v8::Local<'s, v8::String>)>,
 }
@@ -91,15 +91,16 @@ impl<'s> Components<'s> {
         value: f64,
         unit: &'static str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let template = match self.template {
+        let (template, slots) = match self.binding {
             Some(template) => template,
-            None => *self.template.insert(
+            None => *self.binding.insert((
                 crate::context_bootstrap::exposed_interfaces::intrinsic_instance_template(
                     scope,
                     web_api_interfaces::CSSUnitValue::DESCRIPTOR.name(),
                 )
                 .ok()?,
-            ),
+                UnitValueSlots::new(scope),
+            )),
         };
         let object = template.new_instance(scope)?;
         let unit = match self.last_unit {
@@ -110,12 +111,7 @@ impl<'s> Components<'s> {
                     .1
             }
         };
-        Some(moli_webapi::css_values::bind_unit_value(
-            scope,
-            Some(object),
-            value,
-            unit,
-        ))
+        Some(slots.initialize(scope, object, value, unit))
     }
 
     pub(super) fn rectify(

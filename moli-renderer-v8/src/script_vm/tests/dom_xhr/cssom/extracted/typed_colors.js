@@ -113,6 +113,13 @@
   convertedHue.h.values[0].values[0].value = 40;
   element.attributeStyleMap.set('color', convertedHue);
   assert(element.style.color === 'rgb(153, 153, 51)', 'converted hue retains live operands');
+  const repeated = CSSColorValue.parse('rgb(10 10 10 / 10%)');
+  const fresh = CSSColorValue.parse('rgb(10 10 10 / 10%)');
+  const repeatedUnits = [repeated.r, repeated.g, repeated.b, repeated.alpha, fresh.r];
+  assert(new Set(repeatedUnits).size === repeatedUnits.length, 'color units are independently mutable');
+  repeated.g.value = 20;
+  assert(repeatedUnits.map(v => v.value).join() === '10,20,10,10,10', 'editing a single channel');
+  assert(repeatedUnits.map(v => v.unit).join() === 'number,number,number,percent,number', 'channel units');
   const missingRgb = CSSColorValue.parse('rgb(none 0% 0%)');
   assert(missingRgb.r.value === 'none' && missingRgb.alpha.value === 100, 'omitted alpha');
   throws('SyntaxError', () => CSSColorValue.parse('rgb(10%, 0, 0)'));
