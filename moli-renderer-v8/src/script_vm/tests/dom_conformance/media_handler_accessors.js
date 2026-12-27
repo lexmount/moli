@@ -128,6 +128,11 @@
         ['inherited', Object.create(real)],
         ['author proxy', proxy],
         ['revoked proxy', revoked.proxy],
+        ['element', realm.document.createElement('div')],
+        ['document', realm.document],
+        ['window', realm],
+        ['null', null],
+        ['undefined', undefined],
       ]) {
         for (const operation of ['get', 'set']) {
           check(prefix + '/receiver/' + label + '/' + operation, () => {
