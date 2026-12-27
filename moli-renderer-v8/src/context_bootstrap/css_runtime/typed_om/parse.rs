@@ -1,7 +1,7 @@
 use super::*;
 use crate::{native_bridge::element::StyleMapValue, web_api_interfaces};
 use std::ops::ControlFlow;
-use style::moli_declaration_block::with_detached_style_context;
+use style::moli_declaration_block::{ParsedColor, with_detached_style_context};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
@@ -170,13 +170,16 @@ fn parse_color<'s>(
         return;
     };
     crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let Some(color) =
-        with_detached_style_context(|context| StyleMapValue::parse_color(&css_text, context))
+    let Some(color) = with_detached_style_context(|context| ParsedColor::parse(&css_text, context))
     else {
         webidl::throw_dom_exception(scope, "SyntaxError", "Invalid CSS color");
         return;
     };
-    if let Some(object) = values::bind(scope, color, "color") {
+    let object = match color {
+        ParsedColor::Components(color) => colors::bind(scope, &color),
+        ParsedColor::Value(value) => values::bind(scope, value, "color"),
+    };
+    if let Some(object) = object {
         rv.set(object.into());
     }
 }
