@@ -23,15 +23,17 @@ pub(super) fn resolve_web_api_intrinsic<'s>(
     let Some(registry) = ExposedInterfaceTemplateRegistry::current(scope) else {
         return WebApiIntrinsicLookup::Unmanaged;
     };
-    if registry.id_by_name(name).is_none() {
+    let Some(id) = registry.id_by_name(name) else {
         return WebApiIntrinsicLookup::Unmanaged;
-    }
+    };
     WebApiIntrinsicLookup::Managed(match kind {
         WebApiIntrinsicKind::Constructor => ensure_intrinsic_interface_constructor(scope, name)
             .ok()
             .map(Into::into),
         WebApiIntrinsicKind::Prototype => ensure_intrinsic_interface_prototype(scope, name).ok(),
-        WebApiIntrinsicKind::Instance => build_intrinsic_interface_instance(scope, name).ok(),
+        WebApiIntrinsicKind::Instance => instance_template(scope, &registry, id)
+            .ok()
+            .and_then(|template| template.new_instance(scope)),
     })
 }
 
@@ -168,29 +170,28 @@ pub(crate) fn ensure_intrinsic_interface_constructor<'s>(
         .map_err(|_| anyhow!("intrinsic constructor `{name}` is not a Function"))
 }
 
-fn build_intrinsic_interface_instance<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-) -> Result<v8::Local<'s, v8::Object>> {
-    intrinsic_instance_template(scope, name)?
-        .new_instance(scope)
-        .ok_or_else(|| anyhow!("failed to instantiate `{name}` instance template"))
-}
-
 /// Resolve once when binding multiple instances in the same realm.
 pub(in crate::context_bootstrap) fn intrinsic_instance_template<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
 ) -> Result<v8::Local<'s, v8::ObjectTemplate>> {
-    let _ = ensure_intrinsic_interface_constructor(scope, name)?;
     let registry = ExposedInterfaceTemplateRegistry::current(scope)
         .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
     let id = registry
         .id_by_name(name)
         .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
+    instance_template(scope, &registry, id)
+}
+
+fn instance_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    registry: &ExposedInterfaceTemplateRegistry,
+    id: InterfaceId,
+) -> Result<v8::Local<'s, v8::ObjectTemplate>> {
+    ensure_interface_ready(scope, id)?;
     let template = registry
         .ready_template(scope, id)
-        .ok_or_else(|| anyhow!("missing FunctionTemplate for `{name}`"))?;
+        .ok_or_else(|| anyhow!("missing FunctionTemplate for interface {}", id.index()))?;
     Ok(template.instance_template(scope))
 }
 
@@ -214,19 +215,21 @@ impl NodeInterface {
     }
 
     pub(crate) fn ensure_ready(self, scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
-        let realm = scope
-            .get_current_context()
-            .get_slot::<IntrinsicInterfaceRegistry>()
-            .ok_or_else(|| anyhow!("missing node realm registry"))?;
-        let ready = matches!(
-            realm.entry(self.0).as_deref(),
-            Some(RealmInterfaceEntry::Ready)
-        );
-        if !ready {
-            materialize_interface(scope, self.0)?;
-        }
-        Ok(())
+        ensure_interface_ready(scope, self.0)
     }
+}
+
+// Instance allocation needs the realm's prototype links and members, but
+// doesn't need to load the JS constructor from the realm's storage array.
+fn ensure_interface_ready(scope: &mut v8::PinScope<'_, '_>, id: InterfaceId) -> Result<()> {
+    let realm = scope
+        .get_current_context()
+        .get_slot::<IntrinsicInterfaceRegistry>()
+        .ok_or_else(|| anyhow!("missing realm interface registry"))?;
+    if !matches!(realm.entry(id).as_deref(), Some(RealmInterfaceEntry::Ready)) {
+        materialize_interface(scope, id)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_intrinsic_interface_prototype<'s>(
