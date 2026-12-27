@@ -1496,6 +1496,31 @@ impl PartialEq for ParseHandle {
 impl Eq for ParseHandle {}
 
 impl DocumentSink {
+    /// A fragment parser starts with the nearest HTML form in the context's
+    /// inclusive ancestors. Use DOM parents so fragment and shadow roots stop
+    /// the walk, even when their hosts are inside a form.
+    pub(super) fn fragment_form(&self, context: &ParseHandle) -> Option<ParseHandle> {
+        // A template context is outside the tree builder's open element
+        // stack. Its contents do not inherit a form from the host tree.
+        if context.element_name.as_ref().is_some_and(|name| {
+            name.ns == html5ever::ns!(html) && name.local == html5ever::local_name!("template")
+        }) {
+            return None;
+        }
+        let name = QualName::new(None, html5ever::ns!(html), html5ever::local_name!("form"));
+        if context.element_name.as_ref() == Some(&name) {
+            return Some(context.clone());
+        }
+        let mut node = context.dom_node_id()?;
+        let target = self.target.borrow();
+        loop {
+            node = target.read_parent_node(node)?;
+            if target.read_is_html_element_named(node, "form") {
+                return Some(ParseHandle::new(node, Some(name)));
+            }
+        }
+    }
+
     pub(super) fn mark_source_positions_unknown(&self) {
         self.source_positions_known.set(false);
         let unknown = ParserSourcePosition::UNKNOWN;
@@ -2180,6 +2205,22 @@ mod tests {
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("expected {namespace} {local_name} element"))
+    }
+
+    #[test]
+    fn fragment_form_context_blocks_nested_forms_until_the_end_tag() {
+        let document = HtmlParser::SCRIPTING_ENABLED
+            .parse_fragment_without_declarative_shadow_roots(
+                Url::parse("https://example.test/").unwrap(),
+                HTML_NS,
+                "form",
+                "<form>first</form><form>second</form>".to_owned(),
+            );
+        let root = first_element_by_ns(&document, HTML_NS, "html");
+        assert_eq!(
+            document.inner_html(root).as_deref(),
+            Some("first<form>second</form>")
+        );
     }
 
     #[test]
