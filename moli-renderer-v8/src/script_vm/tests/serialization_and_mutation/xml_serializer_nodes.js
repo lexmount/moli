@@ -51,6 +51,18 @@
           }
           element.removeAttributeNode(attr);
           check(prefix+'/removed-attr',()=>serializer.serializeToString(attr),attribute(value));
+          const nodes=[['text',doc.createTextNode(value),text(value)],['comment',doc.createComment(value),`<!--${value}-->`],['pi',doc.createProcessingInstruction('target',value),`<?target ${value}?>`]];
+          if(isXML) nodes.push(['cdata',doc.createCDATASection(value),`<![CDATA[${value}]]>`]);
+          for(const [kind,node,expected] of nodes) {
+            check(prefix+`/${kind}`,()=>serializer.serializeToString(node),expected);
+            const fragment=doc.createDocumentFragment(); fragment.appendChild(node);
+            check(prefix+`/${kind}-fragment`,()=>serializer.serializeToString(fragment),expected);
+            if(isXML) {
+              const parent=doc.createElementNS(null,'parent'); parent.appendChild(node.cloneNode(true));
+              check(prefix+`/${kind}-inner`,()=>parent.innerHTML,expected);
+              check(prefix+`/${kind}-outer`,()=>parent.outerHTML,`<parent>${expected}</parent>`);
+            }
+          }
         }
       }
     }

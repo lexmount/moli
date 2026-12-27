@@ -34,5 +34,5 @@ fn xml_namespace_attributes() {
 
 #[test]
 fn xml_serializer_nodes() {
-    check_serialization_and_mutation(include_str!("xml_serializer_nodes.js"), 624);
+    check_serialization_and_mutation(include_str!("xml_serializer_nodes.js"), 1104);
 }
