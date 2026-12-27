@@ -368,16 +368,16 @@ pub(in crate::native_bridge) fn build_live_collection_wrapper<'s>(
     runtime_ptr: *mut PageScriptHost,
     descriptor: LiveCollectionDescriptor,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(wrapper) = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .cached_live_collection_wrapper(scope, &descriptor)
-    {
+    let kind = descriptor.collection_kind;
+    let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
+    let collection_id = bridge.register_live_collection(descriptor);
+    if let Some(wrapper) = bridge.cached_live_collection_wrapper(scope, collection_id) {
         return wrapper;
     }
-    let wrapper = new_live_collection_wrapper(scope, runtime_ptr, descriptor.clone());
+    let wrapper = instantiate_live_collection_wrapper(scope, runtime_ptr, collection_id, kind);
     unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
-        .cache_live_collection_wrapper(scope, descriptor, wrapper);
+        .cache_live_collection_wrapper(scope, collection_id, wrapper);
     wrapper
 }
 
