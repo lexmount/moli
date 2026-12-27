@@ -72,6 +72,20 @@
           }
         }
       }
+      const real=owner.document.implementation.createHTMLDocument('').createElement('select');
+      for(const [calleeName,callee] of realms) {
+        const method=callee.XMLSerializer.prototype.serializeToString, serializer=new callee.XMLSerializer();
+        let traps=0;
+        const fake={}; for(const name of ['nodeType','childNodes','toString','valueOf']) Object.defineProperty(fake,name,{get(){traps++;throw new Error(name);}});
+        const proxy=new Proxy(real,{get(){traps++;throw new Error('get');},getPrototypeOf(){traps++;throw new Error('prototype');}});
+        const revoked=Proxy.revocable(real,{}); revoked.revoke();
+        const invalid=[undefined,null,{},fake,'root',0,true,Symbol(),Object.create(callee.Node.prototype),Object.create(real),proxy,revoked.proxy];
+        const typeError=action=>{try{action();return null;}catch(error){return [error.name,error instanceof callee.TypeError];}};
+        for(const [i,value] of invalid.entries()) check(`${ownerName}/${calleeName}/invalid-${i}`,()=>typeError(()=>method.call(serializer,value)),['TypeError',true]);
+        check(`${ownerName}/${calleeName}/missing`,()=>typeError(()=>method.call(serializer)),['TypeError',true]);
+        for(const [i,receiver] of [{},Object.create(callee.XMLSerializer.prototype),new Proxy(serializer,{})].entries()) check(`${ownerName}/${calleeName}/receiver-${i}`,()=>typeError(()=>method.call(receiver,fake)),['TypeError',true]);
+        check(`${ownerName}/${calleeName}/brand-check-no-author-reads`,()=>traps,0);
+      }
     }
     const failed = checks.find(row => !row.passed);
     if (failed) throw new Error(JSON.stringify(failed));
