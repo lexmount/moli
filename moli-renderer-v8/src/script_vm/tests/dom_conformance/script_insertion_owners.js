@@ -89,7 +89,7 @@
         }
     }
   for (const [kind, owner] of owners)
-    for (const flavor of ['fragment']) {
+    for (const flavor of ['fragment', 'template']) {
       for (const method of methods)
         for (const style of ['local', 'borrowed']) {
           const label = `${kind}/${flavor}/${method}/${style}/activation`;
