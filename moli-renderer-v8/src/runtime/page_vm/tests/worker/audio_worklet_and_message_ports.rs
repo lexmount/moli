@@ -231,8 +231,7 @@ async fn offline_worklet_renders_separate_ports_across_suspension() {
                         });
                         const faulty = new AudioWorkletNode(context, "faulty");
                         const failures = [];
-                        mixer.onprocessorerror = event => failures.push("mixer: " + event.message);
-                        faulty.onprocessorerror = event => failures.push(event.message);
+                        mixer.onprocessorerror = faulty.onprocessorerror = event => failures.push(event);
                         faulty.connect(context.destination);
                         const source = new ConstantSourceNode(context);
                         source.connect(mixer, 0, 1);
@@ -247,8 +246,13 @@ async fn offline_worklet_renders_separate_ports_across_suspension() {
                             return context.resume();
                         });
                         const [audio] = await Promise.all([context.startRendering(), change, disconnect]);
-                        if (failures.length !== 1 || !failures[0].includes("Process failed")) {
-                            throw new Error("Incorrect processor errors: " + failures.join(", "));
+                        if (failures.length !== 1 || failures[0].target !== faulty ||
+                            !failures[0].message.includes("Process failed")) {
+                            throw new Error("Incorrect processor errors: " + failures.map(e => e.message).join(", "));
+                        }
+                        const { filename, lineno, colno } = failures[0];
+                        if (!filename.endsWith("/processor.js") || lineno <= 0 || colno <= 0) {
+                            throw new Error("Incorrect process() error location: " + [filename, lineno, colno]);
                         }
                         for (const [channel, expected] of [[0, [0.25, 0.5, 0]], [1, [0.5, 1, 0]]]) {
                             const samples = audio.getChannelData(channel);

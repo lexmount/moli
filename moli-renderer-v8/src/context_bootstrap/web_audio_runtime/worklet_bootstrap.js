@@ -72,11 +72,14 @@ setConstructor((id, name, options, port, time, frame) => {
   if (processor === undefined) {
     return null;
   }
+  // A rethrow here would report this wrapper as the source of processorerror.
+  let completed = false;
   try {
-    return !!apply(processor.process, processor, [inputs, outputs, parameters]);
-  } catch (error) {
-    forgetLiveProcessor(id);
-    throw error;
+    const active = apply(processor.process, processor, [inputs, outputs, parameters]);
+    completed = true;
+    return !!active;
+  } finally {
+    if (!completed) forgetLiveProcessor(id);
   }
 });
 
