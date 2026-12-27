@@ -123,8 +123,8 @@ async fn load_followed_location_navigation(
     let (url, request_method, local) = match url.scheme() {
         "blob" | "data" => {
             tokio::task::spawn_blocking(move || {
-                let response =
-                    crate::network_host::local_url_response_result(&url, &request_method);
+                let response = crate::network_host::LocalUrlAccess::TopLevelNavigation
+                    .resolve(&url, &request_method);
                 (url, request_method, response)
             })
             .await?

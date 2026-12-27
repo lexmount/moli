@@ -184,8 +184,15 @@ fn invoke_simple_event_listeners<'s>(
     let mut dispatched = false;
     let mut did_listeners_throw = false;
     let error_arguments = if event_type.label() == "error"
-        && (crate::web_api_interfaces::WorkerGlobalScope::is_instance(scope, target)
-            || crate::web_api_interfaces::Window::is_instance(scope, target))
+        && moli_webapi_declare::WebApiInstance::resolve_any(
+            scope,
+            target,
+            &[
+                crate::web_api_interfaces::WorkerGlobalScope::DESCRIPTOR,
+                crate::web_api_interfaces::Window::DESCRIPTOR,
+            ],
+        )
+        .is_some()
     {
         error_event_handler_arguments(scope, event)
     } else {

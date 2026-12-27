@@ -8,15 +8,14 @@ use std::{
 
 use anyhow::{Context, Result};
 use moli_core::download::{
-    content_length_from_headers, download_request, filename_from_headers, filename_from_url,
-    non_empty_filename, sanitize_filename,
+    DownloadName, content_length_from_headers, download_request, filename_from_headers,
+    filename_from_url, non_empty_filename,
 };
 use moli_core::network::{NavigationInterception, ResourceRequestClient};
 use moli_core::page::RendererPendingDownloadActivation;
 use moli_fetch::{FetchCancelHandle, Request};
 use moli_web_mime::response_headers_indicate_attachment_download;
 use parking_lot::Mutex;
-use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use super::{
@@ -744,7 +743,7 @@ async fn complete_download_activation_async(
 ) -> Vec<BackgroundProtocolEvent> {
     // Active downloads can be arbitrarily large, so stream chunks directly into
     // the artifact instead of materializing a RawResponse body in memory.
-    let mut response = match NavigationInterception::fetch_download(
+    let response = match NavigationInterception::fetch_download(
         &prepared.loader,
         prepared.request.clone(),
         prepared.cancel_handle.clone(),
@@ -753,7 +752,6 @@ async fn complete_download_activation_async(
     {
         Ok(response) => response,
         Err(_) => {
-            prepared.registry.mark_canceled(&prepared.guid);
             return download_activation_failed_before_response_events(&prepared, &start_events);
         }
     };
@@ -762,13 +760,6 @@ async fn complete_download_activation_async(
         .or_else(|| prepared.suggested_filename_hint.clone())
         .or_else(|| filename_from_url(&response.final_url))
         .unwrap_or_else(|| pending_download_filename(&prepared));
-    let artifact_name = artifact_file_name(
-        prepared.behavior.as_str(),
-        &prepared.guid,
-        &suggested_filename,
-    );
-    let artifact_path = Path::new(&prepared.download_root).join(&artifact_name);
-    let partial_path = partial_artifact_path(&artifact_path);
     let expected_total_bytes = content_length_from_headers(&response.headers);
     let mut events = emit_download_activation_start(
         &prepared,
@@ -777,84 +768,36 @@ async fn complete_download_activation_async(
         &suggested_filename,
     );
 
-    if let Err(_error) = tokio::fs::create_dir_all(&prepared.download_root).await {
-        prepared.registry.mark_canceled(&prepared.guid);
-        let _ = response.finish().await;
-        events.extend(terminal_download_events(&prepared, None, None, true));
-        return events;
-    }
-
-    let mut file = match tokio::fs::File::create(&partial_path).await {
-        Ok(file) => file,
-        Err(_error) => {
-            prepared.registry.mark_canceled(&prepared.guid);
-            let _ = response.finish().await;
-            events.extend(terminal_download_events(&prepared, None, None, true));
-            return events;
-        }
-    };
-
-    let mut total_bytes = 0_u64;
-    while let Some(chunk) = response.next_chunk().await {
-        total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-        if file.write_all(&chunk).await.is_err() {
-            prepared.cancel_handle.cancel();
-            prepared.registry.mark_canceled(&prepared.guid);
-            let _ = response.finish().await;
-            let _ = tokio::fs::remove_file(&partial_path).await;
-            events.extend(terminal_download_events(
-                &prepared,
-                Some(total_bytes),
-                None,
-                true,
-            ));
-            return events;
-        }
-        let progress_events =
-            progress_download_events(&prepared, total_bytes, expected_total_bytes);
-        if let Some(sender) = start_events.progress_sender() {
-            send_background_download_events(sender, progress_events);
-        } else {
-            events.extend(progress_events);
-        }
-    }
-
-    if response.finish().await.is_err() || file.flush().await.is_err() {
-        prepared.registry.mark_canceled(&prepared.guid);
-        let _ = tokio::fs::remove_file(&partial_path).await;
-        events.extend(terminal_download_events(
-            &prepared,
-            Some(total_bytes),
-            None,
-            true,
-        ));
-        return events;
-    }
-    drop(file);
-
-    if finalize_download_artifact(&partial_path, &artifact_path)
-        .await
-        .is_err()
-    {
-        prepared.registry.mark_canceled(&prepared.guid);
-        let _ = tokio::fs::remove_file(&partial_path).await;
-        events.extend(terminal_download_events(
-            &prepared,
-            Some(total_bytes),
-            None,
-            true,
-        ));
-        return events;
-    }
-
-    prepared
-        .registry
-        .mark_completed(&prepared.guid, artifact_path.clone());
+    let mut received = 0;
+    let saved = CompletedDownloadBody::Streaming(Box::new(response))
+        .save_to(
+            Path::new(&prepared.download_root),
+            artifact_file_name(&prepared.behavior, &prepared.guid, suggested_filename),
+            &prepared.cancel_handle,
+            |bytes| {
+                received = bytes;
+                let progress = download_progress_events(
+                    &prepared.event_route,
+                    &prepared.guid,
+                    "inProgress",
+                    bytes,
+                    expected_total_bytes.unwrap_or(0),
+                    None,
+                );
+                if let Some(sender) = start_events.progress_sender() {
+                    send_background_download_events(sender, progress);
+                } else {
+                    events.extend(progress);
+                }
+            },
+        )
+        .await;
     events.extend(terminal_download_events(
-        &prepared,
-        Some(total_bytes),
-        Some(artifact_path),
-        false,
+        &prepared.registry,
+        &prepared.event_route,
+        &prepared.guid,
+        saved.ok(),
+        received,
     ));
     events
 }
@@ -863,22 +806,23 @@ fn download_activation_failed_before_response_events(
     prepared: &PreparedDownloadActivation,
     start_events: &DownloadActivationStartEvents,
 ) -> Vec<BackgroundProtocolEvent> {
-    match start_events {
-        DownloadActivationStartEvents::AlreadyEmitted(_) => {
-            terminal_download_events(prepared, None, None, true)
-        }
+    let mut events = match start_events {
+        DownloadActivationStartEvents::AlreadyEmitted(_) => Vec::new(),
         DownloadActivationStartEvents::ReturnToCaller
-        | DownloadActivationStartEvents::SendToBackground(_) => {
-            let suggested_filename = pending_download_filename(prepared);
-            let mut events = deferred_start_download_events(
-                prepared,
-                prepared.request.url.as_str(),
-                &suggested_filename,
-            );
-            events.extend(terminal_download_events(prepared, None, None, true));
-            events
-        }
-    }
+        | DownloadActivationStartEvents::SendToBackground(_) => deferred_start_download_events(
+            prepared,
+            prepared.request.url.as_str(),
+            &pending_download_filename(prepared),
+        ),
+    };
+    events.extend(terminal_download_events(
+        &prepared.registry,
+        &prepared.event_route,
+        &prepared.guid,
+        None,
+        0,
+    ));
+    events
 }
 
 fn emit_download_activation_start(
@@ -912,7 +856,7 @@ fn send_background_download_events(
 }
 
 async fn complete_navigation_download_async(
-    mut prepared: PreparedNavigationDownload,
+    prepared: PreparedNavigationDownload,
     sender: Option<&BackgroundEventSender>,
 ) -> Vec<BackgroundProtocolEvent> {
     let suggested_filename = filename_from_headers(&prepared.response_headers)
@@ -925,12 +869,6 @@ async fn complete_navigation_download_async(
         })
         .or_else(|| filename_from_url(&prepared.response_url))
         .unwrap_or_else(|| "download".to_owned());
-    let artifact_name = artifact_file_name(
-        prepared.behavior.as_str(),
-        &prepared.guid,
-        &suggested_filename,
-    );
-    let artifact_path = Path::new(&prepared.download_root).join(&artifact_name);
 
     let mut events = build_navigation_download_will_begin_event(&prepared, &suggested_filename);
     events.extend(build_navigation_download_in_progress_event(&prepared));
@@ -942,64 +880,23 @@ async fn complete_navigation_download_async(
         send_background_download_events(sender, std::mem::take(&mut events));
     }
 
-    let response_body = std::mem::replace(
-        &mut prepared.response_body,
-        CompletedDownloadBody::Buffered(Vec::new()),
-    );
-    let write_result = tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(anyhow::anyhow!("download canceled")),
-        result = write_navigation_download_body_async(
-            &prepared.download_root, &artifact_path, response_body,
-        ) => result,
-    };
-    match write_result {
-        Ok(total_bytes) => {
-            prepared
-                .registry
-                .mark_completed(&prepared.guid, artifact_path.clone());
-            events.extend(build_navigation_download_terminal_event(
-                &prepared,
-                Some(total_bytes),
-                Some(artifact_path),
-                false,
-            ));
-        }
-        Err(_) => {
-            let _ = tokio::fs::remove_file(partial_artifact_path(&artifact_path)).await;
-            prepared.registry.mark_canceled(&prepared.guid);
-            events.extend(build_navigation_download_terminal_event(
-                &prepared, None, None, true,
-            ));
-        }
-    }
-
+    let saved = prepared
+        .response_body
+        .save_to(
+            Path::new(&prepared.download_root),
+            artifact_file_name(&prepared.behavior, &prepared.guid, suggested_filename),
+            &cancel,
+            |_| {},
+        )
+        .await;
+    events.extend(terminal_download_events(
+        &prepared.registry,
+        &prepared.event_route,
+        &prepared.guid,
+        saved.ok(),
+        0,
+    ));
     events
-}
-
-async fn write_navigation_download_body_async(
-    download_root: &str,
-    artifact_path: &Path,
-    body: CompletedDownloadBody,
-) -> Result<u64> {
-    tokio::fs::create_dir_all(download_root).await?;
-    let partial_path = partial_artifact_path(artifact_path);
-    let result = async {
-        let mut file = tokio::fs::File::create(&partial_path).await?;
-        let total_bytes = body.write_to(&mut file, |_| {}).await?;
-        drop(file);
-        finalize_download_artifact(&partial_path, artifact_path).await?;
-        Ok(total_bytes)
-    }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&partial_path).await;
-    }
-    result
-}
-
-async fn finalize_download_artifact(partial_path: &Path, artifact_path: &Path) -> io::Result<()> {
-    tokio::fs::rename(partial_path, artifact_path).await
 }
 
 fn start_download_events(prepared: &PreparedDownloadActivation) -> Vec<BackgroundProtocolEvent> {
@@ -1087,37 +984,21 @@ fn in_progress_download_events(
     )
 }
 
-fn progress_download_events(
-    prepared: &PreparedDownloadActivation,
-    received_bytes: u64,
-    total_bytes: Option<u64>,
-) -> Vec<BackgroundProtocolEvent> {
-    download_progress_events(
-        &prepared.event_route,
-        &prepared.guid,
-        "inProgress",
-        received_bytes,
-        total_bytes.unwrap_or(0),
-        None,
-    )
-}
-
 fn terminal_download_events(
-    prepared: &PreparedDownloadActivation,
-    total_bytes: Option<u64>,
-    artifact_path: Option<PathBuf>,
-    canceled: bool,
+    registry: &SharedDownloadRegistry,
+    route: &DownloadEventRoute,
+    guid: &str,
+    saved: Option<(PathBuf, u64)>,
+    received: u64,
 ) -> Vec<BackgroundProtocolEvent> {
-    let total_bytes = total_bytes.unwrap_or(0);
-    let file_path = artifact_path.map(|path| path.to_string_lossy().into_owned());
-    download_progress_events(
-        &prepared.event_route,
-        &prepared.guid,
-        if canceled { "canceled" } else { "completed" },
-        total_bytes,
-        total_bytes,
-        file_path.as_deref(),
-    )
+    if let Some((path, total)) = saved {
+        let file_path = path.to_string_lossy().into_owned();
+        registry.mark_completed(guid, path);
+        download_progress_events(route, guid, "completed", total, total, Some(&file_path))
+    } else {
+        registry.mark_canceled(guid);
+        download_progress_events(route, guid, "canceled", received, received, None)
+    }
 }
 
 fn build_navigation_download_will_begin_event(
@@ -1143,24 +1024,6 @@ fn build_navigation_download_in_progress_event(
         0,
         0,
         None,
-    )
-}
-
-fn build_navigation_download_terminal_event(
-    prepared: &PreparedNavigationDownload,
-    total_bytes: Option<u64>,
-    artifact_path: Option<PathBuf>,
-    canceled: bool,
-) -> Vec<BackgroundProtocolEvent> {
-    let total_bytes = total_bytes.unwrap_or(0);
-    let file_path = artifact_path.map(|path| path.to_string_lossy().into_owned());
-    download_progress_events(
-        &prepared.event_route,
-        &prepared.guid,
-        if canceled { "canceled" } else { "completed" },
-        total_bytes,
-        total_bytes,
-        file_path.as_deref(),
     )
 }
 
@@ -1319,19 +1182,12 @@ fn format_download_guid(mut bytes: [u8; 16]) -> String {
     )
 }
 
-fn artifact_file_name(behavior: &str, guid: &str, suggested_filename: &str) -> String {
+fn artifact_file_name(behavior: &str, guid: &str, suggested_filename: String) -> DownloadName {
     if DownloadBehavior::parse(behavior).is_some_and(DownloadBehavior::names_artifact_by_guid) {
-        return guid.to_owned();
+        DownloadName::Guid(guid.to_owned())
+    } else {
+        DownloadName::Suggested(suggested_filename)
     }
-    sanitize_filename(suggested_filename)
-}
-
-fn partial_artifact_path(artifact_path: &Path) -> PathBuf {
-    let file_name = artifact_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("download");
-    artifact_path.with_file_name(format!("{file_name}.crdownload"))
 }
 
 pub(crate) fn response_headers_indicate_download(headers: &[(String, Vec<u8>)]) -> bool {
@@ -1340,12 +1196,7 @@ pub(crate) fn response_headers_indicate_download(headers: &[(String, Vec<u8>)]) 
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        error::Error,
-        io,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{error::Error, io, path::PathBuf};
 
     use moli_core::page::{RendererPendingDownloadActivation, RendererPendingDownloadResponse};
     use moli_fetch::FetchCancelHandle;
@@ -1360,11 +1211,10 @@ mod tests {
 
     use super::{
         BrowserDownloadObserver, DownloadBehavior, DownloadCommandError, DownloadEventRoute,
-        DownloadLifecycle, DownloadRecord, OpenDownloadArtifactOutcome, PageDownloadObserver,
-        SharedDownloadRegistry, artifact_file_name, download_progress_event,
+        DownloadLifecycle, DownloadName, DownloadRecord, OpenDownloadArtifactOutcome,
+        PageDownloadObserver, SharedDownloadRegistry, artifact_file_name, download_progress_event,
         download_progress_events, download_will_begin_event, download_will_begin_events,
-        format_download_guid, generate_download_guid, partial_artifact_path,
-        response_headers_indicate_download,
+        format_download_guid, generate_download_guid, response_headers_indicate_download,
     };
 
     #[test]
@@ -1749,7 +1599,14 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(partial_artifact_path(&root.join("slow.bin")).exists());
+            let partial = std::fs::read_dir(&root)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(partial.extension().unwrap(), "crdownload");
+            assert!(!root.join("slow.bin").exists());
             assert!(matches!(
                 registry.cancel(&guid),
                 super::super::CancelDownloadOutcome::Handled
@@ -1777,18 +1634,25 @@ mod tests {
         #[tokio::test]
         async fn fetch_download_does_not_wait_for_command_output() {
             for abandoned in [false, true] {
-                assert_download_completes(false, abandoned).await;
+                assert_download_completes(false, abandoned, "allowAndName").await;
             }
         }
 
         #[tokio::test]
         async fn prefetched_download_does_not_wait_for_command_output() {
             for abandoned in [false, true] {
-                assert_download_completes(true, abandoned).await;
+                assert_download_completes(true, abandoned, "allowAndName").await;
             }
         }
 
-        async fn assert_download_completes(prefetched: bool, abandoned: bool) {
+        #[tokio::test]
+        async fn both_download_paths_report_the_unique_file_name_on_collision() {
+            for prefetched in [false, true] {
+                assert_download_completes(prefetched, false, "allow").await;
+            }
+        }
+
+        async fn assert_download_completes(prefetched: bool, abandoned: bool, behavior: &str) {
             let requests = Arc::new(AtomicUsize::new(0));
             let request_count = requests.clone();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1810,6 +1674,13 @@ mod tests {
             let mut conn = CdpConnection::new();
             let guid = generate_download_guid().unwrap();
             let root = std::env::temp_dir().join(format!("moli-download-output-{guid}"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("download.txt"), b"previous").unwrap();
+            let expected_path = if behavior == "allow" {
+                root.join("download (1).txt")
+            } else {
+                root.join(&guid)
+            };
             let registry = SharedDownloadRegistry::default();
             let route = DownloadEventRoute {
                 browser_observers: vec![BrowserDownloadObserver {
@@ -1830,7 +1701,7 @@ mod tests {
                     ),
                     download_root: root.to_string_lossy().into_owned(),
                     guid: guid.clone(),
-                    behavior: "allowAndName".into(),
+                    behavior: behavior.into(),
                     event_route: route,
                     registry: registry.clone(),
                 }))
@@ -1844,7 +1715,7 @@ mod tests {
                     loader: conn.ensure_resource_request_client().unwrap(),
                     download_root: root.to_string_lossy().into_owned(),
                     guid: guid.clone(),
-                    behavior: "allowAndName".into(),
+                    behavior: behavior.into(),
                     event_route: route,
                     suggested_filename_hint: Some("download.txt".into()),
                     cancel_handle: FetchCancelHandle::new(),
@@ -1878,6 +1749,10 @@ mod tests {
                         assert!(!states.is_empty(), "progress follows its creation fact");
                         states.push(state.to_owned());
                         if state == "completed" {
+                            assert_eq!(
+                                message["params"]["filePath"].as_str(),
+                                expected_path.to_str()
+                            );
                             break;
                         }
                         assert_ne!(
@@ -1902,7 +1777,13 @@ mod tests {
             let OpenDownloadArtifactOutcome::Ready(path) = registry.open_artifact(&guid) else {
                 panic!("completed download is readable independently of its command");
             };
+            assert_eq!(path, expected_path);
             assert_eq!(std::fs::read(&path).unwrap(), b"independent-download");
+            assert_eq!(
+                std::fs::read(root.join("download.txt")).unwrap(),
+                b"previous"
+            );
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
             assert_eq!(requests.load(Ordering::SeqCst), usize::from(!prefetched));
             drop(permit);
             std::fs::remove_dir_all(root).unwrap();
@@ -2003,13 +1884,16 @@ mod tests {
                         "canceled"
                     }
                 );
-                assert!(!partial_artifact_path(&artifact).exists());
                 if terminal == "completed" {
                     assert_eq!(std::fs::read(&artifact).unwrap(), b"bytes\0\xff");
                 } else {
                     assert!(!artifact.exists());
                 }
                 if root.exists() {
+                    assert_eq!(
+                        std::fs::read_dir(&root).unwrap().count(),
+                        usize::from(terminal == "completed")
+                    );
                     std::fs::remove_dir_all(&root).unwrap();
                 }
             }
@@ -2367,58 +2251,17 @@ mod tests {
     #[test]
     fn artifact_file_name_uses_guid_only_for_allow_and_name_behavior() {
         assert_eq!(
-            artifact_file_name("allowAndName", "GUID-1", "../report.txt"),
-            "GUID-1"
+            artifact_file_name("allowAndName", "GUID-1", "../report.txt".into()),
+            DownloadName::Guid("GUID-1".into())
         );
         assert_eq!(
-            artifact_file_name("allow", "GUID-1", "../report.txt"),
-            "report.txt"
+            artifact_file_name("allow", "GUID-1", "../report.txt".into()),
+            DownloadName::Suggested("../report.txt".into())
         );
         assert_eq!(
-            artifact_file_name("unknown", "GUID-1", "../report.txt"),
-            "report.txt"
+            artifact_file_name("unknown", "GUID-1", "../report.txt".into()),
+            DownloadName::Suggested("../report.txt".into())
         );
-    }
-
-    #[test]
-    fn partial_artifact_path_appends_crdownload_to_final_name() {
-        assert_eq!(
-            partial_artifact_path(&PathBuf::from("/tmp/report.txt")),
-            PathBuf::from("/tmp/report.txt.crdownload")
-        );
-    }
-
-    #[tokio::test]
-    async fn finalize_download_artifact_preserves_existing_artifact_when_rename_fails() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock should be after Unix epoch")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "moli-cdp-download-finalize-{}-{nonce}",
-            std::process::id()
-        ));
-        tokio::fs::create_dir_all(&root)
-            .await
-            .expect("test temp dir should be created");
-        let artifact_path = root.join("artifact.bin");
-        let missing_partial_path = root.join("missing.crdownload");
-
-        tokio::fs::write(&artifact_path, b"previous artifact")
-            .await
-            .expect("existing artifact should be written");
-
-        let result = super::finalize_download_artifact(&missing_partial_path, &artifact_path).await;
-
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
-        assert_eq!(
-            tokio::fs::read(&artifact_path)
-                .await
-                .expect("existing artifact should remain readable"),
-            b"previous artifact"
-        );
-
-        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
     #[test]

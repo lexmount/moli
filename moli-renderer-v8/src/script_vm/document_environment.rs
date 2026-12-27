@@ -127,6 +127,15 @@ impl ScriptVm {
             .forces_opaque_origin;
         self.document_runtime
             .set_main_navigation_policy_container(policy);
+        let is_opaque = self
+            .document_runtime
+            .document_sandbox_policy()
+            .forces_opaque_origin;
+        if was_opaque != is_opaque {
+            self._context_host
+                .borrow_mut()
+                .refresh_main_document_object_url_access();
+        }
         // A deferred Context reads the policy during bootstrap.
         let _ = self.with_current_main_world_scope(|scope, host_ptr| {
             let key = unsafe { &*host_ptr }.main_default_world_security_token_key();
@@ -142,7 +151,6 @@ impl ScriptVm {
                 context.global(scope),
                 host.cross_origin_isolated(),
             );
-            let is_opaque = host.document_sandbox_policy().forces_opaque_origin;
             if was_opaque != is_opaque {
                 let origin = if is_opaque {
                     "null".into()

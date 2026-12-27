@@ -5,6 +5,65 @@ use std::sync::{
 };
 
 #[tokio::test]
+async fn srcset_reuses_an_available_higher_density_without_fetching_the_dpr_match() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://responsive-images.test/page.html",
+        &loader,
+    );
+    vm.set_fetch_subresource_interception(
+        crate::types::SubresourceInterceptionClasses::for_resource_type(
+            crate::types::SubresourceResourceType::Image,
+        ),
+    );
+    vm.eval(
+        r#"
+        document.head.innerHTML = '<base href="/pictures/">';
+        const original = new Image();
+        original.src = '/pictures/large.png';
+    "#,
+    )
+    .unwrap();
+    let initial = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(initial.len(), 1);
+    vm.fulfill_pending_subresource_fetch(
+        initial[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/png".to_vec())],
+        crate::runtime::RendererSyntheticResponseBody::from_bytes(solid_png(8, 42, false)),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "prime the image list").await;
+
+    vm.eval(
+        r#"
+        const photo = new Image();
+        photo.sizes = '100px';
+        photo.srcset = 'other.png 300w, small.png 100w, large.png 200w';
+    "#,
+    )
+    .unwrap();
+    assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+    run_next_image_event_task(&mut vm, &loader, "reuse the 2x candidate").await;
+    assert_eq!(
+        vm.eval("[photo.currentSrc === original.currentSrc, photo.naturalWidth, original.naturalWidth].join()").unwrap(),
+        "true,4,8"
+    );
+
+    vm.eval(
+        r#"
+        const duplicate = new Image();
+        duplicate.srcset = 'small.png 1x, other.png 2x, large.png 2x';
+    "#,
+    )
+    .unwrap();
+    let requests = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/pictures/small.png");
+}
+
+#[tokio::test]
 async fn a_burst_of_128_data_images_loads_without_broken_images() {
     use base64::Engine;
     use moli_page_types::LayoutPolicy;

@@ -95,8 +95,15 @@ pub(crate) fn bind_shared_target<'s>(
     let owner = shared_target_owner(scope, owner);
     set_private_value(scope, wrapper, OWNER, owner.into());
     if native::entry(scope, wrapper).is_none()
-        && !crate::web_api_interfaces::AbortSignal::is_instance(scope, wrapper)
-        && !crate::web_api_interfaces::Animation::is_instance(scope, wrapper)
+        && moli_webapi_declare::WebApiInstance::resolve_any(
+            scope,
+            wrapper,
+            &[
+                crate::web_api_interfaces::AbortSignal::DESCRIPTOR,
+                crate::web_api_interfaces::Animation::DESCRIPTOR,
+            ],
+        )
+        .is_none()
     {
         let context = wrapper
             .get_creation_context(scope)

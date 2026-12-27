@@ -153,6 +153,14 @@ async fn dialog_form_submission_closes_with_submitter_result_and_queues_reentran
         &loader,
     );
 
+    vm.eval("globalThis.__dialogTimerControl = setTimeout(() => {}, 0); true")
+        .expect("callback timer control should evaluate");
+    assert!(vm.has_ready_timeout());
+    vm.eval("clearTimeout(__dialogTimerControl); requestAnimationFrame(() => {}); true")
+        .expect("frame control should evaluate");
+    assert!(vm.next_rendering_deadline().is_some());
+    assert!(vm.next_timeout_deadline().is_none());
+
     let before_close_events = vm
         .eval(
             r#"
@@ -210,7 +218,7 @@ async fn dialog_form_submission_closes_with_submitter_result_and_queues_reentran
     );
 
     assert!(
-        !vm.has_ready_timeout(),
+        vm.next_timeout_deadline().is_none(),
         "dialog close must not create a synthetic Page timer"
     );
     assert!(

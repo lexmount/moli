@@ -460,13 +460,32 @@ pub fn blob_mime_type_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    let instance = WebApiInstance::from_object(scope, object)?;
     blob_mime_type_from_instance(scope, instance)
 }
 
-fn blob_mime_type_from_instance<'s>(
+pub fn blob_mime_type_from_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
 ) -> Option<String> {
+    if !instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+        return None;
+    }
     (runtime(scope)?.mime_type)(blob_id_from_instance(scope, instance)?)
+}
+
+/// Synchronous consumers need both values from the same backing entry.
+/// Fetch keeps the Blob alive and reads its bytes lazily instead.
+pub fn blob_upload_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<(BlobData, Option<String>)> {
+    if !instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+        return None;
+    }
+    let id = blob_id_from_instance(scope, instance)?;
+    let runtime = runtime(scope)?;
+    let data = (runtime.data)(id)?;
+    let mime = (runtime.mime_type)(id).filter(|value| !value.is_empty());
+    Some((data, mime))
 }

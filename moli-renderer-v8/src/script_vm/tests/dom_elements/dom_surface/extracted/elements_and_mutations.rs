@@ -1279,3 +1279,29 @@ fn insert_adjacent_text_keeps_lone_surrogates_in_the_text_node() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn text_content_preserves_character_data_across_single_and_mixed_children() {
+    let mut vm = new_storage_test_vm("https://text-content.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const root = document.createElement('div');
+            const text = document.createTextNode('a\u0000🎵中');
+            const comment = document.createComment('ignored\uD800');
+            if (root.textContent !== '' || document.textContent !== null) return false;
+            root.append(text);
+            if (root.textContent !== 'a\u0000🎵中' || text.nodeValue !== root.textContent) return false;
+            text.data = 'x\uD800';
+            if (root.textContent !== 'x\uD800' || text.nodeValue !== 'x\uD800') return false;
+            root.append(comment, document.createElement('span'));
+            root.lastChild.textContent = 'y\uDC00';
+            if (root.textContent !== 'x\uD800y\uDC00' || comment.textContent !== 'ignored\uD800') return false;
+            root.replaceChildren(comment);
+            if (root.textContent !== '' || comment.nodeValue !== comment.textContent) return false;
+            const xml = document.implementation.createDocument(null, 'root');
+            xml.documentElement.append(xml.createCDATASection('payload'));
+            return xml.documentElement.textContent === 'payload' && xml.textContent === null;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

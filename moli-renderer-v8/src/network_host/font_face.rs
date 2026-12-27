@@ -79,7 +79,10 @@ pub(crate) fn start_font_face_fetch<'s>(
         ),
         "resource request blocked by Content Security Policy"
     );
-    if let Some(response) = local_url_response(&request_url) {
+    if let Some(response) = resource_loader
+        .request_client()
+        .local_url_response(&request_url)?
+    {
         let response: crate::types::NavigationResponse = response.into();
         let result = if (200..300).contains(&response.status) {
             Ok(FontFaceFetchStart::Local(response.body_bytes().to_vec()))

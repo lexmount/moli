@@ -89,6 +89,10 @@ impl WorkerResourceLoader {
         }
     }
 
+    pub(crate) fn bind_object_url_access_key(&mut self, key: crate::blob::ObjectUrlAccessKey) {
+        self.request_client.bind_object_url_access_key(key);
+    }
+
     pub(crate) fn set_interception_context(
         &self,
         context: Option<crate::network::interception_output::ResourceInterceptionContext>,

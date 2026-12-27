@@ -854,7 +854,7 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
     navigate_target_window_location(scope, target_window, resolved_url)
 }
 
-pub(crate) fn navigate_named_iframe_target<'s>(
+fn navigate_named_iframe_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     target_name: &str,
@@ -904,6 +904,24 @@ pub(in crate::native_bridge) fn navigate_named_iframe_target_from_document<'s>(
     let Some(target_iframe) = target_iframe else {
         return false;
     };
+    navigate_iframe_target(
+        scope,
+        runtime_ptr,
+        target_iframe,
+        resolved_url,
+        source_document,
+        source_element,
+    )
+}
+
+pub(crate) fn navigate_iframe_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target_iframe: DomHandle,
+    resolved_url: &str,
+    source_document: Option<DomHandle>,
+    source_element: Option<v8::Local<'s, v8::Object>>,
+) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let target_url = url::Url::parse(resolved_url).ok();
     let target_is_same_origin_with_top = target_url

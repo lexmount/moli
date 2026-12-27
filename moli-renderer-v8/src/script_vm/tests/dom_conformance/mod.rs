@@ -41,3 +41,58 @@ fn invalid_input_values() {
 fn token_list_operations() {
     check_cases(include_str!("token_list_operations.js"), 4848);
 }
+
+#[test]
+fn svg_element_receivers() {
+    check_cases(include_str!("svg_element_receivers.js"), 10638);
+}
+
+#[test]
+fn document_node_realms() {
+    check_cases(include_str!("document_node_realms.js"), 816);
+}
+
+#[test]
+fn attribute_nodes() {
+    check_cases(include_str!("attribute_nodes.js"), 350);
+}
+
+#[test]
+fn xml_node_serialization() {
+    check_cases(include_str!("xml_node_serialization.js"), 1100);
+}
+
+#[test]
+fn bulk_removal_boundaries() {
+    check_cases(include_str!("bulk_removal_boundaries.js"), 16);
+}
+
+#[test]
+fn text_content_records() {
+    check_cases(include_str!("text_content_records.js"), 8);
+}
+
+#[test]
+fn text_control_values() {
+    check_cases(include_str!("text_control_values.js"), 2664);
+}
+
+#[test]
+fn element_method_realms() {
+    check_cases(include_str!("element_method_realms.js"), 2208);
+}
+
+#[test]
+fn svg_transform_lists() {
+    check_cases(include_str!("svg_transform_lists.js"), 6804);
+}
+
+#[test]
+fn svg_href_reflection() {
+    check_cases(include_str!("svg_href_reflection.js"), 2508);
+}
+
+#[test]
+fn token_list_receivers() {
+    check_cases(include_str!("token_list_receivers.js"), 196);
+}
