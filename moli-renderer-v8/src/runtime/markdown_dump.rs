@@ -9,7 +9,6 @@ use moli_page_types::MAX_DOM_OUTPUT_TREE_DEPTH;
 
 use super::page_vm::PageVm;
 
-mod disclosure;
 mod frames;
 mod live_dom;
 mod visibility;
@@ -42,7 +41,7 @@ impl PageVm {
         let mut pending = vec![top];
         while let Some(document) = pending.pop() {
             // Decide which owners are visible before crossing into a child.
-            // Each document gets its own style, disclosure and URL context.
+            // Each document gets its own style and URL context.
             let DocumentElements { elements, owners } =
                 collect_document_elements(dom, document, &frames);
             let styles = self

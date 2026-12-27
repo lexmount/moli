@@ -694,7 +694,6 @@ pub(crate) struct ComputedStyleExportValues {
     pub(crate) positioned: bool,
     pub(crate) floated: bool,
     pub(crate) flex_column: bool,
-    pub(crate) own_visibility: bool,
     pub(crate) hides_contents: bool,
 }
 

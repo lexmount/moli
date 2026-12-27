@@ -399,12 +399,6 @@ impl StyloComputedStyleSnapshot {
         self.primary.get_box().original_display
     }
 
-    pub(crate) fn has_own_visibility_value(&self) -> bool {
-        self.primary
-            .flags
-            .contains(ComputedValueFlags::HAS_OWN_VISIBILITY)
-    }
-
     pub(crate) fn resolved_property_value(&self, id: PropertyId) -> Option<String> {
         serialize_resolved_computed_property(&self.primary, id)
     }
