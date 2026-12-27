@@ -29,6 +29,11 @@
           check(prefix+'/import',()=>serializer.serializeToString(other.importNode(element,true)),outer);
           const adopted=element.cloneNode(true); other.adoptNode(adopted);
           check(prefix+'/adopt',()=>serializer.serializeToString(adopted),outer);
+          const attr=element.getAttributeNode('v');
+          check(prefix+'/attached-attr',()=>serializer.serializeToString(attr),attribute(value));
+          const detachedAttr=doc.createAttribute('v'); detachedAttr.value=value;
+          check(prefix+'/detached-attr',()=>serializer.serializeToString(detachedAttr),attribute(value));
+          check(prefix+'/cloned-attr',()=>serializer.serializeToString(detachedAttr.cloneNode()),attribute(value));
         }
       }
     }
