@@ -90,13 +90,14 @@ async function runPreabortedUploadProbe(scenario, url) {
     await rejection(outerPromise, controller.signal.reason, 'reentrant outer');
     if (innerPromise) await rejection(innerPromise, controller.signal.reason, 'reentrant inner');
   } else if (scenario === 'validation') {
-    for (const invalid of ['duplex', 'method', 'empty-get', 'mode', 'keepalive', 'window', 'locked']) {
+    for (const invalid of ['duplex', 'full', 'method', 'empty-get', 'mode', 'keepalive', 'window', 'locked']) {
       const controller = controllerWith('abort');
       let canceled = false;
       const stream = new ReadableStream({cancel() {canceled = true;}});
       const init = {method: 'POST', body: stream, duplex: 'half', signal: controller.signal};
       let reader;
       if (invalid === 'duplex') delete init.duplex;
+      if (invalid === 'full') init.duplex = 'full';
       if (invalid === 'method') init.method = 'GET';
       if (invalid === 'empty-get') {init.method = 'GET'; init.body = '';}
       if (invalid === 'mode') init.mode = 'no-cors';

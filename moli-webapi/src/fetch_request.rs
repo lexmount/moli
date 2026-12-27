@@ -27,6 +27,13 @@ pub struct RequestRedirectModeWebIdl(pub RequestRedirectMode);
 #[webidl(name = "RequestPriority", parse_with = parse_request_priority_webidl)]
 pub struct RequestPriorityWebIdl(pub FetchPriorityHint);
 
+#[derive(Clone, Copy, webidl::WebIdlEnum)]
+#[webidl(name = "RequestDuplex")]
+pub enum RequestDuplexWebIdl {
+    #[webidl(token = "half")]
+    Half,
+}
+
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "RequestInit")]
 pub struct RequestInitMembers<'s> {
@@ -44,7 +51,8 @@ pub struct RequestInitMembers<'s> {
     pub referrer: Option<String>,
     pub referrer_policy: Option<String>,
     pub integrity: Option<String>,
-    pub duplex: Option<String>,
+    #[webidl(converter = "enum")]
+    pub duplex: Option<RequestDuplexWebIdl>,
     #[webidl(with = request_init_headers_member)]
     pub headers: Option<Vec<(String, String)>>,
     #[webidl(name = "credentials", converter = "enum")]
