@@ -659,6 +659,42 @@ impl DocumentRuntime {
         handles
     }
 
+    /// A style can be connected to a Document with no browsing context. Its
+    /// creator supplies the event queue, but has no load delay for this sheet.
+    pub(in crate::document_runtime) fn queue_windowless_style_event(
+        &mut self,
+        host: &PageScriptHost,
+        element: DomHandle,
+    ) {
+        let kind = self
+            .dom_host
+            .node(element)
+            .and_then(Node::as_element)
+            .and_then(connected_style_owner_kind);
+        if kind != Some(ConnectedStyleOwnerKind::ClassicStyle)
+            || !self.dom_host.is_connected_to_document(element)
+        {
+            return;
+        }
+        let Some(creator) = self
+            .dom_host
+            .owner_document_handle(element)
+            .and_then(|document| host.current_creator_document_of_inert_document(document))
+            .and_then(|document| host.stylesheet_task_owner_for_node(document))
+        else {
+            return;
+        };
+        // No loader belongs to this Document. Only imports that resolved
+        // against the sheet's own base URL require one.
+        let successful = !self.stylesheet_owner_is_csp_blocked(element)
+            && host
+                .owner_style_sheet_processing_source(element)
+                .is_some_and(|source| source.import_urls().is_empty());
+        self.push_ready_connected_style_load(ReadyConnectedStyleLoad::for_windowless_style(
+            element, creator, successful,
+        ));
+    }
+
     pub(in crate::document_runtime) fn prepare_connected_style_loads(
         &mut self,
         root: DomHandle,
@@ -2359,7 +2395,8 @@ impl DocumentRuntime {
                 }
                 None
             }
-            ReadyConnectedStyleLoadOperation::StylesheetLink(_) => None,
+            ReadyConnectedStyleLoadOperation::WindowlessStyle { .. }
+            | ReadyConnectedStyleLoadOperation::StylesheetLink(_) => None,
             ReadyConnectedStyleLoadOperation::NativeModulepreload(client) => {
                 self.stylesheet_lifecycle
                     .owner_states

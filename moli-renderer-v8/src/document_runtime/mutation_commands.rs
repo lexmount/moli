@@ -2609,6 +2609,12 @@ impl DocumentRuntime {
             unsafe { &mut *host_ptr }.settle_revoked_stylesheet_loads(canceled_load_event_bindings);
         for prepared_owner_change in prepared_owner_changes {
             let owner = prepared_owner_change.owner();
+            if !self.dom_host.is_connected(owner)
+                && self.dom_host.is_inline_style_sheet_owner(owner)
+            {
+                self.queue_windowless_style_event(unsafe { &*host_ptr }, owner);
+                continue;
+            }
             if let Some(input) =
                 unsafe { &*host_ptr }.child_parser_stylesheet_input_after_mutation(owner)
             {
