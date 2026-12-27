@@ -369,7 +369,7 @@ fn style_values_array<'s>(
                 .bind(scope, value, property)
                 .map(v8::Local::<v8::Value>::from)
         })
-        .collect::<Option<smallvec::SmallVec<[_; 1]>>>()?;
+        .collect::<Option<smallvec::SmallVec<[_; 4]>>>()?;
     Some(v8::Array::new_with_elements(scope, &values))
 }
 
