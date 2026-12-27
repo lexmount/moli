@@ -1558,12 +1558,9 @@ impl DomHost {
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
             is_html_frame_owner_candidate(element.local_name(), element.namespace());
-        let node_id = self
-            .dom
-            .allocate_element_for_document(document_handle, element);
-        if let Some(node) = self.node_mut(node_id) {
-            node.set_parser_created(parser_created);
-        }
+        let node_id =
+            self.dom
+                .allocate_element_for_document(document_handle, element, parser_created);
         self.record_element_query_index_candidate(node_id);
         if is_child_browsing_context_host_candidate {
             let mut candidates = self.child_browsing_context_host_candidates.borrow_mut();

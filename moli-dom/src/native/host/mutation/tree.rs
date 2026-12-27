@@ -385,12 +385,7 @@ impl DomHost {
             inserted_fragment_children.clone()
         };
         let had_implicit_removal = removal_record.is_some();
-        let parser_form_owner_resets =
-            self.parser_form_owner_resets_for_removed_subtrees(&inserted_roots);
-        let checked_radio_form_owners_before_insert =
-            self.checked_radio_form_owner_snapshots_in_subtrees(&inserted_roots);
-        let inserted_option_owner_snapshots =
-            self.option_owner_snapshots_in_subtrees(&inserted_roots);
+        let forms = self.form_insertion_snapshot(&inserted_roots);
         let inserted_shadow_slot_assignment_snapshots =
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
@@ -427,20 +422,7 @@ impl DomHost {
                 self.invalidate_shadow_slot_name_index(shadow_root);
             }
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
-            self.reset_parser_form_owners_after_subtree_insertion(
-                &inserted_roots,
-                had_implicit_removal,
-                &parser_form_owner_resets,
-            );
-            self.normalize_selected_options_after_owner_select_changes(
-                &inserted_option_owner_snapshots,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &checked_radio_form_owners_before_insert,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                &checked_radio_form_owners_before_insert,
-            );
+            self.finish_form_insertion(&inserted_roots, had_implicit_removal, forms);
             let new_owner_document = self.owner_document_handle(parent);
             let removed_connected_shadow_tree = single_child_was_connected_before_insert
                 && implicit_removal_slot_state
@@ -625,41 +607,15 @@ impl DomHost {
         DomMutationEffects::default()
     }
 
-    fn option_owner_snapshots_in_subtrees(
-        &self,
-        roots: &[DomHandle],
-    ) -> Vec<(DomHandle, Option<DomHandle>, bool)> {
-        roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |handle| {
-                    self.is_html_element_named(handle, "option")
-                })
-            })
-            .map(|option| {
-                let selected = self
-                    .node(option)
-                    .and_then(Node::as_element)
-                    .is_some_and(Element::selected);
-                (
-                    option,
-                    self.option_nearest_ancestor_select(option),
-                    selected,
-                )
-            })
-            .collect()
-    }
-
-    fn normalize_selected_options_after_owner_select_changes(
+    pub(super) fn normalize_selected_options_after_owner_select_changes(
         &mut self,
-        snapshots: &[(DomHandle, Option<DomHandle>, bool)],
+        snapshots: &[(DomHandle, Option<DomHandle>)],
     ) {
-        for &(option, previous_select, was_selected) in snapshots {
+        for &(option, previous_select) in snapshots {
             let Some(select) = self.option_nearest_ancestor_select(option) else {
                 continue;
             };
             if previous_select == Some(select)
-                || !was_selected
                 || self
                     .node(select)
                     .and_then(Node::as_element)
