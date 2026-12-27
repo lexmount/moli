@@ -174,7 +174,7 @@ fn mutate<'s>(
     let Some(input) = webidl::parse_args::<SetArgs>(scope, args) else {
         return;
     };
-    let Some(property) = map_property(&input.property) else {
+    let Some(property) = StyleMapProperty::typed(&input.property) else {
         throw_type_error(scope, "Invalid CSS property");
         return;
     };

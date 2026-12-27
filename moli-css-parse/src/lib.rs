@@ -71,7 +71,8 @@ pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
     parse_computed_style_property, parse_style_map_property, parse_style_property_identifier,
-    style_map_property_name, style_sheet_text_end_position, unquote_css_string,
+    resolve_style_map_property, style_map_property_name, style_sheet_text_end_position,
+    unquote_css_string,
 };
 
 pub type CssNativeStylesheet = style::servo_arc::Arc<style::stylesheets::Stylesheet>;

@@ -349,18 +349,11 @@ fn map_style_and_property<'s>(
         None
     })?;
     let parsed = webidl::parse_args::<StylePropertyMapPropertyArgs>(scope, args)?;
-    let property = map_property(&parsed.property).or_else(|| {
+    let property = StyleMapProperty::typed(&parsed.property).or_else(|| {
         throw_type_error(scope, &format!("Invalid propertyName: {}", parsed.property));
         None
     })?;
     Some((style, property))
-}
-
-fn map_property(property: &str) -> Option<StyleMapProperty> {
-    crate::style_engine::ensure_stylo_browser_compat_prefs();
-    let (name, id) = moli_css_parse::parse_style_map_property(property)?;
-    (name.starts_with("--") || css_style_declaration_exposes_property_name(&name))
-        .then_some(StyleMapProperty { name, id })
 }
 
 fn style_values_array<'s>(
@@ -408,13 +401,34 @@ fn throw_style_property_map_illegal_invocation(scope: &mut v8::PinScope<'_, '_>,
 #[cfg(test)]
 mod tests {
     #[test]
+    fn typed_property_ids_match_the_cssom_exposure_table() {
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        for id in style::properties::NonCustomPropertyId::iter() {
+            let property = id.name();
+            let expected =
+                moli_css_parse::parse_computed_style_property(property).filter(|(name, _)| {
+                    crate::detached_css_style::css_style_declaration_exposes_property_name(name)
+                });
+            let actual = super::StyleMapProperty::typed(property);
+            assert_eq!(
+                actual.map(|property| (property.name.into_owned(), property.id)),
+                expected,
+                "{property}",
+            );
+        }
+    }
+
+    #[test]
     fn style_map_parses_every_exposed_css_spelling() {
         crate::style_engine::ensure_stylo_browser_compat_prefs();
         for property in moli_css_parse::stylo_enabled_style_rule_property_names()
             .into_iter()
             .chain(["font-width", "--CaseSensitive"])
         {
-            assert!(super::map_property(property).is_some(), "{property}");
+            assert!(
+                super::StyleMapProperty::typed(property).is_some(),
+                "{property}"
+            );
         }
         for property in [
             "cssFloat",
@@ -424,7 +438,10 @@ mod tests {
             "page-orientation",
             "--",
         ] {
-            assert!(super::map_property(property).is_none(), "{property}");
+            assert!(
+                super::StyleMapProperty::typed(property).is_none(),
+                "{property}"
+            );
         }
     }
 }

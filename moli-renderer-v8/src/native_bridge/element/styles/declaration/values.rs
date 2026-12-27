@@ -112,7 +112,7 @@ impl SnapshotProperties {
         self.0
             .iter()
             .flatten()
-            .map(|property| property.name.as_str())
+            .map(|property| property.name.as_ref())
     }
 
     pub(in crate::native_bridge::element::styles) fn values_for(
