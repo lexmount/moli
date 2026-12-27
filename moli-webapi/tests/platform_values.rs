@@ -269,6 +269,14 @@ fn rtc_encoded_frame_copies_keep_bytes_metadata_and_native_brands() {
 fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
         let numeric = css_values::new_unit_value(scope, 25., "px".into());
+        let values = v8::Array::new_with_elements(scope, &[numeric.into()]);
+        let list = css_values::new_numeric_array(scope, values);
+        assert!(
+            list.get_index(scope, 0)
+                .unwrap()
+                .strict_equals(numeric.into())
+        );
+        assert!(list.get_index(scope, 1).unwrap().is_undefined());
         let keyword = css_values::new_keyword_value(scope, "block".into());
         let base = interfaces::CSSStyleValue::DESCRIPTOR
             .new_instance(scope)

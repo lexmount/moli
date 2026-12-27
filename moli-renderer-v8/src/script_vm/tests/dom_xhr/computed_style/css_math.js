@@ -121,6 +121,11 @@
     w.CSSNumericArray = function () { throw token; };
     w.CSSUnitValue = function () { throw token; };
     const afterTamper = new w.CSSMathSum(6, 7);
+    const otherValues = new w.CSSMathSum(11, 12).values;
+    check(otherValues !== afterTamper.values, 'each expression owns its values');
+    equal(Object.getPrototypeOf(otherValues), Object.getPrototypeOf(foreign.values), 'intrinsic numeric array prototype');
+    equal(Object.keys(otherValues).join(), '0,1', 'independent indexed properties');
+    equal(otherValues[1].value, 12, 'new array preserves its own operands');
     equal(afterTamper.values[0].value, 6, 'intrinsic creation bypasses public constructors');
     return true;
 })()
