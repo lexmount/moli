@@ -58,6 +58,13 @@
           'readonly/float-before-state':()=>{const {anim}=setup();return throws(()=>anim.getItem(0).setTranslate(1e40,0),realm.TypeError);},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
+        for (const callee of [window,child]) {
+          const which=callee===window?'main':'child';
+          for (const member of ['length','numberOfItems']) check(label+'/receiver/'+which+'/'+member,()=>{
+            const {base}=setup(),get=Object.getOwnPropertyDescriptor(callee.SVGTransformList.prototype,member).get;
+            return get.call(base)===2 && throws(()=>get.call(new Proxy(base,{})),callee.TypeError) && throws(()=>get.call(Object.create(base)),callee.TypeError);
+          });
+        }
       }
     }
   }
