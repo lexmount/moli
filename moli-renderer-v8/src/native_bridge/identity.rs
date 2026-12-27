@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     collections::HashMap,
     hash::{Hash, Hasher},
     num::NonZeroU64,
@@ -17,8 +17,10 @@ use super::element::{
     form_named_image_matches,
 };
 use super::{PageScriptHost, RuntimeObservableContextToken};
+use child_cursor::ChildCursor;
 use dense_reflector_map::DenseReflectorMap;
 
+mod child_cursor;
 mod dense_reflector_map;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,13 +185,19 @@ struct LiveCollectionResolutionCacheEntry {
     result: LiveCollectionResolution,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum LiveCollectionResolution {
-    Child {
-        index: usize,
-        handle: Option<DomHandle>,
-    },
-    All(Rc<[DomHandle]>),
+    Children(ChildCursor),
+    Snapshot(Rc<[DomHandle]>),
+}
+
+impl LiveCollectionResolution {
+    fn item(&mut self, host: &PageScriptHost, index: u32) -> Option<DomHandle> {
+        match self {
+            Self::Children(cursor) => cursor.item(host.dom_host(), index),
+            Self::Snapshot(handles) => handles.get(index as usize).copied(),
+        }
+    }
 }
 
 impl PartialEq for LiveCollectionDescriptor {
@@ -217,57 +225,61 @@ impl Hash for LiveCollectionDescriptor {
 }
 
 impl LiveCollectionDescriptor {
-    /// Indexed reads can stop at the requested child. Continue forward from the
-    /// last result, and use the shared snapshot for random access or enumeration.
-    pub(super) fn item(&self, host: &PageScriptHost, index: usize) -> Option<DomHandle> {
-        use LiveCollectionQueryKind::{ChildNodes, Children};
-        if !matches!(self.query_kind, Children | ChildNodes) {
-            return self.resolve(host).get(index).copied();
-        }
-        let dom = host.dom_host();
-        let query_version = dom.query_version();
-        let mut cache = self.resolution_cache.0.borrow_mut();
-        let previous = cache
-            .as_ref()
-            .filter(|entry| entry.query_version == query_version);
-        let (first, offset) = match previous.map(|entry| &entry.result) {
-            Some(LiveCollectionResolution::All(handles)) => return handles.get(index).copied(),
-            Some(LiveCollectionResolution::Child { index: at, handle }) if *at == index => {
-                return *handle;
-            }
-            Some(LiveCollectionResolution::Child { index: at, handle }) if *at < index => {
-                (dom.next_sibling((*handle)?), index - *at - 1)
-            }
-            Some(_) => {
-                drop(cache);
-                return self.resolve(host).get(index).copied();
-            }
-            None => (dom.first_child(self.root), index),
-        };
-        let handle = std::iter::successors(first, |&child| dom.next_sibling(child))
-            .filter(|&child| self.query_kind == ChildNodes || dom.element(child).is_some())
-            .nth(offset);
-        *cache = Some(LiveCollectionResolutionCacheEntry {
-            query_version,
-            result: LiveCollectionResolution::Child { index, handle },
-        });
-        handle
+    pub(super) fn item(&self, host: &PageScriptHost, index: u32) -> Option<DomHandle> {
+        self.resolve(host).item(host, index)
     }
 
-    pub(super) fn resolve(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
-        let query_version = host.dom_host().query_version();
-        if let Some(entry) = self.resolution_cache.0.borrow().as_ref()
-            && entry.query_version == query_version
-            && let LiveCollectionResolution::All(handles) = &entry.result
-        {
-            return handles.clone();
+    pub(super) fn len(&self, host: &PageScriptHost) -> usize {
+        match &mut *self.resolve(host) {
+            LiveCollectionResolution::Children(cursor) => cursor.len(host.dom_host()),
+            LiveCollectionResolution::Snapshot(handles) => handles.len(),
         }
-        // The descriptor already caches the complete list for this query version.
-        let handles = if self.query_kind == LiveCollectionQueryKind::Children {
-            host.dom_host().child_element_nodes(self.root)
-        } else if self.query_kind == LiveCollectionQueryKind::ChildNodes {
-            host.dom_host().child_nodes(self.root).unwrap_or_default()
-        } else if self.query_kind == LiveCollectionQueryKind::TagName {
+    }
+
+    pub(super) fn iter<'a>(
+        &self,
+        host: &'a PageScriptHost,
+    ) -> impl Iterator<Item = DomHandle> + 'a {
+        // Named lookups walk independently of the last indexed read.
+        let mut members = self.resolve(host).clone();
+        (0..).map_while(move |index| members.item(host, index))
+    }
+
+    /// Inspector serialization needs stable membership across calls into V8.
+    /// Never retain that temporary list in a child collection.
+    pub(super) fn snapshot(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
+        match &*self.resolve(host) {
+            LiveCollectionResolution::Children(cursor) => cursor.iter(host.dom_host()).collect(),
+            LiveCollectionResolution::Snapshot(handles) => handles.clone(),
+        }
+    }
+
+    fn resolve(&self, host: &PageScriptHost) -> RefMut<'_, LiveCollectionResolution> {
+        let query_version = host.dom_host().query_version();
+        let mut cache = self.resolution_cache.0.borrow_mut();
+        cache.take_if(|entry| entry.query_version != query_version);
+        RefMut::map(cache, |slot| {
+            let entry = slot.get_or_insert_with(|| LiveCollectionResolutionCacheEntry {
+                query_version,
+                result: self.resolve_uncached(host),
+            });
+            &mut entry.result
+        })
+    }
+
+    fn resolve_uncached(&self, host: &PageScriptHost) -> LiveCollectionResolution {
+        use LiveCollectionQueryKind::{ChildNodes, Children};
+        match self.query_kind {
+            Children | ChildNodes => LiveCollectionResolution::Children(ChildCursor::new(
+                self.root,
+                self.query_kind == Children,
+            )),
+            _ => LiveCollectionResolution::Snapshot(self.collect_handles(host).into()),
+        }
+    }
+
+    fn collect_handles(&self, host: &PageScriptHost) -> Vec<DomHandle> {
+        if self.query_kind == LiveCollectionQueryKind::TagName {
             let query = self.query.as_deref().unwrap_or("*");
             match self.tag_name_html_document {
                 // HTML tag-name collections are often resolved repeatedly through
@@ -322,13 +334,7 @@ impl LiveCollectionDescriptor {
                     self.include_root,
                 )
                 .unwrap_or_default()
-        };
-        let handles = Rc::<[DomHandle]>::from(handles);
-        *self.resolution_cache.0.borrow_mut() = Some(LiveCollectionResolutionCacheEntry {
-            query_version,
-            result: LiveCollectionResolution::All(handles.clone()),
-        });
-        handles
+        }
     }
 }
 

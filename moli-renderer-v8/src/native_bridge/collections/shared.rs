@@ -111,10 +111,10 @@ pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDe
 
 pub(super) fn matching_items<'a>(
     host: &'a PageScriptHost,
-    handles: &'a [DomHandle],
+    descriptor: &'a LiveCollectionDescriptor,
     key: &'a str,
 ) -> impl Iterator<Item = DomHandle> + 'a {
-    handles.iter().copied().filter(move |handle| {
+    descriptor.iter(host).filter(move |handle| {
         #[cfg(test)]
         NAMED_ITEM_INSPECTIONS.set(NAMED_ITEM_INSPECTIONS.get() + 1);
         host.dom_host()
@@ -142,8 +142,7 @@ pub(super) fn named_item_value<'s>(
         }
     } else {
         let host = unsafe { &*runtime_ptr };
-        let handles = descriptor.resolve(host);
-        let mut matches = matching_items(host, &handles, &key);
+        let mut matches = matching_items(host, descriptor, &key);
         let first = matches.next()?;
         if interface == CollectionKind::FormControlsCollection && matches.next().is_some() {
             None
@@ -186,7 +185,7 @@ pub(in crate::native_bridge::collections) fn named_item_property_names(
     }
 
     let mut names = IndexSet::new();
-    for handle in descriptor.resolve(host).iter().copied() {
+    for handle in descriptor.iter(host) {
         let Some(element) = host.dom_host().node(handle).and_then(Node::as_element) else {
             continue;
         };

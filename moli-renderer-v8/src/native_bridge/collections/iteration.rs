@@ -26,7 +26,7 @@ struct HtmlAllCollectionNamedItemArgs {
 pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    index: usize,
+    index: u32,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
@@ -40,7 +40,7 @@ pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
             }),
         );
     }
-    if let Some((runtime_ptr, handle)) = static_node_list_item(scope, object, index) {
+    if let Some((runtime_ptr, handle)) = static_node_list_item(scope, object, index as usize) {
         let handle = handle?;
         return Some(wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
             panic!(
@@ -49,7 +49,7 @@ pub(in crate::native_bridge::collections) fn collection_value_at<'s>(
         }));
     }
 
-    match object.get_index(scope, index as u32) {
+    match object.get_index(scope, index) {
         Some(value) if value.is_null_or_undefined() => None,
         other => other,
     }
@@ -116,7 +116,7 @@ fn collection_item_callback_for<'s>(
     let Some(parsed) = webidl::parse_args::<CollectionItemArgs>(scope, &args) else {
         return;
     };
-    let Some(value) = collection_value_at(scope, object, parsed.index as usize) else {
+    let Some(value) = collection_value_at(scope, object, parsed.index) else {
         rv.set_null();
         return;
     };
@@ -184,7 +184,7 @@ pub(super) fn html_all_collection_item_callback<'s>(
         return;
     };
     let value = match array_index_property_name(&key) {
-        Some(index) => collection_value_at(scope, args.this(), index as usize),
+        Some(index) => collection_value_at(scope, args.this(), index),
         None => collection_named_value(scope, args.this(), key, CollectionKind::HtmlAllCollection),
     };
     match value {

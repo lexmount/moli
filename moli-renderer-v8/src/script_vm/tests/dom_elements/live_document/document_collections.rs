@@ -856,6 +856,43 @@ fn indexed_children_follow_sibling_order_and_invalidate_on_mutation() {
 }
 
 #[test]
+fn live_child_collections_traverse_backwards_after_length_and_named_reads() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        "<!doctype html><main>lead<i id=a></i><!--gap--><i id=b></i>text<i id=c></i><i id=d></i>tail</main>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const root = document.querySelector("main");
+            const els = root.children, nodes = root.childNodes;
+            function reverse(list) {
+                const out = [];
+                for (let i = list.length - 1; i >= 0; --i) {
+                    const node = list.item(i);
+                    out.push(node.id || node.data);
+                }
+                return out.join(",");
+            }
+            const before = [els.namedItem("b") === els[1], els.d === els[3],
+                Object.keys(els).join(","), reverse(els), reverse(nodes)];
+            root.replaceChildren("left", els[2], "right");
+            const after = [reverse(els), reverse(nodes), els[1] === undefined,
+                els.namedItem("d") === null, els.c === nodes[1]];
+            root.replaceChildren();
+            return JSON.stringify([before, after, els.length, nodes.length, els.item(0)]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[true,true,"0,1,2,3","d,c,b,a","tail,d,c,text,b,gap,a,lead"],["c","right,c,left",true,true,true],0,0,null]"#
+    );
+}
+
+#[test]
 fn live_html_collection_iterator_observes_mutations_between_steps() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
