@@ -122,6 +122,21 @@
             } finally { observer.disconnect(); }
           });
         }
+        check(prefix + '/value-brand-before-conversion', () => {
+          const element = make(), original = element.href;
+          const setter = Object.getOwnPropertyDescriptor(realm.SVGAnimatedString.prototype, 'baseVal').set;
+          let conversions = 0, reads = 0, error;
+          const receiver = new Proxy(original, {get() { reads++; throw 42; }});
+          try { setter.call(receiver, {toString() { conversions++; return '#forged'; }}); }
+          catch (caught) { error = caught; }
+          return error instanceof realm.TypeError && conversions === 0 && reads === 0 && !element.hasAttribute('href');
+        });
+        check(prefix + '/conversion-exception-no-mutation', () => {
+          const element = make(), original = element.href, sentinel = {};
+          element.setAttribute('href', '#current'); let error;
+          try { original.baseVal = {toString() { throw sentinel; }}; } catch (caught) { error = caught; }
+          return error === sentinel && element.getAttribute('href') === '#current' && same(original, '#current');
+        });
       }
     }
   }
