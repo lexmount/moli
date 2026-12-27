@@ -146,12 +146,18 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         panel_slots.retain(|&slot| !hidden_nodes.contains(&slot) && content_context(dom, slot));
         let mut disclosure_paths = HashSet::new();
         for &target in disclosure_roots.iter().chain(&panel_slots) {
+            let slot_path = panel_slots.contains(&target);
             let mut chain = Vec::new();
             let mut current = dom.parent_node(target);
             while let Some(node) = current {
                 // Existing disclosure roots retain all their content, not
                 // just the branch leading to the assigned slot.
-                if panel_slots.contains(&target) && disclosure_roots.contains(&node) {
+                if slot_path && disclosure_roots.contains(&node) {
+                    break;
+                }
+                // Source lines inside a pre already retain their surrounding text.
+                if slot_path && matches!(dom.node_kind(node), NodeKind::Element("pre")) {
+                    chain.clear();
                     break;
                 }
                 chain.push(node);
@@ -227,7 +233,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             if restored_slot || restored_child {
                 restored_content.insert(node);
             }
-            let disclosure_root = restored_slot || disclosure_roots.contains(&node);
+            let disclosure_root = disclosure_roots.contains(&node);
             let disclosure_path = disclosure_paths.contains(&node);
             let hides_contents =
                 values.hides_contents && !in_source && !disclosure_root && !disclosure_path;
@@ -278,7 +284,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     && !in_source
                     && !disclosure_root
                     && !disclosure_path)
-                || (parent_is_disclosure_path && !disclosure_root && !disclosure_path)
+                || (parent_is_disclosure_path
+                    && !restored_slot
+                    && !disclosure_root
+                    && !disclosure_path)
                 || dom.parent_node(node).is_some_and(|parent| {
                     self.suppressed.contains(&parent) || hidden_contents.contains(&parent)
                 }) && !disclosure_root
@@ -434,7 +443,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
 fn is_control_context(dom: &impl MarkdownSource, node: NativeNodeId) -> bool {
     matches!(
         Dom::node_kind(dom, node),
-        NodeKind::Element("nav" | "header" | "footer" | "dialog")
+        NodeKind::Element("nav" | "dialog")
     ) || Dom::attribute(dom, node, "popover").is_some()
         || Dom::attribute(dom, node, "role").is_some_and(|role| {
             [
@@ -452,7 +461,9 @@ fn is_control_context(dom: &impl MarkdownSource, node: NativeNodeId) -> bool {
 
 fn content_context(dom: &impl MarkdownSource, mut node: NativeNodeId) -> bool {
     loop {
-        if is_control_context(dom, node) {
+        if is_control_context(dom, node)
+            || matches!(dom.node_kind(node), NodeKind::Element("header" | "footer"))
+        {
             return false;
         }
         let Some(parent) = dom.parent_node(node) else {

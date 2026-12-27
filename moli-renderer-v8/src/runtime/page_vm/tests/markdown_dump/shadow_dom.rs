@@ -315,3 +315,39 @@ async fn markdown_preserves_inactive_panel_slots_without_hidden_siblings() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_preserves_article_and_source_but_respects_hidden_slot() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<main>
+              <x-post role="tabpanel"><article hidden="until-found"><header>Headline</header>
+                <p>Text</p><footer>Author</footer></article></x-post>
+              <x-veil role="tabpanel">Secret</x-veil>
+              <x-code role="tabpanel">value</x-code>
+            </main>`;
+            document.querySelector("x-post").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><slot></slot></div>';
+            document.querySelector("x-veil").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><slot style="visibility:hidden"></slot></div>';
+            document.querySelector("x-code").attachShadow({mode:"open"}).innerHTML =
+              '<pre><span style="display:none">const msg = <slot></slot>;</span></pre>';
+        "#,
+            )
+            .unwrap();
+        let output = page.render_markdown(options(false));
+        for expected in ["Headline", "Text", "Author", "const msg = value;"] {
+            assert!(output.contains(expected), "{output}");
+        }
+        assert!(!output.contains("Secret"), "{output}");
+    })
+    .await;
+}
