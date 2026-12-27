@@ -8,13 +8,50 @@ const HTML_NAMESPACE_URI: &str = "http://www.w3.org/1999/xhtml";
 
 type NameMap<V> = hashbrown::HashMap<String, V, RandomState>;
 type NameIndex = NameMap<IndexSet<DomHandle>>;
+type NamespaceIndex = NameMap<NameMap<LocalNameCandidates>>;
+
+// A node's namespace and local name are immutable. Admission happens once
+// at allocation, so a plain append suffices until a private subtree (e.g.
+// an SVG use instance) retires a non-tail handle. Only such buckets need
+// a reverse index to keep subsequent removals constant-time.
+#[derive(Debug, Clone, Default)]
+struct LocalNameCandidates {
+    handles: Vec<DomHandle>,
+    positions: HashMap<DomHandle, usize>,
+}
+
+impl LocalNameCandidates {
+    fn push(&mut self, handle: DomHandle) {
+        if !self.positions.is_empty() {
+            self.positions.insert(handle, self.handles.len());
+        }
+        self.handles.push(handle);
+    }
+
+    fn remove(&mut self, handle: DomHandle) {
+        if self.positions.is_empty() {
+            if self.handles.last() == Some(&handle) {
+                self.handles.pop();
+                return;
+            }
+            self.positions
+                .extend(self.handles.iter().enumerate().map(|(i, &id)| (id, i)));
+        }
+        if let Some(i) = self.positions.remove(&handle) {
+            self.handles.swap_remove(i);
+            if let Some(&moved) = self.handles.get(i) {
+                self.positions.insert(moved, i);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementQueryIndex {
     #[cfg(test)]
     registration_count: usize,
     qualified_names: OnceCell<NameIndex>,
-    namespace_local_names: OnceCell<NameMap<NameIndex>>,
+    namespace_local_names: OnceCell<NamespaceIndex>,
 }
 
 impl ElementQueryIndex {
@@ -42,7 +79,12 @@ impl ElementQueryIndex {
         if let Some(index) = self.namespace_local_names.get_mut()
             && let EntryRef::Occupied(mut names) = index.entry_ref(element.namespace())
         {
-            forget_name(names.get_mut(), element.local_name(), handle);
+            if let EntryRef::Occupied(mut entry) = names.get_mut().entry_ref(element.local_name()) {
+                entry.get_mut().remove(handle);
+                if entry.get().handles.is_empty() {
+                    entry.remove();
+                }
+            }
             if names.get().is_empty() {
                 names.remove();
             }
@@ -76,11 +118,12 @@ impl ElementQueryIndex {
         dom: &NativeDom,
         namespace: &str,
         local_name: &str,
-    ) -> Option<&IndexSet<DomHandle>> {
+    ) -> Option<&[DomHandle]> {
         self.namespace_local_names
             .get_or_init(|| build_element_index(dom, record_namespace_local_name))
             .get(namespace)?
             .get(local_name)
+            .map(|bucket| bucket.handles.as_slice())
     }
 }
 
@@ -105,17 +148,13 @@ fn record_qualified_name(index: &mut NameIndex, handle: DomHandle, element: &Ele
     handles.insert(handle);
 }
 
-fn record_namespace_local_name(
-    index: &mut NameMap<NameIndex>,
-    handle: DomHandle,
-    element: &Element,
-) {
+fn record_namespace_local_name(index: &mut NamespaceIndex, handle: DomHandle, element: &Element) {
     index
         .entry_ref(element.namespace())
         .or_default()
         .entry_ref(element.local_name())
         .or_default()
-        .insert(handle);
+        .push(handle);
 }
 
 fn forget_name(index: &mut NameIndex, name: &str, handle: DomHandle) {
@@ -520,7 +559,7 @@ impl DomHost {
             candidates
                 .into_iter()
                 .flat_map(|candidates| candidates.iter().copied()),
-            candidates.map_or(0, IndexSet::len),
+            candidates.map_or(0, <[DomHandle]>::len),
             |element| element.matches_tag_name_ns(Some(namespace), local_name),
         )
     }
@@ -1285,6 +1324,31 @@ mod tests {
     }
 
     #[test]
+    fn namespace_positions_are_only_built_for_out_of_order_retirement() {
+        let mut host = test_host();
+        let first = host.create_element("div");
+        let second = host.create_element("div");
+        let third = host.create_element("div");
+        let check = |host: &DomHost, handles: &[DomHandle], indexed| {
+            let index = host.element_query_index.borrow();
+            let items =
+                index.namespace_local_name_candidates(host.dom(), HTML_NAMESPACE_URI, "div");
+            assert_eq!(items.unwrap(), handles);
+            let bucket = &index.namespace_local_names.get().unwrap()[HTML_NAMESPACE_URI]["div"];
+            assert_eq!(!bucket.positions.is_empty(), indexed);
+        };
+        check(&host, &[first, second, third], false);
+        host.retire_private_nodes(&[third]);
+        check(&host, &[first, second], false);
+        let fourth = host.create_element("div");
+        host.retire_private_nodes(&[first]);
+        check(&host, &[fourth, second], true);
+        let fifth = host.create_element("div");
+        host.retire_private_nodes(&[fourth, fifth]);
+        check(&host, &[second], true);
+    }
+
+    #[test]
     fn retiring_elements_prunes_only_empty_name_buckets() {
         let mut host = test_host();
         let first = host.create_element_ns(Some("urn:a"), "p:item").unwrap();
@@ -1306,7 +1370,7 @@ mod tests {
                 &[second]
             );
             let items = index.namespace_local_name_candidates(host.dom(), "urn:a", "item");
-            assert_eq!(items.unwrap().as_slice(), &[second]);
+            assert_eq!(items.unwrap(), &[second]);
         }
 
         host.retire_private_nodes(&[second]);
