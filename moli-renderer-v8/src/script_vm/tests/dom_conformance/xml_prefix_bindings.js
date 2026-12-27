@@ -147,6 +147,15 @@
         return [root, '<p:root xmlns:p="urn:element" xmlns:ns1="' + xlink + '" ns1:href="' + e + '"/>'];
       },
     ],
+    [
+      'generated-attribute-conflict',
+      (doc, v, e) => {
+        const root = doc.createElementNS(null, 'root');
+        root.setAttributeNS('urn:a', 'v', v);
+        root.setAttributeNS('urn:b', 'ns1:w', v);
+        return [root, '<root xmlns:ns1="urn:a" ns1:v="' + e + '" xmlns:ns2="urn:b" ns2:w="' + e + '"/>'];
+      },
+    ],
   ];
   const frame = document.getElementById('child');
   const realms = [
