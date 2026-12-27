@@ -21,6 +21,7 @@ struct IdbObjectStoreCreateIndexArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_create_index_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -31,7 +32,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_create_index_ca
     let key_path = parsed.key_path;
     let unique = parsed.options.unique;
     let multi_entry = parsed.options.multi_entry;
-    let store = args.this();
+    let store = instance.target();
     let (transaction, database, handle, metadata) =
         match object_store_versionchange_common(scope, store) {
             Ok(values) => values,

@@ -72,8 +72,7 @@ async fn idb_sqlite_rename_abort_restores_existing_identity_and_keeps_created_na
     assert_eq!(vm.eval("String(saved)").unwrap(), "0");
 }
 
-#[tokio::test]
-async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
+fn install_registered_proxy(vm: &mut ScriptVm) {
     fn register_proxy<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         args: v8::FunctionCallbackArguments<'s>,
@@ -86,11 +85,10 @@ async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
         rv.set(proxy.into());
     }
 
-    let (mut vm, loader, backend) = fixture();
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let global = scope.get_current_context().global(scope);
         let function = v8::Function::new(scope, register_proxy).unwrap();
-        let key = crate::util::v8str(scope, "registerSchemaProxy");
+        let key = crate::util::v8str(scope, "registeredProxy");
         assert_eq!(
             global.create_data_property(scope, key.into(), function.into()),
             Some(true)
@@ -98,24 +96,95 @@ async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
         Ok(())
     })
     .unwrap();
+}
 
+#[tokio::test]
+async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
+    let (mut vm, loader, backend) = fixture();
+    install_registered_proxy(&mut vm);
     backend.upgrade(&mut vm);
     let result = vm
         .eval(
             r#"
         const store = upgrade.objectStore('records');
         const idx = store.index('unique');
-        const storeAlias = registerSchemaProxy(store);
-        const indexAlias = registerSchemaProxy(idx);
+        const storeAlias = registeredProxy(store);
+        const indexAlias = registeredProxy(idx);
         indexAlias.name = 'byValue';
         storeAlias.name = 'renamed';
         [idx.name, indexAlias.name, store.name, storeAlias.name,
-         store.index('byValue').name, upgrade.objectStore('renamed').name].join('|')
+         store.index('byValue') === idx, storeAlias.index('byValue') === idx,
+         upgrade.objectStore('renamed') === store, idx.objectStore === store].join('|')
     "#,
         )
         .unwrap();
-    assert_eq!(result, "byValue|byValue|renamed|renamed|byValue|renamed");
+    assert_eq!(
+        result,
+        "byValue|byValue|renamed|renamed|true|true|true|true"
+    );
     backend.drain(&mut vm, &loader).await;
+}
+
+#[tokio::test]
+async fn idb_sqlite_registered_store_can_replace_an_index_during_upgrade() {
+    let (mut vm, loader, backend) = fixture();
+    install_registered_proxy(&mut vm);
+    backend.upgrade(&mut vm);
+    let result = vm
+        .eval(
+            r#"
+        const store = upgrade.objectStore('records');
+        const alias = registeredProxy(store);
+        const original = store.index('unique');
+        original.name = 'renamed';
+        alias.deleteIndex('renamed');
+        const replacement = alias.createIndex('renamed', 'id');
+        replacement !== original && replacement.objectStore === store &&
+            store.index('renamed') === replacement && alias.index('renamed') === replacement
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("db.transaction('records').objectStore('records').index('renamed').keyPath")
+            .unwrap(),
+        "id"
+    );
+    backend.drain(&mut vm, &loader).await;
+}
+
+#[tokio::test]
+async fn idb_sqlite_registered_index_lookup_is_scoped_to_one_transaction() {
+    let (mut vm, loader, backend) = fixture();
+    install_registered_proxy(&mut vm);
+    let result = vm
+        .eval(
+            r#"
+        const tx = db.transaction('records');
+        const store = tx.objectStore('records');
+        const alias = registeredProxy(store);
+        const index = alias.index('unique');
+        const other = db.transaction('records').objectStore('records');
+        if (tx.objectStore('records') !== store || store.index('unique') !== index ||
+            index.objectStore !== store || other === store || other.index('unique') === index)
+            throw Error('unexpected handle identity');
+        function errorName(operation) {
+            try { operation(); } catch (error) { return error.name; }
+            return 'no error';
+        }
+        [errorName(() => alias.index('missing')),
+         errorName(() => alias.createIndex('new', 'id')),
+         errorName(() => alias.deleteIndex('unique'))].join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "NotFoundError|InvalidStateError|InvalidStateError");
+    backend.drain(&mut vm, &loader).await;
+    assert_eq!(
+        vm.eval("errorName(() => alias.index('unique'))").unwrap(),
+        "InvalidStateError"
+    );
 }
 
 #[tokio::test]
@@ -189,19 +258,7 @@ async fn idb_sqlite_rename_preserves_canonical_handles_generator_and_cursor_fifo
 #[tokio::test]
 async fn idb_sqlite_rename_uses_native_identity_across_realms_shadows_and_conversion_reentry() {
     let (mut vm, loader, backend) = fixture();
-    vm.with_default_context_scope(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let function = v8::Function::new(scope, registered_proxy).unwrap();
-        global
-            .set(
-                scope,
-                crate::util::v8str(scope, "registeredProxy").into(),
-                function.into(),
-            )
-            .unwrap();
-        Ok(())
-    })
-    .unwrap();
+    install_registered_proxy(&mut vm);
     backend.upgrade(&mut vm);
     vm.eval(r#"
         document.body.innerHTML='<iframe></iframe>';
@@ -238,18 +295,6 @@ async fn idb_sqlite_rename_uses_native_identity_across_realms_shadows_and_conver
             .indexes
             .contains_key(&moli_indexeddb::IndexedDbName::from_utf16(vec![0xdc00]))
     );
-}
-
-fn registered_proxy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let target = v8::Local::<v8::Object>::try_from(args.get(0)).unwrap();
-    let handler = crate::util::new_null_prototype_object(scope);
-    let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-    moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-    rv.set(proxy.into());
 }
 
 #[tokio::test]
