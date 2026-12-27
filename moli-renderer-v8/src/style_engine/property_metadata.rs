@@ -71,10 +71,6 @@ pub(crate) fn computed_longhand_name_at(index: usize) -> Option<&'static str> {
     computed_longhands().get(index).map(|&(name, _)| name)
 }
 
-pub(crate) fn is_enumerated_longhand(name: &str) -> bool {
-    COMPUTED_LONGHAND_METADATA.contains_name(name)
-}
-
 /// A validated public spelling and the property resolved at the CSSOM or Typed OM boundary.
 pub(crate) struct StyleMapProperty {
     pub name: String,
@@ -96,7 +92,7 @@ fn allowed_in_style_rule(id: NonCustomPropertyId) -> bool {
 }
 
 fn computed_property_is_queryable(name: &str) -> bool {
-    is_enumerated_longhand(name) || style_rule_property_id(name).is_some()
+    COMPUTED_LONGHAND_METADATA.contains_name(name) || style_rule_property_id(name).is_some()
 }
 
 fn style_rule_property_id(name: &str) -> Option<NonCustomPropertyId> {

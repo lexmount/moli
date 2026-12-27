@@ -346,6 +346,31 @@ fn export_values(
 }
 
 #[test]
+fn computed_map_without_a_style_snapshot_has_no_entries_or_keys() {
+    let vm = fixture("<div style='width:50%;--x:1'></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let host = host.borrow();
+    // A Document has a live style world, but no element style of its own.
+    let handle = host.document_handle();
+    let read = ComputedStyleRead::new(&host, handle);
+    assert!(read.style_snapshot().is_none());
+    for name in ["width", "margin", "--x"] {
+        let property = crate::style_engine::StyleMapProperty::computed(name).unwrap();
+        assert!(!read.typed_om_has(&property));
+        for selection in [MapValueSelection::First, MapValueSelection::All] {
+            assert!(read.typed_om_values(&property, selection).is_empty());
+        }
+    }
+    assert!(read.typed_om_entries().is_empty());
+    let context = StyleComputationContext::new(host.style_viewport());
+    assert_eq!(
+        computed_names::computed_property_count(&host, handle, context),
+        0
+    );
+    assert!(computed_names::computed_property_names(&host, handle, context).is_empty());
+}
+
+#[test]
 fn computed_query_ids_preserve_aliases_and_case_across_exports_and_pseudos() {
     let mut vm = fixture(
         r#"
