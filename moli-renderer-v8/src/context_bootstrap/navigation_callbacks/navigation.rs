@@ -1193,7 +1193,7 @@ fn precommit_commit_fulfilled_callback<'s>(
     let _ = data
         .committed_resolve
         .call(scope, receiver, &[resolved_value]);
-    resolve_navigation_transition_committed(scope, data.navigation, resolved_value);
+    resolve_navigation_transition_committed(scope, data.navigation);
     let outcome = NavigationDispatchOutcome {
         proceed: true,
         intercepted: true,
@@ -1386,7 +1386,7 @@ pub(in crate::context_bootstrap) fn settle_intercepted_same_document_navigation<
     if transition_resolver
         .is_some_and(|resolver| navigation_transition_matches_resolver(scope, navigation, resolver))
     {
-        resolve_navigation_transition_committed(scope, navigation, resolved_value);
+        resolve_navigation_transition_committed(scope, navigation);
     }
     if let Some(event) = outcome.precommit_event {
         let (error, result) = run_navigation_precommit_deferred_handlers(scope, event);
