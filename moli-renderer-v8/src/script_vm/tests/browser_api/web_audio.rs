@@ -286,6 +286,43 @@ fn registered_level_processing_factories_keep_connections_in_one_graph() {
 }
 
 #[test]
+fn web_audio_realtime_render_size_uses_the_context_rate_and_webidl_conversion() {
+    let mut vm = new_storage_test_vm("https://audio-render-size.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const order = [];
+            const audio = new AudioContext({
+                get renderSizeHint() { order.push('hint'); return 18000.9; },
+                get sampleRate() { order.push('rate'); return 3000; },
+            });
+            if (order.join() !== 'hint,rate' || audio.renderQuantumSize !== 18000) return 'conversion';
+            Object.defineProperties(audio, {
+                renderQuantumSize: { value: 1 },
+                sampleRate: { value: 1 },
+            });
+            if (audio.baseLatency !== 6) return 'native quantum duration';
+            for (const hint of [undefined, 'default', 'hardware', {toString: () => 'default'}]) {
+                const context = new AudioContext({renderSizeHint: hint});
+                if (context.renderQuantumSize !== 128) return 'default quantum';
+            }
+            for (const [hint, name] of [
+                [0, 'NotSupportedError'], [18001, 'NotSupportedError'], [-1, 'NotSupportedError'],
+                ['128', 'TypeError'], [new Number(128), 'TypeError'],
+            ]) {
+                try {
+                    new AudioContext({sampleRate: 3000, renderSizeHint: hint});
+                    return 'accepted ' + hint;
+                } catch (error) {
+                    if (error.name !== name) throw error;
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_analyser_data_methods_are_shared_on_the_prototype() {
     let mut vm = new_storage_test_vm("https://audio-analyser-methods.test/");
     let result = vm
