@@ -9,7 +9,7 @@ use crate::{
         InputNavigationPolicy, OwnerDispatchScope, child_window_handle_from_marker_data,
         element::{
             SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
-            navigate_named_iframe_target,
+            navigate_iframe_target,
         },
         entered_child_window_handle,
     },
@@ -316,11 +316,17 @@ pub(crate) fn open_window<'s>(
         }
         return;
     }
-    if let Some(target_window) =
-        existing_named_child_window_for_window_open(scope, host_ptr, &parsed.target_name)
-        && !suppress_opener
+    if !suppress_opener
+        && let Some(receiver_scope) =
+            super::super::navigation_window::runtime_window_dispatch_scope(scope, receiver)
+        && let Some((target_handle, target_window)) = existing_named_child_window_for_window_open(
+            scope,
+            host_ptr,
+            receiver_scope,
+            &parsed.target_name,
+        )
         && (parsed.raw_url.is_empty()
-            || navigate_named_iframe_target(scope, host_ptr, &parsed.target_name, &url, None))
+            || navigate_iframe_target(scope, host_ptr, target_handle, &url, None, None))
     {
         rv.set(target_window.into());
         return;
@@ -681,14 +687,27 @@ fn navigate_window_open_self<'s>(
 fn existing_named_child_window_for_window_open<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
+    receiver: OwnerDispatchScope,
     target_name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
+) -> Option<(DomHandle, v8::Local<'s, v8::Object>)> {
     if target_name.is_empty() || SpecialBrowsingContextTarget::parse(target_name).is_some() {
         return None;
     }
     let host = unsafe { &mut *host_ptr };
-    let handle = host.child_browsing_context_handle_by_name(target_name)?;
-    host.child_browsing_context_window_wrapper(scope, handle)
+    let document = host.window_document_handle_for_dispatch_scope(receiver)?;
+    // Blink searches the receiver's frame tree. URL resolution and referrer
+    // still use the entry Window, which may differ for a borrowed method.
+    let handle = host
+        .child_browsing_context_handle_by_name_for_navigation_from_document(
+            scope,
+            target_name,
+            document,
+        )
+        .or_else(|| {
+            host.child_browsing_context_handle_by_name_for_navigation(scope, target_name)
+        })?;
+    let window = host.child_browsing_context_window_wrapper(scope, handle)?;
+    Some((handle, window))
 }
 
 fn open_dialog(
