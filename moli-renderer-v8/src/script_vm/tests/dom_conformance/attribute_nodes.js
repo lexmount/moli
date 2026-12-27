@@ -56,6 +56,17 @@
         try { api.getRootNode.call(a, 1); } catch (error) { return error instanceof ErrorConstructor; }
         return false;
       });
+      check(prefix + '/remove-child', {error: 'NotFoundError'}, () => api.removeChild.call(a, b));
+      check(prefix + '/remove-child-invalid-argument', true, () => {
+        try { api.removeChild.call(a, {}); } catch (error) { return error instanceof ErrorConstructor; }
+        return false;
+      });
+      for (const method of ['contains', 'isSameNode', 'isEqualNode', 'compareDocumentPosition', 'lookupNamespaceURI', 'lookupPrefix', 'isDefaultNamespace']) {
+        check(prefix + '/required/' + method, true, () => {
+          try { api[method].call(a); } catch (error) { return error instanceof ErrorConstructor; }
+          return false;
+        });
+      }
     }
   }
   const failed = rows.find(row => !row.pass);
