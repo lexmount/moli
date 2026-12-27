@@ -241,6 +241,70 @@
       ctx.fillRect(0, 0, 8, 8);
       return pixel(0, 0) === '255,0,0,128';
     });
+    for (const [name, receiver] of [
+      ['plain', {}],
+      ['forged', Object.create(callee.CanvasPattern.prototype)],
+      ['inherited', Object.create(pattern())],
+      ['authorProxy', new owner.Proxy(pattern(), {})],
+    ]) {
+      check(name + ' receiver brand before conversion', () => {
+        let converted = 0;
+        throws(callee.TypeError, () =>
+          set.call(receiver, {
+            get a() {
+              converted++;
+              return 1;
+            },
+          }),
+        );
+        return converted === 0;
+      });
+    }
+    check('revoked receiver before conversion', () => {
+      const p = owner.Proxy.revocable(pattern(), {});
+      p.revoke();
+      let converted = 0;
+      throws(callee.TypeError, () =>
+        set.call(p.proxy, {
+          get a() {
+            converted++;
+            return 1;
+          },
+        }),
+      );
+      return converted === 0;
+    });
+    check('author source proxy before conversion', () => {
+      let trapped = 0,
+        converted = 0;
+      const source = new owner.Proxy(tile, {
+        get() {
+          trapped++;
+          throw Error('trap');
+        },
+      });
+      throws(callee.TypeError, () =>
+        create.call(ctx, source, {
+          toString() {
+            converted++;
+            return 'repeat';
+          },
+        }),
+      );
+      return trapped === 0 && converted === 0;
+    });
+    check('author context proxy before conversion', () => {
+      let converted = 0;
+      throws(callee.TypeError, () =>
+        create.call(new owner.Proxy(ctx, {}), tile, {
+          toString() {
+            converted++;
+            return 'repeat';
+          },
+        }),
+      );
+      return converted === 0;
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
