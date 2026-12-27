@@ -142,6 +142,7 @@ mod node_tree_mutation_bindings;
 mod range_bindings;
 
 mod window_focus;
+mod window_open_named_targets;
 
 mod web_transport_error_values;
 mod xpath_result_bindings;

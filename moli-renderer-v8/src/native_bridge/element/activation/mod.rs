@@ -34,8 +34,7 @@ pub(crate) use default_action::{
     scroll_to_url_fragment_or_top,
 };
 pub(crate) use targets::{
-    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
-    navigate_named_iframe_target,
+    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target, navigate_iframe_target,
 };
 pub(in crate::native_bridge) use targets::{
     browsing_context_window_for_dispatch_scope, form_navigation_target_document,
