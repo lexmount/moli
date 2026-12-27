@@ -136,3 +136,8 @@ fn svg_list_operations() {
 fn path2d_round_rect() {
     check_cases(include_str!("path2d_round_rect.js"), 72);
 }
+
+#[test]
+fn canvas_context_stack() {
+    check_cases(include_str!("canvas_context_stack.js"), 24);
+}
