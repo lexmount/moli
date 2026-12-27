@@ -61,3 +61,8 @@ fn attribute_nodes() {
 fn xml_node_serialization() {
     check_cases(include_str!("xml_node_serialization.js"), 1100);
 }
+
+#[test]
+fn bulk_removal_boundaries() {
+    check_cases(include_str!("bulk_removal_boundaries.js"), 16);
+}
