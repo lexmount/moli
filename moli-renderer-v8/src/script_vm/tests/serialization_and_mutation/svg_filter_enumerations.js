@@ -59,6 +59,15 @@
             getter.call(element) === value && element[property] === value);
           check(prefix + '/missing-initial', () => value.baseVal === initial && value.animVal === initial &&
             !element.hasAttribute(property));
+          for (const [name, expected] of constants) {
+            for (const [targetName, target] of [['constructor', ctor], ['prototype', ctor.prototype]]) {
+              check(prefix + '/constant/' + targetName + '/' + name, () => {
+                const descriptor = Object.getOwnPropertyDescriptor(target, name);
+                return descriptor.value === expected && descriptor.enumerable &&
+                  !descriptor.writable && !descriptor.configurable;
+              });
+            }
+          }
         }
       }
     }
