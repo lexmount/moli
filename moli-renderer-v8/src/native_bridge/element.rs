@@ -265,7 +265,7 @@ use details_dialog::{
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
-    queue_parser_details_toggle_events_in_subtree,
+    queue_parser_details_toggle_events_in_subtrees,
 };
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 pub(crate) use event_handlers::{

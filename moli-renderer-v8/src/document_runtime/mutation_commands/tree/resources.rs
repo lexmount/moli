@@ -443,7 +443,6 @@ impl DocumentRuntime {
     }
 
     pub(super) fn push_child_handles(&self, stack: &mut Vec<DomHandle>, handle: DomHandle) {
-        let children = self.dom_host.child_handles(handle).collect::<Vec<_>>();
-        stack.extend(children.into_iter().rev());
+        stack.extend(self.dom_host.child_handles_reversed(handle));
     }
 }
