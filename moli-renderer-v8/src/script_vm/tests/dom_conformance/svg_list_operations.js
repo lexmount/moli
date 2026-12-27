@@ -139,6 +139,24 @@
             e.removeAttribute(attr);
             return base.length === 0 && anim.length === 0;
           },
+          'mutation/item-reflection': () => {
+            const { e, base, anim } = setup(),
+              a = base[0];
+            write(a, 9);
+            const clone = e.cloneNode(false);
+            return (
+              value(base[0]) === 9 &&
+              value(anim[0]) === 9 &&
+              value(type === 'Point' ? clone.points[0] : clone[attr].baseVal[0]) === 9
+            );
+          },
+          'owner/clone-isolation': () => {
+            const { e, base } = setup(),
+              clone = e.cloneNode(false),
+              copy = type === 'Point' ? clone.points : clone[attr].baseVal;
+            copy.clear();
+            return base.length === 2 && copy.length === 0;
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
