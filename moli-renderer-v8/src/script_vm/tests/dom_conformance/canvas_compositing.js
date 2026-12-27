@@ -75,15 +75,10 @@
         return color.map((value, index) => (index === 3 ? 255 : (value * color[3]) / 255));
       return color[3] === 0 ? [0, 0, 0, 0] : color;
     };
-    for (const style of ['solid', 'pattern']) {
-      for (const operation of [
-        'copy',
-        'destination-in',
-        'destination-out',
-        'xor',
-        'multiply',
-        'screen',
-      ]) {
+    for (const style of ['solid', 'pattern', 'gradient']) {
+      for (const operation of style === 'gradient'
+        ? ['destination-in', 'destination-out', 'xor', 'multiply']
+        : ['copy', 'destination-in', 'destination-out', 'xor', 'multiply', 'screen']) {
         for (const alpha of [0, 0.5, 1]) {
           check(`${style} ${operation} globalAlpha=${alpha}`, () => {
             const [, context] = make();
