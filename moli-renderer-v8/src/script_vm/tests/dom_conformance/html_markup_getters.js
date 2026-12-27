@@ -62,6 +62,23 @@
         const adopted = element.cloneNode(true);
         other.adoptNode(adopted);
         check(prefix + '/adopt', () => adopted.outerHTML, outer);
+        for (const [calleeName, callee] of realms) {
+          const innerGetter = Object.getOwnPropertyDescriptor(
+            callee.Element.prototype,
+            'innerHTML',
+          ).get;
+          const outerGetter = Object.getOwnPropertyDescriptor(
+            callee.Element.prototype,
+            'outerHTML',
+          ).get;
+          check(prefix + `/borrowed-${calleeName}-inner`, () => innerGetter.call(element), inner);
+          check(prefix + `/borrowed-${calleeName}-outer`, () => outerGetter.call(element), outer);
+          check(
+            prefix + `/borrowed-${calleeName}-getHTML`,
+            () => callee.Element.prototype.getHTML.call(element),
+            inner,
+          );
+        }
       }
     }
   }

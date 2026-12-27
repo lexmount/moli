@@ -169,5 +169,5 @@ fn native_constructors() {
 
 #[test]
 fn html_markup_getters() {
-    check_cases(include_str!("html_markup_getters.js"), 180);
+    check_cases(include_str!("html_markup_getters.js"), 360);
 }
