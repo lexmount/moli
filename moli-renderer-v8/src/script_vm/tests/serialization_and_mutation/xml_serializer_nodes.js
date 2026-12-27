@@ -34,6 +34,17 @@
           const detachedAttr=doc.createAttribute('v'); detachedAttr.value=value;
           check(prefix+'/detached-attr',()=>serializer.serializeToString(detachedAttr),attribute(value));
           check(prefix+'/cloned-attr',()=>serializer.serializeToString(detachedAttr.cloneNode()),attribute(value));
+          for(const [calleeName,callee] of realms) {
+            const method=callee.XMLSerializer.prototype.serializeToString, receiver=new callee.XMLSerializer();
+            check(prefix+`/borrowed-${calleeName}`,()=>method.call(receiver,element),outer);
+            check(prefix+`/borrowed-${calleeName}-attr`,()=>method.call(receiver,attr),attribute(value));
+            if(isXML) {
+              const innerGetter=Object.getOwnPropertyDescriptor(callee.Element.prototype,'innerHTML').get;
+              const outerGetter=Object.getOwnPropertyDescriptor(callee.Element.prototype,'outerHTML').get;
+              check(prefix+`/borrowed-${calleeName}-inner`,()=>innerGetter.call(element),inner);
+              check(prefix+`/borrowed-${calleeName}-outer`,()=>outerGetter.call(element),outer);
+            }
+          }
         }
       }
     }
