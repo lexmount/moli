@@ -83,6 +83,22 @@
       assert(bitmap.width === 2 && buffer.byteLength === 4);
       bitmap.close();
     });
+    check('duplicate transfer rejects before message getters', () => {
+      const bitmap = make();
+      let reads = 0;
+      throws(() =>
+        callee.structuredClone(
+          {
+            get value() {
+              reads++;
+            },
+          },
+          { transfer: [bitmap, bitmap] },
+        ),
+      );
+      assert(reads === 0 && bitmap.width === 2);
+      bitmap.close();
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
