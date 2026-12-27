@@ -9,9 +9,9 @@ use super::node::{
     current_or_live_delegate_node_arg_handle, element_name_for_owner_document, node_is_document,
     node_is_element, node_runtime_and_handle_from_object,
     node_runtime_and_handle_from_object_or_detached, node_text_content_getter_function,
-    require_element_getter_receiver, require_element_setter_receiver,
-    set_text_content_in_reaction_scope, throw_incompatible_getter_receiver,
-    throw_incompatible_method_receiver, throw_incompatible_setter_receiver,
+    require_element_setter_receiver, set_text_content_in_reaction_scope,
+    throw_incompatible_getter_receiver, throw_incompatible_method_receiver,
+    throw_incompatible_setter_receiver,
 };
 use super::{PageScriptHost, wrapped_handle_value};
 use crate::{custom_elements, document_runtime::DomHandle, web_api_interfaces, webidl};
@@ -952,20 +952,17 @@ pub(crate) fn element_attribute_for_object(
 fn element_id_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "id") else {
-        rv.set_null();
-        return;
-    };
-    reflection::return_reflected_string(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "id",
-        Some(""),
-        rv,
-    );
+    element_string_getter(scope, args.this(), rv, "id", |n| {
+        Some(
+            n.value()
+                .as_element()?
+                .attribute("id")
+                .unwrap_or_default()
+                .into(),
+        )
+    });
 }
 
 fn element_id_setter_function<'s>(
@@ -990,21 +987,17 @@ fn element_id_setter_function<'s>(
 fn element_class_name_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "className")
-    else {
-        rv.set_null();
-        return;
-    };
-    reflection::return_reflected_string(
-        scope,
-        unsafe { &*runtime_ptr },
-        handle,
-        "class",
-        Some(""),
-        rv,
-    );
+    element_string_getter(scope, args.this(), rv, "className", |n| {
+        Some(
+            n.value()
+                .as_element()?
+                .attribute("class")
+                .unwrap_or_default()
+                .into(),
+        )
+    });
 }
 
 fn element_class_name_setter_function<'s>(
@@ -1026,14 +1019,29 @@ fn element_class_name_setter_function<'s>(
     rv.set_undefined();
 }
 
-fn set_element_string_return_value<'s>(
+// Check the brand, read the attribute and copy it into a V8 string during
+// one borrow. Copying a string cannot call JS or mutate the DOM.
+fn element_string_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    rv: &mut v8::ReturnValue<'s, v8::Value>,
-    value: &str,
+    receiver: v8::Local<'s, v8::Object>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+    member: &'static str,
+    select: impl for<'n> FnOnce(moli_dom::native::NodeRef<'n>) -> Option<std::borrow::Cow<'n, str>>,
 ) {
-    match v8_string(scope, value) {
-        Some(value) => rv.set(value.into()),
-        None => rv.set_null(),
+    let result = node_runtime_and_handle_from_object_or_detached(scope, receiver)
+        .ok()
+        .and_then(|(runtime_ptr, handle)| {
+            let host = unsafe { &*runtime_ptr };
+            host.with_receiver(scope, receiver, handle, |node, scope, _| {
+                node.value().as_element()?;
+                Some(select(node).and_then(|value| v8_string(scope, value.as_ref())))
+            })
+            .flatten()
+        });
+    match result {
+        Some(Some(value)) => rv.set(value.into()),
+        Some(None) => rv.set_null(),
+        None => throw_incompatible_getter_receiver(scope, "Element", member),
     }
 }
 
@@ -1048,7 +1056,11 @@ fn element_getter_receiver<'s>(
         throw_incompatible_getter_receiver(scope, "Element", member);
         return None;
     };
-    if !require_element_getter_receiver(scope, unsafe { &*runtime_ptr }, handle, member) {
+    if !unsafe { &*runtime_ptr }
+        .read_receiver_node(scope, receiver, handle, |node| node.value().is_element())
+        .unwrap_or(false)
+    {
+        throw_incompatible_getter_receiver(scope, "Element", member);
         return None;
     }
     Some((runtime_ptr, handle))
@@ -1205,86 +1217,41 @@ fn document_element_or_shadow_root_getter_receiver<'s>(
 fn element_tag_name_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "tagName") else {
-        rv.set_undefined();
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(node) = runtime.dom_host().node(handle) else {
-        throw_incompatible_getter_receiver(scope, "Element", "tagName");
-        rv.set_undefined();
-        return;
-    };
-    let name = element_name_for_owner_document(runtime, handle).unwrap_or_else(|| node.node_name());
-    set_element_string_return_value(scope, &mut rv, &name);
+    element_string_getter(scope, args.this(), rv, "tagName", |n| {
+        Some(element_name_for_owner_document(n).into())
+    });
 }
 
 fn element_local_name_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "localName")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(node) = unsafe { &*runtime_ptr }.dom_host().node(handle) else {
-        throw_incompatible_getter_receiver(scope, "Element", "localName");
-        rv.set_undefined();
-        return;
-    };
-    let Some(local_name) = node.local_name() else {
-        throw_incompatible_getter_receiver(scope, "Element", "localName");
-        rv.set_undefined();
-        return;
-    };
-    set_element_string_return_value(scope, &mut rv, local_name);
+    element_string_getter(scope, args.this(), rv, "localName", |n| {
+        n.value().local_name().map(Into::into)
+    });
 }
 
 fn element_namespace_uri_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "namespaceURI")
-    else {
-        rv.set_null();
-        return;
-    };
-    let Some(node) = unsafe { &*runtime_ptr }.dom_host().node(handle) else {
-        throw_incompatible_getter_receiver(scope, "Element", "namespaceURI");
-        rv.set_null();
-        return;
-    };
-    let Some(namespace) = node.namespace() else {
-        rv.set_null();
-        return;
-    };
-    set_element_string_return_value(scope, &mut rv, namespace);
+    element_string_getter(scope, args.this(), rv, "namespaceURI", |n| {
+        n.value().namespace().map(Into::into)
+    });
 }
 
 fn element_prefix_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_getter_receiver(scope, args.this(), "prefix") else {
-        rv.set_null();
-        return;
-    };
-    let Some(node) = unsafe { &*runtime_ptr }.dom_host().node(handle) else {
-        throw_incompatible_getter_receiver(scope, "Element", "prefix");
-        rv.set_null();
-        return;
-    };
-    let Some(prefix) = node.prefix() else {
-        rv.set_null();
-        return;
-    };
-    set_element_string_return_value(scope, &mut rv, prefix);
+    element_string_getter(scope, args.this(), rv, "prefix", |n| {
+        n.value().prefix().map(Into::into)
+    });
 }
 
 fn element_class_list_getter_function<'s>(

@@ -351,19 +351,6 @@ pub(super) fn require_child_node_receiver(
     false
 }
 
-pub(super) fn require_element_getter_receiver(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    member: &str,
-) -> bool {
-    if node_is_element(runtime, handle) {
-        return true;
-    }
-    throw_incompatible_getter_receiver(scope, "Element", member);
-    false
-}
-
 pub(super) fn require_element_setter_receiver(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &PageScriptHost,
@@ -451,19 +438,48 @@ fn document_type_system_id_getter_function<'s>(
     set_document_type_string_value(scope, value, rv);
 }
 
-pub(super) fn element_name_for_owner_document(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    let dom_host = runtime.dom_host();
-    let node = dom_host.node(handle)?;
-    let element = node.as_element()?;
-    let owner_document = node.owner_document()?;
-    let owner_is_html = dom_host
-        .node(owner_document)
-        .and_then(Node::as_document)
-        .is_some_and(|document| document.is_html_document());
-    (!owner_is_html).then(|| element.qualified_name())
+pub(super) fn element_name_for_owner_document(node: moli_dom::native::NodeRef<'_>) -> String {
+    if let Some(element) = node.value().as_element()
+        && let Some(owner) = node.owner_document()
+        && !owner
+            .value()
+            .as_document()
+            .is_some_and(|d| d.is_html_document())
+    {
+        return element.qualified_name();
+    }
+    node.value().node_name()
+}
+
+pub(super) enum RelatedNode<'s> {
+    Null,
+    Wrapper(v8::Local<'s, v8::Object>),
+    Handle(DomHandle),
+}
+
+impl<'s> RelatedNode<'s> {
+    fn set(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        rv: &mut v8::ReturnValue<'_, v8::Value>,
+        runtime_ptr: *mut PageScriptHost,
+        receiver: v8::Local<'_, v8::Object>,
+    ) {
+        match self {
+            Self::Null => rv.set_null(),
+            Self::Wrapper(live) => {
+                let original = crate::util::get_private_object(
+                    scope,
+                    live,
+                    crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+                );
+                rv.set(original.unwrap_or(live).into());
+            }
+            Self::Handle(id) => {
+                set_wrapped_handle_or_null_for_receiver(scope, rv, runtime_ptr, receiver, Some(id))
+            }
+        }
+    }
 }
 
 fn parent_node_children_getter_function<'s>(
@@ -543,7 +559,7 @@ fn element_relation_getter<'s>(
         rv.set_null();
         return;
     };
-    let target = unsafe { &*runtime_ptr }.read_receiver_node(scope, args.this(), handle, |node| {
+    let target = unsafe { &*runtime_ptr }.read_related_node(scope, args.this(), handle, |node| {
         let kind = node.value().node_type();
         let valid = if parent {
             matches!(
@@ -563,22 +579,19 @@ fn element_relation_getter<'s>(
         if !valid {
             return None;
         }
-        Some(
-            match relation {
-                FirstChild => node.first_element_child(),
-                LastChild => node.last_element_child(),
-                PreviousSibling => node.previous_element_sibling(),
-                NextSibling => node.next_element_sibling(),
-            }
-            .map(|element| element.id()),
-        )
+        Some(match relation {
+            FirstChild => node.first_element_child(),
+            LastChild => node.last_element_child(),
+            PreviousSibling => node.previous_element_sibling(),
+            NextSibling => node.next_element_sibling(),
+        })
     });
-    let Some(target) = target.flatten() else {
+    let Some(target) = target else {
         throw_incompatible_getter_receiver(scope, interface, member);
         rv.set_null();
         return;
     };
-    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), target);
+    target.set(scope, &mut rv, runtime_ptr, args.this());
 }
 
 fn parent_node_first_element_child_getter_function<'s>(

@@ -28,12 +28,12 @@ pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
     else {
         return;
     };
-    let has_children = node.tree_node().is_some_and(|node| {
-        unsafe { &*node.runtime_ptr }
-            .dom_host()
-            .node(node.handle)
-            .is_some_and(Node::has_child_nodes)
-    });
+    let has_children = match node {
+        NativeNodeReference::Attr(_) => false,
+        NativeNodeReference::Tree { node, object } => unsafe { &*node.runtime_ptr }
+            .read_receiver_node(scope, object, node.handle, |n| n.first_child().is_some())
+            .unwrap_or(false),
+    };
     rv.set_bool(has_children);
 }
 

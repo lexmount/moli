@@ -851,6 +851,53 @@ impl PageScriptHost {
         id: DomHandle,
         read: impl FnOnce(NodeRef<'_>) -> R,
     ) -> Option<R> {
+        self.with_receiver(scope, receiver, id, |node, _, _| read(node))
+    }
+
+    /// Local handles may escape a walk. Neither the native target nor
+    /// its Member slot may cross allocation of a missing JS wrapper.
+    pub(in crate::native_bridge) fn read_related_node<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        select: impl for<'n> FnOnce(NodeRef<'n>) -> Option<Option<NodeRef<'n>>>,
+    ) -> Option<crate::native_bridge::node::RelatedNode<'s>> {
+        use crate::native_bridge::node::RelatedNode;
+        self.with_receiver(scope, receiver, id, |root, scope, canonical| {
+            let Some(target) = select(root)? else {
+                return Some(RelatedNode::Null);
+            };
+            // Only canonical wrappers in the same live realm can use the
+            // reverse edge. Adopted nodes and DOMParser facades require the
+            // normal pairing logic. No JS call while the edge lock is held.
+            if canonical
+                && let Some(record) = target.traced::<HeapNode>()
+                && target
+                    .owner_document()
+                    .is_some_and(|doc| doc.id() == self.dom_host().document_handle())
+            {
+                let wrapper = record.edges.lock().wrapper.get(scope);
+                if let Some(wrapper) = wrapper
+                    && let Some(context) = receiver.get_creation_context(scope)
+                    && wrapper.get_creation_context(scope) == Some(context)
+                    && !crate::util::page_context_is_detached_document(context)
+                {
+                    return Some(RelatedNode::Wrapper(wrapper));
+                }
+            }
+            Some(RelatedNode::Handle(target.id()))
+        })
+        .flatten()
+    }
+
+    pub(in crate::native_bridge) fn with_receiver<'s, R>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'_, v8::Object>,
+        id: DomHandle,
+        read: impl FnOnce(NodeRef<'_>, &v8::PinScope<'s, '_>, bool) -> R,
+    ) -> Option<R> {
         let identity = &self.bridge.identity;
         if identity.oilpan.is_some()
             && let Some(key) = identity.existing_reflector_id(&BridgeHandle::Node(id))
@@ -870,10 +917,13 @@ impl PageScriptHost {
             {
                 let node = unsafe { ptr.as_ref() };
                 debug_assert_eq!(node.id, id);
-                return Some(read(NodeRef::from_traced(node)));
+                return Some(read(NodeRef::from_traced(node), scope, true));
             }
         }
-        self.dom_host().dom().node_ref(id).map(read)
+        self.dom_host()
+            .dom()
+            .node_ref(id)
+            .map(|root| read(root, scope, false))
     }
 
     pub(crate) fn install_oilpan(&mut self, isolate: &mut v8::Isolate) {

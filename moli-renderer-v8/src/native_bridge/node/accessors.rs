@@ -14,11 +14,14 @@ pub(super) fn node_node_type_getter_function<'s>(
     };
     let kind = match node {
         NativeNodeReference::Attr(_) => 2,
-        NativeNodeReference::Tree { node, .. } => {
-            let Some(node) = unsafe { &*node.runtime_ptr }.dom_host().node(node.handle) else {
+        NativeNodeReference::Tree { node, object } => {
+            let Some(kind) =
+                unsafe { &*node.runtime_ptr }
+                    .read_receiver_node(scope, object, node.handle, |n| n.value().node_type())
+            else {
                 return;
             };
-            node.node_type() as i32
+            kind as i32
         }
     };
     rv.set_int32(kind);
@@ -35,13 +38,8 @@ pub(super) fn node_node_name_getter_function<'s>(
     };
     let name = match node {
         NativeNodeReference::Attr(attr) => attr.name(scope),
-        NativeNodeReference::Tree { node, .. } => {
-            let runtime = unsafe { &*node.runtime_ptr };
-            runtime.dom_host().node(node.handle).map(|value| {
-                element_name_for_owner_document(runtime, node.handle)
-                    .unwrap_or_else(|| value.node_name())
-            })
-        }
+        NativeNodeReference::Tree { node, object } => unsafe { &*node.runtime_ptr }
+            .read_receiver_node(scope, object, node.handle, element_name_for_owner_document),
     };
     if let Some(name) = name.and_then(|name| v8_string(scope, &name)) {
         rv.set(name.into());
@@ -59,9 +57,15 @@ pub(super) fn node_node_value_getter_function<'s>(
     };
     let value = match node {
         NativeNodeReference::Attr(attr) => Some(attr.value(scope)),
-        NativeNodeReference::Tree { node, .. } => unsafe { &*node.runtime_ptr }
-            .character_data_utf16_units(node.handle)
-            .map(|units| DomStringValue::from_utf16(&units)),
+        NativeNodeReference::Tree { node, object } => {
+            let host = unsafe { &*node.runtime_ptr };
+            host.read_receiver_node(scope, object, node.handle, |n| {
+                n.value()
+                    .data_value()
+                    .map(|_| DomStringValue::from_utf16(&host.text_content_from_node(n)))
+            })
+            .flatten()
+        }
     };
     match value.and_then(|value| v8_string_from_utf16_units(scope, &value.utf16_units())) {
         Some(value) => rv.set(value.into()),
@@ -160,11 +164,12 @@ pub(super) fn node_owner_document_getter_function<'s>(
             Some(document) => rv.set(document.into()),
             None => rv.set_null(),
         },
-        NativeNodeReference::Tree { node, .. } => {
+        NativeNodeReference::Tree { node, object } => {
             let owner = unsafe { &*node.runtime_ptr }
-                .dom_host()
-                .node(node.handle)
-                .and_then(Node::owner_document);
+                .read_receiver_node(scope, object, node.handle, |n| {
+                    n.owner_document().map(|doc| doc.id())
+                })
+                .flatten();
             set_wrapped_handle_or_null_for_receiver(
                 scope,
                 &mut rv,
@@ -223,24 +228,24 @@ fn node_tree_relation_getter<'s>(
     let Some(node) = NativeNodeReference::tree_receiver(scope, receiver, "tree relation") else {
         return;
     };
-    let Some(node) = node.tree_node() else {
+    let NativeNodeReference::Tree { node, object } = node else {
         rv.set_null();
         return;
     };
-    let related = unsafe { &*node.runtime_ptr }
-        .read_receiver_node(scope, args.this(), node.handle, |node| {
-            match relation {
+    let related =
+        unsafe { &*node.runtime_ptr }.read_related_node(scope, object, node.handle, |node| {
+            Some(match relation {
                 NodeTreeRelation::Parent => node.parent(),
                 NodeTreeRelation::ParentElement => node.parent().filter(|p| p.value().is_element()),
                 NodeTreeRelation::FirstChild => node.first_child(),
                 NodeTreeRelation::LastChild => node.last_child(),
                 NodeTreeRelation::PreviousSibling => node.previous_sibling(),
                 NodeTreeRelation::NextSibling => node.next_sibling(),
-            }
-            .map(|target| target.id())
-        })
-        .flatten();
-    set_wrapped_handle_or_null_for_receiver(scope, &mut rv, node.runtime_ptr, args.this(), related);
+            })
+        });
+    related
+        .unwrap_or(RelatedNode::Null)
+        .set(scope, &mut rv, node.runtime_ptr, args.this());
 }
 
 pub(super) fn node_parent_node_getter_function<'s>(

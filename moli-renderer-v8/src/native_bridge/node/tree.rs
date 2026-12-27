@@ -1,5 +1,3 @@
-use crate::dom::native::Node;
-
 use super::*;
 
 mod content;
