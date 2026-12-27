@@ -9,6 +9,7 @@
     try { actual = run(); } catch (error) { actual = {error: error.name}; }
     rows.push({name, expected, actual, pass: JSON.stringify(actual) === JSON.stringify(expected)});
   }
+  const units = value => Array.from({length: value.length}, (_, i) => value.charCodeAt(i));
   function attribute(doc, namespace, name, value) {
     const node = doc.createAttributeNS(namespace, name); node.value = value; return node;
   }
@@ -120,6 +121,14 @@
       const clone = Node.prototype.cloneNode.call(first);
       return [clone.ownerDocument === doc, clone instanceof AttrConstructor, clone.value, publicCalls];
     });
+    const u = doc.createElement('div');
+    u.setAttribute('data-value', '\ud800\udc00');
+    const unicode = u.getAttributeNode('data-value');
+    check(context + '/native-utf16-read-clone', [[55296, 56320], [55296, 56320], [55296, 56320], [55296, 56320], true], () => [
+      units(unicode.value), units(unicode.nodeValue), units(unicode.textContent),
+      units(Node.prototype.cloneNode.call(unicode).value), unicode.isEqualNode(unicode.cloneNode())]);
+    const v = doc.createElement('div'); v.setAttribute('data-value', '\ud801\udc00');
+    check(context + '/native-utf16-distinct', false, () => unicode.isEqualNode(v.getAttributeNode('data-value')));
   }
   const failed = rows.find(row => !row.pass);
   if (failed) throw new Error(JSON.stringify(failed));
