@@ -38,9 +38,9 @@ pub(super) fn install<'s>(
 pub(super) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     space: style::color::ColorSpace,
-    channels: [Option<f64>; 4],
+    channels: &[ColorChannel; 4],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let [x, y, z, alpha] = parsing::components(scope, channels, [ComponentType::Percent; 4])?;
+    let [x, y, z, alpha] = channels::bind(scope, channels)?;
     let space = values::keyword_value(scope, space.to_css_string());
     let channels = v8::Array::new_with_elements(scope, &[x, y, z]);
     ColorObject::new(space, channels, alpha.try_into().ok()?)

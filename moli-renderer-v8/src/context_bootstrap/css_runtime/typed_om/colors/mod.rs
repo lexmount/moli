@@ -6,12 +6,10 @@ use style::moli_declaration_block::{ColorChannel, TypedColor};
 
 mod arguments;
 mod channels;
-mod parsing;
 mod predefined;
 
 use arguments::{ComponentType, Components, Operand, OperandType};
 pub(super) use channels::{serialize, snapshot};
-pub(super) use parsing::from_specified;
 pub(in crate::context_bootstrap) use predefined::constructor;
 
 impl Kind {
@@ -53,7 +51,7 @@ macro_rules! color_interfaces {
                 }
             }
 
-            fn input(self, channels: [ColorChannel; 4]) -> TypedColor<ColorChannel> {
+            fn input(self, channels: [ColorChannel; 4]) -> TypedColor {
                 match self { $(Self::$function => TypedColor::$function(channels),)+ }
             }
         }
@@ -95,16 +93,16 @@ macro_rules! color_interfaces {
             }
         )+
 
-        fn bind_parsed<'s>(
+        pub(super) fn bind<'s>(
             scope: &mut v8::PinScope<'s, '_>,
-            value: TypedColor<Option<f64>>,
+            value: &TypedColor,
         ) -> Option<v8::Local<'s, v8::Object>> {
             match value {
                 $(TypedColor::$function(channels) => {
-                    let components = parsing::components(scope, channels, Kind::$function.component_types())?;
+                    let components = channels::bind(scope, channels)?;
                     $object::new(v8::Array::new_with_elements(scope, &components)).bind(scope).ok()
                 },)+
-                TypedColor::Color(space, channels) => predefined::bind(scope, space, channels),
+                TypedColor::Color(space, channels) => predefined::bind(scope, *space, channels),
             }
         }
     };
