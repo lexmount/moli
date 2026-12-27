@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, sync::LazyLock};
+use std::{borrow::Cow, cmp::Ordering, sync::LazyLock};
 
 use style::properties::{
     LonghandId, NonCustomPropertyId, OwnedPropertyDeclarationId, PropertyId, ShorthandId,
@@ -73,7 +73,7 @@ pub(crate) fn computed_longhand_name_at(index: usize) -> Option<&'static str> {
 
 /// A validated public spelling and the property resolved at the CSSOM or Typed OM boundary.
 pub(crate) struct StyleMapProperty {
-    pub name: String,
+    pub name: Cow<'static, str>,
     pub id: PropertyId,
 }
 
@@ -81,6 +81,16 @@ impl StyleMapProperty {
     pub(crate) fn computed(property: &str) -> Option<Self> {
         super::ensure_stylo_browser_compat_prefs();
         let (name, id) = moli_css_parse::parse_computed_style_property(property)?;
+        Self::for_style_rule(Cow::Owned(name), id)
+    }
+
+    pub(crate) fn typed(property: &str) -> Option<Self> {
+        super::ensure_stylo_browser_compat_prefs();
+        let (name, id) = moli_css_parse::resolve_style_map_property(property)?;
+        Self::for_style_rule(name, id)
+    }
+
+    fn for_style_rule(name: Cow<'static, str>, id: PropertyId) -> Option<Self> {
         id.non_custom_id()
             .is_none_or(allowed_in_style_rule)
             .then_some(Self { name, id })

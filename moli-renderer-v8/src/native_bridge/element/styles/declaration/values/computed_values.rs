@@ -356,7 +356,7 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
     if !computed_style_applies(runtime, handle) {
         return String::new();
     }
-    let property = &query.name;
+    let property = query.name.as_ref();
     let value = normalized_stylo_computed_pseudo_style_value(
         runtime,
         handle,
@@ -364,7 +364,7 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
         query,
         context,
     );
-    match property.as_str() {
+    match property {
         "left" | "right" | "top" | "bottom" => value.unwrap_or_default(),
         "background-color" => value.unwrap_or_else(|| "rgba(0, 0, 0, 0)".to_owned()),
         "color" | "caret-color" | "outline-color" => value.unwrap_or_else(|| {

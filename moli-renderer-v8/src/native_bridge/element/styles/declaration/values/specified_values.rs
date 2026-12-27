@@ -80,7 +80,7 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
     context: StyleComputationContext,
 ) -> Option<String> {
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    let property = query.name.as_str();
+    let property = query.name.as_ref();
     read.with_style_sample(Some(pseudo_element), |read, snapshot| {
         let snapshot = snapshot?;
         // A normal marker generates the list item’s counter or bullet.

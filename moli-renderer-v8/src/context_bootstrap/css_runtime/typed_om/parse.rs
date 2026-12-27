@@ -90,7 +90,6 @@ fn parse_values<'s>(
         .property()
         .non_custom_id()
         .map(moli_css_parse::style_map_property_name)
-        .filter(|name| css_style_declaration_exposes_property_name(name))
         .unwrap_or(property);
     let mut result = Vec::new();
     let visited = parsed.visit_style_values(&mut |item| {

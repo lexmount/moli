@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use style::properties::{NonCustomPropertyId, PropertyId};
 
 /// Map a CSSOM property spelling that the underlying property parser does not
@@ -39,17 +40,20 @@ pub fn parse_computed_style_property(property: &str) -> Option<(String, Property
     Some((name, id?))
 }
 
-/// Typed OM takes CSS spelling, with no IDL conversion or whitespace trimming.
+/// Typed OM uses CSS spelling. Stylo compares ordinary names without regard
+/// to ASCII case and preserves custom property names exactly.
+pub fn resolve_style_map_property(property: &str) -> Option<(Cow<'static, str>, PropertyId)> {
+    let id = PropertyId::parse_enabled_for_all_content(style_map_spelling(property)).ok()?;
+    let Some(non_custom) = id.non_custom_id() else {
+        return Some((Cow::Owned(property.to_owned()), id));
+    };
+    let canonical = canonical_alias(non_custom).unwrap_or(non_custom);
+    Some((Cow::Borrowed(canonical.name()), canonical.to_property_id()))
+}
+
 pub fn parse_style_map_property(property: &str) -> Option<(String, PropertyId)> {
-    if property.starts_with("--") {
-        let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        return Some((property.to_owned(), id));
-    }
-    if property.is_empty() || property.trim() != property {
-        return None;
-    }
-    let (name, id) = resolve_property(css_spelling(property));
-    Some((name, id?))
+    let (name, id) = resolve_style_map_property(property)?;
+    Some((name.into_owned(), id))
 }
 
 fn css_spelling(property: &str) -> String {
@@ -372,6 +376,12 @@ mod tests {
                 .unwrap();
             let (expected, _) = super::parse_style_map_property(spelling).unwrap();
             assert_eq!(super::style_map_property_name(id), expected, "{spelling}");
+            let upper = spelling.to_ascii_uppercase();
+            let (name, resolved) = super::resolve_style_map_property(&upper).unwrap();
+            assert!(matches!(name, std::borrow::Cow::Borrowed(_)));
+            let (cssom, cssom_id) = parse_computed_style_property(&upper).unwrap();
+            assert_eq!(name, cssom, "{spelling}");
+            assert_eq!(resolved, cssom_id, "{spelling}");
         }
     }
 
