@@ -8533,6 +8533,7 @@ html/semantics/the-button-element/command-and-commandfor/on-dialog-invalid-behav
 html/semantics/the-button-element/command-and-commandfor/on-popover-disconnect.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-invalid-behavior.html
 html/syntax/charset/inheritance-bogus-meta-utf-8.html
+html/syntax/charset/inheritance-bogus-meta.html
 html/syntax/charset/meta-charset-double-quotes.html
 html/syntax/charset/meta-charset-no-quotes.html
 html/syntax/charset/meta-charset-single-quotes.html
