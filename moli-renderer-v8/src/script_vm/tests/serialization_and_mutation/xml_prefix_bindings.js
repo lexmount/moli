@@ -99,6 +99,24 @@
       root.setAttributeNS('urn:b', 'ns1:w', v);
       return [root, '<root xmlns:ns1="urn:a" ns1:v="' + e + '" xmlns:ns2="urn:b" ns2:w="' + e + '"/>'];
     }],
+    ['attribute-value-rebinding', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS(xmlns, 'xmlns:p', 'urn:old');
+      root.setAttributeNS(xmlns, 'xmlns:q', 'urn:old');
+      const child = doc.createElementNS(null, 'child');
+      child.setAttributeNS(xmlns, 'xmlns:q', 'urn:before');
+      child.getAttributeNodeNS(xmlns, 'q').value = 'urn:new';
+      child.setAttributeNS('urn:old', 'v', v);
+      root.appendChild(child);
+      return [root, '<root xmlns:p="urn:old" xmlns:q="urn:old"><child xmlns:q="urn:new" p:v="' + e + '"/></root>'];
+    }],
+    ['removed-declaration', (doc, v, e) => {
+      const root = doc.createElementNS(null, 'root');
+      root.setAttributeNS(xmlns, 'xmlns:p', 'urn:before');
+      root.removeAttributeNS(xmlns, 'p');
+      root.setAttributeNS('urn:a', 'p:v', v);
+      return [root, '<root xmlns:p="urn:a" p:v="' + e + '"/>'];
+    }],
   ];
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
