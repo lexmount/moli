@@ -1909,6 +1909,49 @@ async fn media_current_time_before_metadata_is_a_default_start_position() {
 }
 
 #[tokio::test]
+async fn media_fragment_seeks_the_selected_source_unless_script_supplies_a_start() {
+    use base64::Engine;
+    let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
+        "../../../../tests/fixtures/media/sound_5.oga"
+    ));
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (initial, expected) in [(0, "2.5"), (1, "1")] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://media-fragment.test/",
+            &loader,
+        );
+        vm.eval(&format!(
+            r#"
+            const media = document.createElement('audio');
+            const source = document.createElement('source');
+            source.src = 'data:audio/ogg;base64,{audio}#track=a&t=npt%3A00:02.5,4';
+            const events = [];
+            for (const type of ['loadedmetadata', 'seeking', 'seeked']) {{
+              media.addEventListener(type, () => events.push(type + ':' + media.currentTime));
+            }}
+            media.currentTime = {initial};
+            media.append(source);
+            document.body.append(media);
+        "#
+        ))
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "events.join(',')",
+            &format!("loadedmetadata:{expected},seeking:{expected},seeked:{expected}"),
+            "the initial seek should use the selected source or the pending script position",
+        )
+        .await;
+        assert_eq!(
+            vm.eval("!media.seeking && media.currentSrc === source.src")
+                .unwrap(),
+            "true"
+        );
+    }
+}
+
+#[tokio::test]
 async fn media_play_preserves_the_latest_start_position_until_metadata() {
     for (before_play, play_time) in [("media.currentTime = 1;", 1), ("", 0)] {
         let (media_url, request_rx, release_tx, server) =
