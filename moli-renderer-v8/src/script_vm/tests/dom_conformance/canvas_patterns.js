@@ -88,6 +88,54 @@
       }
       return false;
     });
+    check('style identity and no conversion', () => {
+      const p = pattern();
+      p.toString = () => {
+        throw Error('converted');
+      };
+      ctx.fillStyle = p;
+      ctx.strokeStyle = p;
+      return ctx.fillStyle === p && ctx.strokeStyle === p;
+    });
+    check('snapshot immutable', () => {
+      const p = pattern();
+      tileCtx.fillStyle = 'blue';
+      tileCtx.fillRect(0, 0, 2, 2);
+      paint(p);
+      tileCtx.fillStyle = 'red';
+      tileCtx.fillRect(0, 0, 2, 2);
+      return pixel(0, 0) === '255,0,0,255';
+    });
+    check('live pattern transform', () => {
+      const p = pattern();
+      paint(p);
+      set.call(p, { e: 2 });
+      ctx.clearRect(0, 0, 8, 8);
+      ctx.fillRect(0, 0, 8, 8);
+      return pixel(0, 0) === '0,0,0,0' && pixel(2, 0) === '255,0,0,255';
+    });
+    check('drawing CTM', () => {
+      const p = pattern();
+      paint(p);
+      ctx.clearRect(0, 0, 8, 8);
+      ctx.translate(2, 0);
+      ctx.fillRect(-2, 0, 8, 8);
+      return pixel(0, 0) === '0,0,0,0' && pixel(2, 0) === '255,0,0,255';
+    });
+    check('creation CTM ignored', () => {
+      ctx.reset();
+      ctx.translate(5, 0);
+      const p = pattern();
+      paint(p);
+      return pixel(0, 0) === '255,0,0,255' && pixel(5, 0) === '0,0,0,0';
+    });
+    check('reset transform default', () => {
+      const p = pattern();
+      set.call(p, { e: 4 });
+      set.call(p);
+      paint(p);
+      return pixel(0, 0) === '255,0,0,255';
+    });
     return rows;
   };
   const other = document.getElementById('child').contentWindow;
