@@ -593,3 +593,39 @@ observer.observe(focusDocument.body);
         }
     });
 }
+
+#[test]
+fn realtime_focus_fixup_revalidates_focusability_after_attribute_changes() {
+    run_page_vm_large_stack_async_test("realtime-focus-attributes", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-focus-fixup").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        for (markup, change) in [
+            (
+                "<div tabindex=0>focus</div>",
+                "target.removeAttribute('tabindex')",
+            ),
+            (
+                "<div contenteditable>focus</div>",
+                "target.contentEditable = false",
+            ),
+        ] {
+            let script = format!(
+                "document.body.innerHTML = '{markup}'; window.target = document.querySelector('div'); target.focus(); {change}; document.activeElement === target"
+            );
+            assert_eq!(page.vm_mut().eval(&script).unwrap(), "true", "{markup}");
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut()
+                    .eval("document.activeElement.tagName")
+                    .unwrap(),
+                "BODY",
+                "{markup}"
+            );
+        }
+    });
+}
