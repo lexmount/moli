@@ -24,5 +24,5 @@ fn svg_filter_enumerations() {
 
 #[test]
 fn xml_prefix_bindings() {
-    check_serialization_and_mutation(include_str!("xml_prefix_bindings.js"), 3540);
+    check_serialization_and_mutation(include_str!("xml_prefix_bindings.js"), 3894);
 }
