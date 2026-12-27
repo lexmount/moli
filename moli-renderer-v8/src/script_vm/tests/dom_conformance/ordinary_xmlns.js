@@ -25,7 +25,16 @@
       passed: JSON.stringify(actual) === JSON.stringify(expected),
     });
   };
-  const setters = [['attribute', (doc, node, value) => node.setAttribute('xmlns', value)]];
+  const setters = [
+    ['attribute', (doc, node, value) => node.setAttribute('xmlns', value)],
+    [
+      'attribute-value',
+      (doc, node, value) => {
+        node.setAttribute('xmlns', 'before');
+        node.getAttributeNodeNS(null, 'xmlns').value = value;
+      },
+    ],
+  ];
   const values = ['', 'urn:ordinary', 'urn:element', '\t\n\r"&<>', 'urn:\uD83D\uDE00'];
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
