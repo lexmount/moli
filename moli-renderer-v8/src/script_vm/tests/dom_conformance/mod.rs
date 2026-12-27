@@ -204,5 +204,5 @@ fn attribute_argument_order() {
 
 #[test]
 fn script_insertion_owners() {
-    check_cases(include_str!("script_insertion_owners.js"), 108);
+    check_cases(include_str!("script_insertion_owners.js"), 120);
 }
