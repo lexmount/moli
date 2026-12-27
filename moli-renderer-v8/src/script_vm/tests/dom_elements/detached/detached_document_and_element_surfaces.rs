@@ -2101,3 +2101,39 @@ fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn detached_button_clones_preserve_custom_element_identity_after_attribute_removal() {
+    let mut vm = new_storage_test_vm("https://clone-customized-button.test/");
+    let result = vm
+        .eval(
+            r#"
+ (() => {
+   const documents = [
+     document.implementation.createHTMLDocument(""),
+     new DOMParser().parseFromString("<!doctype html>", "text/html"),
+   ];
+   const htmlNS = "http://www.w3.org/1999/xhtml";
+   for (const doc of documents) {
+     for (const method of [doc.createElement, doc.createElementNS]) {
+       const options = { is: "x-probe" };
+       const button = method === doc.createElement
+         ? method.call(doc, "button", options)
+         : method.call(doc, htmlNS, "button", options);
+       const expected = '<button is="x-probe"></button>';
+       if (button.cloneNode(true).outerHTML !== expected) return "clone";
+       const adopted = document.adoptNode(button.cloneNode(true));
+       if (adopted.outerHTML !== expected) return "adopt";
+       button.setAttribute("is", "content-value");
+       button.removeAttribute("is");
+       const copy = button.cloneNode(true);
+       if (copy.getAttribute("is") !== null || copy.outerHTML !== expected) return "removed is";
+     }
+   }
+   return "ok";
+ })()
+ "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
