@@ -255,6 +255,19 @@
               d.writable
             );
           });
+        for (const callee of [window, child]) {
+          const which = callee === window ? 'main' : 'child';
+          for (const member of ['length', 'numberOfItems'])
+            check(label + '/receiver/' + which + '/' + member, () => {
+              const { base } = setup(),
+                get = Object.getOwnPropertyDescriptor(callee[I].prototype, member).get;
+              return (
+                get.call(base) === 2 &&
+                throws(() => get.call(new Proxy(base, {})), callee.TypeError) &&
+                throws(() => get.call(Object.create(base)), callee.TypeError)
+              );
+            });
+        }
       }
     }
   }
