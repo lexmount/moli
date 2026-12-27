@@ -43,6 +43,21 @@
         );
         assert(Object.getPrototypeOf(descriptor.get) === realm.Function.prototype, 'getter realm');
       });
+      check(prefix + '/interface placement', () => {
+        for (const owner of [
+          realm.HTMLElement.prototype,
+          realm.Element.prototype,
+          realm.Document.prototype,
+          realm,
+        ]) {
+          assert(!Object.hasOwn(owner, name), 'not installed on unrelated interface');
+        }
+        for (const tag of ['audio', 'video']) {
+          const media = realm.document.createElement(tag);
+          assert(name in media && !Object.hasOwn(media, name), 'inherited by ' + tag);
+        }
+        assert(!(name in realm.document.createElement('div')), 'not on arbitrary HTMLElement');
+      });
     }
   }
   const failed = checks.find(row => !row.passed);

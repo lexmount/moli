@@ -209,5 +209,5 @@ fn script_insertion_owners() {
 
 #[test]
 fn media_handler_accessors() {
-    check_cases(include_str!("media_handler_accessors.js"), 4);
+    check_cases(include_str!("media_handler_accessors.js"), 8);
 }
