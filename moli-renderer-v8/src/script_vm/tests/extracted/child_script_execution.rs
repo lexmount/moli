@@ -1,25 +1,28 @@
 use super::*;
 
+const OPEN_CHILD_DOCUMENT: &str = r#"
+    const frame = document.createElement('iframe');
+    (document.body || document.documentElement || document).appendChild(frame);
+    const d = frame.contentDocument;
+    d.open();
+    globalThis.trace = [];
+    d.addEventListener('readystatechange', () => trace.push(d.readyState));
+    d.addEventListener('DOMContentLoaded', () => trace.push('dcl:' + d.readyState));
+    frame.contentWindow.addEventListener('load', () => trace.push('window:' + d.readyState));
+    frame.onload = () => trace.push('frame:' + d.readyState);
+"#;
+
 #[test]
 fn child_document_close_finishes_split_writes_and_fires_events_once_before_return() {
     let mut vm = new_storage_test_vm("https://child-close.test/");
+    vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
     let result = vm
         .eval(
             r#"
-        const f = document.createElement('iframe');
-        (document.body || document.documentElement || document).appendChild(f);
-        const d = f.contentDocument, events = [];
-        d.open();
-        d.addEventListener('readystatechange', () => events.push(d.readyState));
-        d.addEventListener('DOMContentLoaded', () => events.push('dcl:' + d.readyState));
-        f.contentWindow.addEventListener('load', () => events.push('window:' + d.readyState));
-        f.onload = () => events.push('frame:' + d.readyState);
         d.write('<!doctype html><p>a');
         d.write('b</p>');
         d.close();
-        const state = d.readyState;
-        d.close();
-        JSON.stringify([d.body.textContent, state, events]);
+        JSON.stringify([d.body.textContent, d.readyState, trace]);
     "#,
         )
         .unwrap();
@@ -27,70 +30,113 @@ fn child_document_close_finishes_split_writes_and_fires_events_once_before_retur
         result,
         r#"["ab","complete",["interactive","dcl:interactive","complete","window:complete","frame:complete"]]"#
     );
+    vm.eval("d.close()").unwrap();
     vm.drain_pending_child_frame_work_for_test();
-    assert_eq!(vm.eval("String(events.length)").unwrap(), "5");
+    assert_eq!(vm.eval("trace.length").unwrap(), "5");
 }
 
 #[test]
 fn child_document_close_does_not_complete_a_stream_reopened_at_interactive() {
     let mut vm = new_storage_test_vm("https://child-close-reopen.test/");
+    vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
     let result = vm
         .eval(
             r#"
-        const f = document.createElement('iframe');
-        (document.body || document.documentElement || document).appendChild(f);
-        const d = f.contentDocument, events = [];
-        d.open();
-        f.onload = () => events.push('load');
         d.addEventListener('readystatechange', () => {
-            events.push(d.readyState);
             d.open();
             d.write('<p>new</p>');
         }, {once:true});
         d.write('<p>old</p>');
         d.close();
-        JSON.stringify([d.readyState, d.body.textContent, events]);
+        JSON.stringify([d.readyState, d.body.textContent, trace]);
     "#,
         )
         .unwrap();
     assert_eq!(result, r#"["loading","new",["interactive"]]"#);
     vm.drain_pending_child_frame_work_for_test();
     assert_eq!(
-        vm.eval("d.readyState + ':' + events.join()").unwrap(),
+        vm.eval("d.readyState + ':' + trace.join()").unwrap(),
         "loading:interactive"
     );
     assert_eq!(
-        vm.eval("d.close(); d.readyState + ':' + events.join()")
-            .unwrap(),
-        "complete:interactive,load"
+        vm.eval("d.close(); trace.join()").unwrap(),
+        "interactive,frame:complete"
     );
 }
 
 #[test]
 fn child_document_close_publishes_readiness_but_waits_for_descendant_load() {
     let mut vm = new_storage_test_vm("https://child-close-descendant.test/");
+    vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
     let result = vm
         .eval(
             r#"
-        const f = document.createElement('iframe');
-        (document.body || document.documentElement || document).appendChild(f);
-        const d = f.contentDocument, events = [];
-        d.open();
-        d.addEventListener('readystatechange', () => events.push(d.readyState));
-        d.addEventListener('DOMContentLoaded', () => events.push('dcl'));
-        f.onload = () => events.push('load');
         d.write('<iframe srcdoc="<p>child</p>"></iframe>');
         d.close();
-        JSON.stringify([d.readyState, events]);
+        JSON.stringify([d.readyState, trace]);
     "#,
         )
         .unwrap();
-    assert_eq!(result, r#"["complete",["interactive","dcl","complete"]]"#);
+    assert_eq!(
+        result,
+        r#"["complete",["interactive","dcl:interactive","complete"]]"#
+    );
     vm.drain_pending_child_frame_work_for_test();
     assert_eq!(
-        vm.eval("events.join()").unwrap(),
-        "interactive,dcl,complete,load"
+        vm.eval("trace.join()").unwrap(),
+        "interactive,dcl:interactive,complete,window:complete,frame:complete"
     );
+}
+
+#[tokio::test]
+async fn child_document_close_runs_one_ready_deferred_script_before_return() {
+    for count in [1, 2] {
+        let server = StaticHttpServer::spawn_with_responder(
+            count,
+            "Content-Type: text/javascript\r\n",
+            |_, _| "parent.trace.push('script:' + document.readyState)".to_owned(),
+        )
+        .await;
+        let base = server.base_url();
+        let loader = static_http_loader([]);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(base.as_str(), &loader);
+        vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
+        vm.run_one_child_frame_task_executor_turn(
+            ChildFrameSemanticTurnKind::RealmMaterialization,
+            &loader,
+        )
+        .await
+        .unwrap();
+        // The parser starts defer fetches as it encounters each script.
+        // Deliver the responses before EOF, while execution is still blocked.
+        for i in 0..count {
+            vm.eval(&format!(
+                r#"d.write('<script defer src="{base}{i}.js"></script>')"#
+            ))
+            .unwrap();
+            wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+                &mut vm,
+                &loader,
+                "deferred script fetched before close",
+            )
+            .await;
+        }
+        server.finish().await;
+        let immediate = vm.eval("d.close(); trace.join()").unwrap();
+        if count == 1 {
+            assert_eq!(
+                immediate,
+                "interactive,script:interactive,dcl:interactive,complete,window:complete,frame:complete"
+            );
+        } else {
+            assert_eq!(immediate, "interactive,script:interactive,complete");
+            advance_page_task_executor_until_eval_equals(
+                &mut vm, &loader, "trace.join()",
+                "interactive,script:interactive,complete,script:complete,dcl:complete,window:complete,frame:complete",
+                "the second deferred script runs in its own task",
+            ).await;
+        }
+    }
 }
 
 #[test]
