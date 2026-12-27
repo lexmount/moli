@@ -9,6 +9,22 @@ use crate::types::{
     PendingSubresourceFetchInfo, SubresourceRequestInitiatorType, SubresourceResourceType,
 };
 
+/// The resolved Blob belongs to this request, even if its URL is revoked
+/// before the resource task runs.
+pub(crate) struct ResourceTextRequest {
+    pub(crate) request: Request,
+    pub(crate) blob_resource: Option<crate::network_host::CapturedBlobResource>,
+}
+
+impl From<Request> for ResourceTextRequest {
+    fn from(request: Request) -> Self {
+        Self {
+            request,
+            blob_resource: None,
+        }
+    }
+}
+
 pub(crate) struct ResourceLoadOutcome {
     pub(crate) response: Result<Response>,
     pub(crate) source: ResourceResponseSource,
@@ -145,7 +161,7 @@ impl ResourceRequestClient {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch_resource_text_with_service_worker_and_cancel(
         &self,
-        request: Request,
+        request: impl Into<ResourceTextRequest>,
         resource_type: SubresourceResourceType,
         request_initiator_type: SubresourceRequestInitiatorType,
         resource_load: Option<ResourceLoadLease>,
@@ -153,8 +169,9 @@ impl ResourceRequestClient {
         cancel: FetchCancelHandle,
         reuse_in_document: bool,
     ) -> ResourceLoadOutcome {
+        let prepared = request.into();
         let load = match self.admit_document_resource_load(
-            &request,
+            &prepared.request,
             resource_type,
             request_initiator_type,
             resource_load,
@@ -174,7 +191,7 @@ impl ResourceRequestClient {
             .and_then(ResourceLoadLease::interception_context);
         let (outcome, body) = self
             .fetch_resource_text_inner(
-                request,
+                prepared,
                 resource_type,
                 request_initiator_type,
                 load.clone(),
@@ -197,7 +214,7 @@ impl ResourceRequestClient {
     #[allow(clippy::too_many_arguments)]
     async fn fetch_resource_text_inner(
         &self,
-        request: Request,
+        prepared: ResourceTextRequest,
         resource_type: SubresourceResourceType,
         request_initiator_type: SubresourceRequestInitiatorType,
         resource_load: Option<ResourceLoadLease>,
@@ -213,6 +230,10 @@ impl ResourceRequestClient {
         ResourceLoadOutcome,
         Option<crate::types::SubresourceResponseBody>,
     ) {
+        let ResourceTextRequest {
+            request,
+            blob_resource,
+        } = prepared;
         if self
             .page_network_policy()
             .should_intercept_subresource(resource_type)
@@ -340,7 +361,7 @@ impl ResourceRequestClient {
                 }
             }
         }
-        if reuse_in_document {
+        if reuse_in_document || blob_resource.is_some() {
             if let Some(load) = &resource_load {
                 load.attach_cancel_handle(cancel.clone());
             }
@@ -348,8 +369,14 @@ impl ResourceRequestClient {
                 self.fetch_document_resource_text_stream(request, cancel.clone())
                     .await
             } else {
-                self.fetch_browser_resource_text(request, Some(cancel.clone()))
-                    .await
+                self.fetch_browser_resource_text(
+                    ResourceTextRequest {
+                        request,
+                        blob_resource,
+                    },
+                    Some(cancel.clone()),
+                )
+                .await
             };
             let (response, reused_in_document) = match result {
                 Ok((response, reused)) => (Ok(response), reused),

@@ -10,6 +10,8 @@ use crate::module_runtime::{
     ModuleMapKey, NativeModuleSingleFetchRequest, NativeModulepreloadLinkClient,
 };
 use crate::mutation_coordinator::DomMutationSource;
+use crate::network::ResourceTextRequest;
+use crate::network_host::{BlobUrlFetchEnvironment, CapturedBlobResource};
 use crate::planning::{ScriptFetchMetadata, module_script_credentials_mode};
 #[cfg(test)]
 use crate::service_worker_runtime::ServiceWorkerRequestDestination;
@@ -1702,6 +1704,15 @@ impl DocumentRuntime {
                 .link_preload
                 .then(|| loader.register_document_preload(&request))
                 .flatten();
+            let blob_resource = CapturedBlobResource::capture(&request.url).map(|resource| {
+                let context = unsafe { host_ptr.as_mut() }.and_then(|host| {
+                    let owner = host.owner_dispatch_scope_for_node(handle)?;
+                    let identity =
+                        host.current_registered_window_execution_context_identity(owner)?;
+                    BlobUrlFetchEnvironment::for_identity(host, identity)
+                });
+                resource.for_fetch_environment(context.as_ref())
+            });
             let prefetch_policy = if fetch_options.request_resource_type
                 == Some(RequestResourceType::LinkPrefetch)
                 && !host_ptr.is_null()
@@ -1736,7 +1747,10 @@ impl DocumentRuntime {
                     Ok(load) => {
                         fetch_connected_link_readiness_resource(
                             loader,
-                            request,
+                            ResourceTextRequest {
+                                request,
+                                blob_resource,
+                            },
                             &fetch_options,
                             Some(load),
                             service_worker_context,
@@ -3048,7 +3062,7 @@ async fn fetch_connected_link_readiness(
     let request = connected_link_readiness_request(&document_url, &request_origin, &url, &options);
     fetch_connected_link_readiness_resource(
         loader,
-        request,
+        request.into(),
         &options,
         None,
         None,
@@ -3061,7 +3075,10 @@ async fn fetch_connected_link_readiness(
 
 async fn fetch_connected_link_readiness_resource(
     loader: ResourceRequestClient,
-    mut request: moli_fetch::Request,
+    ResourceTextRequest {
+        mut request,
+        blob_resource,
+    }: ResourceTextRequest,
     options: &ConnectedLinkReadinessFetchOptions,
     load: Option<crate::network::loads::ResourceLoadLease>,
     service_worker_context: Option<crate::network::ResourceServiceWorkerContext>,
@@ -3092,7 +3109,10 @@ async fn fetch_connected_link_readiness_resource(
     }
     let outcome = loader
         .fetch_resource_text_with_service_worker_and_cancel(
-            request,
+            ResourceTextRequest {
+                request,
+                blob_resource,
+            },
             options.resource_type,
             crate::types::SubresourceRequestInitiatorType::Parser,
             load,

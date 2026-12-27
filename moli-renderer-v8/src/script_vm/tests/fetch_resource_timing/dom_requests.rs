@@ -35,6 +35,40 @@ async fn append_timing_link(
 }
 
 #[tokio::test]
+async fn connected_link_blob_url_is_resolved_at_insertion() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page =
+        new_storage_page_task_executor_test_vm_with_loader("https://link-blob.test/", &loader);
+    page.eval(
+        r#"
+        const events = [];
+        for (const rel of ['preload', 'prefetch']) {
+          for (const when of ['before', 'after']) {
+            const url = URL.createObjectURL(new Blob(['hello'], { type: 'text/plain' }));
+            const link = document.createElement('link');
+            link.rel = rel;
+            if (rel === 'preload') link.as = 'fetch';
+            link.href = url;
+            link.onload = link.onerror = e => events.push([rel, when, e.type].join(':'));
+            if (when === 'before') URL.revokeObjectURL(url);
+            document.head.appendChild(link);
+            if (when === 'after') URL.revokeObjectURL(url);
+          }
+        }
+        "#,
+    )
+    .expect("insert links with Blob URLs");
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "events.sort().join('|')",
+        "prefetch:after:load|prefetch:before:error|preload:after:load|preload:before:error",
+        "links retain only Blob URLs resolved when connected",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn connected_link_timing_retains_http_and_cache_observations() {
     let server = timing_server().await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

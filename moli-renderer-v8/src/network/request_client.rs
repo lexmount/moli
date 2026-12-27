@@ -868,9 +868,13 @@ impl ResourceRequestClient {
     /// checks shared script responses for every consumer, including cache hits.
     pub(crate) async fn fetch_browser_resource_text(
         &self,
-        request: Request,
+        request: impl Into<super::ResourceTextRequest>,
         cancel: Option<FetchCancelHandle>,
     ) -> Result<(Response, bool)> {
+        let super::ResourceTextRequest {
+            request,
+            blob_resource,
+        } = request.into();
         let cancel = cancel.unwrap_or_default();
         let origin = request.browser_origin()?;
         let cors_origin = (request.request_mode == RequestMode::Cors
@@ -880,7 +884,8 @@ impl ResourceRequestClient {
         let use_script_cache =
             request.browser_request_metadata() == Some(BrowserRequestMetadata::Script);
 
-        if !use_script_cache
+        if blob_resource.is_none()
+            && !use_script_cache
             && let Some(origin) = &cors_origin
             && request.transport_follows_redirects()
             && !request.auth_requires_buffered_transport()
@@ -893,7 +898,17 @@ impl ResourceRequestClient {
                 .map(|response| (response, false));
         }
 
-        let (response, reused_in_document) = if use_script_cache {
+        let (response, reused_in_document) = if let Some(resource) = blob_resource {
+            let request = self.apply_observed_network_policy(request)?;
+            let headers = request.request_headers.to_byte_strings();
+            let response = tokio::select! {
+                () = cancel.cancelled() => return Err(anyhow!("net::ERR_ABORTED")),
+                result = resource.response(&request.url, &request.method, &headers) => {
+                    result.context("Blob URL changed after request preparation")??
+                }
+            };
+            (response, false)
+        } else if use_script_cache {
             self.fetch_script_text_with_document_reuse(request, cancel)
                 .await?
         } else {
