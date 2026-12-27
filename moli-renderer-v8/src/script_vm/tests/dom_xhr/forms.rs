@@ -1121,6 +1121,41 @@ fn live_input_pattern_checks_each_email_against_the_current_pattern() {
 }
 
 #[test]
+fn writing_option_selected_refreshes_single_select_contents() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-reassignment.test/",
+        "<!doctype html><select><button><selectedcontent></selectedcontent></button>\
+         <option selected><b>one</b></option><option>two</option></select>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.querySelector('select');
+  const content = select.querySelector('selectedcontent');
+  const [one, two] = select.options;
+
+  select.selectedIndex = 0;
+  one.firstChild.textContent = 'updated';
+  const beforeAssignment = content.innerHTML;
+  one.selected = true;
+  const afterSelectedAssignment = content.innerHTML;
+
+  one.firstChild.textContent = 'updated again';
+  two.selected = false;
+  return [beforeAssignment, afterSelectedAssignment, content.innerHTML,
+          one.selected, two.selected].join('|');
+})()
+"#,
+        )
+        .expect("option.selected assignments should update the selected option's contents");
+    assert_eq!(
+        result,
+        "<b>one</b>|<b>updated</b>|<b>updated again</b>|true|false"
+    );
+}
+
+#[test]
 fn detached_select_and_option_track_selection_state() {
     let mut vm = new_storage_test_vm("https://detached-select-state.test/path/page.html");
 
@@ -1393,6 +1428,72 @@ fn option_click_ignores_foreign_multiple_when_deciding_to_toggle() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn option_click_updates_selectedcontent_and_runs_clone_reactions_before_input() {
+    let mut vm = new_parsed_test_vm("https://option-click.test/", "<!doctype html><body>");
+    let trace = vm
+        .eval(
+            r#"
+(() => {
+  const events = [];
+  customElements.define('x-label', class extends HTMLElement {
+    connectedCallback() {
+      if (this.parentElement.localName === 'selectedcontent') events.push('connected');
+    }
+  });
+  const select = document.createElement('select');
+  select.size = 4;
+  select.innerHTML = `<optgroup><legend><selectedcontent></selectedcontent></legend></optgroup>
+    <option selected><x-label>one</x-label></option><option>two</option>`;
+  document.body.append(select);
+  const content = select.querySelector('selectedcontent');
+  const first = select.options[0];
+  first.selected = false;
+  events.length = 0;
+  for (const type of ['input', 'change']) {
+    select.addEventListener(type, () => events.push(type + ':' + content.textContent));
+  }
+  first.click();
+  const clone = content.firstChild;
+  first.click();
+  return JSON.stringify([events, clone !== first.firstChild, clone === content.firstChild]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        trace,
+        r#"[["connected","input:one","change:one"],true,true]"#
+    );
+}
+
+#[test]
+fn select_arrow_keys_update_selectedcontent_before_events() {
+    let mut vm = new_parsed_test_vm(
+        "https://select.test/",
+        "<!doctype html><select id=s><button><selectedcontent></selectedcontent></button>
+         <option value=a selected>one</option><option value=b><b>two</b></option></select>",
+    );
+    vm.eval(
+        r#"
+        const select = document.getElementById('s');
+        const content = select.querySelector('selectedcontent');
+        const events = [];
+        for (const type of ['input', 'change']) {
+          select.addEventListener(type, () => events.push([type, select.value, content.innerHTML]));
+        }
+        select.focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["input","b","<b>two</b>"],["change","b","<b>two</b>"]]"#
+    );
 }
 
 #[test]

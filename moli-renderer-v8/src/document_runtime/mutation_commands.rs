@@ -10,6 +10,7 @@ use super::*;
 
 mod details;
 mod scriptless_parser;
+mod selectedcontent;
 mod tree;
 
 #[cfg(test)]
@@ -1781,55 +1782,6 @@ impl DocumentRuntime {
         !changed_handles.is_empty()
     }
 
-    /// Picking an option dirties it even if it was already selected. Peers
-    /// deselected as a consequence retain their own dirty flags.
-    pub(crate) fn pick_select_option(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        select: DomHandle,
-        picked: DomHandle,
-    ) -> bool {
-        let previous = self.dom_host.select_selected_option_elements(select);
-        for &peer in &previous {
-            if peer != picked
-                && let Some(element) = self.dom_host.element(peer)
-                && element.selected()
-            {
-                self.set_selected_state_with_dirty(
-                    scope,
-                    host_ptr,
-                    peer,
-                    false,
-                    element.selected_dirty(),
-                );
-            }
-        }
-        self.set_selected_state_with_dirty(scope, host_ptr, picked, true, true);
-        self.set_select_explicit_none(scope, host_ptr, select, false);
-        previous.as_slice() != [picked]
-    }
-
-    /// Apply a complete set of option states before notifying a select's listeners.
-    /// Compare effective selection, since a single select can implicitly select
-    /// its first option without an explicit selected state.
-    pub(crate) fn apply_select_option_states(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        select: DomHandle,
-        states: impl IntoIterator<Item = (DomHandle, bool)>,
-    ) -> bool {
-        let before = self.dom_host.select_selected_option_elements(select);
-        let mut any_selected = false;
-        for (option, selected) in states {
-            any_selected |= selected;
-            self.set_selected_state(scope, host_ptr, option, selected);
-        }
-        self.set_select_explicit_none(scope, host_ptr, select, !any_selected);
-        before != self.dom_host.select_selected_option_elements(select)
-    }
-
     pub(crate) fn set_selected_state(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -1909,6 +1861,64 @@ impl DocumentRuntime {
         changed
     }
 
+    /// Picking an option dirties it even if it was already selected. Peers
+    /// deselected as a consequence retain their own dirty flags.
+    pub(crate) fn pick_select_option(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        picked: DomHandle,
+    ) -> bool {
+        let previous = self.dom_host.select_selected_option_elements(select);
+        for &peer in &previous {
+            if peer != picked
+                && let Some(element) = self.dom_host.element(peer)
+                && element.selected()
+            {
+                self.set_selected_state_with_dirty(
+                    scope,
+                    host_ptr,
+                    peer,
+                    false,
+                    element.selected_dirty(),
+                );
+            }
+        }
+        self.set_selected_state_with_dirty(scope, host_ptr, picked, true, true);
+        self.set_select_explicit_none(scope, host_ptr, select, false);
+        if previous.as_slice() == [picked] {
+            return false;
+        }
+        self.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, select);
+        true
+    }
+
+    /// Apply a complete set of option states before notifying a select's listeners.
+    /// Compare effective selection, since a single select can implicitly select
+    /// its first option without an explicit selected state.
+    pub(crate) fn apply_select_option_states(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        states: impl IntoIterator<Item = (DomHandle, bool)>,
+    ) -> bool {
+        let before = self.dom_host.select_selected_option_elements(select);
+        let mut any_selected = false;
+        for (option, selected) in states {
+            any_selected |= selected;
+            self.set_selected_state_with_dirty(scope, host_ptr, option, selected, true);
+        }
+        self.set_select_explicit_none(scope, host_ptr, select, !any_selected);
+        if before == self.dom_host.select_selected_option_elements(select) {
+            return false;
+        }
+        // Clone the final option only once, including its custom element reactions.
+        self.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, select);
+        true
+    }
+
     pub(crate) fn set_select_selected_index(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -1934,8 +1944,15 @@ impl DocumentRuntime {
         self.set_select_explicit_none(scope, host_ptr, handle, target.is_none());
     }
 
-    pub(crate) fn set_select_value(&mut self, handle: DomHandle, value: &str) -> bool {
-        self.dom_host.set_select_value(handle, value)
+    pub(crate) fn set_select_value(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        value: &str,
+    ) -> bool {
+        let changed = self.dom_host.set_select_value(handle, value);
+        self.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, handle) || changed
     }
 
     pub(crate) fn set_script_async(
@@ -1975,6 +1992,24 @@ impl DocumentRuntime {
         options: RuntimeMutationOptions,
         prepublished_removals: Vec<devtools_mutations::DevToolsDomPrepublishedRemoval>,
     ) -> bool {
+        let result = self.apply_runtime_mutation_effects_before_runtime_followups(
+            scope,
+            host_ptr,
+            effects,
+            options,
+            prepublished_removals,
+        );
+        finish_runtime_mutation_effects(self, scope, host_ptr, result)
+    }
+
+    pub(super) fn apply_runtime_mutation_effects_before_runtime_followups(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        effects: DomMutationEffects,
+        options: RuntimeMutationOptions,
+        prepublished_removals: Vec<devtools_mutations::DevToolsDomPrepublishedRemoval>,
+    ) -> RuntimeMutationApplyResult {
         let mut result = apply_runtime_mutation_effects_to_dom_host(
             &mut self.mutations,
             self.script_lifecycle.scripts_mut(),
@@ -1988,7 +2023,7 @@ impl DocumentRuntime {
             &mut result.devtools_dom_mutations,
             prepublished_removals,
         );
-        finish_runtime_mutation_effects(self, scope, host_ptr, result)
+        result
     }
 }
 
@@ -2004,6 +2039,12 @@ pub(crate) struct RuntimeMutationApplyResult {
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
     connected_style_csp_roots: Vec<DomHandle>,
+}
+
+impl RuntimeMutationApplyResult {
+    pub(super) fn did_change(&self) -> bool {
+        self.changed
+    }
 }
 
 #[derive(Clone, Debug)]

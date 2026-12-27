@@ -25,6 +25,11 @@ impl DocumentRuntime {
             TreeMutationSideEffectSource::JsDomApi => removal_plan.focus_reset_handle_before_remove,
             TreeMutationSideEffectSource::ParserTreeSink => None,
         };
+        self.queue_selectedcontent_updates_after_option_owner_change(
+            scope,
+            host_ptr,
+            &removal_plan.option_owner_selections,
+        );
         self.dispatch_tree_removal_pre_reaction_followups_after_change(
             scope,
             host_ptr,

@@ -202,8 +202,39 @@ impl DomHost {
         self.dom.option_nearest_ancestor_select(handle)
     }
 
+    pub fn ancestor_select_with_explicit_none(&self, parent: DomHandle) -> Option<DomHandle> {
+        std::iter::successors(Some(parent), |&handle| self.parent_node(handle))
+            .find(|&handle| self.is_html_element_named(handle, "select"))
+            .filter(|&select| {
+                self.node(select)
+                    .and_then(Node::as_element)
+                    .is_some_and(Element::select_explicit_none)
+            })
+    }
+
     pub fn optgroup_nearest_ancestor_select(&self, handle: DomHandle) -> Option<DomHandle> {
         self.dom.optgroup_nearest_ancestor_select(handle)
+    }
+
+    pub fn selectedcontent_nearest_ancestor_select(&self, handle: DomHandle) -> Option<DomHandle> {
+        self.dom.selectedcontent_nearest_ancestor_select(handle)
+    }
+
+    pub fn select_selectedcontent_elements(&self, handle: DomHandle) -> Vec<DomHandle> {
+        if !self.is_html_element_named(handle, "select") {
+            return Vec::new();
+        }
+        self.elements_by_tag_name_ns(
+            handle,
+            Some("http://www.w3.org/1999/xhtml"),
+            "selectedcontent",
+            false,
+        )
+        .into_iter()
+        .filter(|selectedcontent| {
+            self.selectedcontent_nearest_ancestor_select(*selectedcontent) == Some(handle)
+        })
+        .collect()
     }
 
     pub fn option_is_disabled(&self, handle: DomHandle) -> bool {
