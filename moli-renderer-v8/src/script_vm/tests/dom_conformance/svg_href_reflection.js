@@ -87,6 +87,16 @@
           element.setAttributeNS(xlink, 'xlink:href', '#legacy'); element.setAttribute('href', '');
           return same(original, '');
         });
+        check(prefix + '/remove-href-restores-xlink', () => {
+          const element = make(), original = element.href;
+          element.setAttributeNS(xlink, 'xlink:href', '#legacy'); element.setAttribute('href', '#current');
+          element.removeAttribute('href'); return same(original, '#legacy');
+        });
+        check(prefix + '/remove-both-restores-empty', () => {
+          const element = make(), original = element.href;
+          element.setAttributeNS(xlink, 'xlink:href', '#legacy'); element.setAttribute('href', '#current');
+          element.removeAttribute('href'); element.removeAttributeNS(xlink, 'href'); return same(original, '');
+        });
       }
     }
   }
