@@ -36,6 +36,9 @@
           'list/insert-clamp':()=>{const {base,root}=setup(),t=root.createSVGTransform();t.setTranslate(10,11);return base.insertItemBefore(t,0xffffffff)===t && base.length===3 && base[2]===t;},
           'list/replace-detaches':()=>{const {base,root}=setup(),old=base.getItem(0),t=root.createSVGTransform();t.setTranslate(10,11);base.replaceItem(t,0);old.setTranslate(30,40);return base.length===2 && base[0]===t && t.matrix.e===10;},
           'list/remove-detaches':()=>{const {base}=setup(),t=base.getItem(0);return base.removeItem(0)===t && base.length===1 && (t.setTranslate(30,40),base[0].type===3);},
+          'list/index-replace':()=>{const {base,root}=setup(),t=root.createSVGTransform();t.setScale(10,11);base[0]=t;return base.length===2 && base.getItem(0)===t && base[0].matrix.a===10;},
+          'list/index-out-of-range':()=>{const {base,root}=setup();return throws(()=>base[2]=root.createSVGTransform(),window.DOMException,'IndexSizeError') && base.length===2;},
+          'list/index-producer-caller':()=>{const {base,root}=setup(),assign=realm.Function('list','item','list[2] = item');return throws(()=>assign(base,root.createSVGTransform()),realm.DOMException,'IndexSizeError') && base.length===2;},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
