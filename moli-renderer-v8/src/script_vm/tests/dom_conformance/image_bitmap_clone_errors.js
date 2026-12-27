@@ -76,6 +76,13 @@
       );
       assert(buffer.byteLength === 4);
     });
+    check('serialization failure leaves all senders usable', () => {
+      const bitmap = make(),
+        buffer = new owner.ArrayBuffer(4);
+      throws(() => callee.structuredClone({ bitmap, bad() {} }, { transfer: [bitmap, buffer] }));
+      assert(bitmap.width === 2 && buffer.byteLength === 4);
+      bitmap.close();
+    });
     return checks;
   };
   const child = document.getElementById('child').contentWindow;
