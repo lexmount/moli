@@ -88,6 +88,8 @@
       ['live', w.document],
       ['createHTMLDocument', w.document.implementation.createHTMLDocument('values')],
       ['DOMParser-HTML', new w.DOMParser().parseFromString('<p>values</p>', 'text/html')],
+      ['DOMParser-XML', new w.DOMParser().parseFromString('<root/>', 'application/xml')],
+      ['createDocument', w.document.implementation.createDocument(null, 'root')],
     ];
     for (const [documentKind, d] of documents) {
       for (const [operation, namespace, qualifiedName, write] of writers) {
