@@ -157,6 +157,41 @@
           Object.getPrototypeOf(value) === oldPrototype && N.prototype === newPrototype,
         );
       }
+      {
+        const log = [],
+          marker = {},
+          bytes = new w.Uint8Array(16);
+        const init = {
+          format: 'RGBA',
+          codedWidth: 2,
+          codedHeight: 2,
+          get timestamp() {
+            log.push('conversion');
+            return 0;
+          },
+          transfer: [bytes.buffer],
+        };
+        const N = new Proxy(w.Function(), {
+          get(target, key, receiver) {
+            if (key === 'prototype') {
+              log.push('prototype');
+              throw marker;
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+        let caught;
+        try {
+          Reflect.construct(w.VideoFrame, [bytes, init], N);
+        } catch (error) {
+          caught = error;
+        }
+        check(
+          `${realm}/VideoFrame/prototype-exception-prevents-conversion-and-transfer`,
+          caught === marker && log.join() === 'prototype' && bytes.byteLength === 16,
+          [...log],
+        );
+      }
     }
   } finally {
     for (const connection of connections) connection.close();
