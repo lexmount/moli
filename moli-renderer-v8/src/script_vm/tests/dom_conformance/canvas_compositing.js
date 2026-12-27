@@ -207,6 +207,27 @@
       near(pixel(context, 0, 0), [0, 0, 0, 0]);
       near(pixel(context), [255, 0, 0, 255]);
     });
+    for (const method of ['fillText', 'strokeText']) {
+      check(method + ' applies operator', () => {
+        const [, context] = make();
+        upload(context, [255, 0, 0, 255]);
+        context.globalCompositeOperation = 'clear';
+        call(context, method, 'M', 0, 4);
+        near(pixel(context), [0, 0, 0, 0]);
+      });
+      for (const values of [
+        [' ', 0, 1],
+        ['M', 100, 100],
+      ]) {
+        check(method + ' composes transparent parts ' + JSON.stringify(values), () => {
+          const [, context] = make();
+          upload(context, [255, 0, 0, 255]);
+          context.globalCompositeOperation = 'copy';
+          call(context, method, ...values);
+          near(pixel(context), [0, 0, 0, 0]);
+        });
+      }
+    }
     return rows;
   };
   const child = document.getElementById('child').contentWindow;
