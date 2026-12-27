@@ -141,3 +141,71 @@ task from the individual batch replay. Processor affinity was
 retried below 88% idle during the workload. PSS is from three additional
 launches, sampled immediately after each round's last validated batch.
 Unforced GC timing causes considerable process-to-process variation.
+
+## Component profiling
+
+Run the component programs from `moli-benchmark`. Provide an executable
+for each Moli build. The Chromium argument uses its own browser process
+over the same CDP transport. Use a different output directory per run.
+
+```sh
+uv run python scripts/dom-oilpan/run.py \
+  --moli ref /path/to/previous/moli --moli candidate ../target/release/moli \
+  --chromium /path/to/chromium --out results/components --trials 3
+uv run python scripts/dom-oilpan/report.py results/components
+uv run python scripts/dom-oilpan/report.py results/components --reference ref
+uv run python scripts/dom-oilpan/turns.py \
+  --moli candidate ../target/release/moli --chromium /path/to/chromium \
+  --out results/turns --trials 3 --batches 80
+uv run python scripts/dom-oilpan/run.py \
+  --moli candidate ../target/release/moli --chromium /path/to/chromium \
+  --cases fieldBatch fieldSplit --profile 48 --trials 1 --out results/profiles
+uv run python scripts/dom-oilpan/report.py results/profiles
+```
+
+The 53 cases cover five groups.
+
+* `field` runs the four-job replay and a separate instrumented version.
+  The latter splits parsing, prefix check, row query, conversion to an
+  array, first reads, cached reads and verification. `queryAndMaterialize`
+  and `throughColdReads` take differences **within each sample**. The
+  second read and extra validation are absent from `fieldBatch`.
+* `parser` compares JS creation, cloning, contextual fragments, markup
+  shapes, replacement in detached and connected containers, and JS
+  insertion individually or through a document fragment.
+* `query` measures early exits, scans, snapshots, iteration, lazy view
+  creation, indexed reads and invalidation. The two snapshot probes
+  keep the same tree size but change the number of matches from 1,000
+  to 1,001. Below or at 1,000 Moli currently builds indexed JS values
+  eagerly. Read `queryAndFirst` as well as `second` to see where the
+  cost moved. `staticIndex` repeatedly reads a fully prepared list.
+* `access` includes a plain JS control, tree links, leaf and subtree
+  text, attribute hits and writes, reparenting with and without mutation
+  records and event dispatch with and without an installed listener.
+* `index` requests one, six or sixteen absent names on a 3,000-row tree,
+  repeats the queries and builds another tree. Each case runs once in a
+  fresh process per trial. Repeating a cold query during warmup would
+  measure an existing index instead.
+
+A launch runs one case. For repeatable cases the defaults are two warmups
+and seven timed samples in one JS call. Small, repeatable cases increase
+their loop count up to 32 to reduce clock quantization. Per-sample setup
+runs outside the timer. The CSV contains medians of process medians and
+their range. All engines must agree on the unit, count and checksum.
+A zero duration means the clock did not advance between the two reads.
+Short stages near one tick are unsuitable for speedup estimates.
+`report.py` prints candidate time divided by reference time. The config
+file records executable and workload hashes. Browser.getVersion reflects
+the configured browser profile and cannot identify the Moli executable.
+
+`turns.py` instead requests one batch per Runtime.evaluate. It separately
+reports an empty request, time inside JS, total round trip and two explicit
+collections at the end. The difference between wall and JS times includes
+transport and scheduling. Neither replay measures Field's other page tasks.
+
+A profile launch samples V8 at a requested 250 µs interval in a separate
+process. It includes setup in the profiled loop. The report counts the
+sampled leaf frame names and includes idle and GC samples. V8 can charge
+native work to the calling JS frame. For native attribution, use a
+symbolized renderer profile of the same operation. Exclude instrumented
+builds and profiling runs from the timing results.

@@ -639,6 +639,10 @@ with a build that retains trees, pass both binaries and omit
 `--require-collected`. The [experiment notes](scripts/dom-oilpan.md) describe
 the workloads and how to interpret the timing and memory measurements.
 
+For component timings, use the [DOM microbenchmarks](scripts/dom-oilpan.md#component-profiling).
+The runner compares executables against Chromium, verifies checksums and
+separates CDP CPU profiles from uninstrumented timing runs.
+
 ## Sampling and failure evidence
 
 Resource samples retain process identities, read errors, and the raw observations
