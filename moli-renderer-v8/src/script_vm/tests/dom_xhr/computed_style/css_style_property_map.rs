@@ -102,6 +102,54 @@ fn css_style_property_maps_defer_percentage_ranges_until_computed_values() {
 }
 
 #[test]
+fn css_style_property_maps_use_destination_numeric_grammars() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-numeric-grammar.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync("div {}");
+  const rule = sheet.cssRules[0];
+  const length = new CSSMathSum(CSS.px(7), CSS.percent(2));
+  const angle = new CSSMathSum(CSS.deg(5), CSS.turn(0.25));
+  const count = new CSSMathSum(1, 2);
+  const delay = new CSSMathSum(CSS.ms(5), CSS.s(1));
+  for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
+    for (const [value, names] of [
+      [length, ["width", "stroke-width", "word-spacing", "background-size", "grid-template-columns"]],
+      [count, ["column-count", "line-height"]],
+      [angle, ["offset-rotate"]],
+      [delay, ["transition-duration"]],
+    ]) {
+      for (const name of names) {
+        map.set(name, value);
+        if (!map.get(name).equals(value)) throw new Error(name + " lost its operands");
+        const before = style.cssText;
+        let error;
+        try { map.set(name, value === delay ? length : delay); } catch (e) { error = e; }
+        if (!(error instanceof TypeError) || style.cssText !== before) throw new Error(name + " invalid write");
+      }
+    }
+    map.set("transform", new CSSTransformValue([new CSSTranslate(length, CSS.px(0)), new CSSRotate(angle)]));
+    const transform = map.get("transform");
+    if (!transform[0].x.equals(length) || !transform[1].angle.equals(angle))
+      throw new Error("transform lost its operands");
+    if (CSS.supports("width", "calc()")) throw new Error("invalid text became valid");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("numeric operands should preserve their structure across writes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_property_maps_reject_math_for_opaque_values() {
     let mut vm = new_parsed_test_vm("https://typed-math-writes.test/", "<!doctype html><body>");
     let result = vm

@@ -1,7 +1,9 @@
 use cssparser::Parser;
 use euclid::default::Transform3D;
 use style::{
-    moli_declaration_block::with_detached_style_context,
+    context::QuirksMode,
+    moli_declaration_block::detached_rule_context,
+    stylesheets::CssRuleType,
     values::{
         generics::transform::{
             PerspectiveFunction, ToAbsoluteLength, ToMatrix, ToRadians, TransformOperation as Op,
@@ -13,43 +15,41 @@ use style::{
 /// The specified transform rejects percentages and relative lengths without
 /// a reference box. Dimension comes from syntax, even for an identity product.
 pub fn parse_dom_transform_matrix(text: &str) -> Option<([f64; 16], bool)> {
-    with_detached_style_context(|context| {
-        // Reject context-dependent units during parsing, before functions such
-        // as sign() can fold the reference to a plain number.
-        let mut context = context.clone();
-        context
-            .parsing_mode
-            .insert(style_traits::ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT);
-        let transform = Parser::new(text)
-            .parse_entirely(|input| Transform::parse_for_dom_matrix(&context, input))
-            .ok()?;
-        let mut product = Transform3D::<f64>::identity();
-        let mut is_2d = true;
-        for op in transform.0.iter() {
-            if let Op::Perspective(PerspectiveFunction::Length(length)) = op
-                && length.to_pixel_length(None).ok()? <= 0.0
-            {
-                return None;
-            }
-            let mut matrix = op.to_3d_matrix(None).ok()?;
-            if let Op::Rotate(angle) | Op::RotateZ(angle) = op {
-                // Preserve the DOMMatrix Z rotation's direct sin/cos
-                // rounding, including its observable near-zero entries.
-                let (sin, cos) = angle.radians64().ok()?.sin_cos();
-                matrix.m11 = cos;
-                matrix.m22 = cos;
-                matrix.m12 = sin;
-                matrix.m21 = -sin;
-            }
-            is_2d &= !op.is_3d() || matches!(op, Op::RotateZ(_));
-            product = matrix.then(&product);
+    // Reject context-dependent units during parsing, before functions such
+    // as sign() can fold the reference to a plain number.
+    let mut context = detached_rule_context(CssRuleType::Style, QuirksMode::NoQuirks);
+    context
+        .parsing_mode
+        .insert(style_traits::ParsingMode::DISALLOW_COMPUTATIONALLY_DEPENDENT);
+    let transform = Parser::new(text)
+        .parse_entirely(|input| Transform::parse_for_dom_matrix(&context, input))
+        .ok()?;
+    let mut product = Transform3D::<f64>::identity();
+    let mut is_2d = true;
+    for op in transform.0.iter() {
+        if let Op::Perspective(PerspectiveFunction::Length(length)) = op
+            && length.to_pixel_length(None).ok()? <= 0.0
+        {
+            return None;
         }
-        let values = product.to_array();
-        values
-            .iter()
-            .all(|value| value.is_finite())
-            .then_some((values, is_2d))
-    })
+        let mut matrix = op.to_3d_matrix(None).ok()?;
+        if let Op::Rotate(angle) | Op::RotateZ(angle) = op {
+            // Preserve the DOMMatrix Z rotation's direct sin/cos
+            // rounding, including its observable near-zero entries.
+            let (sin, cos) = angle.radians64().ok()?.sin_cos();
+            matrix.m11 = cos;
+            matrix.m22 = cos;
+            matrix.m12 = sin;
+            matrix.m21 = -sin;
+        }
+        is_2d &= !op.is_3d() || matches!(op, Op::RotateZ(_));
+        product = matrix.then(&product);
+    }
+    let values = product.to_array();
+    values
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some((values, is_2d))
 }
 
 #[cfg(test)]

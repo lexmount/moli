@@ -146,13 +146,13 @@ curl = { git = "https://github.com/lexmount/curl-rust", rev = "9b1ce6195cda2221a
 curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9b1ce6195cda2221a37965da5ab2bba7bff6fa19" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { git = "https://github.com/lexmount/moli_v8", rev = "e06772763275165ccc11ecd297a6d133eddef009" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "14177c2545e48404d3fab4ab1be853267fb9f286" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "0468b890db102d91fda739c07d9c0f8ecd85e47d" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 taffy = { git = "https://github.com/lexmount/taffy", rev = "c6f6be84f57c55cf7f7559b7b1d6786b8c27ccad" }
 
