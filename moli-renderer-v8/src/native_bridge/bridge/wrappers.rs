@@ -1,3 +1,4 @@
+use super::super::identity::{self, WrapperId};
 use super::super::{BridgeHandle, ComputedStyleDescriptor, DomTokenListKind, PageScriptHost};
 use super::NativeDomBridge;
 use crate::document_runtime::DomHandle;
@@ -44,10 +45,14 @@ impl NativeDomBridge {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let reflector_id = self
-            .identity
-            .existing_reflector_id(&BridgeHandle::Node(handle))?;
-        self.identity.cached_wrapper(scope, reflector_id)
+        // A borrowed method can look up a node from another Page. Equal
+        // arena indices on different hosts must never alias in this cache.
+        let current_host =
+            crate::util::context_host_ptr_from_context_slot(scope.get_current_context())?;
+        if !std::ptr::eq(self, unsafe { &*current_host }.native_bridge()) {
+            return None;
+        }
+        identity::cached_node_wrapper(scope, handle)
     }
 
     pub(crate) fn cached_handle_wrappers_in_worlds<'s>(
@@ -55,14 +60,7 @@ impl NativeDomBridge {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Vec<v8::Local<'s, v8::Object>> {
-        let Some(reflector_id) = self
-            .identity
-            .existing_reflector_id(&BridgeHandle::Node(handle))
-        else {
-            return Vec::new();
-        };
-        self.identity
-            .cached_node_wrappers_in_worlds(scope, reflector_id)
+        self.identity.cached_node_wrappers_in_worlds(scope, handle)
     }
 
     pub(crate) fn retire_default_world_wrappers_for_realm(
@@ -101,7 +99,7 @@ impl NativeDomBridge {
             crate::util::context_host_ptr_from_context_slot(scope.get_current_context())?;
         let foreign_host = current_host != host_ptr;
         if identity == BridgeWrapperIdentity::Canonical && foreign_host {
-            // Reflector IDs are local to a DOM bridge. Related Pages share
+            // Wrapper IDs are local to a DOM bridge. Related Pages share
             // an isolate, but must never consult one another's wrapper cache.
             let host = unsafe { &*host_ptr };
             let dispatch_scope = crate::native_bridge::OwnerDispatchScope::Top;
@@ -111,6 +109,13 @@ impl NativeDomBridge {
                 .1;
             let scope = &mut v8::ContextScope::new(scope, context);
             return self.materialize_bridge_wrapper(scope, host_ptr, handle, identity);
+        }
+        if let BridgeHandle::Node(node) = handle {
+            debug_assert!(identity == BridgeWrapperIdentity::Canonical);
+            return Some(identity::get_or_create_node_wrapper(scope, node, |scope| {
+                self.bindings
+                    .instantiate_wrapper(scope, host_ptr, handle, WrapperId::Node(node))
+            }));
         }
         let native_owner = if identity == BridgeWrapperIdentity::NewObject && foreign_host {
             let producer = unsafe { &*host_ptr }.page_default_context(scope)?;
@@ -131,9 +136,12 @@ impl NativeDomBridge {
             return Some(wrapper);
         }
 
-        let wrapper = self
-            .bindings
-            .instantiate_wrapper(scope, host_ptr, handle, reflector_id);
+        let wrapper = self.bindings.instantiate_wrapper(
+            scope,
+            host_ptr,
+            handle,
+            WrapperId::Reflector(reflector_id),
+        );
         if let Some(owner) = native_owner {
             // bridge_handle_from_object checks the owner slot on this layout.
             debug_assert_eq!(wrapper.internal_field_count(), 1);
