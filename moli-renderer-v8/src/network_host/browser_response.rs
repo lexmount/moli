@@ -37,22 +37,7 @@ impl LocalUrlAccess<'_> {
             ("Content-Type".to_owned(), mime_type),
         ])
         .expect("Blob response headers contain ByteStrings");
-        Some(Response::from_head_and_lossy_body_bytes(
-            moli_fetch::ResponseHead {
-                status_text: None,
-                final_url: url.clone(),
-                status: 200,
-                headers,
-                request_cookie_report: None,
-                cookie_set_reports: Vec::new(),
-                redirected: false,
-                redirect_chain: Vec::new(),
-                from_cache: false,
-                cache_state: Default::default(),
-                network_metadata: Default::default(),
-            },
-            body_bytes,
-        ))
+        Some(local_response(url, headers, body_bytes))
     }
 
     /// Resolves renderer-owned URL schemes without falling through to the network
@@ -103,16 +88,26 @@ impl ResourceRequestClient {
 
 pub(crate) fn data_url_response(url: &url::Url) -> Option<Response> {
     let (body_bytes, mime_type) = data_url_body_and_mime_type(url.as_str())?;
-    Some(Response::from_head_and_lossy_body_bytes(
+    let content_type = moli_fetch::header_value_from_byte_string(&mime_type)
+        .expect("serialized MIME types contain ByteStrings");
+    Some(local_response(
+        url,
+        vec![("Content-Type".to_owned(), content_type)],
+        body_bytes,
+    ))
+}
+
+fn local_response(
+    url: &url::Url,
+    headers: Vec<(String, Vec<u8>)>,
+    body_bytes: Vec<u8>,
+) -> Response {
+    Response::from_head_and_lossy_body_bytes(
         moli_fetch::ResponseHead {
             status_text: None,
             final_url: url.clone(),
             status: 200,
-            headers: vec![(
-                "Content-Type".to_owned(),
-                moli_fetch::header_value_from_byte_string(&mime_type)
-                    .expect("serialized MIME types contain ByteStrings"),
-            )],
+            headers,
             request_cookie_report: None,
             cookie_set_reports: Vec::new(),
             redirected: false,
@@ -122,7 +117,7 @@ pub(crate) fn data_url_response(url: &url::Url) -> Option<Response> {
             network_metadata: Default::default(),
         },
         body_bytes,
-    ))
+    )
 }
 
 #[cfg(test)]

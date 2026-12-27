@@ -893,6 +893,10 @@ async fn blob_url_revocation_uses_window_and_worker_creator_storage_keys() {
                 globalThis.__revocationResult = 'pending';
                 (async () => {
                     const check = (value, message) => { if (!value) throw new Error(message); };
+                    const read = async url => {
+                        try { return await (await fetch(url)).text(); }
+                        catch (error) { return error.name; }
+                    };
                     const source = `onmessage = async event => {
                         const {action, url} = event.data;
                         if (action === 'create') postMessage(URL.createObjectURL(new Blob(['payload'])));
@@ -913,13 +917,14 @@ async fn blob_url_revocation_uses_window_and_worker_creator_storage_keys() {
                         for (let i = 0; i < workers.length; i++) {
                             const worker = workers[i];
                             const url = URL.createObjectURL(new Blob(['payload']));
+                            // A blob worker inherits the creator's storage key, a data worker has its own.
+                            const expected = i === 0 ? 'payload' : 'TypeError';
+                            check(await rpc(worker, 'read', url) === expected, 'worker reading parent URL');
                             await rpc(worker, 'revoke', url);
-                            let body;
-                            try { body = await (await fetch(url)).text(); }
-                            catch (error) { body = error.name; }
-                            check(body === (i === 0 ? 'TypeError' : 'payload'), 'worker revocation authority');
+                            check(await read(url) === (i === 0 ? 'TypeError' : 'payload'), 'worker revocation authority');
                             URL.revokeObjectURL(url);
                             const childUrl = await rpc(worker, 'create');
+                            check(await read(childUrl) === expected, 'parent reading worker URL');
                             URL.revokeObjectURL(childUrl);
                             check(await rpc(worker, 'read', childUrl) === (i === 0 ? 'TypeError' : 'payload'), 'parent revocation authority');
                             await rpc(worker, 'revoke', childUrl);
