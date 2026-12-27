@@ -2365,13 +2365,8 @@ pub(super) fn prepare_runtime_mutation_effects(
         Vec::new()
     };
     let connected_style_csp_roots = if options.check_inline_style_csp {
-        let mut roots = effects.tree().connected_roots().to_vec();
-        for &root in effects.scripts().connected_roots() {
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
-        roots
+        // Script scan roots are already included in the tree connection roots.
+        effects.tree().connected_roots().to_vec()
     } else {
         Vec::new()
     };
