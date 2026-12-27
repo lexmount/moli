@@ -21,3 +21,8 @@ fn child_node_conversion() {
 fn form_owner_changes() {
     check_cases(include_str!("form_owner_changes.js"), 20);
 }
+
+#[test]
+fn option_values() {
+    check_cases(include_str!("option_values.js"), 90);
+}
