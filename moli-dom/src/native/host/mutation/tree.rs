@@ -129,6 +129,7 @@ impl DomHost {
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
             self.prune_disconnected_hovered_elements();
             self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
+            self.forget_removed_tool_forms(&tool_forms);
             let mut effects = DomMutationEffects::changed();
             effects.tool_forms = tool_forms;
             effects.extend_stylesheet_candidate_changes(candidate_changes);
@@ -442,6 +443,7 @@ impl DomHost {
                 None
             };
             let mut shadow_stylesheet_owner_changes = Vec::new();
+            self.forget_removed_tool_forms(&tool_forms);
             let inserted_shadow_hosts =
                 self.record_inserted_subtree_candidates_in_subtrees(&inserted_roots);
             shadow_stylesheet_owner_changes.extend(

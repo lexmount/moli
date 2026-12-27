@@ -2,8 +2,8 @@ use super::*;
 use crate::forms::{ButtonTypeState, InputType};
 
 impl DomHost {
-    // Track eligibility independently of registration. Detached forms can be
-    // reinserted into a different document, and conflicting names can be retried.
+    // Only connected candidates participate in invalidation. Registration can
+    // fail (e.g. a name conflict), so membership is independent of registration.
     // Return whether this form has just lost eligibility.
     pub(in crate::native::host) fn refresh_tool_form_candidate(
         &mut self,
@@ -12,6 +12,8 @@ impl DomHost {
         if self
             .element(handle)
             .is_some_and(Element::is_declarative_tool_form)
+            && self.is_connected(handle)
+            && !self.is_svg_use_instance_member(handle)
         {
             self.declarative_tool_forms.insert(handle);
             false
