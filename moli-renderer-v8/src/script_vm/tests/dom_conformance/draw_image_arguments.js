@@ -125,6 +125,47 @@
           draw.call(context, new owner.Image(), 0, 0);
           assert(same(pixel(context), [0, 0, 0, 0]), 'unloaded draws nothing');
         });
+        const revocable = Proxy.revocable(image, {});
+        revocable.revoke();
+        let traps = 0;
+        const invalidSources = [
+          ['plain', {}],
+          ['forged', Object.create(owner.HTMLImageElement.prototype)],
+          ['inherited real', Object.create(image)],
+          [
+            'author proxy',
+            new Proxy(image, {
+              get() {
+                traps++;
+                throw Error('trap');
+              },
+            }),
+          ],
+          ['revoked proxy', revocable.proxy],
+          ['null', null],
+          ['number', 1],
+        ];
+        for (const [kind, source] of invalidSources)
+          run(label + ' rejects ' + kind + ' source before conversion', () => {
+            let conversions = 0;
+            const error = errorFrom(() =>
+              draw.call(
+                context,
+                source,
+                {
+                  valueOf() {
+                    conversions++;
+                    return 0;
+                  },
+                },
+                0,
+              ),
+            );
+            assert(
+              error instanceof callee.TypeError && conversions === 0 && traps === 0,
+              'native source brand',
+            );
+          });
       }
   }
   const failure = checks.find(c => !c.passed);
