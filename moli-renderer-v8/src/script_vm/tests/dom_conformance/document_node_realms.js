@@ -17,7 +17,7 @@
           owner.document.implementation.createDocument(null, 'r') : flavor === 'new' ?
           new owner.Document() : new owner.DOMParser().parseFromString('<r/>', 'application/xml');
         const prefix = `${ci}/${oi}/${flavor}`;
-        const kinds = ['Text', 'Comment'];
+        const kinds = ['Text', 'Comment', 'DocumentFragment'];
         for (const kind of kinds) {
           const ctor = owner[kind], proto = ctor.prototype;
           const make = () => {
@@ -25,6 +25,7 @@
             switch (kind) {
               case 'Text': return methods.createTextNode.call(doc, data);
               case 'Comment': return methods.createComment.call(doc, data);
+              case 'DocumentFragment': return methods.createDocumentFragment.call(doc);
             }
           };
           check(`${prefix}/${kind}/prototype`, () => Object.getPrototypeOf(make()) === proto);
@@ -58,6 +59,7 @@
             callee.Node.prototype.removeChild.call(holder, node);
             return inserted && node.parentNode === null;
           });
+          if (kind !== 'DocumentFragment') {
             check(`${prefix}/${kind}/utf16`, () => {
               const node = make(), get = Object.getOwnPropertyDescriptor(callee.CharacterData.prototype, 'data').get;
               return get.call(node) === '\ud800a\udfff' && node.length === 3;
@@ -68,6 +70,7 @@
               callee.CharacterData.prototype.replaceData.call(node, 1, 1, 'x');
               return node.data === '\ud800x\udfff\ud800' && node.length === 4;
             });
+          }
           check(`${prefix}/${kind}/intrinsic`, () => {
             try {
               owner[kind] = function AuthorConstructor() { throw Error('author constructor'); };
