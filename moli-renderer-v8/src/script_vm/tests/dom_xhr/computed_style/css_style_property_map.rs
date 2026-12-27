@@ -135,14 +135,27 @@ fn css_style_property_maps_use_destination_numeric_grammars() {
         if (!(error instanceof TypeError) || style.cssText !== before) throw new Error(name + " invalid write");
       }
     }
-    for (const v of [0.99999999, 1000.00001]) {
-      map.set("font-weight", new CSSMathSum(CSS.number(v)));
-      const weight = map.get("font-weight");
-      if (!(weight instanceof CSSMathSum) || weight.values[0].value !== v)
-        throw new Error("out-of-range weight collapsed to a literal");
+    for (const [name, v] of [
+      ["font-weight", 0.99999999], ["font-weight", 1000.00001],
+      ["initial-letter", 0.99999999], ["animation-iteration-count", -2.5],
+    ]) {
+      map.set(name, new CSSMathSum(CSS.number(v)));
+      const result = map.get(name);
+      if (!(result instanceof CSSMathSum) || result.values[0].value !== v)
+        throw new Error(name + " collapsed an out-of-range sum to a literal");
     }
-    map.set("font-weight", new CSSMathSum(CSS.number(500)));
-    if (map.get("font-weight").value !== 500) throw new Error("valid weight did not simplify");
+    const exact = 1.23456789123;
+    for (const [name, unit] of [
+      ["font-weight", CSS.number(500)], ["initial-letter", CSS.number(exact)],
+      ["animation-iteration-count", CSS.number(exact)],
+      ["-webkit-animation-iteration-count", CSS.number(exact)],
+      ["letter-spacing", CSS.px(exact)],
+    ]) {
+      map.set(name, new CSSMathSum(unit));
+      const result = map.get(name);
+      if (!(result instanceof CSSUnitValue) || result.unit !== unit.unit || result.value !== unit.value)
+        throw new Error(name + " lost the unit or precision of a single-term sum");
+    }
     map.set("grid-template-columns", CSS.fr(0));
     const before = style.cssText;
     let error;
