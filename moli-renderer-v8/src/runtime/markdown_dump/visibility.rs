@@ -137,29 +137,21 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 }
             }
         }
-        let hidden_nodes: HashSet<_> = styles
-            .iter()
-            .filter_map(|(node, values)| {
-                (values.display == Some(Display::None) || values.hides_contents).then_some(*node)
-            })
-            .collect();
-        let hidden_slots: HashSet<_> = styles
-            .iter()
-            .filter_map(|(node, values)| {
-                (panel_slots.contains(node)
-                    && values.own_visibility
-                    && matches!(
-                        values.visibility,
-                        Some(Visibility::Hidden | Visibility::Collapse)
-                    ))
-                .then_some(*node)
-            })
-            .collect();
-        panel_slots.retain(|&slot| {
-            !hidden_nodes.contains(&slot)
-                && !hidden_slots.contains(&slot)
-                && content_context(dom, slot)
-        });
+        let mut hidden_nodes = HashSet::new();
+        for (node, values) in styles {
+            if values.display == Some(Display::None) || values.hides_contents {
+                hidden_nodes.insert(*node);
+            }
+            if values.own_visibility
+                && matches!(
+                    values.visibility,
+                    Some(Visibility::Hidden | Visibility::Collapse)
+                )
+            {
+                panel_slots.remove(node);
+            }
+        }
+        panel_slots.retain(|&slot| !hidden_nodes.contains(&slot) && content_context(dom, slot));
         let mut disclosure_paths = HashSet::new();
         let mut slot_wrappers = HashSet::new();
         for &target in disclosure_roots.iter().chain(&panel_slots) {
@@ -186,7 +178,9 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         }
         let mut restored_content = HashSet::new();
         let mut visibility_modes = HashMap::new();
-        let mut source_regions = HashSet::new();
+        // Only the panel template filters slots. Assigned components own
+        // their own slot assignments and fallback content.
+        let mut source_regions = HashMap::new();
         let mut hidden_contents = HashSet::new();
         // Flex/grid item flow is determined by the parent, while absolute and
         // floating descendants do not introduce document paragraphs.
@@ -213,10 +207,12 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             // A visible preformatted block is source text. Collapsible line spans
             // belong to that source. An embedded document is a separate page
             // and its owner must still pass the usual visibility checks.
-            let in_source = dom
+            let source_parent = dom
                 .parent_node(node)
-                .is_some_and(|parent| source_regions.contains(&parent))
-                && !frames.contains_key(&node);
+                .and_then(|parent| source_regions.get(&parent).copied())
+                .filter(|_| !frames.contains_key(&node));
+            let in_source = source_parent.is_some();
+            let in_template = source_parent == Some(true);
 
             if matches!(
                 Dom::node_kind(dom, node),
@@ -248,7 +244,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             let slot_wrapper = slot_wrappers.contains(&node);
             let source_block =
                 slot_wrapper && matches!(dom.node_kind(node), NodeKind::Element("pre"));
-            if slot_wrapper && !source_block && !in_source {
+            if source_block || in_template {
+                // A searchable descendant must not hide the rest of the line.
+                disclosure_paths.remove(&node);
+            } else if slot_wrapper && !in_source {
                 disclosure_paths.insert(node);
             }
             let restored_slot =
@@ -269,7 +268,14 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 hidden_contents.insert(node);
                 self.invisible.insert(node);
             }
-            if disclosure_path {
+            if disclosure_path && slot_wrapper {
+                // Keep heading, link and list semantics around a slot.
+                // Unassigned template text is not part of the panel content.
+                self.suppressed.extend(
+                    dom.children(node)
+                        .filter(|&child| matches!(dom.node_kind(child), NodeKind::Text(_))),
+                );
+            } else if disclosure_path {
                 self.invisible.insert(node);
             }
             let document_root = Some(node) == document_element || Some(node) == body;
@@ -306,10 +312,12 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 );
             if collapsed_table_part
                 // Source formatting preserves collapsed lines, but must not
-                // expose hidden slots or their unassigned fallback text.
-                || (restored_child && in_source && matches!(dom.node_kind(node), NodeKind::Element("slot"))
-                    && !panel_slots.contains(&node))
-                || (restored_child && is_control_context(dom, node))
+                // expose fallback text. A nested slot can forward the panel slot.
+                || (in_template && matches!(dom.node_kind(node), NodeKind::Element("slot"))
+                    && !(panel_slots.contains(&node) || slot_wrapper))
+                || (restored_child && (is_control_context(dom, node)
+                    || (matches!(dom.node_kind(node), NodeKind::Element("header" | "footer"))
+                        && !content_context(dom, node))))
                 || (values.display == Some(Display::None)
                     && !in_source
                     && !disclosure_root
@@ -330,7 +338,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 && visibility_mode != VisibilityMode::Hidden
                 && (in_source || matches!(Dom::node_kind(dom, node), NodeKind::Element("pre")))
             {
-                source_regions.insert(node);
+                source_regions.insert(
+                    node,
+                    source_block || (in_template && !panel_slots.contains(&node)),
+                );
             }
             let parent_item = dom
                 .parent_node(node)

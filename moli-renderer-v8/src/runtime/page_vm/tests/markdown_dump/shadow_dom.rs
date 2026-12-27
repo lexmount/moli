@@ -420,3 +420,57 @@ async fn markdown_panel_preserves_assigned_code_and_article_content_only() {
         }
     }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_keeps_nested_component_slots_and_searchable_source_lines() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `<main>
+              <x-post role="tabpanel"><article hidden="until-found"><x-example>42</x-example></article></x-post>
+              <x-line role="tabpanel">7</x-line>
+              <x-forward role="tabpanel">99</x-forward>
+            </main>`;
+            document.querySelector("x-post").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><slot></slot></div>';
+            document.querySelector("x-example").attachShadow({mode:"open"}).innerHTML =
+              '<pre>let a = <slot></slot>;</pre>';
+            document.querySelector("x-line").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden><pre>let b = <slot></slot>;<span hidden="until-found"> // result</span></pre></div>';
+            const root = document.querySelector("x-forward").attachShadow({mode:"open"});
+            root.innerHTML = '<div hidden><x-code><slot></slot></x-code></div>';
+            root.querySelector("x-code").attachShadow({mode:"open"}).innerHTML =
+              '<pre>let c = <slot></slot>;<slot name="empty">Fallback</slot></pre>';
+        "#).unwrap();
+        let output = page.render_markdown(options(false));
+        assert!(!output.contains("Fallback"), "{output}");
+        for expected in ["let a = 42;", "let b = 7; // result", "let c = 99;"] {
+            assert!(output.contains(expected), "{output}");
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_panel_keeps_heading_and_link_but_omits_page_chrome() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `<main><x-post role="tabpanel"><span slot="title">Guide</span><span slot="link">Read</span><header>Menu</header><p>Body</p><footer>Links</footer></x-post></main>`;
+            document.querySelector("x-post").attachShadow({mode:"open"}).innerHTML =
+              '<div hidden>Unused<h2><slot name="title"></slot></h2><a href="/docs"><slot name="link"></slot></a><slot></slot></div>';
+        "#).unwrap();
+        let output = page.render_markdown(options(false));
+        for expected in ["## Guide", "[Read](https://example.test/docs)", "Body"] {
+            assert!(output.contains(expected), "{output}");
+        }
+        for excluded in ["Menu", "Links", "Unused"] {
+            assert!(!output.contains(excluded), "{output}");
+        }
+    }).await;
+}
