@@ -25,6 +25,8 @@ use url::Url;
 
 mod classic_scripts;
 mod discovery;
+mod lazy_loading;
+use lazy_loading::ChildFrameLoading;
 mod lookup;
 mod module_scripts;
 mod registry;
@@ -53,6 +55,7 @@ pub(super) struct ChildBrowsingContextEntry {
     name: Option<String>,
     id: Option<String>,
     attribute_bootstrap: ChildBrowsingContextBootstrap,
+    loading: ChildFrameLoading,
     pending_attribute_bootstrap_commit: bool,
     pending_live_navigation: Option<ChildBrowsingContextBootstrap>,
     pending_live_navigation_reflects_window_state: bool,
@@ -928,6 +931,9 @@ impl ChildBrowsingContextEntry {
     }
 
     pub(super) fn has_pending_navigation_or_document_load(&self) -> bool {
+        if self.loading == ChildFrameLoading::Deferred {
+            return true;
+        }
         let waits_initial = self.attribute_navigation_waits_for_initial_about_blank();
         let current_url = child_navigation_current_url(&self.navigation_entry_seed);
         let committed_url = child_navigation_current_url(&self.committed_navigation_entry_seed);
@@ -1000,11 +1006,15 @@ impl ChildBrowsingContextEntry {
         reflects_window_state: bool,
     ) {
         self.pending_attribute_bootstrap_commit = false;
+        self.loading = ChildFrameLoading::Eager;
         self.pending_live_navigation = Some(bootstrap);
         self.pending_live_navigation_reflects_window_state = reflects_window_state;
     }
 
     pub(super) fn clear_pending_navigation(&mut self) {
+        if self.loading == ChildFrameLoading::Deferred {
+            self.loading = ChildFrameLoading::Eager;
+        }
         self.pending_download_policy = None;
         self.pending_attribute_bootstrap_commit = false;
         self.pending_live_navigation = None;

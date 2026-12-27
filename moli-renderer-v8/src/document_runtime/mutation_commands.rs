@@ -798,6 +798,10 @@ impl DocumentRuntime {
         if !unsafe { &*host_ptr }.frame_owner_attribute_requires_child_refresh(handle, name) {
             return true;
         }
+        if name.eq_ignore_ascii_case("loading") {
+            unsafe { &mut *host_ptr }.iframe_loading_attribute_changed(handle);
+            return true;
+        }
         let is_srcdoc = name.eq_ignore_ascii_case("srcdoc");
         if is_srcdoc
             && !removed
@@ -812,7 +816,13 @@ impl DocumentRuntime {
         if is_srcdoc {
             runtime.clear_child_browsing_context_cached_snapshot_for_navigation(handle);
         }
-        runtime.refresh_child_browsing_context_and_queue_ready_work(scope, handle);
+        let navigation_attribute_changed = is_srcdoc
+            || (is_navigation_attribute && !runtime.dom_host().has_attribute(handle, "srcdoc"));
+        runtime.refresh_child_browsing_context_and_queue_ready_work(
+            scope,
+            handle,
+            navigation_attribute_changed,
+        );
         if is_srcdoc {
             runtime.sync_existing_child_browsing_context_window_state(scope, handle);
         } else if is_navigation_attribute

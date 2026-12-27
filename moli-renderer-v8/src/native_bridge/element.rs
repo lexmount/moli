@@ -85,6 +85,7 @@ mod geometry;
 mod global_attributes;
 mod html_elements;
 mod images;
+pub(in crate::native_bridge) mod lazy_loading;
 mod media;
 mod pointer_capture;
 mod popover;

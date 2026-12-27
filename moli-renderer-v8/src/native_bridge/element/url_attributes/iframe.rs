@@ -22,7 +22,11 @@ pub(in crate::native_bridge) fn update_iframe_snapshot_navigation(
         return;
     }
 
-    if !runtime.child_browsing_context_is_live(handle) {
+    // The attribute mutation already stored the resolved target. A second
+    // navigation from the seed would bypass lazy admission.
+    if !runtime.child_browsing_context_is_live(handle)
+        || runtime.iframe_navigation_is_deferred(handle)
+    {
         return;
     }
 

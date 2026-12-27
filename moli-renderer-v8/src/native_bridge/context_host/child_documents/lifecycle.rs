@@ -397,6 +397,14 @@ impl PageScriptHost {
         &mut self,
         child_handle: DomHandle,
     ) {
+        if self
+            .child_browsing_contexts
+            .get(&child_handle)
+            .is_some_and(|entry| !entry.delays_parent_load())
+        {
+            self.finish_child_frame_parent_load(child_handle);
+            return;
+        }
         self.note_lightweight_popup_child_frame_load_started(child_handle);
         let released_parent = self
             .frame_owner_store
@@ -948,4 +956,16 @@ fn set_child_document_ready_state<'s>(
             .set_dom_document_ready_state_for_handle(document_handle, ready_state);
     }
     false
+}
+
+impl PageScriptHost {
+    fn finish_child_frame_parent_load(&mut self, child_handle: DomHandle) {
+        self.note_lightweight_popup_child_frame_load_finished(child_handle);
+        let released_parent = self
+            .frame_owner_store
+            .cancel_child_frame_parent_document_load(child_handle);
+        if let Some(completion) = released_parent {
+            self.reconcile_parent_lifecycle_after_descendant_completion(completion);
+        }
+    }
 }
