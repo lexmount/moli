@@ -53,6 +53,10 @@
         attribute.setAttribute('v', value);
         const comment = root();
         comment.appendChild(doc.createComment(value));
+        const cdata = root();
+        const section = doc.createCDATASection('');
+        section.data = value;
+        cdata.appendChild(section);
         const prefix = `${ownerName}/${docName}/char-${index}`;
         for (const [calleeName, callee] of realms) {
           const inner = Object.getOwnPropertyDescriptor(callee.Element.prototype, 'innerHTML').get;
@@ -74,6 +78,13 @@
             `${prefix}/${calleeName}/comment-inner`,
             () => inner.call(comment),
             `<!--${value}-->`,
+            callee,
+          );
+          // DOM Parsing's CDATASection algorithm does not inspect the flag.
+          check(
+            `${prefix}/${calleeName}/cdata-inner`,
+            () => inner.call(cdata),
+            `<![CDATA[${value}]]>`,
             callee,
           );
         }
