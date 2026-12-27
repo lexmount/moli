@@ -239,6 +239,28 @@ fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
 }
 
 #[tokio::test]
+async fn web_audio_realtime_render_starts_at_the_first_unrendered_frame() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://audio-first-frame.test/",
+        &loader,
+    );
+    vm.exec(
+        r#"
+        globalThis.audio = new AudioContext({ sampleRate: 768000, renderSizeHint: 1 });
+        const source = audio.createConstantSource();
+        source.connect(audio.destination);
+        source.start();
+        "#,
+        None,
+    )
+    .unwrap();
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "start").await;
+    // The render task is queued but has not produced a single frame yet.
+    assert_eq!(vm.eval("audio.currentTime").unwrap(), "0");
+}
+
+#[tokio::test]
 async fn web_audio_realtime_context_orders_transitions_and_freezes_its_clock() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -247,7 +269,7 @@ async fn web_audio_realtime_context_orders_transitions_and_freezes_its_clock() {
     );
     vm.exec(
         r#"
-        globalThis.audio = new AudioContext();
+        globalThis.audio = new AudioContext({ renderSizeHint: 127 });
         globalThis.log = [audio.state, audio.currentTime];
         audio.onstatechange = () => log.push('event ' + audio.state);
         audio.resume().then(() => log.push('resume ' + audio.state));

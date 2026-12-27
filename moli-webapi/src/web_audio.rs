@@ -166,9 +166,7 @@ fn audio_clock_time<'s>(
     else {
         return time;
     };
-    // The headless output clock advances at the default render quantum cadence.
-    let quantum_duration =
-        f64::from(DEFAULT_AUDIO_RENDER_QUANTUM) / audio_context_sample_rate(scope, context);
+    let quantum_duration = context::quantum_duration(scope, context);
     let elapsed = moli_time::monotonic_timestamp_seconds() - started_at;
     time + (elapsed / quantum_duration).floor() * quantum_duration
 }
@@ -177,7 +175,7 @@ pub fn realtime_clock_frame<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> usize {
-    let quantum = DEFAULT_AUDIO_RENDER_QUANTUM as usize;
+    let quantum = context::render_quantum(scope, context);
     let frames = audio_clock_time(scope, context) * audio_context_sample_rate(scope, context);
     let quanta = (frames / quantum as f64).round() as usize;
     quanta.min(usize::MAX / quantum) * quantum

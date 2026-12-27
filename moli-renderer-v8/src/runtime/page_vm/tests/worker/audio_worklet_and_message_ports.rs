@@ -99,7 +99,10 @@ async fn realtime_worklet_publishes_pcm_and_retains_its_clock_when_suspended() {
                     }
                     if (this.lastGain !== gain) {
                         this.lastGain = gain;
-                        this.port.postMessage({ kind: "samples", value: output[0] });
+                        this.port.postMessage({
+                            kind: "samples", value: output[0], quantum: renderQuantumSize,
+                            input: input.length, output: output.length, frame: currentFrame
+                        });
                     }
                     return false;
                 }
@@ -116,7 +119,7 @@ async fn realtime_worklet_publishes_pcm_and_retains_its_clock_when_suspended() {
                 page_vm.vm_mut().eval(
                     r#"
                     (async () => {
-                        const context = new AudioContext();
+                        const context = new AudioContext({ renderSizeHint: 129 });
                         await context.suspend();
                         await context.audioWorklet.addModule("/processor.js");
                         const worklet = new AudioWorkletNode(context, "realtime");
@@ -138,7 +141,12 @@ async fn realtime_worklet_publishes_pcm_and_retains_its_clock_when_suspended() {
                             worklet.parameters.get("gain").value = gain;
                             const samples = message("samples");
                             await context.resume();
-                            if ((await samples).value !== expected) {
+                            const block = await samples;
+                            if (block.quantum !== 129 || block.input !== 129 ||
+                                block.output !== 129 || block.frame % 129 !== 0) {
+                                throw new Error("Incorrect Worklet render quantum");
+                            }
+                            if (block.value !== expected) {
                                 throw new Error("Incorrect PCM in the Worklet");
                             }
                             await context.suspend();
@@ -150,7 +158,7 @@ async fn realtime_worklet_publishes_pcm_and_retains_its_clock_when_suspended() {
                             const clock = message("clock");
                             worklet.port.postMessage(null);
                             const { frame } = await clock;
-                            if (frame !== Math.round(context.currentTime * context.sampleRate)) {
+                            if (frame % 129 !== 0 || frame !== Math.round(context.currentTime * context.sampleRate)) {
                                 throw new Error("Suspended context and Worklet frames differ");
                             }
                             return frame;

@@ -92,7 +92,7 @@ struct AudioWorkletWorkerOptionsDeclaration {
     constructor_length = 0,
     enumerable, signature)]
 struct AudioContextTemplateDeclaration {
-    #[webapi(accessor_property, resolved_getter = moli_webapi::web_audio::context::base_latency_getter)]
+    #[webapi(accessor_property, resolved_getter = context::base_latency_getter)]
     base_latency: (),
     #[webapi(method, returns_promise, length = 0, resolved_callback = realtime_context::close)]
     close: (),
@@ -709,7 +709,7 @@ fn create_audio_worklet_worker<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let (time, frame) = worklet_node::clock(scope, context);
     let sample_rate = audio_context_sample_rate(scope, context);
-    let render_quantum = offline_context::render_quantum(scope, context);
+    let render_quantum = context::render_quantum(scope, context);
     let bootstrap = include_str!("web_audio_runtime/worklet_bootstrap.js");
     let worker_source = format!(
         "const workletSampleRate = {sample_rate};

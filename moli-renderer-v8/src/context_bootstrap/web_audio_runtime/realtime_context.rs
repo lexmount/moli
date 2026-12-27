@@ -13,9 +13,13 @@ use worklet_render::{PendingWorkletRender, WorkletRenderCompletion, WorkletRende
 
 const CONTEXT_ID: &str = "__moliRealtimeAudioContextId";
 const INACTIVE_DOCUMENT: &str = "The audio context document is no longer active.";
-const QUANTUM: usize = DEFAULT_AUDIO_RENDER_QUANTUM as usize;
-const RENDER_BATCH: usize = 4 * QUANTUM;
+const RENDER_BATCH: usize = 4 * DEFAULT_AUDIO_RENDER_QUANTUM as usize;
 const MAX_CATCH_UP: usize = 4 * RENDER_BATCH;
+
+// Keep the frame budget for small quanta, but never split a quantum across tasks.
+fn batch_frames(budget: usize, quantum: usize) -> usize {
+    (budget / quantum).max(1) * quantum
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -302,10 +306,15 @@ impl AudioContextTask {
                 return false;
             };
             if changed {
-                set_realtime_audio_clock_running(scope, context, run_clock);
                 set_audio_context_state(scope, context, transition.state.name());
+                // Anchor an already connected graph at the suspended frame. For
+                // short quanta, setting up the render task can take several blocks.
+                if run_clock {
+                    wake_render(scope, context);
+                }
+                set_realtime_audio_clock_running(scope, context, run_clock);
                 match transition.state {
-                    State::Running => wake_render(scope, context),
+                    State::Running => {}
                     State::Suspended => {
                         if let Some(record) = store.borrow_mut().contexts.get_mut(&id) {
                             record.playing = None;
@@ -373,6 +382,7 @@ pub(super) fn wake_render<'s>(
     }
     let target = realtime_clock_frame(scope, context);
     let rate = audio_context_sample_rate(scope, context);
+    let quantum = context::render_quantum(scope, context);
     let playing =
         graph::has_rendering_sources(scope, context).then(|| v8::Global::new(scope, context));
     let (frame, needs_task) = {
@@ -384,7 +394,7 @@ pub(super) fn wake_render<'s>(
         record.playing = playing;
         let frame = record
             .render
-            .get_or_insert_with(|| AudioRenderSession::realtime(target, QUANTUM, rate))
+            .get_or_insert_with(|| AudioRenderSession::realtime(target, quantum, rate))
             .frame();
         (
             frame,
@@ -395,7 +405,9 @@ pub(super) fn wake_render<'s>(
     if !needs_task {
         return;
     }
-    let frames_until_batch = frame.saturating_add(RENDER_BATCH).saturating_sub(target);
+    let frames_until_batch = frame
+        .saturating_add(batch_frames(RENDER_BATCH, quantum))
+        .saturating_sub(target);
     let delay = (frames_until_batch as f64 * 1000.0 / rate).ceil() as u64;
     let key = v8::BigInt::new_from_u64(scope, id);
     let queued = v8::Function::builder(render_tick)
@@ -449,11 +461,12 @@ fn render_tick<'s>(
         return;
     }
     let target = realtime_clock_frame(scope, context);
-    let limit = if graph::has_registered_worklets(scope, context) {
+    let budget = if graph::has_registered_worklets(scope, context) {
         RENDER_BATCH
     } else {
         MAX_CATCH_UP
     };
+    let limit = batch_frames(budget, context::render_quantum(scope, context));
     let end = target.min(session.frame().saturating_add(limit));
     if end > session.frame() {
         let Ok((graph, targets)) = cache.snapshot(scope, context, &mut session, end) else {
