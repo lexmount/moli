@@ -744,6 +744,51 @@ fn worker_realm_lazy_properties_follow_chromium_exposure_sets() {
 }
 
 #[test]
+fn worker_css_namespace_exposes_only_typed_om_factories() {
+    crate::ensure_v8_for_test();
+    for (realm, secure) in [
+        (super::RealmKind::DedicatedWorker, false),
+        (super::RealmKind::SharedWorker, true),
+        (super::RealmKind::ServiceWorker, true),
+    ] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let global = context.global(scope);
+        crate::context_bootstrap::install_worker_lazy_exposed_interfaces(
+            scope, global, realm, secure,
+        )
+        .expect("worker interfaces");
+        super::initialize_realm_interface_registry(scope, realm).expect("worker intrinsics");
+
+        let source = v8str(
+            scope,
+            r#"(() => {
+              const desc = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+              if (!desc || desc.enumerable || !desc.writable || !desc.configurable ||
+                  desc.value !== CSS || Object.prototype.toString.call(CSS) !== '[object CSS]')
+                return 'namespace';
+              for (const name of ['escape', 'supports', 'registerProperty', 'highlights'])
+                if (name in CSS) return name;
+              if ('parse' in CSSNumericValue || 'parseAll' in CSSStyleValue)
+                return 'Window parsing';
+              const {px, kHz} = CSS;
+              if (!(px(3) instanceof CSSUnitValue) || px(3) === px(3) ||
+                  px(3).add(px(4)).value !== 7 || kHz(2).to('Hz').value !== 2000)
+                return 'numeric factories';
+              return 'ok';
+            })()"#,
+        );
+        let script = v8::Script::compile(scope, source, None).expect("worker CSS script");
+        let result = crate::script_execution::execute_compiled_script(scope, script)
+            .expect("worker CSS evaluation");
+        assert_eq!(result.to_rust_string_lossy(scope), "ok", "{realm:?}");
+    }
+}
+
+#[test]
 fn worker_rectangle_interfaces_share_native_state_and_inheritance() {
     crate::ensure_v8_for_test();
     for realm in [

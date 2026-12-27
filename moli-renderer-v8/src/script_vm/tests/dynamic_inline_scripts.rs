@@ -6,6 +6,26 @@ const DYNAMIC_INLINE_ERRORS: &str = include_str!(concat!(
 ));
 
 #[test]
+fn legacy_and_nomodule_scripts_stay_consumed_after_reinsertion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://script-eligibility.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
+        .unwrap();
+    let result = vm
+        .eval(include_str!(
+            "../../../tests/fixtures/script-preparation-eligibility.js"
+        ))
+        .expect("script preparation state matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "9");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
+}
+
+#[test]
 fn current_script_remains_visible_after_adopted_node_root_lookup() {
     let mut vm = new_parsed_test_vm(
         "https://adopted-node.test/page.html",
@@ -166,5 +186,20 @@ fn main_dynamic_inline_script_errors_from_isolated_world_use_document_realm() {
     assert_eq!(
         vm.eval("JSON.stringify(inlineErrors)").unwrap(),
         r#"[["SyntaxError",true,"syntax"],["TypeError",true,"runtime"]]"#
+    );
+}
+
+#[test]
+fn early_script_preparation_exits_allow_execution_after_adoption() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://inert-script-preparation.test/");
+    vm.eval("document.body.innerHTML='<iframe id=child></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("inert_script_preparation.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.rows.length").unwrap(), "6");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed).slice(0, 10))")
+            .unwrap(),
+        "[]"
     );
 }

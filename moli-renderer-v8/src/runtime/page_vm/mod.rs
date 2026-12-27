@@ -1626,6 +1626,7 @@ pub(super) enum ScannedScriptAdmission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScannedScriptDeferral {
     ScriptExecutionDisabled,
+    MediaMismatch,
     FetchInterception,
     ContentSecurityPolicy,
 }
@@ -4653,7 +4654,7 @@ impl PageVm {
                 ScannedStylesheetDeferral::FetchInterception,
             );
         }
-        if !self.vm().stylesheet_preload_media_matches(media) {
+        if !self.vm().preload_media_matches(media) {
             return ScannedStylesheetAdmission::DeferredToParser(
                 ScannedStylesheetDeferral::MediaMismatch,
             );
@@ -4737,13 +4738,15 @@ impl PageVm {
 
     pub(super) fn admit_scanned_script_preload(
         &self,
-        request_url: &Url,
-        fetch_metadata: &crate::planning::ScriptFetchMetadata,
+        request: &crate::runtime::BufferedScriptPreloadRequest,
     ) -> ScannedScriptAdmission {
         if !self.main_document_scripting_enabled() {
             return ScannedScriptAdmission::DeferredToParser(
                 ScannedScriptDeferral::ScriptExecutionDisabled,
             );
+        }
+        if !self.vm().preload_media_matches(request.media.as_deref()) {
+            return ScannedScriptAdmission::DeferredToParser(ScannedScriptDeferral::MediaMismatch);
         }
         if self
             .vm()
@@ -4757,10 +4760,10 @@ impl PageVm {
             .vm()
             .document_runtime
             .script_element_request_csp_violation_with_request(
-                request_url,
+                &request.url,
                 crate::content_security_policy::ContentSecurityPolicyScriptElementRequest {
-                    nonce: fetch_metadata.nonce.as_deref(),
-                    integrity: fetch_metadata.integrity.as_deref(),
+                    nonce: request.fetch_metadata.nonce.as_deref(),
+                    integrity: request.fetch_metadata.integrity.as_deref(),
                     parser_inserted: true,
                 },
             )

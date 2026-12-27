@@ -102,7 +102,11 @@ fn cold_document_export_inherits_from_shadow_host_like_single_node_resolution() 
         {
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let host = host.borrow();
-            let values = sample_style_property_values(&host, [node], &properties);
+            let values = sample_style_property_values(
+                &host,
+                [node],
+                &declaration::SnapshotProperties::new(&properties),
+            );
             assert_eq!(values[0], expected, "cold {mode} shadow tree");
         }
         assert_eq!(
@@ -196,7 +200,11 @@ fn document_export_reuses_one_style_resolution_context_for_its_targets() {
             nodes.reverse();
         }
         take_style_resolution_context_count_for_test();
-        let values = sample_style_property_values(&host, nodes, &properties);
+        let values = sample_style_property_values(
+            &host,
+            nodes,
+            &declaration::SnapshotProperties::new(&properties),
+        );
         let contexts = take_style_resolution_context_count_for_test();
         assert!(
             contexts <= 3,
@@ -234,7 +242,11 @@ fn document_export_shares_shadow_scope_queries_across_nodes_and_properties() {
     for _ in 0..2 {
         take_flat_tree_steps();
         SHADOW_TREE_STEPS.replace(0);
-        let values = sample_style_property_values(&host, nodes.iter().copied(), &properties);
+        let values = sample_style_property_values(
+            &host,
+            nodes.iter().copied(),
+            &declaration::SnapshotProperties::new(&properties),
+        );
         let flat_steps = take_flat_tree_steps();
         let shadow_steps = SHADOW_TREE_STEPS.replace(0);
         assert_eq!(values.len(), depth);
@@ -294,7 +306,11 @@ fn document_export_membership_cache_does_not_survive_tree_or_slot_changes() {
         let host = host.borrow();
         for nodes in [handles, [handles[2], handles[1], handles[0]]] {
             let styles = computed_style_export_values_for_document_snapshot(&host, nodes);
-            let values = sample_style_property_values(&host, nodes, &properties);
+            let values = sample_style_property_values(
+                &host,
+                nodes,
+                &declaration::SnapshotProperties::new(&properties),
+            );
             for ((handle, style), value) in nodes.into_iter().zip(styles).zip(values) {
                 let index = handles.iter().position(|&node| node == handle).unwrap();
                 assert_eq!(
@@ -322,7 +338,80 @@ fn export_values(
 ) -> Vec<Vec<String>> {
     let host = vm.context_host_weak_for_test().upgrade().unwrap();
     let host = host.borrow();
-    sample_style_property_values(&host, nodes, properties)
+    sample_style_property_values(
+        &host,
+        nodes,
+        &declaration::SnapshotProperties::new(properties),
+    )
+}
+
+#[test]
+fn computed_map_without_a_style_snapshot_has_no_entries_or_keys() {
+    let vm = fixture("<div style='width:50%;--x:1'></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let host = host.borrow();
+    // A Document has a live style world, but no element style of its own.
+    let handle = host.document_handle();
+    let read = ComputedStyleRead::new(&host, handle);
+    assert!(read.style_snapshot().is_none());
+    for name in ["width", "margin", "--x"] {
+        let property = crate::style_engine::StyleMapProperty::computed(name).unwrap();
+        assert!(!read.typed_om_has(&property));
+        for selection in [MapValueSelection::First, MapValueSelection::All] {
+            assert!(read.typed_om_values(&property, selection).is_empty());
+        }
+    }
+    assert!(read.typed_om_entries().is_empty());
+    let context = StyleComputationContext::new(host.style_viewport());
+    assert_eq!(
+        computed_names::computed_property_count(&host, handle, context),
+        0
+    );
+    assert!(computed_names::computed_property_names(&host, handle, context).is_empty());
+}
+
+#[test]
+fn computed_query_ids_preserve_aliases_and_case_across_exports_and_pseudos() {
+    let mut vm = fixture(
+        r#"
+        <style>
+          #sample { user-select:none; --Tag:upper; --tag:lower }
+          #sample::before { content:"x"; user-select:text; --Tag:pseudo }
+        </style>
+        <div id=sample></div>
+    "#,
+    );
+    let target = {
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        let host = host.borrow();
+        host.dom_host().element_handle_by_id("sample").unwrap()
+    };
+    let names = [
+        "-WEBKIT-USER-SELECT",
+        "user-select",
+        "--Tag",
+        "--tag",
+        "--Tag ",
+        "size",
+        "--",
+    ];
+    let columns = names.map(str::to_owned);
+    let result = export_values(&vm, [target], &columns);
+    assert_eq!(result, [["none", "none", "upper", "lower", "", "", ""]]);
+    let values = vm
+        .eval(&format!(
+            r#"
+        (() => {{
+          const target = document.getElementById("sample");
+          return [null, "::before"].map(pseudo => {{
+            const style = getComputedStyle(target, pseudo);
+            return {names:?}.map(name => style.getPropertyValue(name)).join("|");
+          }}).join("/");
+        }})()
+    "#
+        ))
+        .unwrap();
+    assert_eq!(values, "none|none|upper|lower|||/text|text|pseudo|lower|||");
 }
 
 #[test]

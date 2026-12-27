@@ -188,6 +188,7 @@ mod range_records;
 mod resource_loading;
 mod resource_timing;
 mod storage_tasks;
+mod value_ranges;
 pub(crate) use resource_timing::ResourceTimingBufferId;
 mod rendering_updates;
 pub(crate) use rendering_updates::PostParseAutofocusAdmission;
@@ -980,6 +981,7 @@ pub(crate) struct PageScriptHost {
     #[cfg(test)]
     bridge_ref_count: Rc<Cell<usize>>,
     range_record_registry: range_records::RangeRecordRegistry,
+    value_ranges: value_ranges::ValueRanges,
     selection_record_registry: selection_records::SelectionRecordRegistry,
     custom_elements: CustomElementStore,
     custom_element_reactions: CustomElementReactionCoordinator,

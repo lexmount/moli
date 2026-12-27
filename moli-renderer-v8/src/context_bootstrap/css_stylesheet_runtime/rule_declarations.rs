@@ -182,7 +182,7 @@ pub(crate) fn set_rule_style_property<'s>(
             RuleDeclarations::Properties(block) => block,
             RuleDeclarations::FontFace(face) => {
                 let crate::css_style::CssPropertyInput::Cssom {
-                    name,
+                    property: crate::css_style::CssomProperty::Name(name),
                     value,
                     priority,
                 } = input

@@ -5,9 +5,9 @@ use crate::document_script_scheduler::{
     FrameDocumentReadyActionRoute, FrameDocumentScriptReadyWork,
 };
 use crate::frame_owner_model::{
-    ChildDocumentAsyncClassicScriptLoadDelay, FrameDocumentNavigationLoadBinding,
-    FrameDocumentOwner, FrameDocumentOwnerTransition, FrameDocumentScriptElementEventKind,
-    FrameDocumentTaskOwner, FrameRealmId, FrameScriptJob,
+    DocumentLoadDelay, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
+    FrameDocumentOwnerTransition, FrameDocumentTaskOwner, FrameRealmId, FrameScriptJob,
+    ScriptEventKind,
 };
 use url::Url;
 
@@ -17,7 +17,7 @@ pub(crate) struct PendingChildExternalClassicDocumentScript {
     pub(crate) owner: FrameDocumentTaskOwner,
     pub(crate) realm_id: Option<FrameRealmId>,
     pub(crate) script_handle: DomHandle,
-    pub(crate) load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+    pub(crate) load_delay: DocumentLoadDelay,
     pub(crate) source_result: Result<String, String>,
     pub(crate) script_url: Url,
     pub(crate) script_base_url: Url,
@@ -148,12 +148,30 @@ pub(crate) enum PendingChildDocumentScriptExecutionWork {
 pub(crate) enum FrameDocumentScriptReadyTaskWork {
     Scheduler(FrameDocumentScriptReadyWork),
     DocumentScriptExecution(Box<FrameDocumentRealmBoundScriptWork>),
+    PreparationError {
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        realm_id: FrameRealmId,
+        script_handle: DomHandle,
+    },
 }
 
 impl FrameDocumentScriptReadyTaskWork {
     pub(crate) fn route(&self) -> FrameDocumentReadyActionRoute {
         match self {
             Self::Scheduler(work) => work.dispatch_route(),
+            Self::PreparationError {
+                child_handle,
+                owner,
+                realm_id,
+                script_handle,
+            } => FrameDocumentReadyActionRoute::from_frame_document_parts(
+                Some(*child_handle),
+                *owner,
+                Some(*realm_id),
+                true,
+                *script_handle,
+            ),
             Self::DocumentScriptExecution(work) => match work.as_ref() {
                 FrameDocumentRealmBoundScriptWork::ExternalClassic(work) => work.dispatch_route(),
                 FrameDocumentRealmBoundScriptWork::JavascriptUrl(work) => {
@@ -182,7 +200,7 @@ pub(crate) struct FrameDocumentExternalClassicScriptExecutionTarget {
     task_owner: FrameDocumentTaskOwner,
     realm_id: FrameRealmId,
     script_handle: DomHandle,
-    load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+    load_delay: DocumentLoadDelay,
 }
 
 #[derive(Debug, Clone)]
@@ -223,8 +241,11 @@ pub(crate) enum FrameDocumentScriptExecutionWork {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FrameDocumentScriptExecutionResult {
-    ExternalClassic(FrameDocumentExternalClassicExecutionResult),
-    JavascriptUrl(FrameDocumentJavascriptUrlExecutionResult),
+    ExternalClassic {
+        target: FrameDocumentExternalClassicScriptExecutionTarget,
+        event_kind: ScriptEventKind,
+    },
+    JavascriptUrl(FrameDocumentJavascriptUrlPostExecutionAction),
     ModuleScript(
         crate::document_script_scheduler::FrameModuleScriptRunOutcome<
             crate::document_script_scheduler::DocumentScriptExecutionOutcome,
@@ -237,17 +258,6 @@ pub(crate) enum FrameDocumentScriptPrepareFollowup {
     ExternalClassic(FrameDocumentExternalClassicPrepareFollowup),
     JavascriptUrl(FrameDocumentJavascriptUrlPrepareFollowup),
     ModuleScript(crate::document_script_scheduler::DocumentScriptExecutionOutcome),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FrameDocumentScriptExecutionFollowup {
-    ExternalClassic(FrameDocumentExternalClassicPostExecutionAction),
-    JavascriptUrl(FrameDocumentJavascriptUrlPostExecutionAction),
-    ModuleScript(
-        crate::document_script_scheduler::FrameModuleScriptRunOutcome<
-            crate::document_script_scheduler::DocumentScriptExecutionOutcome,
-        >,
-    ),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,31 +278,6 @@ pub(crate) struct FrameDocumentExternalClassicPrepareFollowup {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FrameDocumentExternalClassicExecutionFollowup {
-    attempted_script_job: bool,
-    failed_script_job: bool,
-    source_failed: bool,
-    script_event_dispatched: bool,
-    lifecycle_followup_queued: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FrameDocumentExternalClassicExecutionResult {
-    target: FrameDocumentExternalClassicScriptExecutionTarget,
-    attempted_script_job: bool,
-    failed_script_job: bool,
-    source_failed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FrameDocumentExternalClassicPostExecutionAction {
-    target: FrameDocumentExternalClassicScriptExecutionTarget,
-    attempted_script_job: bool,
-    failed_script_job: bool,
-    source_failed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameDocumentJavascriptUrlPrepareSkipReason {
     RealmMaterializationFailed,
     MissingCurrentRealm,
@@ -307,16 +292,6 @@ pub(crate) enum FrameDocumentJavascriptUrlPrepareSkipReason {
 pub(crate) struct FrameDocumentJavascriptUrlPrepareFollowup {
     prepared_execution_action: bool,
     skip_reason: Option<FrameDocumentJavascriptUrlPrepareSkipReason>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FrameDocumentJavascriptUrlExecutionResult {
-    target: FrameDocumentJavascriptUrlScriptExecutionTarget,
-    url: Url,
-    attempted_script_job: bool,
-    completion: FrameDocumentJavascriptUrlCompletion,
-    preserve_window_event_state: bool,
-    dispatch_load_on_no_string_completion: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,7 +364,7 @@ impl FrameDocumentExternalClassicScriptExecutionTarget {
         task_owner: FrameDocumentTaskOwner,
         realm_id: FrameRealmId,
         script_handle: DomHandle,
-        load_delay: ChildDocumentAsyncClassicScriptLoadDelay,
+        load_delay: DocumentLoadDelay,
     ) -> Self {
         Self {
             child_handle,
@@ -420,7 +395,7 @@ impl FrameDocumentExternalClassicScriptExecutionTarget {
         self.script_handle
     }
 
-    pub(crate) fn load_delay(&self) -> ChildDocumentAsyncClassicScriptLoadDelay {
+    pub(crate) fn load_delay(&self) -> DocumentLoadDelay {
         self.load_delay
     }
 }
@@ -570,88 +545,6 @@ impl FrameDocumentExternalClassicPrepareFollowup {
     }
 }
 
-impl FrameDocumentExternalClassicExecutionFollowup {
-    pub(crate) fn new(
-        attempted_script_job: bool,
-        failed_script_job: bool,
-        source_failed: bool,
-        script_event_dispatched: bool,
-        lifecycle_followup_queued: bool,
-    ) -> Self {
-        Self {
-            attempted_script_job,
-            failed_script_job,
-            source_failed,
-            script_event_dispatched,
-            lifecycle_followup_queued,
-        }
-    }
-
-    pub(crate) fn made_progress(&self) -> bool {
-        self.attempted_script_job
-            || self.source_failed
-            || self.script_event_dispatched
-            || self.lifecycle_followup_queued
-    }
-
-    pub(crate) fn script_or_event_was_dispatched(&self) -> bool {
-        self.attempted_script_job || self.script_event_dispatched
-    }
-}
-
-impl FrameDocumentExternalClassicExecutionResult {
-    pub(crate) fn new(
-        target: FrameDocumentExternalClassicScriptExecutionTarget,
-        attempted_script_job: bool,
-        failed_script_job: bool,
-        source_failed: bool,
-    ) -> Self {
-        Self {
-            target,
-            attempted_script_job,
-            failed_script_job,
-            source_failed,
-        }
-    }
-
-    pub(crate) fn into_post_execution_action(
-        self,
-    ) -> FrameDocumentExternalClassicPostExecutionAction {
-        FrameDocumentExternalClassicPostExecutionAction {
-            target: self.target,
-            attempted_script_job: self.attempted_script_job,
-            failed_script_job: self.failed_script_job,
-            source_failed: self.source_failed,
-        }
-    }
-}
-
-impl FrameDocumentExternalClassicPostExecutionAction {
-    pub(crate) fn target(&self) -> FrameDocumentExternalClassicScriptExecutionTarget {
-        self.target
-    }
-
-    pub(crate) fn attempted_script_job(&self) -> bool {
-        self.attempted_script_job
-    }
-
-    pub(crate) fn failed_script_job(&self) -> bool {
-        self.failed_script_job
-    }
-
-    pub(crate) fn source_failed(&self) -> bool {
-        self.source_failed
-    }
-
-    pub(crate) fn event_kind(&self) -> FrameDocumentScriptElementEventKind {
-        if self.failed_script_job || self.source_failed {
-            FrameDocumentScriptElementEventKind::Error
-        } else {
-            FrameDocumentScriptElementEventKind::Load
-        }
-    }
-}
-
 impl FrameDocumentJavascriptUrlPrepareFollowup {
     pub(crate) fn prepared_execution_action() -> Self {
         Self {
@@ -672,7 +565,7 @@ impl FrameDocumentJavascriptUrlPrepareFollowup {
     }
 }
 
-impl FrameDocumentJavascriptUrlExecutionResult {
+impl FrameDocumentJavascriptUrlPostExecutionAction {
     pub(crate) fn new(
         target: FrameDocumentJavascriptUrlScriptExecutionTarget,
         url: Url,
@@ -691,21 +584,6 @@ impl FrameDocumentJavascriptUrlExecutionResult {
         }
     }
 
-    pub(crate) fn into_post_execution_action(
-        self,
-    ) -> FrameDocumentJavascriptUrlPostExecutionAction {
-        FrameDocumentJavascriptUrlPostExecutionAction {
-            target: self.target,
-            url: self.url,
-            attempted_script_job: self.attempted_script_job,
-            completion: self.completion,
-            preserve_window_event_state: self.preserve_window_event_state,
-            dispatch_load_on_no_string_completion: self.dispatch_load_on_no_string_completion,
-        }
-    }
-}
-
-impl FrameDocumentJavascriptUrlPostExecutionAction {
     pub(crate) fn target(&self) -> FrameDocumentJavascriptUrlScriptExecutionTarget {
         self.target
     }

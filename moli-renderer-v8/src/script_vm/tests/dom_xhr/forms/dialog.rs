@@ -1024,3 +1024,30 @@ fn dialog_open_reflection_preserves_modality_until_close_or_removal() {
         .expect("dialog state should be observable after changing open");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn dialog_close_has_no_required_arguments_and_accepts_an_optional_return_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-close-arguments.test/",
+        "<!doctype html><body><dialog></dialog>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  const values = [dialog.close.length];
+  for (const args of [[], [undefined], [null], [''], ['result']]) {
+    dialog.returnValue = 'initial';
+    dialog.show();
+    dialog.close(...args);
+    if (dialog.open) throw new Error('close left the dialog open');
+    values.push(dialog.returnValue);
+  }
+  return JSON.stringify(values);
+})()
+"#,
+        )
+        .expect("close a dialog with omitted and explicit return values");
+    assert_eq!(result, r#"[0,"initial","initial","null","","result"]"#);
+}

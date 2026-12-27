@@ -1340,6 +1340,37 @@ fn prepare_script_start_invalid_external_src_queues_error_and_commits_start() {
 }
 
 #[test]
+fn dynamic_scripts_resolve_whitespace_src_against_the_base_url() {
+    let url = Url::parse("https://example.test/docs/page.html").unwrap();
+    let document = HtmlParser::SCRIPTING_ENABLED
+        .parse(url.clone(), "<!doctype html><base href=app.js>".to_owned());
+    let head = document.document_head_handle().unwrap();
+    let mut dom_host = DomHost::from_dom(document);
+    let mut scripts = HostScriptScheduler::default();
+
+    for (handle, kind) in [
+        ("classic", ScriptKind::Classic),
+        ("module", ScriptKind::Module),
+    ] {
+        let script = dom_host.create_element("script");
+        if kind == ScriptKind::Module {
+            assert!(dom_host.set_attribute(script, "type", "module"));
+        }
+        assert!(dom_host.set_attribute(script, "src", "\t\n\u{000C}\r "));
+        assert!(dom_host.append_child(head, script));
+        prepare_script_start(&mut dom_host, &mut scripts, script, handle).unwrap();
+
+        let batch = scripts.drain_dynamic_scripts();
+        assert!(batch.failed_scripts.is_empty());
+        assert_eq!(batch.async_scripts.len(), 1);
+        let queued = &batch.async_scripts[0];
+        assert_eq!(queued.kind, kind);
+        assert_eq!(queued.url.as_str(), "https://example.test/docs/app.js");
+        assert_eq!(queued.initiator_url, url);
+    }
+}
+
+#[test]
 fn prepare_script_start_empty_src_queues_async_error() {
     let url = Url::parse("https://example.test/page.html").expect("test url should parse");
     let document = HtmlParser::SCRIPTING_ENABLED.parse(

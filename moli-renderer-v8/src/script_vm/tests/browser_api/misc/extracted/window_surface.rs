@@ -374,6 +374,50 @@ fn window_viewport_surface_exposes_outer_dimensions() {
     );
 }
 #[test]
+fn viewport_segments_follow_the_receiver_and_retire_with_its_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://viewport.test/",
+        "<!doctype html><iframe width=321 height=123></iframe>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const f = document.querySelector('iframe');
+            const child = f.contentWindow;
+            const saved = child.viewport;
+            const d = Object.getOwnPropertyDescriptor(Viewport.prototype, 'segments');
+            const getChild = Object.getOwnPropertyDescriptor(child.Viewport.prototype, 'segments').get;
+            const snapshot = d.get.call(saved);
+            const rect = snapshot[0];
+            const facts = [
+                !d.set && d.enumerable && d.configurable,
+                saved === child.viewport && saved instanceof child.Viewport,
+                rect instanceof child.DOMRect && snapshot instanceof child.Array,
+                rect.width === child.innerWidth && rect.height === child.innerHeight,
+                getChild.call(viewport)[0].width === innerWidth,
+            ];
+            for (const invoke of [() => new Viewport(), () => d.get.call({}),
+                    () => d.get.call(Object.create(Viewport.prototype))]) {
+                try { invoke(); throw Error('unexpected success'); }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+            f.remove();
+            facts.push(child.viewport === saved, saved.segments === null,
+                d.get.call(saved) === null, snapshot[0] === rect);
+            const other = document.body.appendChild(document.createElement('iframe'));
+            const retained = other.contentWindow;
+            other.remove();
+            const late = retained.viewport;
+            facts.push(late === retained.viewport, late.segments === null);
+            return JSON.stringify(facts);
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        "[true,true,true,true,true,true,true,true,true,true,true]"
+    );
+}
+
+#[test]
 fn window_and_visual_viewport_follow_renderer_viewport_surface_changes() {
     let mut vm = new_storage_test_vm("https://window-live-viewport-surface.test/");
     let surface = |inner_width, inner_height| crate::protocol_types::ViewportSurface {

@@ -298,6 +298,37 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 .static_position
                 .expect("out-of-flow candidate needs an accepted formatting anchor")
         };
+        // Apply Taffy's grid placement once, here, so the solver and the
+        // CSSOM projection agree on the exact edges, including auto lines.
+        if let Some(grid) = containing_block.grid_owner.take()
+            && let taffy::DetailedLayoutInfo::Grid(info) =
+                taffy::LayoutContainingBlock::get_detailed_layout_info(self, grid)
+        {
+            let area = containing_block.area;
+            let style = child.style.numeric();
+            let rect = info.resolve_absolute_grid_area(
+                style.grid_row(),
+                style.grid_column(),
+                containing_block.direction,
+                Rect {
+                    left: area.offset.x,
+                    top: area.offset.y,
+                    right: area.offset.x + area.size.width,
+                    bottom: area.offset.y + area.size.height,
+                },
+            );
+            containing_block.area = OofPositioningArea {
+                offset: Point {
+                    x: rect.left,
+                    y: rect.top,
+                },
+                size: Size {
+                    width: rect.right - rect.left,
+                    height: rect.bottom - rect.top,
+                },
+            };
+        }
+        child.positioning_area.set(Some(containing_block.area));
         Ok(OofLayoutInput {
             containing_block,
             static_position,
@@ -473,6 +504,42 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 align: y,
             },
         }
+    }
+}
+
+impl<N> crate::LayoutBox<N> {
+    /// A non-auto inset retains its own resolved length, even for an
+    /// overconstrained axis. Only auto depends on the final margin edge.
+    pub(crate) fn positioned_insets(&self) -> Option<crate::LayoutUsedInsets> {
+        if self.source.is_none() || !self.style.is_out_of_flow() {
+            return None;
+        }
+        let area = self.positioning_area.get()?;
+        let layout = self.final_layout;
+        let inset = self.style.numeric().inset();
+        let zoom = self.style.effective_zoom();
+        let resolve = |value: taffy::LengthPercentageAuto, basis, edge| {
+            value
+                .resolve_to_option(basis, resolve_stylo_calc_value)
+                .unwrap_or(edge)
+                / zoom
+        };
+        let x = layout.location.x - area.offset.x;
+        let y = layout.location.y - area.offset.y;
+        Some(crate::LayoutUsedInsets {
+            left: resolve(inset.left, area.size.width, x - layout.margin.left),
+            top: resolve(inset.top, area.size.height, y - layout.margin.top),
+            right: resolve(
+                inset.right,
+                area.size.width,
+                area.size.width - x - layout.size.width - layout.margin.right,
+            ),
+            bottom: resolve(
+                inset.bottom,
+                area.size.height,
+                area.size.height - y - layout.size.height - layout.margin.bottom,
+            ),
+        })
     }
 }
 

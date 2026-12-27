@@ -148,6 +148,23 @@ pub(crate) fn object_url_download_data(
     blob_store().object_url_data_with_access_key(url, &key)
 }
 
+pub(super) fn can_access_object_url(
+    scope: &mut v8::PinScope<'_, '_>,
+    url: &str,
+    storage_key: &moli_storage_key::MoliStorageKey,
+) -> bool {
+    let Some(partition) = current_blob_storage_partition_identity(scope) else {
+        return false;
+    };
+    let key = ObjectUrlAccessKey {
+        partition,
+        storage_key: storage_key.clone(),
+    };
+    blob_store()
+        .object_url_data_with_access_key(url, &key)
+        .is_some()
+}
+
 pub(super) fn object_url_body_and_type(url: &str) -> Option<(String, String)> {
     blob_store().object_url_body_and_type(url)
 }

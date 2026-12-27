@@ -23,12 +23,13 @@ mod util;
 
 pub use color::{
     is_valid_css_color, parse_canvas_color, parse_css_color_scheme_flags,
-    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes,
+    parse_css_color_to_opaque_srgb_hex, parse_css_color_to_srgb_bytes, parse_specified_color,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
 pub use cssom_property::parse_typed_property;
 pub use declaration::{CssDeclaration, parse_inspector_declarations};
+pub use device::create_style_device;
 pub use font_face::{
     CssFontFamily, CssFontSource, FontLoadQuery, absolute_font_size_px, font_family_name_key,
     parse_font_face_sources, parse_font_load_query,
@@ -69,7 +70,8 @@ pub use transform::parse_dom_transform_matrix;
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
-    is_cssom_custom_property_name, parse_style_property_identifier, style_sheet_text_end_position,
+    parse_computed_style_property, parse_style_map_property, parse_style_property_identifier,
+    resolve_style_map_property, style_map_property_name, style_sheet_text_end_position,
     unquote_css_string,
 };
 

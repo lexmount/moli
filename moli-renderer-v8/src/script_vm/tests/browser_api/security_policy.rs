@@ -1705,6 +1705,92 @@ async fn document_csp_decides_whether_a_dedicated_worker_starts() {
 }
 
 #[tokio::test]
+async fn sandboxed_blob_workers_use_the_document_origin_and_still_obey_worker_src() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (policy, origin, outcome, violations) in [
+        ("sandbox allow-scripts", "null", "msg", ""),
+        ("sandbox allow-scripts; worker-src blob:", "null", "msg", ""),
+        (
+            "sandbox allow-scripts; worker-src 'none'",
+            "null",
+            "werr",
+            "worker-src",
+        ),
+        (
+            "sandbox allow-scripts allow-same-origin",
+            "https://worker-csp.test",
+            "msg",
+            "",
+        ),
+    ] {
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://worker-csp.test/", &loader);
+        vm.set_main_navigation_policy_container(crate::document_runtime::DocumentPolicyContainer {
+            response_content_security_policies: vec![policy.into()],
+            ..Default::default()
+        });
+        let result = vm.eval(r#"
+            globalThis.violations = [];
+            document.addEventListener("securitypolicyviolation", e => violations.push(e.effectiveDirective));
+            const url = URL.createObjectURL(new Blob(['postMessage("msg")'], {type:"text/javascript"}));
+            globalThis.outcome = "pending";
+            const worker = new Worker(url);
+            worker.onmessage = e => outcome = e.data;
+            worker.onerror = e => { e.preventDefault(); outcome = "werr"; };
+            [self.origin, url.startsWith("blob:" + self.origin + "/"), outcome].join()
+        "#).unwrap();
+        assert_eq!(result, format!("{origin},true,pending"), "{policy}");
+        advance_page_task_executor_until_eval_equals(&mut vm, &loader, "outcome", outcome, policy)
+            .await;
+        vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+        assert_eq!(
+            vm.eval("violations.join()").unwrap(),
+            violations,
+            "{policy}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn opaque_worker_urls_need_a_live_registration_in_the_creating_sandbox() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://worker-csp.test/", &loader);
+    vm.set_main_navigation_policy_container(crate::document_runtime::DocumentPolicyContainer {
+        response_content_security_policies: vec!["sandbox allow-scripts; worker-src 'none'".into()],
+        ..Default::default()
+    });
+    vm.eval(r#"
+        globalThis.violations = [];
+        document.addEventListener("securitypolicyviolation", e => violations.push(e.effectiveDirective));
+        const attempt = url => {
+            if (!url.startsWith("blob:null/")) return "unexpected origin";
+            try { new Worker(url); return "started"; } catch (e) { return e.name; }
+        };
+        const makeURL = () => URL.createObjectURL(new Blob(["postMessage(1)"]));
+        const revoked = makeURL();
+        URL.revokeObjectURL(revoked);
+        globalThis.result = attempt(revoked);
+        addEventListener("message", e => result += "," + attempt(e.data));
+        const frame = document.createElement("iframe");
+        frame.sandbox = "allow-scripts";
+        frame.srcdoc = "<script>parent.postMessage((" + makeURL + ")(), '*')</script>";
+        document.body.appendChild(frame);
+    "#).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "result",
+        "SecurityError,SecurityError",
+        "revoked and foreign blob URLs",
+    )
+    .await;
+    vm.drain_pre_domcontentloaded_content_security_policy_violation_tasks_for_test();
+    assert_eq!(vm.eval("violations.join()").unwrap(), "");
+    assert!(vm.dedicated_worker_execution_contexts_for_test().is_empty());
+}
+
+#[tokio::test]
 async fn dedicated_worker_checks_the_creator_origin_before_csp() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     for report_only in [false, true] {

@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn css_computed_shorthands_retain_property_identity_and_native_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthand-values.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_computed_shorthands.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn computed_webkit_gradient_resolves_numeric_offsets_with_the_element_font() {
     let mut vm = new_parsed_test_vm(
         "https://background-gradient-stop.test/",

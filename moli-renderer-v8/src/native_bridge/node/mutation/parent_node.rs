@@ -86,12 +86,13 @@ fn insert_parent_node_arguments(
     }
     let changed =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            // The temporary fragment hides the original position from pre-insert.
-            // Keep it for subtrees that need separate disconnection reactions.
+            // A single detached node needs no temporary fragment. Moving it
+            // through one would create an extra removal and disconnect value
+            // ranges that were created while the control was detached.
+            let dom = unsafe { &*runtime_ptr }.dom_host();
             if let [child] = inserted
-                && unsafe { &*runtime_ptr }
-                    .dom_host()
-                    .can_reinsert_plain_child_at(parent, *child, reference_child)
+                && (dom.dom().parent_node(*child).is_none()
+                    || dom.can_reinsert_plain_child_at(parent, *child, reference_child))
             {
                 return unsafe { &mut *runtime_ptr }
                     .insert_before_appending_to_current_reaction_queue(

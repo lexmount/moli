@@ -104,7 +104,7 @@ impl ChildFrameLoadDeliveryPhaseResult {
 }
 
 impl PageScriptHost {
-    pub(in crate::native_bridge::context_host) fn dispatch_ready_child_initial_empty_load_synchronously(
+    pub(in crate::native_bridge::context_host) fn dispatch_ready_child_load_synchronously(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         task: FrameDocumentLoadDeliveryTask,

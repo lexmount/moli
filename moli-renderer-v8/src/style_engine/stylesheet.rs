@@ -5,29 +5,22 @@ use std::{
 };
 
 use euclid::{Scale, Size2D};
-use moli_css_parse::parse_stylesheet_without_import_loader as parse_stylesheet;
+use moli_css_parse::{
+    create_style_device, parse_stylesheet_without_import_loader as parse_stylesheet,
+};
 use style::{
     context::QuirksMode,
-    device::{Device, servo::FontMetricsProvider},
-    font_face::{FontFaceRule, Source, SourceList},
-    font_metrics::FontMetrics,
-    moli_font_face::supports_font_source,
-    properties::{ComputedValues, PropertyDeclarationId, style_structs::Font},
-    servo::media_features::PointerCapabilities,
+    device::Device,
+    font_face::{FontFaceRule, SourceList},
+    properties::PropertyDeclarationId,
     servo_arc::Arc as ServoArc,
-    shared_lock::{Locked, SharedRwLock, ToCssWithGuard},
+    shared_lock::{Locked, SharedRwLock},
     stylesheets::{
         CssRule, CustomMediaMap, DocumentStyleSheet, Origin, Stylesheet, StylesheetInDocument,
         scope_rule::ImplicitScopeRoot,
     },
     stylist::Stylist,
-    values::{
-        computed::{
-            CSSPixelLength, Length,
-            font::{GenericFontFamily, SingleFontFamily},
-        },
-        specified::font::QueryFontMetricsFlags,
-    },
+    values::specified::font::FONT_MEDIUM_PX,
 };
 use style_traits::{CSSPixel, DevicePixel};
 
@@ -65,11 +58,6 @@ pub(super) fn moli_ua_stylesheet_base_url() -> &'static url::Url {
     &MOLI_UA_STYLESHEET_BASE_URL
 }
 
-#[derive(Debug)]
-struct HeadlessFontMetricsProvider {
-    medium_font_size: f32,
-}
-
 pub(super) fn install_active_stylesheets(
     host: &DomHost,
     shared_lock: &SharedRwLock,
@@ -93,16 +81,11 @@ pub(super) fn install_active_stylesheet(
     let stylesheet = author_stylesheet_for_source(shared_lock, source, quirks_mode);
     let rules = native_font_face_rules_for_stylesheet(&stylesheet);
     source.retain_font_face_rule_identities(&rules);
-    let mut occurrences = std::collections::HashMap::new();
     let web_font_resources = rules
         .into_iter()
-        .filter_map(|rule| {
-            let occurrence = occurrences
-                .entry(rule.rule_fingerprint.clone())
-                .or_insert(0);
-            let slot =
-                source.font_face_registration_slot(&rule.rule, &rule.rule_fingerprint, *occurrence);
-            *occurrence += 1;
+        .enumerate()
+        .filter_map(|(index, rule)| {
+            let slot = source.font_face_registration_slot(&rule, index);
             let resource =
                 crate::css_resource_urls::stylesheet_web_font_resource_with_resolved_sources(
                     &rule.descriptors,
@@ -122,19 +105,6 @@ pub(super) fn install_active_stylesheet(
         StdArc::from(web_font_resources),
         source.import_urls(),
     )
-}
-
-pub(super) fn stylesheet_imports_and_css_lifecycle(
-    css_text: &str,
-    base_url: &url::Url,
-) -> (Vec<url::Url>, bool) {
-    let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
-        css_text,
-        base_url,
-        QuirksMode::NoQuirks,
-    );
-    let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet);
-    (imports.urls, stylesheet_may_have_css_lifecycle(&stylesheet))
 }
 
 pub(in crate::style_engine) fn stylesheet_may_have_css_lifecycle(
@@ -193,16 +163,21 @@ pub(crate) struct StylesheetFontFaceProjection {
 #[derive(Clone, Debug)]
 pub(crate) struct NativeStylesheetFontFaceRuleProjection {
     pub(crate) rule: ServoArc<Locked<FontFaceRule>>,
-    pub(crate) rule_fingerprint: String,
+    pub(crate) descriptor_importance: u64,
     pub(crate) descriptors: StdArc<style::font_face::Descriptors>,
     /// Supported sources, resolved by Stylo in the exact parser
     /// context that owns this rule. Imported rules therefore retain the base
     /// URL of their imported stylesheet rather than inheriting the root base.
     pub(crate) sources: Vec<moli_css_parse::CssFontSource>,
-    /// URL of the stylesheet whose text holds the rule: the `@import` URL for
-    /// imported rules, else the root sheet's URL data. Chromium sends it as
-    /// the font request's Referer (inline sheets: equal to the document base).
+    /// The font request's referrer is the containing stylesheet's response
+    /// URL after redirects, or the document base for inline stylesheets.
     pub(crate) stylesheet_url: url::Url,
+}
+
+impl NativeStylesheetFontFaceRuleProjection {
+    pub(crate) fn rule_address(&self) -> usize {
+        self.rule.raw_ptr().as_ptr() as usize
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -297,46 +272,33 @@ fn collect_font_face_rule_projections(
             };
             projections.push(NativeStylesheetFontFaceRuleProjection {
                 rule: rule.clone(),
-                rule_fingerprint: locked_rule.to_css_string(guard),
+                descriptor_importance: locked_rule.descriptor_importance,
                 descriptors: StdArc::new(descriptors.clone()),
                 sources: native_font_sources(source),
                 stylesheet_url: stylesheet_url.clone(),
             });
             continue;
         }
-        // Rules inside an imported sheet were written in that sheet.
-        let imported_url = match rule {
-            CssRule::Import(import) => import.read_with(guard).url.url().map(|url| (**url).clone()),
-            _ => None,
+        let (children, base) = match rule {
+            CssRule::Import(import) => {
+                // The @import rule keeps its original URL across redirects.
+                let Some(sheet) = import.read_with(guard).stylesheet.as_sheet() else {
+                    continue;
+                };
+                let contents = sheet.contents(guard);
+                (contents.rules(guard), contents.url_data.0.as_ref())
+            }
+            _ => (rule.children(guard), stylesheet_url),
         };
-        collect_font_face_rule_projections(
-            rule.children(guard),
-            imported_url.as_ref().unwrap_or(stylesheet_url),
-            guard,
-            projections,
-        );
+        collect_font_face_rule_projections(children, base, guard, projections);
     }
 }
 
 pub(crate) fn native_font_sources(source_list: &SourceList) -> Vec<moli_css_parse::CssFontSource> {
-    source_list
-        .0
-        .iter()
-        .filter_map(|source| {
-            if let Source::Local(name) = source {
-                return Some(moli_css_parse::CssFontSource::Local(name.name.to_string()));
-            }
-            let Source::Url(source) = source else {
-                return None;
-            };
-            if !supports_font_source(source) {
-                return None;
-            }
-            let url = source.url.url()?;
-            crate::css_resource_urls::font_source_url_is_fetchable(url)
-                .then(|| moli_css_parse::CssFontSource::Url(url.to_string()))
-        })
-        .collect()
+    moli_css_parse::CssFontSource::from_source_list(
+        source_list,
+        crate::css_resource_urls::font_source_url_is_fetchable,
+    )
 }
 
 pub(super) fn new_stylist_with_viewport(
@@ -351,12 +313,7 @@ pub(super) fn new_stylist_with_viewport(
 }
 
 pub(crate) fn initial_font_size_px() -> f64 {
-    f64::from(
-        Font::initial_values()
-            .clone_font_size()
-            .computed_size()
-            .px(),
-    )
+    f64::from(FONT_MEDIUM_PX)
 }
 
 pub(super) fn new_style_device_with_viewport(
@@ -371,29 +328,17 @@ pub(super) fn new_style_device_with_viewport(
     let ratio = viewport.device_pixel_ratio.unwrap_or(1.0) as f32;
     let screen_width = viewport.screen_width.unwrap_or(f64::from(width)) as f32;
     let screen_height = viewport.screen_height.unwrap_or(f64::from(height)) as f32;
-    let scale = environment.preferred_text_scale();
-    let medium_font_size = (initial_font_size_px() as f32 * scale).round();
-    let mut font = Font::initial_values();
-    let mut font_size = font.clone_font_size();
-    font_size.computed_size.0 = Length::new(medium_font_size);
-    font_size.used_size = font_size.computed_size;
-    font.set_font_size(font_size);
-    let initial_style = ComputedValues::initial_values_with_font_override(font);
-    let mut device = Device::new(
+    let mut device = create_style_device(
         environment.stylo_media_type(),
         quirks_mode,
         Size2D::<f32, CSSPixel>::new(width, height),
         Size2D::<f32, DevicePixel>::new(screen_width * ratio, screen_height * ratio),
         Scale::<f32, CSSPixel, DevicePixel>::new(ratio),
-        Box::new(HeadlessFontMetricsProvider { medium_font_size }),
-        initial_style,
         environment.stylo_prefers_color_scheme(),
-        PointerCapabilities::default(),
-        PointerCapabilities::default(),
+        Some(environment.preferred_text_scale()),
     );
     device.set_media_feature_preferences(environment.stylo_media_feature_preferences());
     device.set_page_color_schemes(environment.stylo_page_color_schemes());
-    device.set_preferred_text_scale(scale);
     device
 }
 
@@ -498,37 +443,4 @@ fn author_stylesheet_for_source(
         quirks_mode,
         source.media().clone(),
     ))
-}
-
-impl FontMetricsProvider for HeadlessFontMetricsProvider {
-    fn query_font_metrics(
-        &self,
-        _vertical: bool,
-        font: &Font,
-        base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
-    ) -> FontMetrics {
-        let mut metrics = FontMetrics::default();
-        if font_family_list_starts_with_ahem(font) {
-            metrics.zero_advance_measure = Some(base_size);
-        }
-        metrics
-    }
-
-    fn base_size_for_generic(&self, _generic: GenericFontFamily) -> Length {
-        Length::new(self.medium_font_size)
-    }
-}
-
-fn font_family_list_starts_with_ahem(font: &Font) -> bool {
-    font.clone_font_family()
-        .families
-        .iter()
-        .next()
-        .is_some_and(|family| match family {
-            SingleFontFamily::FamilyName(name) => {
-                AsRef::<str>::as_ref(&name.name).eq_ignore_ascii_case("Ahem")
-            }
-            SingleFontFamily::Generic(_) => false,
-        })
 }

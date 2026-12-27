@@ -42,20 +42,4 @@ impl NativeDomBridge {
     ) -> Rc<RefCell<StaticHandleCollectionStore>> {
         self.identity.static_handle_collection_store()
     }
-
-    pub(in crate::native_bridge) fn static_handle_collection_len(
-        &self,
-        collection_id: u32,
-    ) -> Option<usize> {
-        self.identity.static_handle_collection_len(collection_id)
-    }
-
-    pub(in crate::native_bridge) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<crate::document_runtime::DomHandle> {
-        self.identity
-            .static_handle_collection_handle_at(collection_id, index)
-    }
 }

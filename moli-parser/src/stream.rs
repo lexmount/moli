@@ -5,10 +5,7 @@ use moli_dom::{
 };
 use moli_page_types::{ScriptKind, ScriptMode, ScriptRun, ScriptSkipReason, ScriptSourceKind};
 use moli_script::ScriptPreparationDisposition;
-use moli_stylesheet_blocking::{
-    DocumentBlockingStylesheetSignature, StylesheetBlockingReadView,
-    collect_document_owned_blocking_stylesheets_before_in_view,
-};
+use moli_stylesheet_blocking::{DocumentBlockingStylesheetSignature, StylesheetBlockingReadView};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -407,25 +404,21 @@ fn prepare_parser_script(
     }
 }
 
-pub(crate) fn prepare_parser_script_handoff_for_static_document(
-    document: &(impl ParserPlanningReadView + StylesheetBlockingReadView),
+pub(super) fn prepare_xml_script_handoff(
+    target: &ParserStreamHtmlTreeSinkTarget,
     node_id: NativeNodeId,
-    start_line: u64,
-    start_column: u64,
 ) -> ParserScriptHandoff {
-    let blocking_signatures_before = collect_document_owned_blocking_stylesheets_before_in_view(
-        document,
-        NodeId::new(node_id.index()),
-    )
-    .into_iter()
-    .map(|blocker| blocker.signature().clone())
-    .collect();
-    prepare_parser_script(document, node_id, None).into_handoff(
-        node_id,
-        start_line,
-        start_column,
-        blocking_signatures_before,
-    )
+    let preparation = prepare_parser_script(target, node_id, None);
+    // Finishing a link clears its parser-created flag. Use the blockers captured
+    // when the parser discovered it, including those from earlier parser steps.
+    let blockers = match preparation {
+        ParserScriptPreparation::BlockingClassic(_)
+        | ParserScriptPreparation::NonAsyncPostParse(_) => {
+            target.captured_blocking_stylesheet_signatures()
+        }
+        _ => Default::default(),
+    };
+    preparation.into_handoff(node_id, 0, 0, blockers)
 }
 
 impl HtmlTreeSinkStream {
