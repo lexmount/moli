@@ -91,6 +91,23 @@
             element.removeAttribute(property);
             return value.baseVal === initial && value.animVal === initial && getter.call(element) === value;
           });
+          const [keyword, expected] = keywords[0];
+          for (const [name, argument] of [['wrapped', 65536 + expected], ['negative-wrapped', expected - 65536],
+            ['fractional', expected + 0.75], ['string', String(expected)]]) {
+            check(prefix + '/unsigned-short/' + name, () => {
+              base.set.call(value, argument);
+              return value.baseVal === expected && element.getAttribute(property) === keyword;
+            });
+          }
+          for (const [name, argument] of [['zero', 0], ['outside-domain', 42], ['nan', NaN],
+            ['infinite', Infinity], ['undefined', undefined], ['null', null], ['negative', -1],
+            ['symbol', Symbol('enum')], ['bigint', 1n]]) {
+            check(prefix + '/invalid-setter/' + name, () => {
+              element.setAttribute(property, keyword);
+              return throwsTypeError(realm, () => base.set.call(value, argument)) &&
+                element.getAttribute(property) === keyword && value.baseVal === expected;
+            });
+          }
         }
       }
     }
