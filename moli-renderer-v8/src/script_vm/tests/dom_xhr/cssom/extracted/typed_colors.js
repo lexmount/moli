@@ -82,6 +82,68 @@
   const sheet = new CSSStyleSheet();
   sheet.replaceSync('div {}');
   const rule = sheet.cssRules[0];
+  document.body.append(element);
+  for (const text of [
+    'rgb(calc(100% * 10 / 100) 0 0)',
+    'rgb(calc(90% / 3) 0 0)',
+    'rgb(calc(1e-40 / 1e-40 * 100) 0 0)',
+    'rgb(calc(1e8 - 1 + 3 + 3 - 1e8) 0 0)',
+    'rgb(calc(8.82353% + 0%) 0 0)',
+    'hwb(60 calc(10) 0%)',
+    'hwb(60 min(10, 20) 0%)',
+    'hsl(90 calc(30 * 2) 50%)',
+    'lab(50 calc(90% - 0.25%) 40)',
+    'color(srgb 1e40% 0 0)',
+    'color(srgb calc(1e40% / 1e38 / 2) 0 0)',
+    'oklch(.5 calc(2e38) 90)',
+    'oklch(.5 2e38 90)',
+    'lch(50 calc(1e-42 / 180 * 255) 90)',
+    'lab(50 1e-42% 0)',
+  ]) {
+    const value = CSSColorValue.parse(text);
+    element.style.color = '';
+    element.style.color = text;
+    const expected = element.style.color;
+    assert(expected !== '', 'valid CSS ' + text);
+    const computed = getComputedStyle(element).color;
+    for (const [map, style] of [[element.attributeStyleMap, element.style], [rule.styleMap, rule.style]]) {
+      style.color = '';
+      map.set('color', value);
+      assert(style.color === expected, 'unobserved channel ' + text);
+    }
+    String(value);
+    element.style.color = '';
+    element.attributeStyleMap.set('color', value);
+    assert(element.style.color === expected && getComputedStyle(element).color === computed,
+           'observed channel ' + text);
+  }
+  const white = CSSColorValue.parse('hwb(60 calc(5 + 5) 0%)');
+  white.w.values[0].values[0].value = 15;
+  element.attributeStyleMap.set('color', white);
+  assert(element.style.color === 'rgb(255, 255, 51)', 'editing a projected sum');
+  white.w.values[1].value = 0.5;
+  element.attributeStyleMap.set('color', white);
+  rule.style.color = 'hwb(60 calc(20 * .5%) 0%)';
+  assert(element.style.color === rule.style.color, 'editing the conversion factor');
+  white.w.values[1].value = 1;
+  element.attributeStyleMap.set('color', white);
+  assert(element.style.color === 'rgb(255, 255, 51)', 'restoring the conversion factor');
+  white.w = new CSSMathProduct(CSS.number(10), CSS.percent(1));
+  rule.style.color = 'hwb(60 calc(10 * 1%) 0%)';
+  element.attributeStyleMap.set('color', white);
+  assert(element.style.color === rule.style.color, 'an authored product keeps both operands');
+
+  const ok = CSSColorValue.parse('oklch(.5 .1 90)');
+  ok.c.value = 20;
+  rule.style.color = 'oklch(.5 20% 90)';
+  element.attributeStyleMap.set('color', ok);
+  assert(element.style.color === rule.style.color, 'editing projected chroma');
+  ok.c = CSSColorValue.parse('lch(50 calc(15 + 15) 90)').c;
+  element.attributeStyleMap.set('color', ok);
+  assert(element.style.color === rule.style.color, 'using chroma in a different reference range');
+  const axes = CSSColorValue.parse('lab(50 .3% .7%)');
+  assert(axes.a.value === .375 && axes.b.value === .875, 'Lab axes retain JS precision');
+
   const parsed = CSSColorValue.parse('rgb(10% 127.49999 calc(20 + 10) / .25)');
   assert(parsed.r.unit === 'percent' && parsed.r.value === 10, 'percentage channel');
   assert(parsed.g.unit === 'number' && parsed.g.value === 127.49999, 'fractional channel');
@@ -127,7 +189,6 @@
   const source = 'rgb(127.49999 0 0)';
   const fractional = CSSColorValue.parse(source);
   fractional.r.value += .4;
-  document.body.append(element);
   for (const [map, style] of [[element.attributeStyleMap, element.style], [rule.styleMap, rule.style]]) {
     parsed.g.value = 127.49999;
     sum.values[0].value = 20;

@@ -341,7 +341,7 @@ fn type_callback<'s>(
     rv.set(result.into());
 }
 
-fn children<'s>(
+pub(super) fn children<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {

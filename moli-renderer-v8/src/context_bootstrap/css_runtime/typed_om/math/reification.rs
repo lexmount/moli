@@ -61,4 +61,22 @@ impl<'s> values::StyleValueFactory<'s> {
         }
         objects[0]
     }
+
+    /// Wrap the source directly so exposing a color channel never copies
+    /// its expression tree just to append a conversion factor.
+    pub(in crate::context_bootstrap::css_runtime::typed_om) fn scaled_percentage(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        nodes: &[Node],
+        scale: f64,
+        divide: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let source = self.expression(scope, nodes, false)?;
+        let mut factor = self.unit(scope, scale, "percent")?;
+        let realm = scope.get_current_context();
+        if divide {
+            factor = math_value(scope, Kind::Invert, &[factor], realm)?;
+        }
+        math_value(scope, Kind::Product, &[source, factor], realm)
+    }
 }
