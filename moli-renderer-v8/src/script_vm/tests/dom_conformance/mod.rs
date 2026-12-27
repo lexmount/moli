@@ -201,3 +201,8 @@ fn draw_image_arguments() {
 fn attribute_argument_order() {
     check_cases(include_str!("attribute_argument_order.js"), 464);
 }
+
+#[test]
+fn script_insertion_owners() {
+    check_cases(include_str!("script_insertion_owners.js"), 12);
+}
