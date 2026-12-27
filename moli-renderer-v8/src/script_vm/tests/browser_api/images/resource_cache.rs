@@ -795,6 +795,61 @@ async fn explicit_decode_validates_the_accepted_http_body_without_enabling_paint
 }
 
 #[tokio::test]
+async fn mock_load_requires_recoverable_raster_input_when_residency_is_exhausted() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader("https://image.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    vm._context_host
+        .borrow_mut()
+        .set_image_source_limit_for_test(0);
+    vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    // The small PNG is below the manager's parking threshold. The larger
+    // one can load from disk even with no resident bytes available.
+    for (size, event, decode) in [(1, "error", "EncodingError"), (512, "load", "ok")] {
+        vm.eval(&format!(
+            r#"
+            globalThis.image = document.body.appendChild(new Image());
+            image.id = 'img{size}';
+            globalThis.events = [];
+            image.onload = image.onerror = e => events.push(e.type);
+            image.src = '/{size}.png';
+        "#
+        ))
+        .unwrap();
+        let requests = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(requests.len(), 1);
+        vm.fulfill_pending_subresource_fetch(
+            requests[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/png".to_vec())],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(solid_png(size, 23, false)),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "raster admission").await;
+        assert_eq!(vm.eval("events.join()").unwrap(), event);
+        vm.eval("image.decode().then(() => events.push('ok'), e => events.push(e.name))")
+            .unwrap();
+        finish_image_decodes(&mut vm, &loader).await;
+        assert_eq!(
+            vm.eval("events.join()").unwrap(),
+            format!("{event},{decode}")
+        );
+        assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+        let handle = vm
+            .document_runtime
+            .get_element_by_id(&format!("img{size}"))
+            .unwrap();
+        assert!(
+            vm._context_host
+                .borrow()
+                .ready_image_for_layout(handle)
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn cold_image_decode_fulfills_and_rechecks_the_request_before_publishing() {
     use PageDomManipulationTestFamily::ImageDecode;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

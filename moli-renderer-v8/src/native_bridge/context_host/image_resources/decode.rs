@@ -129,9 +129,15 @@ impl DecodeRoute {
 
 impl Default for ImageDecodeCoordinator {
     fn default() -> Self {
+        Self::with_cache(RasterCache::new(SharedImageResourceBudget::default()))
+    }
+}
+
+impl ImageDecodeCoordinator {
+    fn with_cache(cache: Arc<RasterCache>) -> Self {
         Self {
             inner: Arc::new(ImageDecodeCoordinatorInner {
-                cache: RasterCache::new(SharedImageResourceBudget::default()),
+                cache,
                 inputs: Mutex::default(),
             }),
         }
@@ -423,6 +429,11 @@ fn parse_svg(
 
 #[cfg(test)]
 impl crate::native_bridge::PageScriptHost {
+    pub(crate) fn set_image_source_limit_for_test(&mut self, limit: usize) {
+        let cache = RasterCache::with_source_limit(SharedImageResourceBudget::default(), limit);
+        self.image_resources.decode = ImageDecodeCoordinator::with_cache(cache);
+    }
+
     pub(crate) fn image_decode_budget_for_test(&self) -> SharedImageResourceBudget {
         self.image_resources.decode.budget().clone()
     }
