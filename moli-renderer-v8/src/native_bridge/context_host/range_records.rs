@@ -255,7 +255,7 @@ impl RangeRecordRegistry {
         self.remove_record(id);
     }
 
-    fn drain_finalized_live_records(&mut self) {
+    pub(super) fn drain_finalized_live_records(&mut self) {
         let lifetime_token = self.lifetime_token;
         let mut finalized = Vec::new();
         FINALIZED_RANGE_RECORDS.with(|records| {

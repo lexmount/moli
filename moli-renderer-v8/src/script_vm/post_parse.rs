@@ -323,6 +323,9 @@ impl ScriptVmContextBootstrap {
         match mode {
             WindowContextBootstrapMode::MainDefault
             | WindowContextBootstrapMode::ChildDefault { .. } => {
+                if matches!(mode, WindowContextBootstrapMode::MainDefault) {
+                    unsafe { &mut *host_ptr }.install_oilpan(scope);
+                }
                 unsafe { &*host_ptr }
                     .install_default_world_wrapper_cache_for_context(local_context);
             }

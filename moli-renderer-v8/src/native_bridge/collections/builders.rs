@@ -334,7 +334,7 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
             unsafe { &mut *runtime_ptr }
                 .native_bridge_mut()
                 .identity
-                .retain_snapshot_nodes(scope, nodes);
+                .register_singleton_list(scope, wrapper, nodes[0]);
             nodes[0].index_u32()
         }
         Some(nodes) => {

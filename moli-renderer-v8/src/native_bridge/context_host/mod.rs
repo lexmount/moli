@@ -1530,6 +1530,7 @@ impl PageScriptHost {
             return;
         }
         self.page_context_resources_closed = true;
+        self.release_oilpan_graph();
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),

@@ -3,6 +3,20 @@ use super::*;
 use crate::document_runtime::EventTargetHandle;
 
 impl PageScriptHost {
+    pub(in crate::native_bridge) fn refresh_oilpan_ranges(&mut self) {
+        self.range_record_registry.drain_finalized_live_records();
+    }
+
+    // Called on an already disconnected node while its index page is
+    // locked. Inspect host metadata only. Hover matching requires a
+    // connected node, so there is no hover root here.
+    pub(in crate::native_bridge) fn oilpan_detached_owner(&self, node: DomHandle) -> bool {
+        self.custom_element_registry_associations
+            .contains_key(&node)
+            || self.dom_host().shadow_root_handle(node).is_some()
+            || self.dom_host().active_element_raw() == Some(node)
+    }
+
     pub(in crate::native_bridge) fn can_collect_detached_elements(&self) -> bool {
         self.context_host_lifecycle.get() == crate::util::ContextHostLifecycle::Active
             && !self.has_unfinished_root_document_parser_stream()
@@ -66,7 +80,7 @@ impl PageScriptHost {
         self.clear_retired_element_layout(nodes);
     }
 
-    fn clear_retired_element_layout(&mut self, nodes: &[DomHandle]) {
+    pub(in crate::native_bridge) fn clear_retired_element_layout(&mut self, nodes: &[DomHandle]) {
         for node in nodes {
             self.layout_rect_cache.get_mut().remove(node);
             self.layout_flow_top_cache.get_mut().remove(node);

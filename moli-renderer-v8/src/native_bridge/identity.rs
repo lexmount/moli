@@ -23,6 +23,7 @@ use dense_reflector_map::DenseReflectorMap;
 mod child_cursor;
 mod dense_reflector_map;
 mod detached;
+mod oilpan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
@@ -554,6 +555,21 @@ impl BridgeContextWrapperCacheRetainForTest {
             .count()
     }
 
+    pub(crate) fn live_wrapper_entry_count_for_realm(
+        &self,
+        realm_token: RuntimeObservableContextToken,
+    ) -> usize {
+        self.cache
+            .borrow()
+            .wrappers
+            .values()
+            .filter(|entry| {
+                !entry.collected()
+                    && entry.creation_realm.map(NonZeroU64::get) == Some(realm_token.as_u64())
+            })
+            .count()
+    }
+
     pub(crate) fn strong_wrapper_entry_count_for_realm(
         &self,
         realm_token: RuntimeObservableContextToken,
@@ -640,6 +656,9 @@ pub(crate) fn clear_context_wrapper_cache_for_teardown(
 
 #[derive(Debug, Default)]
 pub(super) struct BridgeIdentityStore {
+    oilpan: Option<Box<oilpan::Graph>>,
+    singleton_lists: Vec<(DomHandle, v8::Weak<v8::Object>)>,
+    external_nodes: std::collections::HashSet<DomHandle>,
     reflector_handles: IndexSet<BridgeHandle>,
     live_collections: LiveCollectionStore,
     static_handle_collections: Rc<RefCell<StaticHandleCollectionStore>>,
@@ -662,6 +681,9 @@ impl BridgeIdentityStore {
     ) {
         let world = crate::native_bridge::isolated_window_world_for_context(context)
             .expect("isolated wrapper cache requires an installed world definition");
+        if let Some(graph) = &mut self.oilpan {
+            graph.pin_components();
+        }
         self.prune_collected_isolated_world_wrapper_caches();
         let caches = self
             .isolated_world_wrapper_caches
@@ -763,15 +785,27 @@ impl BridgeIdentityStore {
         scope: &mut v8::PinScope<'_, '_>,
         reflector_id: ReflectorId,
         wrapper: v8::Local<'_, v8::Object>,
+        main_realm: bool,
     ) {
         if matches!(self.bridge_handle(reflector_id), Some(BridgeHandle::Window)) {
             set_context_window_wrapper(scope, wrapper);
             return;
         }
-        context_wrapper_cache(scope)
-            .borrow_mut()
-            .wrappers
-            .insert(reflector_id, BridgeCachedWrapper::new(scope, wrapper));
+        let cache = context_wrapper_cache(scope);
+        let mut entry = BridgeCachedWrapper::new(scope, wrapper);
+        // Keep weak-only cache entries weak in an already retired document.
+        // A pinned record for its foreign DOM must not trace a new wrapper.
+        if let Some(graph) = &self.oilpan
+            && Rc::ptr_eq(&cache, &self.default_world_wrapper_cache)
+            && let Some(handle) = self.bridge_handle(reflector_id)
+        {
+            if main_realm && entry.wrapper.is_strong() {
+                graph.bind(self, scope, handle, wrapper, &mut entry);
+            } else if let BridgeHandle::Node(id) = handle {
+                graph.retain_native_only(id);
+            }
+        }
+        cache.borrow_mut().wrappers.insert(reflector_id, entry);
     }
 
     pub(super) fn register_live_collection(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {

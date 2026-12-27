@@ -231,6 +231,25 @@ fn detached_leaf_owner_maintenance_observes_a_later_gc_and_keeps_snapshots() {
     vm.maintain_renderer_document_isolate_memory_pressure(now);
     vm.eval("document.body.append(saved); saved = null;")
         .unwrap();
+    // Page state is published after inspector dispatch and before its
+    // asynchronous collection. Neither observation should repin every ID.
+    let published = {
+        let owner = vm._context_host.borrow();
+        let dom = owner.dom_host().dom();
+        assert_eq!(owner.dom_host().element_handle_by_id("missing"), None);
+        assert!(
+            owner
+                .dom_host()
+                .html_elements_by_local_name_in_document_tree_order(
+                    dom.document_node_id(),
+                    "iframe"
+                )
+                .is_empty()
+        );
+        assert_eq!(dom.count_html_elements(&["iframe", "frame"]), 0);
+        assert_eq!(dom.count_html_elements(&["i", "b"]), 2);
+        dom.clone()
+    };
     // Simulate the isolate collecting after the maintenance task returned.
     // No DOM sweep runs inside this low-memory notification.
     vm.renderer_document_isolate
@@ -245,6 +264,7 @@ fn detached_leaf_owner_maintenance_observes_a_later_gc_and_keeps_snapshots() {
     );
     assert!(vm._context_host.borrow().dom_host().node(removed).is_none());
     assert!(snapshot.node(removed).is_some());
+    assert!(published.node(removed).is_some());
 }
 
 #[test]
@@ -277,6 +297,7 @@ fn live_nodes(vm: &ScriptVm) -> usize {
 #[test]
 fn detached_subtree_keeps_the_whole_tree_until_the_last_wrapper_dies() {
     let mut vm = detached_vm();
+    let baseline = live_nodes(&vm);
     vm.eval(
         r#"(() => {
         globalThis.refs = [];
@@ -296,11 +317,16 @@ fn detached_subtree_keeps_the_whole_tree_until_the_last_wrapper_dies() {
     )
     .unwrap();
     let snapshot = vm._context_host.borrow().dom_host().dom().clone();
-    // Variadic append also creates a temporary DocumentFragment. Count
-    // exactly the four elements per tree independently of those records.
+    // Variadic append also creates temporary fragments. They should die
+    // even though none of them had a wrapper and the snapshot still exists.
     let before = snapshot.nodes().len();
+    // Enter the next owner turn after exporting the snapshot. Do not
+    // dereference any WeakRef before the collection. A synchronous GC
+    // directly over the export frame may conservatively find a stale
+    // pointer to the last unwrapped fragment.
+    assert_eq!(vm.eval("refs.length").unwrap(), "200");
     vm.collect_renderer_document_isolate_garbage().unwrap();
-    assert_eq!(live_nodes(&vm), before - 39 * 4);
+    assert_eq!(live_nodes(&vm), baseline + 4);
     assert_eq!(
         vm.eval(
             r#"
@@ -317,7 +343,7 @@ fn detached_subtree_keeps_the_whole_tree_until_the_last_wrapper_dies() {
     vm.eval("keep = null").unwrap();
     vm.collect_renderer_document_isolate_garbage().unwrap();
     assert_eq!(vm.eval("refs.every(w => !w.deref())").unwrap(), "true");
-    assert_eq!(live_nodes(&vm), before - 40 * 4);
+    assert_eq!(live_nodes(&vm), baseline);
     assert_eq!(snapshot.nodes().len(), before);
 }
 
@@ -366,6 +392,7 @@ fn detached_subtree_moves_pin_and_repartition_the_wrappers() {
 #[test]
 fn detached_subtree_spans_unwrapped_parser_elements() {
     let mut vm = detached_vm();
+    let baseline = live_nodes(&vm);
     vm.eval(
         r#"(() => {
         document.body.innerHTML = '<div><p><span></span></p><i></i><b></b></div>'.repeat(10);
@@ -379,11 +406,10 @@ fn detached_subtree_spans_unwrapped_parser_elements() {
     })()"#,
     )
     .unwrap();
-    let before = live_nodes(&vm);
     // The static query may need a GC of its own before the owner can proceed.
     vm.collect_renderer_document_isolate_garbage().unwrap();
     vm.collect_renderer_document_isolate_garbage().unwrap();
-    assert_eq!(live_nodes(&vm), before - 45);
+    assert_eq!(live_nodes(&vm), baseline + 5);
     assert_eq!(
         vm.eval(
             r#"refs.filter(w => w.deref()).length === 2 &&
@@ -395,7 +421,7 @@ fn detached_subtree_spans_unwrapped_parser_elements() {
     );
     vm.eval("keep = null").unwrap();
     vm.collect_renderer_document_isolate_garbage().unwrap();
-    assert_eq!(live_nodes(&vm), before - 50);
+    assert_eq!(live_nodes(&vm), baseline);
 }
 
 #[test]
@@ -484,7 +510,7 @@ fn detached_subtree_collection_observes_subsequent_gc_without_explicit_pressure(
 }
 
 #[test]
-fn detached_subtree_skips_oversized_or_ineligible_trees_as_a_unit() {
+fn detached_subtree_traces_past_the_old_size_cap_and_collects_listener_owners() {
     let mut vm = detached_vm();
     vm.eval(
         r#"(() => {
@@ -503,10 +529,10 @@ fn detached_subtree_skips_oversized_or_ineligible_trees_as_a_unit() {
     .unwrap();
     let before = live_nodes(&vm);
     vm.collect_renderer_document_isolate_garbage().unwrap();
-    assert_eq!(live_nodes(&vm), before - 2);
+    assert_eq!(live_nodes(&vm), before - 257 - 3 - 2);
     assert_eq!(
         vm.eval("refs.map(r => !!r.deref()).join()").unwrap(),
-        "true,true,false"
+        "false,false,false"
     );
 }
 
@@ -529,4 +555,423 @@ fn detached_subtree_restores_canonical_wrappers_before_world_installation() {
         .unwrap();
     vm.collect_renderer_document_isolate_garbage().unwrap();
     assert_eq!(vm.eval("document.body.firstChild.firstChild === childRef.deref() && childRef.deref().mark === 68").unwrap(),"true");
+}
+
+#[test]
+fn oilpan_reclaims_unwrapped_parser_rows_and_fragments_without_losing_snapshot_data() {
+    let mut vm = detached_vm();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"document.body.innerHTML = '<section class="a"><span>one</span></section>'.repeat(64)"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), baseline + 64 * 3);
+    let snapshot = vm._context_host.borrow().dom_host().dom().clone();
+    let leaf = snapshot
+        .nodes()
+        .find(|n| n.as_text().is_some())
+        .unwrap()
+        .id();
+    vm.eval("document.body.replaceChildren()").unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), baseline);
+    assert!(vm._context_host.borrow().dom_host().node(leaf).is_none());
+    assert_eq!(
+        snapshot.node(leaf).unwrap().as_text().unwrap().data(),
+        "one"
+    );
+    vm.eval("document.body.innerHTML = '<span>two</span>'")
+        .unwrap();
+    assert!(vm._context_host.borrow().dom_host().node(leaf).is_none());
+    assert_eq!(vm.eval("document.body.textContent").unwrap(), "two");
+}
+
+#[test]
+fn oilpan_keeps_the_expando_of_an_unseen_sibling_through_reparenting() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        const a = document.createElement('div');
+        const b = document.createElement('div');
+        a.innerHTML = '<span>moved</span><b>left</b>';
+        b.innerHTML = '<i>other</i>';
+        b.firstChild.tag = 99;
+        globalThis.old = new WeakRef(a);
+        globalThis.saved = a.firstChild;
+        globalThis.destination = b;
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.eval("destination.appendChild(saved); destination = null")
+        .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.eval("!old.deref() && saved.previousSibling.tag === 99 && saved.parentNode.textContent === 'othermoved'").unwrap(),"true");
+    vm.eval("document.body.append(saved.parentNode); saved = null")
+        .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("document.body.firstChild.firstChild.tag").unwrap(),
+        "99"
+    );
+}
+
+#[test]
+fn oilpan_listener_is_live_through_its_owner_and_dies_with_the_cycle() {
+    let mut vm = detached_vm();
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"(() => {
+        globalThis.calls = 0;
+        const root = document.createElement('section');
+        const x = document.createElement('div');
+        const f = () => { if (x.parentNode === root) ++calls };
+        x.addEventListener('probe', f);
+        root.append(x);
+        globalThis.keep = root;
+        globalThis.refs = [root, x, f].map(x => new WeakRef(x));
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("keep.firstChild.dispatchEvent(new Event('probe')); calls")
+            .unwrap(),
+        "1"
+    );
+    vm.eval("keep = null").unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.eval("refs.every(r => !r.deref())").unwrap(), "true");
+    assert_eq!(live_nodes(&vm), baseline);
+}
+
+#[test]
+fn oilpan_listener_removal_unlinks_only_the_removed_callback() {
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"(() => {
+        globalThis.calls = 0;
+        const x = document.createElement('div');
+        globalThis.keep = x;
+        const first = () => { calls += 1 };
+        const second = () => { calls += 10 };
+        const third = () => { calls += 100 };
+        for (const f of [first, second, third]) x.addEventListener('probe', f);
+        x.removeEventListener('probe', second);
+        globalThis.ref = new WeakRef(second);
+    })()"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("keep.dispatchEvent(new Event('probe')); !ref.deref() && calls === 101")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn oilpan_views_and_ranges_follow_their_last_owner() {
+    for (owner, access) in [
+        (
+            "x.dataset",
+            "hold.key === 'abc' && hold === ref.deref().dataset",
+        ),
+        (
+            "x.classList",
+            "hold.contains('abc') && hold === ref.deref().classList",
+        ),
+        ("r", "hold.startContainer === ref.deref()"),
+    ] {
+        let mut vm = detached_vm();
+        let baseline = live_nodes(&vm);
+        vm.eval(&format!(
+            r#"(() => {{
+            const x = document.createElement('div');
+            x.className = 'abc';
+            x.setAttribute('data-key', 'abc');
+            const r = document.createRange();
+            if ('{owner}' === 'r') r.selectNodeContents(x);
+            globalThis.hold = {owner};
+            globalThis.ref = new WeakRef(x);
+        }})()"#
+        ))
+        .unwrap();
+        vm.collect_renderer_document_isolate_garbage().unwrap();
+        assert_eq!(vm.eval(access).unwrap(), "true", "{owner}");
+        vm.eval("hold = null").unwrap();
+        for _ in 0..3 {
+            vm.collect_renderer_document_isolate_garbage().unwrap();
+        }
+        assert_eq!(vm.eval("!ref.deref()").unwrap(), "true", "{owner}");
+        assert_eq!(live_nodes(&vm), baseline, "{owner}");
+    }
+}
+
+#[test]
+fn oilpan_snapshots_keep_value_links_across_moves_collection_and_owner_drop() {
+    let mut vm = detached_vm();
+    let baseline = live_nodes(&vm);
+    vm.eval(
+        r#"document.body.innerHTML =
+      '<div id="left"><span id="leaf">before</span></div><div id="right"></div>' +
+      '<b>x</b>'.repeat(300)"#,
+    )
+    .unwrap();
+    let (left, right, leaf, text, first) = {
+        let owner = vm._context_host.borrow();
+        let host = owner.dom_host();
+        assert!(host.has_node_heap());
+        let left = host.element_handle_by_id("left").unwrap();
+        let right = host.element_handle_by_id("right").unwrap();
+        let leaf = host.element_handle_by_id("leaf").unwrap();
+        // Only carry scalar IDs into the collecting frame. A borrowed node
+        // address on this stack is itself a conservative cppgc root.
+        let text = host.dom().first_child(leaf).unwrap();
+        (left, right, leaf, text, host.dom().clone())
+    };
+    vm.eval(
+        r#"document.getElementById("right").appendChild(document.getElementById("leaf"));
+      document.getElementById("leaf").firstChild.data = "after"; void 0"#,
+    )
+    .unwrap();
+    let next = vm._context_host.borrow().dom_host().dom().clone();
+    vm.eval("document.body.replaceChildren()").unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(live_nodes(&vm), baseline);
+    // Add exactly two nodes, avoiding the parser's temporary fragment.
+    vm.eval(
+        r#"document.body.appendChild(document.createElement("i"))
+            .appendChild(document.createTextNode("new")); void 0"#,
+    )
+    .unwrap();
+    let last = vm._context_host.borrow().dom_host().dom().clone();
+    assert_eq!(last.nodes().count(), baseline + 2);
+    assert_eq!(last.nodes().rev().count(), baseline + 2);
+    assert!(last.node(leaf).is_none());
+    drop(vm);
+    std::thread::spawn(move || {
+        for (snapshot, parent, value) in [(first, left, "before"), (next, right, "after")] {
+            assert_eq!(snapshot.node(parent).unwrap().first_child(), Some(leaf));
+            assert_eq!(snapshot.node(leaf).unwrap().parent_node(), Some(parent));
+            assert_eq!(
+                snapshot.node(text).unwrap().as_text().unwrap().data(),
+                value
+            );
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn native_node_refs_keep_splices_and_exported_chunks_consistent() {
+    use moli_dom::native::NativeDom;
+
+    fn check(dom: &NativeDom, parent: DomHandle, children: &[DomHandle]) {
+        assert!(dom.child_ids(parent).eq(children.iter().copied()));
+        assert!(
+            dom.child_ids_reversed(parent)
+                .eq(children.iter().rev().copied())
+        );
+        let expected = children
+            .iter()
+            .flat_map(|&row| [row, dom.first_child(row).unwrap()]);
+        assert!(
+            dom.light_subtree_handles(parent, false)
+                .eq(expected.clone())
+        );
+        assert!(
+            dom.light_subtree_handles(parent, true)
+                .eq(std::iter::once(parent).chain(expected))
+        );
+        let root = dom.node_ref(parent).unwrap();
+        let mut next = root.first_child();
+        let mut prev = root.last_child();
+        for (index, &child) in children.iter().enumerate() {
+            let row = next.unwrap();
+            assert_eq!(row.id(), child);
+            assert_eq!(dom.child_index(parent, child), Some(index));
+            let text = row.first_child().unwrap().id();
+            // Climbing back out of a row must stop before its sibling.
+            assert!(dom.light_subtree_handles(child, false).eq([text]));
+            assert!(dom.light_subtree_handles(text, true).eq([text]));
+            assert!(dom.light_subtree_handles(text, false).next().is_none());
+            assert!(dom.is_ancestor(parent, text));
+            assert!(dom.contains(parent, text));
+            assert!(dom.is_host_including_inclusive_ancestor(child, text));
+            assert!(!dom.contains(text, parent));
+            assert_eq!(row.parent().unwrap().id(), parent);
+            assert_eq!(row.value().parent_node(), Some(parent));
+            assert_eq!(
+                row.previous_sibling().map(|n| n.id()),
+                index.checked_sub(1).map(|i| children[i])
+            );
+            assert_eq!(
+                row.next_sibling().map(|n| n.id()),
+                children.get(index + 1).copied()
+            );
+            assert_eq!(
+                row.first_child().unwrap().value().as_text().unwrap().data(),
+                "x"
+            );
+            next = row.next_sibling();
+            let back = prev.unwrap();
+            assert_eq!(back.id(), children[children.len() - 1 - index]);
+            prev = back.previous_sibling();
+        }
+        assert!(next.is_none() && prev.is_none());
+    }
+
+    let mut vm = detached_vm();
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<div id="a">' + '<span>x</span>'.repeat(300) +
+            '</div><div id="b"></div>';
+        globalThis.kept = document.getElementById('a').children[128];
+        kept.mark = 42;
+    "#,
+    )
+    .unwrap();
+    let (left, right, rows, before) = {
+        let owner = vm._context_host.borrow();
+        let host = owner.dom_host();
+        assert!(host.has_node_heap());
+        let left = host.element_handle_by_id("a").unwrap();
+        let right = host.element_handle_by_id("b").unwrap();
+        let rows = host.dom().child_ids(left).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 300);
+        check(host.dom(), left, &rows);
+        (left, right, rows, host.dom().clone())
+    };
+    // Move across snapshot pages, including source and anchor IDs whose
+    // low bits collide. Exercise the first, middle, last and only cases.
+    let after = {
+        let mut owner = vm._context_host.borrow_mut();
+        let host = owner.dom_host_mut();
+        assert!(!host.insert_before(left, rows[1], Some(right)));
+        assert!(!host.append_child(rows[0], left));
+        for i in [128, 0, 256, 299] {
+            assert!(host.append_child(right, rows[i]));
+        }
+        assert!(host.insert_before(right, rows[256], Some(rows[128])));
+        assert!(host.insert_before(right, rows[0], Some(rows[0])));
+        check(
+            host.dom(),
+            right,
+            &[rows[256], rows[128], rows[0], rows[299]],
+        );
+        let copy = host.dom().clone();
+        for i in [128, 256, 299, 0] {
+            assert!(host.remove_child(right, rows[i]));
+            assert!(host.dom().node_ref(rows[i]).unwrap().parent().is_none());
+        }
+        check(host.dom(), right, &[]);
+        copy
+    };
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("kept.parentNode === null && kept.mark === 42 && kept.firstChild.data === 'x'")
+            .unwrap(),
+        "true"
+    );
+    let retained = rows
+        .iter()
+        .copied()
+        .filter(|id| ![rows[128], rows[0], rows[256], rows[299]].contains(id))
+        .collect::<Vec<_>>();
+    check(vm._context_host.borrow().dom_host().dom(), left, &retained);
+    drop(vm);
+    std::thread::spawn(move || {
+        check(&before, left, &rows);
+        check(&before, right, &[]);
+        check(&after, left, &retained);
+        check(&after, right, &[rows[256], rows[128], rows[0], rows[299]]);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn native_node_access_survives_reentrant_mutation_and_gc() {
+    let mut vm = detached_vm();
+    vm.eval(r#"
+        const first = document.body.appendChild(document.createElement('div'));
+        const second = document.body.appendChild(document.createElement('section'));
+        const a = first.appendChild(document.createElement('i'));
+        const b = first.appendChild(document.createElement('b'));
+        const moves = [];
+        const observer = new MutationObserver(records => {
+            for (const record of records)
+                moves.push([record.target.localName, record.addedNodes.length, record.removedNodes.length].join('/'));
+            if (a.parentNode === second) first.insertBefore(a, b);
+        });
+        observer.observe(document.body, {childList: true, subtree: true});
+        second.appendChild(a);
+    "#).unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(
+        vm.eval("moves.join(',')").unwrap(),
+        "div/0/1,section/1/0,section/0/1,div/1/0"
+    );
+    assert_eq!(vm.eval("a.parentNode === first && a.nextSibling === b && b.previousSibling === a && second.firstChild === null").unwrap(), "true");
+}
+
+#[test]
+fn oilpan_document_identity_follows_adoption_and_survives_page_switches() {
+    let mut first = detached_vm();
+    let mut second = detached_vm();
+    let (doc, other, row, text, before, adopted) = {
+        let mut owner = first._context_host.borrow_mut();
+        let host = owner.dom_host_mut();
+        assert!(host.has_node_heap());
+        let body = host.document_body_handle().unwrap();
+        let doc = host.document_handle();
+        let other = host.create_detached_xml_document();
+        let row = host.create_element("div");
+        let text = host.create_text_node("first");
+        assert!(host.append_child(row, text));
+        assert!(host.append_child(body, row));
+        let before = host.dom().clone();
+        assert!(host.append_child(other, row));
+        assert!(host.set_attribute(row, "DATA-X", "foreign"));
+        assert_eq!(
+            host.get_attribute(row, "DATA-X").as_deref(),
+            Some("foreign")
+        );
+        assert_eq!(host.get_attribute(row, "data-x"), None);
+        let adopted = host.dom().clone();
+        for id in [row, text] {
+            assert_eq!(host.node(id).unwrap().owner_document(), Some(other));
+        }
+        (doc, other, row, text, before, adopted)
+    };
+    second
+        .eval("document.body.innerHTML = '<div>second</div>'; void 0")
+        .unwrap();
+    first.collect_renderer_document_isolate_garbage().unwrap();
+    {
+        let mut owner = first._context_host.borrow_mut();
+        let host = owner.dom_host_mut();
+        let body = host.document_body_handle().unwrap();
+        assert!(host.append_child(body, row));
+        assert!(host.set_attribute(row, "DATA-X", "home"));
+        assert_eq!(host.get_attribute(row, "data-x").as_deref(), Some("home"));
+        assert_eq!(host.node(text).unwrap().owner_document(), Some(doc));
+        assert_eq!(
+            host.dom().clone().node(text).unwrap().owner_document(),
+            Some(doc)
+        );
+    }
+    assert_eq!(second.eval("document.body.textContent").unwrap(), "second");
+    drop(second);
+    first.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(first.eval("document.body.textContent").unwrap(), "first");
+    drop(first);
+    for id in [row, text] {
+        assert_eq!(before.node(id).unwrap().owner_document(), Some(doc));
+        assert_eq!(adopted.node(id).unwrap().owner_document(), Some(other));
+    }
 }

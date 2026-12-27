@@ -101,6 +101,24 @@ pub(crate) struct HostEventTargetRegistry {
 }
 
 impl HostEventTargetRegistry {
+    pub(crate) fn release_unused_capacity(&mut self) {
+        if self.targets.capacity() > 1024 && self.targets.len() < self.targets.capacity() / 4 {
+            self.targets.shrink_to_fit();
+        }
+    }
+
+    pub(crate) fn retire_node(
+        &mut self,
+        node: DomHandle,
+    ) -> impl Iterator<Item = EventCallbackId> + use<> {
+        self.targets
+            .remove(&ListenerTarget::Node(node))
+            .into_iter()
+            .flat_map(|target| target.types.into_values())
+            .flatten()
+            .filter_map(|entry| entry.callback_id())
+    }
+
     pub(crate) fn contains_target(&self, target: EventTargetHandle) -> bool {
         self.targets.contains_key(&target.into())
     }

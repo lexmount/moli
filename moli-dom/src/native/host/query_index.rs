@@ -89,11 +89,7 @@ fn build_element_index<I: Default>(
     record: impl Fn(&mut I, DomHandle, &Element),
 ) -> I {
     let mut index = I::default();
-    for node in dom.nodes() {
-        if let Some(element) = node.as_element() {
-            record(&mut index, node.id(), element);
-        }
-    }
+    dom.inspect_elements(|id, element| record(&mut index, id, element));
     index
 }
 

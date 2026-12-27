@@ -20,7 +20,7 @@ impl BridgeCachedWrapper {
         self.lifetime() != WrapperLifetime::Realm
     }
 
-    fn collected(&self) -> bool {
+    pub(super) fn collected(&self) -> bool {
         matches!(&self.wrapper, RealmObjectHandle::Traced(weak, _) if weak.is_empty())
     }
 
@@ -43,7 +43,7 @@ impl BridgeCachedWrapper {
 
 impl BridgeIdentityStore {
     pub(in crate::native_bridge) fn track_candidate(&self, id: ReflectorId) {
-        if self.isolated_world_wrapper_caches.is_some() {
+        if self.oilpan.is_some() || self.isolated_world_wrapper_caches.is_some() {
             return;
         }
         let mut cache = self.default_world_wrapper_cache.borrow_mut();
@@ -64,6 +64,17 @@ impl BridgeIdentityStore {
         id: ReflectorId,
         tree_edit: bool,
     ) {
+        if let Some(graph) = &self.oilpan {
+            if let Some(
+                BridgeHandle::Node(node)
+                | BridgeHandle::ClassList(node, _)
+                | BridgeHandle::Dataset(node),
+            ) = self.bridge_handle(id)
+            {
+                graph.pin_member(node);
+            }
+            return;
+        }
         let mut cache = self.default_world_wrapper_cache.borrow_mut();
         cache.pin_group(isolate, id);
         if !tree_edit
@@ -89,7 +100,11 @@ impl BridgeIdentityStore {
         isolate: &mut v8::Isolate,
         handles: &[DomHandle],
     ) {
+        self.external_nodes.extend(handles.iter().copied());
         for &node in handles {
+            if let Some(graph) = &mut self.oilpan {
+                graph.pin_member(node);
+            }
             // A compact singleton or detached snapshot may expose an ID
             // before the first wrapper exists. Reserve it now so the first
             // materialization cannot enroll it as a fresh parser element.
@@ -143,6 +158,9 @@ impl PageScriptHost {
         budget: usize,
         collect: impl FnOnce(&mut v8::Isolate) -> R,
     ) -> R {
+        if isolate.get_cpp_heap().is_some() {
+            return Self::collect_oilpan_nodes(host, isolate, collect);
+        }
         let pending = host.borrow().prepare_detached_elements(isolate, budget);
         // The batch holds only IDs, never a registry borrow or a local root.
         let result = collect(isolate);

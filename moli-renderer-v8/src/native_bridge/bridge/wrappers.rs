@@ -154,16 +154,20 @@ impl NativeDomBridge {
             );
         }
         if identity == BridgeWrapperIdentity::Canonical {
-            self.identity.cache_wrapper(scope, reflector_id, wrapper);
+            // The default-world cache spans multiple realms. An Oilpan edge
+            // from a retained child Document would outlive its retired realm.
+            let host = unsafe { &*host_ptr };
+            let main_realm = Some(scope.get_current_context()) == host.page_default_context(scope);
+            self.identity
+                .cache_wrapper(scope, reflector_id, wrapper, main_realm);
             if let Some(node) = parser_node {
-                let host = unsafe { &*host_ptr };
                 let dom = host.dom_host();
                 if dom.node(node).is_some_and(|n| {
                     n.flags().parser_created()
                         && (n.parent_node().is_some() || n.has_child_nodes())
                         && n.owner_document() == Some(dom.document_handle())
                 }) && dom.is_plain_element_candidate(node)
-                    && Some(scope.get_current_context()) == host.page_default_context(scope)
+                    && main_realm
                 {
                     self.identity.track_candidate(reflector_id);
                 }

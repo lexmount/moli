@@ -274,26 +274,7 @@ impl NativeDom {
         root: NativeNodeId,
         include_root: bool,
     ) -> impl Iterator<Item = NativeNodeId> + '_ {
-        let first = self.node(root).and_then(|node| {
-            if include_root {
-                Some(root)
-            } else {
-                node.first_child()
-            }
-        });
-        std::iter::successors(first, move |&handle| {
-            if let Some(child) = self.first_child(handle) {
-                return Some(child);
-            }
-            let mut current = handle;
-            while current != root {
-                if let Some(sibling) = self.next_sibling(current) {
-                    return Some(sibling);
-                }
-                current = self.parent_node(current)?;
-            }
-            None
-        })
+        self.light_subtree_nodes(root, include_root).map(Node::id)
     }
 
     pub(super) fn collect_matching_elements(
@@ -303,11 +284,11 @@ impl NativeDom {
         mut predicate: impl FnMut(&Element, NativeNodeId) -> bool,
     ) -> Vec<NativeNodeId> {
         let mut out = Vec::new();
-        for handle in self.light_subtree_handles(root, include_root) {
-            if let Some(element) = self.node(handle).and_then(Node::as_element)
-                && predicate(element, handle)
+        for node in self.light_subtree_nodes(root, include_root) {
+            if let Some(element) = node.as_element()
+                && predicate(element, node.id())
             {
-                out.push(handle);
+                out.push(node.id());
             }
         }
         out

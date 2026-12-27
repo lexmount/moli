@@ -1,3 +1,5 @@
+mod access;
+pub use access::NodeRef;
 mod attributes;
 mod string_value;
 pub use string_value::DomStringValue;
@@ -9,6 +11,7 @@ pub mod inline_style;
 mod interaction;
 mod markdown;
 mod node;
+pub mod oilpan;
 mod parser_construction;
 mod queries;
 mod scripts;
@@ -61,8 +64,9 @@ pub use queries::select_display_size;
 // work without introducing a pointer per node or changing tree identity.
 const NATIVE_DOM_NODE_CHUNK_CAPACITY: usize = 256;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct NativeNodeStorage {
+    live: Option<Box<oilpan::Live>>,
     // Includes raw mutable node access, which may change inherited HTML inputs
     // without going through a host mutation notification (e.g. form values).
     write_revision: u64,
@@ -71,9 +75,25 @@ struct NativeNodeStorage {
     retired: usize,
 }
 
+impl Clone for NativeNodeStorage {
+    fn clone(&self) -> Self {
+        Self {
+            live: None,
+            chunks: match &self.live {
+                Some(live) => live.snapshot(self.len),
+                None => self.chunks.clone(),
+            },
+            len: self.len,
+            retired: self.retired,
+            write_revision: self.write_revision,
+        }
+    }
+}
+
 impl NativeNodeStorage {
     fn from_node(node: Node) -> Self {
         Self {
+            live: None,
             write_revision: 0,
             chunks: Arc::new(vec![Some(Arc::new(vec![node]))]),
             len: 1,
@@ -89,7 +109,27 @@ impl NativeNodeStorage {
         self.len == 0
     }
 
+    fn has_chunk(&self, chunk: usize) -> bool {
+        match &self.live {
+            Some(live) => live.owner.has_page(chunk),
+            None => self.chunks[chunk].is_some(),
+        }
+    }
+
     fn get(&self, index: usize) -> Option<&Node> {
+        if let Some(live) = &self.live {
+            if index >= self.len {
+                return None;
+            }
+            // SAFETY: the heap pins this ID until the next exclusive
+            // maintenance pass. The reference borrows this store.
+            return unsafe { live.owner.get(NativeNodeId::new(index)).as_ref() };
+        }
+        self.get_local(index)
+    }
+
+    #[inline]
+    fn get_local(&self, index: usize) -> Option<&Node> {
         self.chunks
             .get(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?
             .as_ref()?
@@ -99,6 +139,15 @@ impl NativeNodeStorage {
 
     fn get_mut(&mut self, index: usize) -> Option<&mut Node> {
         self.write_revision = self.write_revision.wrapping_add(1);
+        if let Some(live) = &mut self.live {
+            if index >= self.len {
+                return None;
+            }
+            live.changed(index);
+            // SAFETY: only this live store may edit the payload. A clone
+            // exports independent Rust values. GC visits only link slots.
+            return unsafe { live.owner.get(NativeNodeId::new(index)).as_mut() };
+        }
         let chunks = Arc::make_mut(&mut self.chunks);
         let chunk = chunks
             .get_mut(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?
@@ -111,6 +160,12 @@ impl NativeNodeStorage {
     fn push(&mut self, node: Node) {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::Mutation);
+        if let Some(live) = &mut self.live {
+            live.changed(self.len);
+            live.owner.insert(node);
+            self.len += 1;
+            return;
+        }
         let chunks = Arc::make_mut(&mut self.chunks);
         match chunks.last_mut() {
             Some(Some(chunk)) if chunk.len() < NATIVE_DOM_NODE_CHUNK_CAPACITY => {
@@ -131,6 +186,15 @@ impl NativeNodeStorage {
     }
 
     fn retire_private_nodes(&mut self, handles: &[NativeNodeId]) {
+        if let Some(live) = &mut self.live {
+            for &id in handles {
+                live.changed(id.index());
+                live.owner.discard(id);
+            }
+            self.retired += handles.len();
+            self.write_revision = self.write_revision.wrapping_add(handles.len() as u64);
+            return;
+        }
         let mut touched_chunks = Vec::new();
         for &handle in handles {
             if let Some(node) = self.get_mut(handle.index()) {
@@ -177,7 +241,7 @@ impl<'a> Iterator for NativeDomNodes<'a> {
         while self.front < self.back && self.remaining > 0 {
             let index = self.front;
             let chunk = index / NATIVE_DOM_NODE_CHUNK_CAPACITY;
-            if self.storage.chunks[chunk].is_none() {
+            if !self.storage.has_chunk(chunk) {
                 self.front = ((chunk + 1) * NATIVE_DOM_NODE_CHUNK_CAPACITY).min(self.back);
                 continue;
             }
@@ -200,7 +264,7 @@ impl<'a> DoubleEndedIterator for NativeDomNodes<'a> {
         while self.front < self.back && self.remaining > 0 {
             self.back -= 1;
             let chunk = self.back / NATIVE_DOM_NODE_CHUNK_CAPACITY;
-            if self.storage.chunks[chunk].is_none() {
+            if !self.storage.has_chunk(chunk) {
                 self.back = (chunk * NATIVE_DOM_NODE_CHUNK_CAPACITY).max(self.front);
                 continue;
             }
@@ -220,6 +284,9 @@ impl std::iter::FusedIterator for NativeDomNodes<'_> {}
 pub struct NativeDom {
     nodes: NativeNodeStorage,
     document_node_id: NativeNodeId,
+    // A template or shadow root can make a light-tree leaf an ancestor.
+    // Once a host has been installed we conservatively keep checking hosts.
+    may_have_fragment_hosts: bool,
     stylesheet_candidate_registries: StylesheetCandidateRegistries,
     parse_errors: Vec<String>,
 }
@@ -231,6 +298,7 @@ impl Clone for NativeDom {
         Self {
             nodes: self.nodes.clone(),
             document_node_id: self.document_node_id,
+            may_have_fragment_hosts: self.may_have_fragment_hosts,
             stylesheet_candidate_registries: self.stylesheet_candidate_registries.clone(),
             parse_errors: self.parse_errors.clone(),
         }
@@ -266,6 +334,7 @@ impl NativeDom {
         Self {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
+            may_have_fragment_hosts: false,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             parse_errors: Vec::new(),
         }
@@ -283,6 +352,7 @@ impl NativeDom {
         Self {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
+            may_have_fragment_hosts: false,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             parse_errors: Vec::new(),
         }
@@ -290,6 +360,31 @@ impl NativeDom {
 
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    // Index construction and diagnostics must not acquire temporary roots
+    // for the whole heap. Keep this private: the visitor may only read the
+    // supplied element and write ordinary values, never reenter the DOM.
+    fn inspect_elements(&self, mut visit: impl FnMut(NativeNodeId, &Element)) {
+        if let Some(live) = &self.nodes.live {
+            live.owner.inspect_elements(&mut visit);
+        } else {
+            for node in self.nodes() {
+                if let Some(element) = node.as_element() {
+                    visit(node.id(), element);
+                }
+            }
+        }
+    }
+
+    pub fn count_html_elements(&self, names: &[&str]) -> usize {
+        let mut count = 0;
+        self.inspect_elements(|_, e| {
+            if names.iter().any(|name| e.is_html_element(name)) {
+                count += 1;
+            }
+        });
+        count
     }
 
     pub fn nodes(&self) -> NativeDomNodes<'_> {
@@ -360,24 +455,14 @@ impl NativeDom {
     }
 
     pub fn child_ids(&self, node_id: NativeNodeId) -> impl Iterator<Item = NativeNodeId> + '_ {
-        let mut next = self.first_child(node_id);
-        std::iter::from_fn(move || {
-            let child = next?;
-            next = self.next_sibling(child);
-            Some(child)
-        })
+        self.children_in_order(node_id, oilpan::Link::First, oilpan::Link::Next)
     }
 
     pub fn child_ids_reversed(
         &self,
         node_id: NativeNodeId,
     ) -> impl Iterator<Item = NativeNodeId> + '_ {
-        let mut previous = self.last_child(node_id);
-        std::iter::from_fn(move || {
-            let child = previous?;
-            previous = self.previous_sibling(child);
-            Some(child)
-        })
+        self.children_in_order(node_id, oilpan::Link::Last, oilpan::Link::Previous)
     }
 
     pub fn find_child(
@@ -393,35 +478,45 @@ impl NativeDom {
     }
 
     pub fn child_index(&self, parent: NativeNodeId, child: NativeNodeId) -> Option<usize> {
-        if self.parent_node(child)? != parent {
+        let node = self.node_ref(child)?;
+        if node.parent()?.id() != parent {
             return None;
         }
-        let mut index = 0;
-        let mut current = child;
-        while let Some(previous) = self.previous_sibling(current) {
-            index += 1;
-            current = previous;
-        }
-        Some(index)
+        Some(std::iter::successors(node.previous_sibling(), |n| n.previous_sibling()).count())
     }
 
     pub fn parent_node(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+        if let Some(live) = &self.nodes.live {
+            return live.owner.read(node_id, oilpan::Link::Parent);
+        }
         self.node(node_id).and_then(Node::parent_node)
     }
 
     pub fn first_child(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+        if let Some(live) = &self.nodes.live {
+            return live.owner.read(node_id, oilpan::Link::First);
+        }
         self.node(node_id).and_then(Node::first_child)
     }
 
     pub fn last_child(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+        if let Some(live) = &self.nodes.live {
+            return live.owner.read(node_id, oilpan::Link::Last);
+        }
         self.node(node_id).and_then(Node::last_child)
     }
 
     pub fn next_sibling(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+        if let Some(live) = &self.nodes.live {
+            return live.owner.read(node_id, oilpan::Link::Next);
+        }
         self.node(node_id).and_then(Node::next_sibling)
     }
 
     pub fn previous_sibling(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
+        if let Some(live) = &self.nodes.live {
+            return live.owner.read(node_id, oilpan::Link::Previous);
+        }
         self.node(node_id).and_then(Node::prev_sibling)
     }
 
@@ -437,6 +532,13 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> NativeNodeId {
+        if data
+            .as_document_fragment()
+            .and_then(DocumentFragment::host)
+            .is_some()
+        {
+            self.may_have_fragment_hosts = true;
+        }
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
         self.create_node_with_flags(data, owner_document, flags)
@@ -671,6 +773,7 @@ impl NativeDom {
             return false;
         }
         fragment.set_host(host);
+        self.may_have_fragment_hosts = true;
         true
     }
 
@@ -718,17 +821,10 @@ impl NativeDom {
     pub fn is_ancestor(&self, candidate_ancestor: NativeNodeId, node_id: NativeNodeId) -> bool {
         // A valid parent chain cannot visit more nodes than the DOM owns.
         // Bound malformed chains without allocating a visited set per query.
-        let mut current = node_id;
-        for _ in 0..self.len() {
-            let Some(parent) = self.parent_node(current) else {
-                return false;
-            };
-            if parent == candidate_ancestor {
-                return true;
-            }
-            current = parent;
-        }
-        false
+        let parent = self.node_ref(node_id).and_then(NodeRef::parent);
+        std::iter::successors(parent, |n| n.parent())
+            .take(self.len())
+            .any(|node| node.id() == candidate_ancestor)
     }
 
     pub fn is_host_including_inclusive_ancestor(
@@ -736,18 +832,45 @@ impl NativeDom {
         candidate_ancestor: NativeNodeId,
         node_id: NativeNodeId,
     ) -> bool {
-        let mut current = Some(node_id);
-        while let Some(handle) = current {
-            if handle == candidate_ancestor {
-                return true;
+        if node_id == candidate_ancestor {
+            return true;
+        }
+        self.node(candidate_ancestor)
+            .is_some_and(|ancestor| self.host_including_ancestor_from(ancestor, node_id))
+    }
+
+    // Shared by native preflight and the web-facing insertion checks.
+    // Without hosted trees, a leaf or an element containing just a single
+    // leaf can answer this without walking up from the destination.
+    fn host_including_ancestor_from(&self, ancestor: &Node, node_id: NativeNodeId) -> bool {
+        if ancestor.id() == node_id {
+            return true;
+        }
+        if !self.may_have_fragment_hosts {
+            if !ancestor.can_have_children() {
+                return false;
             }
-            let Some(node) = self.node(handle) else {
+            let Some(first) = ancestor.first_child() else {
                 return false;
             };
-            current = node.parent_node().or_else(|| {
-                node.data()
-                    .as_document_fragment()
-                    .and_then(DocumentFragment::host)
+            if first == node_id {
+                return true;
+            }
+            if self
+                .node(first)
+                .is_some_and(|node| !node.can_have_children() && node.next_sibling().is_none())
+            {
+                return false;
+            }
+        }
+        let mut current = self.node_ref(node_id);
+        while let Some(node) = current {
+            if node.id() == ancestor.id() {
+                return true;
+            }
+            current = node.parent().or_else(|| {
+                let host = node.value().as_document_fragment()?.host()?;
+                self.node_ref(host)
             });
         }
         false
@@ -781,8 +904,10 @@ impl NativeDom {
     pub fn remove_child(&mut self, parent: NativeNodeId, child: NativeNodeId) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::Mutation);
-        self.remove_child_with_stylesheet_candidate_changes(parent, child)
-            .is_some()
+        oilpan::edit(self.edit_owner(), || {
+            self.remove_child_with_stylesheet_candidate_changes(parent, child)
+                .is_some()
+        })
     }
 
     pub fn insert_before(
@@ -793,8 +918,10 @@ impl NativeDom {
     ) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::Mutation);
-        self.insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
-            .is_some()
+        oilpan::edit(self.edit_owner(), || {
+            self.insert_before_with_stylesheet_candidate_changes(parent, child, reference_child)
+                .is_some()
+        })
     }
 
     fn can_insert_child_type(parent_type: NodeType, child_type: NodeType) -> bool {
@@ -3264,6 +3391,208 @@ mod tests {
             dom.node(child).and_then(Node::owner_document),
             Some(dom.document_node_id())
         );
+    }
+
+    #[test]
+    fn same_parent_moves_preserve_every_insertion_gap_and_observer_neighbour() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let parent = host.ensure_html_document_shell().unwrap();
+        let mut rows = Vec::new();
+        for _ in 0..5 {
+            let row = host.create_element("div");
+            let text = host.create_text_node("label");
+            assert!(host.append_child(row, text));
+            assert!(host.append_child(parent, row));
+            assert!(host.is_host_including_inclusive_ancestor(row, text));
+            assert!(!host.is_host_including_inclusive_ancestor(text, row));
+            rows.push(row);
+        }
+        host.set_devtools_mutation_records_enabled(true);
+        for source in 0..rows.len() {
+            for gap in 0..=rows.len() {
+                let original = host.dom().clone();
+                let anchor = rows.get(gap).copied();
+                let child = rows[source];
+                let effects = host.insert_before_effects(parent, child, anchor);
+                let records = effects.observer_records().records();
+                assert_eq!(records.len(), 2);
+                let DomMutationRecordKind::ChildList(removal) = records[0].kind() else {
+                    panic!("expected removal");
+                };
+                let DomMutationRecordKind::ChildList(insertion) = records[1].kind() else {
+                    panic!("expected insertion");
+                };
+                assert_eq!(removal.removed_nodes(), &[child]);
+                assert_eq!(removal.previous_sibling(), rows[..source].last().copied());
+                assert_eq!(removal.next_sibling(), rows.get(source + 1).copied());
+                assert!(original.child_ids(parent).eq(rows.iter().copied()));
+                rows.remove(source);
+                let destination = gap - usize::from(source < gap);
+                assert_eq!(insertion.added_nodes(), &[child]);
+                assert_eq!(
+                    insertion.previous_sibling(),
+                    rows[..destination].last().copied()
+                );
+                assert_eq!(insertion.next_sibling(), rows.get(destination).copied());
+                rows.insert(destination, child);
+                assert!(host.child_ids(parent).eq(rows.iter().copied()));
+                assert!(
+                    host.child_ids_reversed(parent)
+                        .eq(rows.iter().rev().copied())
+                );
+                assert_eq!(host.child_index(parent, child), Some(destination));
+                assert!(host.is_connected(child));
+            }
+        }
+    }
+
+    #[test]
+    fn insertion_cycle_check_keeps_container_siblings_and_associated_trees() {
+        let mut dom = NativeDom::new_html(test_url());
+        let container = dom.create_element("section");
+        let text = dom.create_text_node("first");
+        let second = dom.create_element("span");
+        assert!(!dom.append_child(container, container));
+        assert!(dom.append_child(container, text));
+        assert!(dom.append_child(container, second));
+        assert!(!dom.append_child(second, container));
+        assert_eq!(dom.child_nodes(container).unwrap(), [text, second]);
+
+        let fragment = dom.create_document_fragment();
+        let host = dom.create_element("div");
+        assert!(dom.set_document_fragment_host(fragment, host));
+        assert!(dom.append_child(fragment, container));
+        let mut snapshot = dom.clone();
+        assert!(!snapshot.append_child(second, host));
+        assert!(dom.append_child(host, text));
+        assert!(!dom.append_child(container, host));
+        assert_eq!(dom.parent_node(host), None);
+        assert_eq!(dom.parent_node(container), Some(fragment));
+    }
+
+    #[test]
+    fn moving_candidates_resolves_the_old_scope_after_unlink() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let body = host.ensure_html_document_shell().unwrap();
+        let document = host.document_handle();
+        let owner = host.create_element("section");
+        assert!(host.append_child(body, owner));
+        let shadow = host.attach_shadow_root(owner, "open").unwrap();
+        let group = host.create_element("div");
+        let label = host.create_text_node("label");
+        let style = host.create_element("style");
+        let link = host.create_element("link");
+        let base = host.create_element("base");
+        assert!(host.set_attribute(base, "href", "https://base.test/"));
+        for child in [label, style, link, base] {
+            assert!(host.append_child(group, child));
+        }
+        let initial = host.document_base_url().unwrap();
+        for _ in 0..2 {
+            assert!(host.append_child(body, group));
+            assert_eq!(
+                *host.stylesheet_candidate_handles_for_tree_scope(document),
+                [style, link]
+            );
+            assert_eq!(
+                host.document_base_url().unwrap().as_str(),
+                "https://base.test/"
+            );
+            assert!(host.append_child(shadow, group));
+            assert!(
+                host.stylesheet_candidate_handles_for_tree_scope(document)
+                    .is_empty()
+            );
+            assert_eq!(
+                *host.stylesheet_candidate_handles_for_tree_scope(shadow),
+                [style, link]
+            );
+            assert_eq!(host.document_base_url().unwrap(), initial);
+            assert!(!host.append_child(group, owner));
+            assert!(host.remove_child(shadow, group));
+            assert!(
+                host.stylesheet_candidate_handles_for_tree_scope(shadow)
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn same_document_moves_preserve_notifications_and_report_scoped_ids() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let body = host.ensure_html_document_shell().unwrap();
+        let doc = host.document_handle();
+        let left = host.create_element("section");
+        let right = host.create_element("div");
+        let dialog = host.create_element("dialog");
+        let image = host.create_element("img");
+        assert!(host.append_child(body, left));
+        assert!(host.append_child(body, right));
+        assert!(host.append_child(left, dialog));
+        assert!(host.append_child(dialog, image));
+        assert!(host.set_dialog_modal(dialog, true));
+        assert!(host.set_attribute(image, "alt", "placeholder"));
+        assert!(!host.element(image).unwrap().image_fallback());
+        assert!(host.set_attribute(image, "id", "pic"));
+        host.track_layout_changes(Some(doc));
+        assert!(host.append_child(right, dialog));
+        assert!(host.is_connected(image));
+        assert!(host.element(image).unwrap().image_fallback());
+        assert!(!host.element(dialog).unwrap().dialog_modal());
+        assert_eq!(
+            host.tracked_svg_id_changes(doc).unwrap(),
+            [(doc, "pic".into())]
+        );
+        assert!(host.set_dialog_modal(dialog, true));
+        assert!(
+            host.insert_before_preserving_state_effects(left, dialog, None)
+                .did_change()
+        );
+        assert!(host.element(dialog).unwrap().dialog_modal());
+
+        // A host without a light ID can still contribute a shadow ID.
+        let shadow = host.attach_shadow_root(right, "open").unwrap();
+        assert!(host.append_child(shadow, image));
+        host.track_layout_changes(Some(doc));
+        assert!(host.append_child(left, right));
+        assert_eq!(
+            host.tracked_svg_id_changes(doc).unwrap(),
+            [(shadow, "pic".into())]
+        );
+        assert!(host.remove_child(left, right));
+        assert!(!host.is_connected(image));
+    }
+
+    #[test]
+    fn fragment_form_snapshots_keep_last_checked_radio_and_selected_option() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let form = host.create_element("form");
+        let select = host.create_element("select");
+        let fragment = host.create_document_fragment();
+        let first = host.create_element("input");
+        let second = host.create_element("input");
+        let original = host.create_element("option");
+        let incoming = host.create_element("option");
+        let body = host.ensure_html_document_shell().unwrap();
+        assert!(host.append_child(body, form));
+        assert!(host.append_child(form, select));
+        assert!(host.set_selected_state(original, true));
+        assert!(host.append_child(select, original));
+        for radio in [first, second] {
+            assert!(host.set_attribute(radio, "name", "choice"));
+            assert!(host.set_attribute(radio, "type", "radio"));
+            assert!(host.set_checked_state(radio, true));
+            assert!(host.append_child(fragment, radio));
+        }
+        assert!(host.set_selected_state(incoming, true));
+        assert!(host.append_child(fragment, incoming));
+        assert!(host.append_child(select, fragment));
+        assert_eq!(host.form_control_owner(first), Some(form));
+        assert_eq!(host.form_control_owner(second), Some(form));
+        assert!(!host.element(first).unwrap().checked());
+        assert!(host.element(second).unwrap().checked());
+        assert_eq!(host.select_selected_option_elements(select), [incoming]);
+        assert!(!host.element(original).unwrap().selected());
     }
 
     #[test]

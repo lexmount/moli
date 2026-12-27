@@ -85,6 +85,17 @@ impl<V> DenseReflectorMap<V> {
         self.sparse.clear();
     }
 
+    // Truncating the dense suffix and removing sparse entries drops their
+    // handles but retains the largest batch's backing allocations.
+    pub(super) fn release_unused_capacity(&mut self) {
+        if self.dense.capacity() > 1024 && self.dense.len() < self.dense.capacity() / 4 {
+            self.dense.shrink_to_fit();
+        }
+        if self.sparse.capacity() > 1024 && self.sparse.len() < self.sparse.capacity() / 4 {
+            self.sparse.shrink_to_fit();
+        }
+    }
+
     pub(super) fn retain(&mut self, mut keep: impl FnMut(ReflectorId, &mut V) -> bool) {
         if let Some(base) = self.dense_base {
             for (index, slot) in self.dense.iter_mut().enumerate() {
