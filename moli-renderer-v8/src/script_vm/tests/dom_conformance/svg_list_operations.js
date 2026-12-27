@@ -109,6 +109,19 @@
               value(base[1]) === (type === 'Point' ? 30 : 20)
             );
           },
+          'index/descriptor': () => {
+            const { base } = setup(),
+              d = Object.getOwnPropertyDescriptor(base, '0');
+            return d.value === base.getItem(0) && d.enumerable && d.writable && d.configurable;
+          },
+          'index/outside': () => {
+            const { base } = setup();
+            return (
+              base[2] === undefined &&
+              !Object.hasOwn(base, '2') &&
+              throws(() => base.getItem(2), realm.DOMException, 'IndexSizeError')
+            );
+          },
         };
         for (const [name, fn] of Object.entries(tests)) check(label + '/' + name, fn);
       }
