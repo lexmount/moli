@@ -456,3 +456,27 @@ fn css_style_property_maps_resolve_column_height_and_reset_the_shorthand() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_style_property_maps_invalidate_border_image_repeat_keyword_writes() {
+    let mut vm = new_parsed_test_vm("https://style-map.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement("div"));
+  const map = el.attributeStyleMap;
+  const name = "border-image-repeat";
+  map.set(name, new CSSKeywordValue("round"));
+  if (map.get(name).value !== "round") return "keyword";
+  if (el.computedStyleMap().get(name) instanceof CSSKeywordValue) return "computed";
+  el.style.borderImageRepeat = "round";
+  if (map.get(name) instanceof CSSKeywordValue || String(map.get(name)) !== "round") return "CSSOM";
+  map.set(name, "round space");
+  return String(map.get(name)) === "round space";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
