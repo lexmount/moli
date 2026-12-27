@@ -342,12 +342,11 @@ fn css_style_property_maps_use_destination_numeric_grammars() {
   const count = new CSSMathSum(1, 2);
   const delay = new CSSMathSum(CSS.ms(5), CSS.s(1));
   for (const [map, style] of [[el.attributeStyleMap, el.style], [rule.styleMap, rule.style]]) {
-    // Declared math retains the operand tree with each compatible
-    // dimension converted separately to its canonical unit.
+    // Declared sums preserve angle units and normalize time operands to seconds.
     for (const [value, names, expected = value] of [
       [length, ["width", "stroke-width", "word-spacing", "background-size", "grid-template-columns"]],
       [count, ["column-count", "line-height"]],
-      [angle, ["offset-rotate"], new CSSMathSum(CSS.deg(5), CSS.deg(90))],
+      [angle, ["offset-rotate"]],
       [delay, ["transition-duration"], new CSSMathSum(CSS.s(0.005), CSS.s(1))],
       [new CSSMathSum(CSS.s(0), CSS.ms(0)), ["transition-duration"], new CSSMathSum(CSS.s(0), CSS.s(0))],
     ]) {

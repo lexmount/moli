@@ -112,9 +112,14 @@ impl<'s> StyleValueFactory<'s> {
                 return transforms::from_native_component(scope, &value, self);
             }
             StyleMapValue::Specified(SpecifiedInput::Math(nodes)) => {
+                // Keep declared angles in their original units until computation.
                 return self.expression_with_units(scope, &nodes, true, |unit| {
                     let (name, ratio) = canonical_unit(&unit.unit);
-                    (unit.value * ratio, name)
+                    if name == "deg" {
+                        (unit.value, &unit.unit)
+                    } else {
+                        (unit.value * ratio, name)
+                    }
                 });
             }
             StyleMapValue::Specified(SpecifiedInput::Transform(ops)) => {
