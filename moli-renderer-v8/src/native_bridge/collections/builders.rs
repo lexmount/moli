@@ -178,13 +178,12 @@ pub(in crate::native_bridge) fn build_node_list_from_handles<'s>(
             .iter()
             .copied()
             .map(|handle| {
-                let value = wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
+                wrapped_handle_value(scope, runtime_ptr, handle).unwrap_or_else(|| {
                     panic!("failed to materialize static NodeList handle `{handle:?}`")
-                });
-                v8::Global::new(scope, value)
+                })
             })
             .collect::<Vec<_>>();
-        return build_collection_wrapper(scope, runtime_ptr, &values, CollectionKind::NodeList);
+        return build_static_collection(scope, runtime_ptr, values, CollectionKind::NodeList);
     }
     build_static_handle_node_list_wrapper(scope, runtime_ptr, Some(&handles.into()))
 }
@@ -259,6 +258,21 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
     items: &[v8::Global<v8::Value>],
     kind: CollectionKind,
 ) -> v8::Local<'s, v8::Object> {
+    let items: Vec<_> = items
+        .iter()
+        .map(|item| v8::Local::new(scope, item))
+        .collect();
+    build_static_collection(scope, runtime_ptr, items, kind)
+}
+
+// The snapshot and indexed properties take ownership in this handle scope.
+// DOM queries can materialize directly into locals without temporary GC roots.
+fn build_static_collection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    items: Vec<v8::Local<'s, v8::Value>>,
+    kind: CollectionKind,
+) -> v8::Local<'s, v8::Object> {
     let template = {
         let host = unsafe { &mut *runtime_ptr };
         host.native_bridge_mut().collection_wrapper_template()
@@ -281,10 +295,6 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         ),
         "static collection wrapper must expose its length field"
     );
-    let items: Vec<_> = items
-        .iter()
-        .map(|item| v8::Local::new(scope, item))
-        .collect();
     store_collection_snapshot(scope, wrapper, &items);
     for (index, item) in items.into_iter().enumerate() {
         assert!(
