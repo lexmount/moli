@@ -19,6 +19,11 @@
           check(prefix+'/inner',()=>element.innerHTML,inner);
           check(prefix+'/outer',()=>element.outerHTML,outer);
           check(prefix+'/getHTML',()=>element.getHTML(),inner);
+          check(prefix+'/clone',()=>element.cloneNode(true).outerHTML,outer);
+          const other=owner.document.implementation.createHTMLDocument('');
+          check(prefix+'/import',()=>other.importNode(element,true).outerHTML,outer);
+          const adopted=element.cloneNode(true); other.adoptNode(adopted);
+          check(prefix+'/adopt',()=>adopted.outerHTML,outer);
         }
       }
     }
