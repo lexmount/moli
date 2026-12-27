@@ -48,6 +48,8 @@
           'transform/float':()=>{const {base}=setup(),t=base.getItem(0);t.setTranslate(.1,16777217);return t.matrix.e===Math.fround(.1) && t.matrix.f===16777216 && throws(()=>t.setTranslate(1e40,0),realm.TypeError);},
           'transform/rotate':()=>{const {base,anim}=setup(),t=base.getItem(0);t.setRotate(90,3,4);return t.type===4 && t.angle===90 && near(matrices(t.matrix),[0,1,-1,0,7,1]) && anim[0].type===4 && near(matrices(anim[0].matrix),[0,1,-1,0,7,1]);},
           'transform/skew':()=>{const {base,anim}=setup(),t=base.getItem(0);t.setSkewX(45);return t.type===5 && t.angle===45 && Math.abs(t.matrix.c-1)<1e-10 && anim[0].type===5 && (t.setSkewY(45),t.type===6 && Math.abs(t.matrix.b-1)<1e-10);},
+          'transform/clone-reflection':()=>{const {e,base}=setup(),t=base.getItem(0);t.setRotate(90,3,4);const clone=e.cloneNode(false);return clone[attribute].baseVal[0].type===4 && near(matrices(clone[attribute].baseVal[0].matrix),[0,1,-1,0,7,1]);},
+          'owner/clone-isolated':()=>{const {e,base}=setup(),clone=e.cloneNode(false);clone[attribute].baseVal.clear();return base.length===2 && clone[attribute].baseVal.length===0;},
         };
         for (const [name,fn] of Object.entries(tests)) check(label+'/'+name,fn);
       }
