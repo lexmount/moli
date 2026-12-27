@@ -124,7 +124,7 @@ fn markdown_with_frames_inlines_child_documents_with_their_own_base_url() -> Res
 }
 
 #[test]
-fn markdown_with_frames_keeps_disclosures_in_their_document() -> Result<()> {
+fn markdown_with_frames_respects_css_visibility_in_each_document() -> Result<()> {
     let html = r#"
         <p>Top</p>
         <section id=more style='content-visibility:hidden'>Unrelated parent</section>
@@ -132,13 +132,9 @@ fn markdown_with_frames_keeps_disclosures_in_their_document() -> Result<()> {
                         <section id=more style='content-visibility:hidden'>First panel</section>
                         <section id=details style='content-visibility:hidden'>Unrelated sibling</section>"></iframe>
         <iframe srcdoc="<button aria-expanded=false aria-controls=details>More</button>
-                        <section id=details style='content-visibility:hidden'>Second panel</section>"></iframe>"#;
+                        <section id=details style='visibility:hidden'>Second panel<p style='visibility:visible'>Visible child</p></section>"></iframe>"#;
     for args in [&["--with-frames"][..], &["--with-frames", "--layout"]] {
-        assert_markdown_dump(
-            html,
-            "Top\n\nOpen\n\nFirst panel\n\nMore\n\nSecond panel",
-            args,
-        )?;
+        assert_markdown_dump(html, "Top\n\nOpen\n\nMore\n\nVisible child", args)?;
     }
     Ok(())
 }

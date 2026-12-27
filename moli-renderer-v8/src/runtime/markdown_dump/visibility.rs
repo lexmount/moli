@@ -8,11 +8,11 @@ use crate::dom::native::NativeNodeId;
 use crate::runtime::page_surface::RendererContentStripOptions;
 
 use super::{
-    Element, disclosure,
+    Element,
     live_dom::{ChildNodes, MarkdownSource},
 };
 
-pub(super) use crate::native_bridge::element::ComputedStyleExportValues as ExportStyle;
+use crate::native_bridge::element::ComputedStyleExportValues as ExportStyle;
 use style::{
     computed_values::visibility::T as Visibility,
     values::{
@@ -20,13 +20,6 @@ use style::{
         specified::box_::{Display, DisplayOutside},
     },
 };
-
-pub(super) fn css_hidden(style: &ExportStyle) -> bool {
-    matches!(
-        style.visibility,
-        Some(Visibility::Hidden | Visibility::Collapse)
-    )
-}
 
 /// Read the current page's computed visibility without mutating the live DOM.
 pub(super) struct MarkdownDom<'a, D: MarkdownSource> {
@@ -42,55 +35,6 @@ pub(super) struct MarkdownDom<'a, D: MarkdownSource> {
     frame_roots: HashMap<NativeNodeId, NativeNodeId>,
     fragment_links: bool,
     strip: RendererContentStripOptions,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum VisibilityState {
-    #[default]
-    Visible,
-    // A descendant can override inherited visibility.
-    Hidden,
-    // content-visibility keeps the box and allows explicit disclosures.
-    Locked,
-    Code,
-    // No descendant can override display:none.
-    Suppressed,
-}
-
-impl VisibilityState {
-    fn child(self, tag: &str, style: &ExportStyle, disclosure: bool, document_root: bool) -> Self {
-        // No disclosure, slot or code block can reopen a display:none subtree.
-        if self == Self::Suppressed || style.display == Some(Display::None) {
-            return Self::Suppressed;
-        }
-        if style.visibility == Some(Visibility::Collapse)
-            && matches!(tag, "tr" | "thead" | "tbody" | "tfoot")
-        {
-            return Self::Suppressed;
-        }
-        if self == Self::Code {
-            return if tag == "slot" && disclosure::hidden_slot(style) {
-                Self::Suppressed
-            } else {
-                Self::Code
-            };
-        }
-        if !disclosure && (self == Self::Locked || style.hides_contents) {
-            return Self::Locked;
-        }
-        let hidden = if style.own_visibility && style.visibility.is_some() {
-            css_hidden(style)
-        } else {
-            self == Self::Hidden
-        };
-        if hidden && !document_root && !disclosure {
-            Self::Hidden
-        } else if tag == "pre" {
-            Self::Code
-        } else {
-            Self::Visible
-        }
-    }
 }
 
 impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
@@ -117,11 +61,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         styles: &[ExportStyle],
         frames: &HashMap<NativeNodeId, NativeNodeId>,
     ) {
-        // Element IDs are unique across the native arena. Author IDs and
-        // inherited visibility are local to this Document.
         let dom = self.dom;
-        let document_element = dom.native().document_element_handle_for_document(document);
-        let body = dom.native().document_body_handle_for_document(document);
         let base_url = dom
             .native()
             .node(document)
@@ -133,36 +73,50 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     .is_some_and(|fragment| !fragment.is_empty())
             })
         });
-        let disclosures = disclosure::roots(dom, elements, styles);
-        let mut states = Vec::<VisibilityState>::with_capacity(elements.len());
+        let mut skip_children = vec![false; elements.len()];
         for (i, &Element { node, parent }) in elements.iter().enumerate() {
             let values = &styles[i];
             let NodeKind::Element(tag) = dom.node_kind(node) else {
                 unreachable!()
             };
-            let mut outer = parent.map(|p| states[p]).unwrap_or_default();
-            // A frame owner must pass normal visibility checks even in source code.
-            if outer == VisibilityState::Code && frames.contains_key(&node) {
-                outer = VisibilityState::Visible;
-            }
-            let document_root = Some(node) == document_element || Some(node) == body;
-            let state = outer.child(tag, values, disclosures[i], document_root);
-            if state == VisibilityState::Suppressed
-                || dom.native().node(node).is_some_and(|node| {
+            let native = dom.native().node(node);
+            let collapsed_row = values.visibility == Some(Visibility::Collapse)
+                && matches!(tag, "tr" | "thead" | "tbody" | "tfoot");
+            if parent.is_some_and(|p| skip_children[p])
+                || values.display == Some(Display::None)
+                || collapsed_row
+                || native.is_some_and(|node| {
                     super::super::content_filter::should_strip_node(node, self.strip)
                 })
             {
                 self.suppressed.insert(node);
-                states.push(VisibilityState::Suppressed);
+                skip_children[i] = true;
                 continue;
             }
-            states.push(state);
-            if matches!(state, VisibilityState::Hidden | VisibilityState::Locked) {
+
+            // HTML uses content-visibility for find-in-page content. Keep
+            // that element searchable without unlocking any ancestor.
+            let element = native.and_then(|node| node.as_element());
+            skip_children[i] = values.hides_contents
+                && !element.is_some_and(|element| {
+                    element.is_html_element(tag)
+                        && element
+                            .attribute("hidden")
+                            .is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
+                });
+            // Computed visibility already includes inheritance across slots.
+            // A child may explicitly restore visibility.
+            if skip_children[i]
+                || matches!(
+                    values.visibility,
+                    Some(Visibility::Hidden | Visibility::Collapse)
+                )
+            {
                 self.invisible.insert(node);
             }
 
             if matches!(tag, "input" | "textarea")
-                && let Some(element) = dom.native().node(node).and_then(|node| node.as_element())
+                && let Some(element) = element
             {
                 // A clean textarea gets its default from child text, not the
                 // control-state slot (which is initially empty). Once dirty,
@@ -239,8 +193,8 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 }
             }
         }
-        // A locked box still occupies its place (e.g. a table cell). Drop
-        // children without a disclosure and wholly invisible tables/lists.
+        // An invisible cell still occupies a column. Omit a whole table
+        // or list only if none of its descendants are visible.
         let mut visible_subtrees = vec![false; elements.len()];
         for (i, &Element { node, parent }) in elements.iter().enumerate().rev() {
             if self.suppressed.contains(&node) {
@@ -250,12 +204,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 if let Some(parent) = parent {
                     visible_subtrees[parent] = true;
                 }
-            } else if parent.is_some_and(|p| states[p] == VisibilityState::Locked)
-                || matches!(
-                    dom.node_kind(node),
-                    NodeKind::Element("table" | "ul" | "ol" | "dl")
-                )
-            {
+            } else if matches!(
+                dom.node_kind(node),
+                NodeKind::Element("table" | "ul" | "ol" | "dl")
+            ) {
                 self.suppressed.insert(node);
             }
         }

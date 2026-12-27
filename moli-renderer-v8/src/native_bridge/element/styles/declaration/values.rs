@@ -244,7 +244,6 @@ impl<'a> ComputedStyleRead<'a> {
         let base = self.style_snapshot();
         let mut export = ComputedStyleExportValues {
             original_display: base.map(StyloComputedStyleSnapshot::original_display),
-            own_visibility: base.is_some_and(StyloComputedStyleSnapshot::has_own_visibility_value),
             hides_contents: base.is_some_and(StyloComputedStyleSnapshot::hides_contents),
             ..Default::default()
         };

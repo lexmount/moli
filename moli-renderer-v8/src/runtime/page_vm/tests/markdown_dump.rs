@@ -91,7 +91,7 @@ async fn markdown_content_visibility_excludes_locked_contents() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_content_visibility_retains_disclosure_and_source_exceptions() {
+async fn markdown_content_visibility_keeps_native_searchable_content() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/").unwrap());
@@ -99,7 +99,9 @@ async fn markdown_content_visibility_retains_disclosure_and_source_exceptions() 
             document.head.innerHTML = '<style>.locked{content-visibility:hidden}</style>';
             document.body.innerHTML = `
                 <section role=tabpanel class=locked>Tab content</section>
-                <div hidden=until-found>Searchable content</div>
+                <div hidden=UNTIL-FOUND>Searchable content</div>
+                <div class=locked><div hidden=until-found>Locked search result</div></div>
+                <div hidden=until-found style="visibility:hidden">Invisible search result</div>
                 <details><summary>Summary</summary>Native disclosure</details>
                 <button aria-expanded=false aria-controls=more>More</button>
                 <section id=more class=locked>Controlled disclosure</section>
@@ -108,10 +110,10 @@ async fn markdown_content_visibility_retains_disclosure_and_source_exceptions() 
         "#).unwrap();
         for strip_css in [false, true] {
             let output = page.render_markdown(options(strip_css));
-            for kept in ["Tab content", "Searchable content", "Native disclosure", "Controlled disclosure", "Nested panel", "Source before", "Collapsed source", "Source after"] {
+            for kept in ["Searchable content", "Native disclosure", "Source before", "Source after"] {
                 assert!(output.contains(kept), "missing {kept}; strip_css={strip_css}: {output}");
             }
-            for omitted in ["Hidden ancestor text", "Hidden sibling"] {
+            for omitted in ["Tab content", "Controlled disclosure", "Nested panel", "Hidden ancestor text", "Hidden sibling", "Collapsed source", "Locked search result", "Invisible search result"] {
                 assert!(!output.contains(omitted), "leaked {omitted}; strip_css={strip_css}: {output}");
             }
         }
@@ -119,22 +121,45 @@ async fn markdown_content_visibility_retains_disclosure_and_source_exceptions() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_popup_controllers_do_not_recover_hidden_sections() {
+async fn markdown_aria_controls_cannot_override_css_visibility() {
     run_page_vm_async_test(async move {
-        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
-        let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/").unwrap());
-        for (popup, recover) in [("true", false), ("menu", false), ("listbox", false), ("tree", false), ("grid", false), ("dialog", false), ("false", true), ("", true), ("invalid", true)] {
-            let source = format!("<button aria-expanded=false aria-haspopup='{popup}' aria-controls=panel>Open</button><section id=panel style='content-visibility:hidden'>Controlled content</section><p>Visible article</p>");
-            page.vm_mut().eval(&format!("document.body.innerHTML = {}", serde_json::to_string(&source).unwrap())).unwrap();
+        let mut page = test_page_vm();
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `
+                <button role="tab" aria-expanded="false" aria-controls="panel">Open</button>
+                <section id="panel" role="tabpanel">Panel content</section>
+                <p>Visible article</p>`;
+            const panel = document.getElementById('panel');
+        "#,
+            )
+            .unwrap();
+        for css in [
+            "visibility:hidden",
+            "content-visibility:hidden",
+            "display:none",
+        ] {
+            page.vm_mut()
+                .eval(&format!("panel.style.cssText = '{css}'"))
+                .unwrap();
             for strip_css in [false, true] {
-                let output = page.render_markdown(options(strip_css));
-                assert_eq!(output.contains("Controlled content"), recover, "aria-haspopup={popup}; strip_css={strip_css}: {output}");
-                assert!(output.contains("Visible article"), "{output}");
+                assert_eq!(
+                    page.render_markdown(options(strip_css)),
+                    "Open\n\nVisible article",
+                    "{css}"
+                );
             }
-            page.vm_mut().eval("document.getElementById('panel').style.contentVisibility = 'visible'").unwrap();
-            assert!(page.render_markdown(options(false)).contains("Controlled content"), "visible popup content should remain readable");
+            page.vm_mut()
+                .eval("panel.removeAttribute('style')")
+                .unwrap();
+            assert_eq!(
+                page.render_markdown(options(false)),
+                "Open\n\nPanel content\n\nVisible article"
+            );
         }
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -271,7 +296,7 @@ async fn markdown_uses_live_visibility_and_preserves_native_details() {
         "##).unwrap();
         let expanded = page.render_markdown(options(false));
         assert!(!expanded.contains("Expandable history"), "{expanded}");
-        assert!(expanded.contains("Visibility disclosure"), "{expanded}");
+        assert!(!expanded.contains("Visibility disclosure"), "{expanded}");
         assert!(!expanded.contains("Hidden unrelated sibling"), "{expanded}");
         assert!(!expanded.contains("Nested hidden template"), "{expanded}");
         assert!(!expanded.contains("Nested dialog template"), "{expanded}");
@@ -279,10 +304,11 @@ async fn markdown_uses_live_visibility_and_preserves_native_details() {
         page.vm_mut().eval(r##"
             document.body.innerHTML = `
                 <button aria-expanded="false" aria-controls="nested-panel">Nested panel</button>
-                <section id="nested-panel" style="visibility:hidden">Lead <p><span>Full disclosure body</span></p><div style="visibility:hidden"><span>Nested hidden duplicate</span></div></section>`;
+                <section id="nested-panel" style="visibility:hidden">Hidden lead <p style="visibility:visible"><span>Visible child</span></p><div style="visibility:hidden"><span>Nested hidden duplicate</span></div></section>`;
         "##).unwrap();
         let nested_visibility = page.render_markdown(options(false));
-        assert!(nested_visibility.contains("Full disclosure body"), "{nested_visibility}");
+        assert!(!nested_visibility.contains("Hidden lead"), "{nested_visibility}");
+        assert!(nested_visibility.contains("Visible child"), "{nested_visibility}");
         assert!(!nested_visibility.contains("Nested hidden duplicate"), "{nested_visibility}");
         page.vm_mut().eval(r#"
             document.head.innerHTML = '<style>.nested-hidden{visibility:hidden}.forced-baseline{vertical-align:baseline!important}</style>';
@@ -292,17 +318,15 @@ async fn markdown_uses_live_visibility_and_preserves_native_details() {
                 <p>Account <span class="forced-baseline" style="vertical-align:super">settings</span></p>`;
         "#).unwrap();
         let cascaded_visibility = page.render_markdown(options(false));
-        assert!(cascaded_visibility.contains("Styled disclosure"), "{cascaded_visibility}");
+        assert!(!cascaded_visibility.contains("Styled disclosure"), "{cascaded_visibility}");
         assert!(!cascaded_visibility.contains("Stylesheet hidden duplicate"), "{cascaded_visibility}");
         assert!(cascaded_visibility.contains("Account settings"), "{cascaded_visibility}");
         assert!(!cascaded_visibility.contains("<sup>settings</sup>"), "{cascaded_visibility}");
         page.vm_mut().eval(r#"
             document.body.style.visibility = 'hidden';
-            document.body.innerHTML = '<main>Root veil text<div class="nested-hidden">Root stylesheet hidden duplicate</div></main>';
+            document.body.innerHTML = '<main>Root veil text<div class="nested-hidden">Root stylesheet hidden duplicate</div><p style="visibility:visible">Explicitly visible</p></main>';
         "#).unwrap();
-        let cascaded_root_visibility = page.render_markdown(options(false));
-        assert!(cascaded_root_visibility.contains("Root veil text"), "{cascaded_root_visibility}");
-        assert!(!cascaded_root_visibility.contains("Root stylesheet hidden duplicate"), "{cascaded_root_visibility}");
+        assert_eq!(page.render_markdown(options(false)), "Explicitly visible");
         page.vm_mut().eval(r#"
             document.head.innerHTML = '<style>.reverted{visibility:hidden}.reverted{visibility:revert}@layer base{.layered{visibility:hidden}.layered{visibility:revert-layer}}</style>';
             document.body.innerHTML = `
@@ -317,6 +341,8 @@ async fn markdown_uses_live_visibility_and_preserves_native_details() {
         "#).unwrap();
         assert_eq!(page.vm_mut().eval("getComputedStyle(document.getElementById('variable-hidden')).visibility").unwrap(), "hidden");
         assert_eq!(page.vm_mut().eval("getComputedStyle(document.getElementById('fallback-hidden')).visibility").unwrap(), "hidden");
+        assert_eq!(page.render_markdown(options(false)), "");
+        page.vm_mut().eval("document.body.style.visibility = ''").unwrap();
         let inherited_visibility = page.render_markdown(options(false));
         for text in ["Invalid variable inherits the veil", "Variable fallback inherits the veil", "Origin revert inherits the veil", "Layer revert inherits the veil"] {
             assert!(inherited_visibility.contains(text), "missing {text}: {inherited_visibility}");
@@ -511,7 +537,7 @@ async fn markdown_omits_display_none_in_code_and_tables() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn markdown_searchable_code_respects_display_none_ancestors() {
+async fn markdown_code_respects_ancestor_and_inline_visibility() {
     run_page_vm_async_test(async move {
         let mut page = test_page_vm();
         page.vm_mut().eval(r#"
@@ -519,11 +545,11 @@ async fn markdown_searchable_code_respects_display_none_ancestors() {
                 <pre hidden><span>Draft</span><span hidden="until-found">Note</span></pre>
                 <pre style="content-visibility:hidden"><code>Draft<span>Private</span><span hidden="until-found">Answer</span></code></pre>
                 <div hidden><pre><span>Draft<span hidden="until-found">More</span></span></pre></div>
-                <pre>Visible<span hidden> folded line</span></pre>`;
+                <pre>Visible<span hidden> folded line</span><span style="visibility:hidden">Secret<span style="visibility:visible"> again</span></span></pre>`;
         "#).unwrap();
         for strip_css in [false, true] {
             assert_eq!(page.render_markdown(options(strip_css)),
-                "Answer\n\n```text\nVisible\n```");
+                "```text\nVisible again\n```");
         }
     }).await;
 }
@@ -565,7 +591,6 @@ async fn markdown_document_export_distinguishes_source_from_hidden_interface() {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
         let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/article/").unwrap());
         page.vm_mut().eval(r##"
-            document.body.style.visibility = 'hidden';
             document.body.innerHTML = `
                 <p>Article introduction</p>
                 <button aria-expanded="false" aria-controls="details">Expand</button>
@@ -587,11 +612,10 @@ async fn markdown_document_export_distinguishes_source_from_hidden_interface() {
             assert!(!output.contains(omitted), "leaked {omitted}: {output}");
         }
         page.vm_mut().eval(r##"
-            document.body.style.visibility = '';
             document.body.innerHTML = '<button role=" TAB " aria-controls="duplicate">Tab</button><section id="duplicate" style="content-visibility:hidden">First target</section><section id="duplicate" style="content-visibility:hidden">Second target</section>';
         "##).unwrap();
         let output = page.render_markdown(options(false));
-        assert!(output.contains("First target"), "{output}");
+        assert!(!output.contains("First target"), "{output}");
         assert!(!output.contains("Second target"), "{output}");
     }).await;
 }
