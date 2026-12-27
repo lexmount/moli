@@ -645,6 +645,24 @@ pub(crate) enum ImageAttributeMutationPlan {
     None,
     Reload(Vec<DomHandle>),
     LoadingBecameEager(DomHandle),
+    InputImage {
+        element: DomHandle,
+        source_was_set: bool,
+    },
+}
+
+impl ImageAttributeMutationPlan {
+    // Reassigning an image button's src starts a fresh request even when
+    // setting the content attribute did not change its serialized value.
+    pub(in crate::native_bridge) fn restarts_input_image(&self) -> bool {
+        matches!(
+            self,
+            Self::InputImage {
+                source_was_set: true,
+                ..
+            }
+        )
+    }
 }
 
 pub(crate) fn plan_image_attribute_mutation(
@@ -687,6 +705,14 @@ pub(crate) fn plan_image_attribute_mutation(
         return ImageAttributeMutationPlan::Reload(
             reloads_image.then_some(handle).into_iter().collect(),
         );
+    }
+    if element.is_html_input()
+        && (name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("type"))
+    {
+        return ImageAttributeMutationPlan::InputImage {
+            element: handle,
+            source_was_set: name.eq_ignore_ascii_case("src"),
+        };
     }
     if !element.is_html_element("source")
         || (!name.eq_ignore_ascii_case("srcset")
@@ -733,6 +759,19 @@ pub(crate) fn apply_image_attribute_mutation_plan(
                 scope,
                 runtime_ptr,
                 handle,
+                SubresourceRequestInitiatorType::Script,
+            );
+            return;
+        }
+        ImageAttributeMutationPlan::InputImage {
+            element,
+            source_was_set,
+        } => {
+            crate::network_host::update_input_image(
+                scope,
+                runtime_ptr,
+                element,
+                source_was_set,
                 SubresourceRequestInitiatorType::Script,
             );
             return;
