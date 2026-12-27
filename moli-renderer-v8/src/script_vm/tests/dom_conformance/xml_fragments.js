@@ -64,6 +64,7 @@
         const {nodes} = invoke('&lt;&amp;&quot;&apos;&gt;&#x1F98A;');
         return nodes.length === 1 && nodes[0].data === '<&\"\'>🦊';
       });
+      sample('empty markup', 'valid', ({invoke}) => invoke('').nodes.length === 0);
     }
   }
   const failure = rows.find(row => !row.passed);
