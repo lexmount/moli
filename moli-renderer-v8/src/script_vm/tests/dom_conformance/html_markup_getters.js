@@ -98,6 +98,14 @@
           check(name + '/is', () => button.outerHTML, expected);
           check(name + '/attribute', () => button.getAttribute('is'), null);
           check(name + '/import', () => other.importNode(button, true).outerHTML, expected);
+          button.setAttribute('is', 'content-' + value);
+          check(
+            name + '/content-is',
+            () => button.outerHTML,
+            `<button is="${attribute('content-' + value)}"></button>`,
+          );
+          button.removeAttribute('is');
+          check(name + '/removed-content-is', () => button.outerHTML, expected);
         }
       }
     }
