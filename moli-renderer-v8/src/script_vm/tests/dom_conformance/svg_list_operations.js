@@ -240,6 +240,18 @@
           },
         };
         if (type === 'Length') {
+          tests['length/sync-units'] = () => {
+            const { e, base } = setup(),
+              a = base[0];
+            e.setAttribute(attr, replacement);
+            return (
+              a.unitType === 5 &&
+              a.valueAsString === '10px' &&
+              base[0].unitType === 6 &&
+              base[0].valueAsString === '30cm' &&
+              base[1].unitType === 7
+            );
+          };
           tests['length/float'] = () => {
             const { base } = setup(),
               a = base[0];
